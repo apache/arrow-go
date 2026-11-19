@@ -56,7 +56,8 @@ type Reader struct {
 	pageIndexReader   *metadata.PageIndexReader
 	bloomFilterReader *metadata.BloomFilterReader
 
-	bufferPool sync.Pool
+	bufferPool  sync.Pool
+	pageBuffers chan pageReaderBuffers
 
 	chunkCache *chunkCache
 }
@@ -127,7 +128,6 @@ func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, er
 	if f.props == nil {
 		f.props = parquet.NewReaderProperties(memory.NewGoAllocator())
 	}
-
 	f.bufferPool = sync.Pool{
 		New: func() interface{} {
 			buf := memory.NewResizableBuffer(f.props.Allocator())
@@ -142,6 +142,11 @@ func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, er
 		if err := f.parseMetaData(); err != nil {
 			return nil, err
 		}
+	}
+	// Page readers can return buffers after Reader.Close. Cached buffers rely
+	// on the Go garbage collector for cleanup, so this requires the Go allocator.
+	if _, ok := f.props.Allocator().(*memory.GoAllocator); ok && f.fileDecryptor == nil && f.NumRowGroups() > 1 {
+		f.pageBuffers = make(chan pageReaderBuffers, 4)
 	}
 
 	f.pageIndexReader = &metadata.PageIndexReader{
@@ -343,6 +348,7 @@ func (f *Reader) RowGroup(i int) *RowGroupReader {
 		fileDecryptor:   f.fileDecryptor,
 		chunkCache:      f.chunkCache,
 		bufferPool:      &f.bufferPool,
+		pageBuffers:     f.pageBuffers,
 		pageIndexReader: f.pageIndexReader,
 		// don't pre-emptively initialize the row group page index reader
 		// do it on demand, but ensure that it is goroutine safe.
