@@ -546,7 +546,7 @@ func TestTimeScalarsMakeScalar(t *testing.T) {
 	assertMakeScalarParam(t, scalar.NewTime64Scalar(arrow.Time64(1), typ3), typ3, arrow.Time64(1))
 	assertMakeScalarParam(t, scalar.NewTime64Scalar(arrow.Time64(1), typ4), typ4, arrow.Time64(1))
 
-	tententen := 60*(60*(10)+10) + 10
+	tententen := int64(60*(60*(10)+10) + 10)
 	assertParseScalar(t, typ1, "10:10:10", scalar.NewTime32Scalar(arrow.Time32(tententen), typ1))
 	assert.Equal(t, "10:10:10", scalar.NewTime32Scalar(arrow.Time32(tententen), typ1).String())
 
@@ -2923,8 +2923,8 @@ func TestToScalar(t *testing.T) {
 		`u32:list<item: uint32, nullable> = [25 26 27 28], ` +
 		`val64:list<item: int64, nullable> = [-1 -2 -3 -4 -5], ` +
 		`u64:list<item: uint64, nullable> = [1 2 3], ` +
-		`valint:list<item: int64, nullable> = [10 11 12 13], ` +
-		`valuint:list<item: uint64, nullable> = [14 15 16]}`
+		fmt.Sprintf("valint:list<item: int%d, nullable> = [10 11 12 13], ", strconv.IntSize) +
+		fmt.Sprintf("valuint:list<item: uint%d, nullable> = [14 15 16]}", strconv.IntSize)
 
 	assert.Equal(t, expected, sc.String())
 }

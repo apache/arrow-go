@@ -723,12 +723,12 @@ func TestDateJSON(t *testing.T) {
 }
 
 func TestTimeJSON(t *testing.T) {
-	tententen := 60*(60*(10)+10) + 10
+	tententen := int64(60*(60*(10)+10) + 10)
 	tests := []struct {
 		dt       arrow.DataType
 		jsonstr  string
 		jsonexp  string
-		valueadd int
+		valueadd int64
 	}{
 		{arrow.FixedWidthTypes.Time32s, `[null, "10:10:10", 36610]`, `[null, "10:10:10", "10:10:10"]`, 123},
 		{arrow.FixedWidthTypes.Time32ms, `[null, "10:10:10.123", 36610123]`, `[null, "10:10:10.123", "10:10:10.123"]`, 456},
