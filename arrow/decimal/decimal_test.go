@@ -225,6 +225,23 @@ func TestDecimalFromFloat64ExactScaling(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestDecimalFromFloat64NegativePrecision(t *testing.T) {
+	for _, scale := range []int32{2, 25} {
+		require.NotPanics(t, func() {
+			_, err := decimal.Decimal128FromFloat(1.5, -1, scale)
+			assert.Error(t, err, "decimal128 scale %d", scale)
+		})
+		require.NotPanics(t, func() {
+			_, err := decimal.Decimal256FromFloat(1.5, -1, scale)
+			assert.Error(t, err, "decimal256 scale %d", scale)
+		})
+	}
+	_, err := decimal.Decimal64FromFloat(1.5, -1, 2)
+	assert.Error(t, err)
+	_, err = decimal.Decimal32FromFloat(1.5, -1, 2)
+	assert.Error(t, err)
+}
+
 // roundScaledRef is v*10^scale rounded half to even, computed with big.Rat.
 func roundScaledRef(v float64, scale int32) *big.Int {
 	r := new(big.Rat).SetFloat64(v)
@@ -250,12 +267,20 @@ func TestDecimalFromFloat64MatchesExactRounding(t *testing.T) {
 	for i := 0; i < 2000; i++ {
 		vals = append(vals, math.Ldexp(rng.Float64()+0.5, rng.IntN(120)-70))
 	}
+	for s := 1; s <= 22; s++ {
+		// v*10^s close to a tie, so the float64 product often rounds onto it.
+		for i := 0; i < 20; i++ {
+			v := (float64(rng.Int64N(1<<40)) + 0.5) / math.Pow10(s)
+			vals = append(vals, v, math.Nextafter(v, 0), math.Nextafter(v, math.Inf(1)))
+		}
+	}
 	vals = append(vals, 1844674407370955.5, 0.5, 2.5, 4503599627370495.5, 4503599627370497,
 		0, math.SmallestNonzeroFloat64, 1e-20, 0x1p63, 0x1p64+0x1p12, 0x1p70*1.5, 0x1p100)
 
 	limit76 := new(big.Int).Exp(big.NewInt(10), big.NewInt(76), nil)
 	limit38 := new(big.Int).Exp(big.NewInt(10), big.NewInt(38), nil)
 	limit18 := new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil)
+	limit9 := big.NewInt(1e9)
 	for _, v := range vals {
 		for _, sign := range []float64{1, -1} {
 			v := sign * v
@@ -285,6 +310,15 @@ func TestDecimalFromFloat64MatchesExactRounding(t *testing.T) {
 						require.Error(t, err, "%v scale %d", v, scale)
 					}
 				}
+				if scale <= 9 {
+					n32, err := decimal.Decimal32FromFloat(v, 9, scale)
+					if new(big.Int).Abs(want).Cmp(limit9) < 0 {
+						require.NoError(t, err, "%v scale %d", v, scale)
+						require.Equal(t, want.Int64(), int64(n32), "decimal32 %v scale %d", v, scale)
+					} else {
+						require.Error(t, err, "%v scale %d", v, scale)
+					}
+				}
 			}
 		}
 	}
@@ -304,7 +338,15 @@ func BenchmarkDecimalFromFloat64(b *testing.B) {
 			}
 		}
 	})
-	for _, ps := range [][2]int32{{10, 2}, {38, 10}, {38, 30}} {
+	b.Run("Decimal32(9,2)", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			for _, v := range vals {
+				_, _ = decimal.Decimal32FromFloat(v/1000, 9, 2)
+			}
+		}
+	})
+	for _, ps := range [][2]int32{{10, 2}, {38, 10}, {38, 22}, {38, 30}} {
 		b.Run(fmt.Sprintf("Decimal128(%d,%d)", ps[0], ps[1]), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
