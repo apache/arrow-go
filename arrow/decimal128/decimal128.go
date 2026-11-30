@@ -248,9 +248,9 @@ func FromString(v string, prec, scale int32) (n Num, err error) {
 
 func fromDecimalLiteral(lit decimalstr.Parsed, prec, scale int32) (n Num, err error) {
 	if scale < 0 {
-		// Reject an unscaled magnitude that would not fit in signed 128-bit
-		// storage, before using the scale.
-		if lit.AtLeastTwoPower(0, 127) {
+		// Check the magnitude after applying the negative scale: a large
+		// literal can scale down to a value that fits.
+		if lit.AtLeastTwoPower(int64(scale), 127) {
 			return Num{}, errors.New("bitlen too large for decimal128")
 		}
 		if scale < -MaxScale {

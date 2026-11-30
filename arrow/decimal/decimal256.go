@@ -122,9 +122,9 @@ func Decimal256FromString(v string, prec, scale int32) (n Decimal256, err error)
 
 func fromDecimalLiteral256(lit decimalstr.Parsed, prec, scale int32) (n Decimal256, err error) {
 	if scale < 0 {
-		// Reject an unscaled magnitude that would not fit in signed 256-bit
-		// storage, before using the scale.
-		if lit.AtLeastTwoPower(0, 255) {
+		// Check the magnitude after applying the negative scale: a large
+		// literal can scale down to a value that fits.
+		if lit.AtLeastTwoPower(int64(scale), 255) {
 			return Decimal256{}, errors.New("bitlen too large for decimal256")
 		}
 		if scale < -maxScale256 {

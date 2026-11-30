@@ -343,12 +343,13 @@ func TestFromString(t *testing.T) {
 	n32, err := decimal.Decimal32FromString("4294967295", 9, -1)
 	require.NoError(t, err)
 	assert.Equal(t, decimal.Decimal32(429496730), n32)
-	_, err = decimal.Decimal32FromString("4294967296", 9, -1)
-	assert.ErrorContains(t, err, "bitlen too large for decimal32")
+	n32, err = decimal.Decimal32FromString("4294967296", 9, -1)
+	require.NoError(t, err)
+	assert.Equal(t, decimal.Decimal32(429496730), n32)
 	_, err = decimal.Decimal64FromString("9223372036854775808", 18, 0)
 	assert.Error(t, err)
 	_, err = decimal.Decimal64FromString("18446744073709551616", 18, -1)
-	assert.ErrorContains(t, err, "bitlen too large for decimal64")
+	assert.ErrorContains(t, err, "doesn't fit in precision 18")
 
 	for _, tc := range []struct {
 		s     string
@@ -404,6 +405,29 @@ func TestFromString(t *testing.T) {
 	assert.Equal(t, decimal.Decimal64(0), tiny64)
 	// Rounding these values directly would allocate about 33 MB.
 	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20))
+}
+
+func TestFromStringNegativeScaleLargeLiterals(t *testing.T) {
+	// The stored value fits even though the unscaled literal does not.
+	for _, tc := range []struct {
+		s           string
+		prec, scale int32
+		want        int64
+	}{
+		{"5000000000", 2, -9, 5},
+		{"3e19", 1, -19, 3},
+		{"71432e5", 8, -2, 71432000},
+	} {
+		t.Run(tc.s, func(t *testing.T) {
+			n32, err := decimal.Decimal32FromString(tc.s, tc.prec, tc.scale)
+			require.NoError(t, err)
+			assert.Equal(t, decimal.Decimal32(tc.want), n32)
+
+			n64, err := decimal.Decimal64FromString(tc.s, tc.prec, tc.scale)
+			require.NoError(t, err)
+			assert.Equal(t, decimal.Decimal64(tc.want), n64)
+		})
+	}
 }
 
 func TestCmp(t *testing.T) {

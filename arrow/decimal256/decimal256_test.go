@@ -762,11 +762,29 @@ func TestFromStringScaleOutOfRange(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, decimal256.FromI64(1), n)
 
-	// Errors found before the scale is used take precedence.
+	// 1e78 scaled by -77 is 10, which fits; the invalid scale is the error.
 	_, err = decimal256.FromString("1e78", 76, -77)
-	assert.EqualError(t, err, "bitlen too large for decimal256")
+	assert.EqualError(t, err, "scale -77 out of range for decimal256, must be between -76 and 76")
 	_, err = decimal256.FromString("Inf", 76, 77)
 	assert.EqualError(t, err, "cannot convert Inf to decimal256")
+}
+
+func TestFromStringNegativeScaleLargeLiterals(t *testing.T) {
+	for _, tc := range []struct {
+		s           string
+		prec, scale int32
+		want        int64
+	}{
+		{"1e77", 2, -76, 10},
+		{"2e76", 1, -76, 2},
+		{"5e50", 1, -50, 5},
+	} {
+		t.Run(tc.s, func(t *testing.T) {
+			got, err := decimal256.FromString(tc.s, tc.prec, tc.scale)
+			require.NoError(t, err)
+			assert.Equal(t, decimal256.FromI64(tc.want), got)
+		})
+	}
 }
 
 // Test issues from GH-38395
@@ -797,19 +815,22 @@ func TestBitLen(t *testing.T) {
 
 	_, err := decimal256.FromString(b.String(), decimal256.MaxPrecision, 0)
 	assert.ErrorContains(t, err, "bitlen too large for decimal256")
+	// Scaled by -1 the magnitude fits in 256 bits, but it has too many
+	// digits for the requested precision.
 	_, err = decimal256.FromString(b.String(), decimal256.MaxPrecision, -1)
-	assert.ErrorContains(t, err, "bitlen too large for decimal256")
+	assert.ErrorContains(t, err, "doesn't fit in precision 76")
 
+	// At scale -1 the stored value is the literal divided by 10, so even
+	// 2^255 fits in signed 256-bit storage.
 	limit := new(big.Int).Lsh(big.NewInt(1), 255)
-	_, err = decimal256.FromString(limit.String(), decimal256.MaxPrecision, -1)
-	assert.ErrorContains(t, err, "bitlen too large for decimal256")
-	limit.Sub(limit, big.NewInt(1))
-	got, err := decimal256.FromString(limit.String(), decimal256.MaxPrecision, -1)
-	require.NoError(t, err)
-	// (2^255-1)/10 has remainder 7 and rounds away from zero.
-	want := new(big.Int).Quo(new(big.Int).Set(limit), big.NewInt(10))
-	want.Add(want, big.NewInt(1))
-	assert.Equal(t, want.String(), got.BigInt().String())
+	for _, value := range []*big.Int{new(big.Int).Set(limit), new(big.Int).Sub(limit, big.NewInt(1))} {
+		got, err := decimal256.FromString(value.String(), decimal256.MaxPrecision, -1)
+		require.NoError(t, err)
+		// Division by 10 leaves a remainder above 5 and rounds away from zero.
+		want := new(big.Int).Quo(new(big.Int).Set(value), big.NewInt(10))
+		want.Add(want, big.NewInt(1))
+		assert.Equal(t, want.String(), got.BigInt().String())
+	}
 }
 
 func TestFromStringRoundsExactTies(t *testing.T) {
