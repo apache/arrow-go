@@ -813,6 +813,8 @@ func ParseScalar(dt arrow.DataType, val string) (Scalar, error) {
 		return NewStringScalar(val), nil
 	case arrow.STRING_VIEW:
 		return NewStringViewScalar(val), nil
+	case arrow.LARGE_STRING:
+		return NewLargeStringScalar(val), nil
 	case arrow.BINARY:
 		buf := memory.NewBufferBytes([]byte(val))
 		defer buf.Release()
@@ -821,6 +823,10 @@ func ParseScalar(dt arrow.DataType, val string) (Scalar, error) {
 		buf := memory.NewBufferBytes([]byte(val))
 		defer buf.Release()
 		return NewBinaryViewScalar(buf), nil
+	case arrow.LARGE_BINARY:
+		buf := memory.NewBufferBytes([]byte(val))
+		defer buf.Release()
+		return NewLargeBinaryScalar(buf), nil
 	case arrow.FIXED_SIZE_BINARY:
 		if len(val) != dt.(*arrow.FixedSizeBinaryType).ByteWidth {
 			return nil, fmt.Errorf("invalid value %s for scalar of type %s", val, dt)
