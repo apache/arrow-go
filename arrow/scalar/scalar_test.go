@@ -383,11 +383,20 @@ func TestStringMakeScalar(t *testing.T) {
 func TestParseLargeStringAndLargeBinary(t *testing.T) {
 	assertParseScalar(t, arrow.BinaryTypes.LargeString, "three", scalar.NewLargeStringScalar("three"))
 	buf := memory.NewBufferBytes([]byte("three"))
+	defer buf.Release()
 	assertParseScalar(t, arrow.BinaryTypes.LargeBinary, "three", scalar.NewLargeBinaryScalar(buf))
 
 	got, err := scalar.NewStringScalar("three").CastTo(arrow.BinaryTypes.LargeString)
 	require.NoError(t, err)
 	assert.IsType(t, &scalar.LargeString{}, got)
+	assertScalarsEqual(t, scalar.NewLargeStringScalar("three"), got)
+
+	got, err = scalar.NewStringScalar("three").CastTo(arrow.BinaryTypes.LargeBinary)
+	require.NoError(t, err)
+	assert.IsType(t, &scalar.LargeBinary{}, got)
+
+	got, err = scalar.NewLargeStringScalar("three").CastTo(arrow.BinaryTypes.LargeString)
+	require.NoError(t, err)
 	assertScalarsEqual(t, scalar.NewLargeStringScalar("three"), got)
 }
 
