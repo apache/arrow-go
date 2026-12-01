@@ -307,7 +307,7 @@ func (f *Reader) PreBuffer(rowGroups, columns []int, opts parquet.CacheOptions) 
 			if err != nil {
 				return err
 			}
-			start, length, err := columnChunkRange(f.metadata, col)
+			start, length, err := columnChunkRange(f.metadata, col, f.sourceSize)
 			if err != nil {
 				return err
 			}

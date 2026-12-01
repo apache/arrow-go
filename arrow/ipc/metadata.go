@@ -210,11 +210,39 @@ func initFB(t interface {
 	t.Init(tbl.Bytes, tbl.Pos)
 }
 
-func fieldFromFB(field *flatbuf.Field, pos dictutils.FieldPos, memo *dictutils.Memo) (arrow.Field, error) {
+// checkVectorLen rejects a flatbuffers vector of table offsets whose element
+// count cannot fit in buf. Each element takes at least a 4-byte offset, so a
+// larger count is malformed and must not be used to size an allocation.
+func checkVectorLen(n int, buf []byte, what string) error {
+	if n < 0 || n > len(buf)/flatbuffers.SizeUOffsetT {
+		return fmt.Errorf("arrow/ipc: %s count %d exceeds metadata size %d", what, n, len(buf))
+	}
+	return nil
+}
+
+// fieldDecoder converts the fields of one schema. Flatbuffers tables can be
+// shared or reached through cyclic offsets, so a small buffer could describe
+// an arbitrarily large or infinite field tree. Every field of a well-formed
+// schema occupies its own 4-byte slot in a vector, so the total number of
+// fields is limited to the number of slots the buffer could hold, and nesting
+// is limited to kMaxNestingDepth as on the write path.
+type fieldDecoder struct {
+	memo   *dictutils.Memo
+	budget int
+}
+
+func (d *fieldDecoder) field(field *flatbuf.Field, pos dictutils.FieldPos, depth int) (arrow.Field, error) {
 	var (
 		err error
 		o   arrow.Field
 	)
+
+	if depth > kMaxNestingDepth {
+		return o, fmt.Errorf("arrow/ipc: field nesting exceeds maximum depth %d", kMaxNestingDepth)
+	}
+	if d.budget--; d.budget < 0 {
+		return o, errors.New("arrow/ipc: schema has more fields than its metadata can hold")
+	}
 
 	o.Name = string(field.Name())
 	o.Nullable = field.Nullable()
@@ -224,6 +252,9 @@ func fieldFromFB(field *flatbuf.Field, pos dictutils.FieldPos, memo *dictutils.M
 	}
 
 	n := field.ChildrenLength()
+	if err := checkVectorLen(n, field.Table().Bytes, "field children"); err != nil {
+		return o, err
+	}
 	children := make([]arrow.Field, n)
 	for i := range children {
 		var childFB flatbuf.Field
@@ -231,14 +262,14 @@ func fieldFromFB(field *flatbuf.Field, pos dictutils.FieldPos, memo *dictutils.M
 			return o, fmt.Errorf("arrow/ipc: could not load field child %d", i)
 
 		}
-		child, err := fieldFromFB(&childFB, pos.Child(int32(i)), memo)
+		child, err := d.field(&childFB, pos.Child(int32(i)), depth+1)
 		if err != nil {
 			return o, fmt.Errorf("arrow/ipc: could not convert field child %d: %w", i, err)
 		}
 		children[i] = child
 	}
 
-	o.Type, err = typeFromFB(field, pos, children, &o.Metadata, memo)
+	o.Type, err = typeFromFB(field, pos, children, &o.Metadata, d.memo)
 	if err != nil {
 		return o, fmt.Errorf("arrow/ipc: could not convert field type: %w", err)
 	}
@@ -1069,14 +1100,19 @@ func durationFromFB(data flatbuf.Duration) (arrow.DataType, error) {
 }
 
 type customMetadataer interface {
+	Table() flatbuffers.Table
 	CustomMetadataLength() int
 	CustomMetadata(*flatbuf.KeyValue, int) bool
 }
 
 func metadataFromFB(md customMetadataer) (arrow.Metadata, error) {
+	n := md.CustomMetadataLength()
+	if err := checkVectorLen(n, md.Table().Bytes, "custom metadata"); err != nil {
+		return arrow.Metadata{}, err
+	}
 	var (
-		keys = make([]string, md.CustomMetadataLength())
-		vals = make([]string, md.CustomMetadataLength())
+		keys = make([]string, n)
+		vals = make([]string, n)
 	)
 
 	for i := range keys {
@@ -1115,10 +1151,17 @@ func metadataToFB(b *flatbuffers.Builder, meta arrow.Metadata, start startVecFun
 }
 
 func schemaFromFB(schema *flatbuf.Schema, memo *dictutils.Memo) (*arrow.Schema, error) {
+	buf := schema.Table().Bytes
+	n := schema.FieldsLength()
+	if err := checkVectorLen(n, buf, "schema field"); err != nil {
+		return nil, err
+	}
+
 	var (
 		err    error
-		fields = make([]arrow.Field, schema.FieldsLength())
+		fields = make([]arrow.Field, n)
 		pos    = dictutils.NewFieldPos()
+		dec    = fieldDecoder{memo: memo, budget: len(buf) / flatbuffers.SizeUOffsetT}
 	)
 
 	for i := range fields {
@@ -1127,7 +1170,7 @@ func schemaFromFB(schema *flatbuf.Schema, memo *dictutils.Memo) (*arrow.Schema, 
 			return nil, fmt.Errorf("arrow/ipc: could not read field %d from schema", i)
 		}
 
-		fields[i], err = fieldFromFB(&field, pos.Child(int32(i)), memo)
+		fields[i], err = dec.field(&field, pos.Child(int32(i)), 0)
 		if err != nil {
 			return nil, fmt.Errorf("arrow/ipc: could not convert field %d from flatbuf: %w", i, err)
 		}
