@@ -182,6 +182,8 @@ type valueSource struct {
 
 // word returns the value in slot i. It is rolled least significant byte first,
 // hashing its little-endian bytes: what Arrow C++ hashes on little-endian hosts.
+// An 8-byte type of several fields, such as a DAY_TIME interval, is read as one
+// native word, so it hashes different bytes on big-endian hosts.
 func (v valueSource) word(i int64) uint64 {
 	switch v.width {
 	case 1:
