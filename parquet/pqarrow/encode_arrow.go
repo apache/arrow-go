@@ -434,6 +434,9 @@ func writeArrowToColumn(ctx context.Context, cw file.ColumnChunkWriter, chunker 
 				return err
 			}
 		}
+		if chunk.NumLevels == 0 {
+			continue
+		}
 		if err := writeChunk(chunk); err != nil {
 			return err
 		}
