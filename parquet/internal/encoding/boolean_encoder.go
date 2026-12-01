@@ -176,8 +176,12 @@ func (enc *PlainBooleanEncoder) EstimatedDataEncodedSize() int64 {
 // to release the buffer memory
 func (enc *PlainBooleanEncoder) FlushValues() (Buffer, error) {
 	if enc.wr.Pos() > 0 {
-		toFlush := int(enc.wr.Pos())
-		enc.append(enc.bitsBuffer[:bitutil.BytesForBits(int64(toFlush))])
+		nbits := int64(enc.wr.Pos())
+		nbytes := bitutil.BytesForBits(nbits)
+		// Clear the bits after the last value: the buffer is reused across pages,
+		// so stale bits would make identical values encode to different bytes.
+		bitutil.SetBitsTo(enc.bitsBuffer, nbits, nbytes*8-nbits, false)
+		enc.append(enc.bitsBuffer[:nbytes])
 	}
 
 	enc.wr.Reset(0, boolsInBuf)
