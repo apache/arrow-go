@@ -787,16 +787,17 @@ func TestBitLen(t *testing.T) {
 	_, err = decimal128.FromString(b.String(), decimal128.MaxPrecision, -1)
 	assert.ErrorContains(t, err, "bitlen too large for decimal128")
 
+	// At scale -1 the stored value is the literal divided by 10, so even
+	// 2^127 fits in signed 128-bit storage.
 	limit := new(big.Int).Lsh(big.NewInt(1), 127)
-	_, err = decimal128.FromString(limit.String(), decimal128.MaxPrecision, -1)
-	assert.ErrorContains(t, err, "bitlen too large for decimal128")
-	limit.Sub(limit, big.NewInt(1))
-	got, err := decimal128.FromString(limit.String(), decimal128.MaxPrecision, -1)
-	require.NoError(t, err)
-	// (2^127-1)/10 has remainder 7 and rounds away from zero.
-	want := new(big.Int).Quo(new(big.Int).Set(limit), big.NewInt(10))
-	want.Add(want, big.NewInt(1))
-	assert.Equal(t, want.String(), got.BigInt().String())
+	for _, value := range []*big.Int{new(big.Int).Set(limit), new(big.Int).Sub(limit, big.NewInt(1))} {
+		got, err := decimal128.FromString(value.String(), decimal128.MaxPrecision, -1)
+		require.NoError(t, err)
+		// Division by 10 leaves a remainder above 5 and rounds away from zero.
+		want := new(big.Int).Quo(new(big.Int).Set(value), big.NewInt(10))
+		want.Add(want, big.NewInt(1))
+		assert.Equal(t, want.String(), got.BigInt().String())
+	}
 }
 
 func TestFromStringDecimal128b(t *testing.T) {
@@ -862,11 +863,31 @@ func TestFromStringScaleOutOfRange(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, decimal128.FromI64(1), n)
 
-	// Errors found before the scale is used take precedence.
+	// 1e40 scaled by -39 is 10, which fits; the invalid scale is the error.
 	_, err = decimal128.FromString("1e40", 38, -39)
-	assert.EqualError(t, err, "bitlen too large for decimal128")
+	assert.EqualError(t, err, "scale -39 out of range for decimal128, must be between -38 and 38")
+	_, err = decimal128.FromString("1e1000", 38, -39)
+	assert.EqualError(t, err, "scale -39 out of range for decimal128, must be between -38 and 38")
 	_, err = decimal128.FromString("Inf", 38, 39)
 	assert.EqualError(t, err, "cannot convert Inf to decimal128")
+}
+
+func TestFromStringNegativeScaleLargeLiterals(t *testing.T) {
+	for _, tc := range []struct {
+		s           string
+		prec, scale int32
+		want        int64
+	}{
+		{"2e38", 1, -38, 2},
+		{"3e37", 1, -37, 3},
+		{"5e19", 1, -19, 5},
+	} {
+		t.Run(tc.s, func(t *testing.T) {
+			got, err := decimal128.FromString(tc.s, tc.prec, tc.scale)
+			require.NoError(t, err)
+			assert.Equal(t, decimal128.FromI64(tc.want), got)
+		})
+	}
 }
 
 func TestFromStringRoundsExactTies(t *testing.T) {
