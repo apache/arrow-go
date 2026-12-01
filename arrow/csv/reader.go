@@ -1077,7 +1077,11 @@ func (c conversionColumn) inferType(v string) arrow.DataType {
 		case *arrow.Date32Type:
 			c.typ = arrow.FixedWidthTypes.Time32s
 		case *arrow.Time32Type:
-			c.typ = &arrow.TimestampType{Unit: arrow.Second}
+			if dt.Unit == arrow.Second {
+				c.typ = arrow.FixedWidthTypes.Time32ms
+			} else {
+				c.typ = &arrow.TimestampType{Unit: arrow.Second}
+			}
 		case *arrow.TimestampType:
 			if dt.TimeZone == "" {
 				if dt.Unit == arrow.Second {
