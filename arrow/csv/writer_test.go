@@ -228,6 +228,138 @@ func TestCSVWriterWritesMultipleRecordBatches(t *testing.T) {
 	assert.Equal(t, "id,label\n1,\"first, row\"\n2,\"line\nbreak\"\n3,last\n", output.String())
 }
 
+func TestCSVWriterChunkedRecord(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	const rows = 2053
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "id", Type: arrow.PrimitiveTypes.Int32},
+		{Name: "label", Type: arrow.BinaryTypes.String},
+		{Name: "values", Type: arrow.ListOf(arrow.PrimitiveTypes.Int32)},
+	}, nil)
+	builder := array.NewRecordBuilder(mem, schema)
+	defer builder.Release()
+	ids := builder.Field(0).(*array.Int32Builder)
+	labels := builder.Field(1).(*array.StringBuilder)
+	lists := builder.Field(2).(*array.ListBuilder)
+	values := lists.ValueBuilder().(*array.Int32Builder)
+
+	expectedRows := [][]string{{"id", "label", "values"}}
+	for i := 0; i < rows+6; i++ {
+		ids.Append(int32(i))
+		label := fmt.Sprintf("row, %d\n\"quoted\"", i)
+		if i%7 == 0 {
+			labels.AppendNull()
+			label = nullVal
+		} else {
+			labels.Append(label)
+			label = strings.ToUpper(label)
+		}
+		lists.Append(true)
+		values.Append(int32(i))
+		values.AppendNull()
+		if i >= 3 && i < rows+3 {
+			expectedRows = append(expectedRows, []string{fmt.Sprint(i), label, fmt.Sprintf("{%d,%s}", i, nullVal)})
+		}
+	}
+	record := builder.NewRecordBatch()
+	defer record.Release()
+	sliced := record.NewSlice(3, rows+3)
+	defer sliced.Release()
+	empty := sliced.NewSlice(0, 0)
+	defer empty.Release()
+	last := sliced.NewSlice(rows-1, rows)
+	defer last.Release()
+
+	var output bytes.Buffer
+	writer := csv.NewWriter(&output, schema, csv.WithHeader(true), csv.WithComma(';'),
+		csv.WithNullWriter(nullVal), csv.WithStringsReplacer(strings.NewReplacer("row", "ROW", "quoted", "QUOTED")))
+	require.NoError(t, writer.Write(sliced))
+	require.NoError(t, writer.Write(empty))
+	require.NoError(t, writer.Write(last))
+	expectedRows = append(expectedRows, expectedRows[len(expectedRows)-1])
+
+	var expected bytes.Buffer
+	expectedWriter := ecsv.NewWriter(&expected)
+	expectedWriter.Comma = ';'
+	require.NoError(t, expectedWriter.WriteAll(expectedRows))
+	assert.Equal(t, expected.String(), output.String())
+}
+
+func TestCSVWriterCustomTypeConverterReceivesWholeColumns(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	const rows = 2053
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "default", Type: arrow.PrimitiveTypes.Int32},
+		{Name: "custom", Type: arrow.PrimitiveTypes.Int32},
+		{Name: "reused", Type: arrow.PrimitiveTypes.Int32},
+	}, nil)
+	builder := array.NewRecordBuilder(mem, schema)
+	defer builder.Release()
+	for j := range schema.Fields() {
+		for i := 0; i < rows; i++ {
+			builder.Field(j).(*array.Int32Builder).Append(int32(i + j*rows))
+		}
+	}
+	record := builder.NewRecordBatch()
+	defer record.Release()
+
+	var calls []int
+	result := make([]string, rows)
+	var output, expected bytes.Buffer
+	writer := csv.NewWriter(&output, schema, csv.WithCustomTypeConverter(func(typ arrow.DataType, col arrow.Array) ([]string, bool) {
+		calls = append(calls, col.Len())
+		if col.Len() == 0 {
+			return nil, true
+		}
+		arr := col.(*array.Int32)
+		if arr.Value(0) == 0 {
+			return nil, false
+		}
+		for i := range result {
+			result[i] = fmt.Sprintf("custom-%d", arr.Value(i))
+		}
+		return result, true
+	}))
+	require.NoError(t, writer.Write(record))
+	assert.Equal(t, []int{rows, rows, rows}, calls)
+	for i := 0; i < rows; i++ {
+		fmt.Fprintf(&expected, "%d,custom-%d,custom-%d\n", i, i+rows, i+2*rows)
+	}
+	assert.Equal(t, expected.String(), output.String())
+
+	empty := record.NewSlice(0, 0)
+	defer empty.Release()
+	require.NoError(t, writer.Write(empty))
+	assert.Equal(t, []int{rows, rows, rows, 0, 0, 0}, calls)
+	assert.Equal(t, expected.String(), output.String())
+}
+
+func TestCSVWriterChunkedUnsupportedType(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "unsupported", Type: arrow.StructOf(arrow.Field{Name: "value", Type: arrow.PrimitiveTypes.Int32})},
+	}, nil)
+	builder := array.NewRecordBuilder(mem, schema)
+	defer builder.Release()
+	structs := builder.Field(0).(*array.StructBuilder)
+	values := structs.FieldBuilder(0).(*array.Int32Builder)
+	for i := 0; i < 1025; i++ {
+		structs.Append(true)
+		values.Append(int32(i))
+	}
+	record := builder.NewRecordBatch()
+	defer record.Release()
+
+	writer := csv.NewWriter(io.Discard, schema)
+	require.Panics(t, func() { _ = writer.Write(record) })
+}
+
 func genTimestamps(unit arrow.TimeUnit) []arrow.Timestamp {
 	out := []arrow.Timestamp{}
 	for _, input := range []string{"2014-07-28 15:04:05", "2016-09-08 15:04:05", "2021-09-18 15:04:05"} {
@@ -405,6 +537,14 @@ func matchCSV(expected, test []byte) error {
 }
 
 func BenchmarkWrite(b *testing.B) {
+	benchmarkWrite(b, 1000)
+}
+
+func BenchmarkWriteLargeRecord(b *testing.B) {
+	benchmarkWrite(b, 1000000)
+}
+
+func benchmarkWrite(b *testing.B, rows int) {
 	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer pool.AssertSize(b, 0)
 
@@ -433,8 +573,7 @@ func BenchmarkWrite(b *testing.B) {
 	bldr := array.NewRecordBuilder(pool, schema)
 	defer bldr.Release()
 
-	const N = 1000
-	for i := 0; i < N; i++ {
+	for i := 0; i < rows; i++ {
 		bldr.Field(0).(*array.BooleanBuilder).Append(i%10 == 0)
 		bldr.Field(1).(*array.Int8Builder).Append(int8(i))
 		bldr.Field(2).(*array.Int16Builder).Append(int16(i))
