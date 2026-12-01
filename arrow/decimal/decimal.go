@@ -198,13 +198,11 @@ func fromDecimalLiteral[T interface {
 	Decimal32 | Decimal64
 	FitsInPrecision(int32) bool
 }](lit decimalstr.Parsed, prec, scale int32, nbits uint) (n T, err error) {
-	if scale < 0 {
-		// Check the magnitude after applying the negative scale: a large
-		// literal can scale down to a value that fits.
-		if lit.AtLeastTwoPower(int64(scale), int(nbits)) {
-			return n, fmt.Errorf("bitlen too large for decimal%d", nbits)
-		}
-	} else if lit.AtLeastTwoPower(int64(scale), int(nbits)) {
+	maxScale := MaxScale[T]()
+	if scale < int32(-maxScale) || scale > int32(maxScale) {
+		return n, fmt.Errorf("scale %d out of range for decimal%d, must be between %d and %d", scale, nbits, -maxScale, maxScale)
+	}
+	if lit.AtLeastTwoPower(int64(scale), int(nbits)) {
 		return n, fmt.Errorf("bitlen too large for decimal%d", nbits)
 	}
 

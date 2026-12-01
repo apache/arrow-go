@@ -247,18 +247,10 @@ func FromString(v string, prec, scale int32) (n Num, err error) {
 }
 
 func fromDecimalLiteral(lit decimalstr.Parsed, prec, scale int32) (n Num, err error) {
-	if scale < 0 {
-		// Check the magnitude after applying the negative scale: a large
-		// literal can scale down to a value that fits.
-		if lit.AtLeastTwoPower(int64(scale), 127) {
-			return Num{}, errors.New("bitlen too large for decimal128")
-		}
-		if scale < -MaxScale {
-			return Num{}, fmt.Errorf("scale %d out of range for decimal128, must be between %d and %d", scale, -MaxScale, MaxScale)
-		}
-	} else if scale > MaxScale {
+	if scale < -MaxScale || scale > MaxScale {
 		return Num{}, fmt.Errorf("scale %d out of range for decimal128, must be between %d and %d", scale, -MaxScale, MaxScale)
-	} else if lit.AtLeastTwoPower(int64(scale), 128) {
+	}
+	if lit.AtLeastTwoPower(int64(scale), 128) {
 		return Num{}, errors.New("bitlen too large for decimal128")
 	}
 

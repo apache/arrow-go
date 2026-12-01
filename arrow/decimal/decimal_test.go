@@ -430,6 +430,14 @@ func TestFromStringNegativeScaleLargeLiterals(t *testing.T) {
 	}
 }
 
+func TestFromStringScaleOutOfRange(t *testing.T) {
+	_, err := decimal.Decimal32FromString("1e1000000000", 9, -1000000000)
+	assert.EqualError(t, err, "scale -1000000000 out of range for decimal32, must be between -9 and 9")
+
+	_, err = decimal.Decimal64FromString("1e1000000000", 18, -1000000000)
+	assert.EqualError(t, err, "scale -1000000000 out of range for decimal64, must be between -18 and 18")
+}
+
 func TestCmp(t *testing.T) {
 	for _, tc := range []struct {
 		n    decimal.Decimal32

@@ -765,6 +765,8 @@ func TestFromStringScaleOutOfRange(t *testing.T) {
 	// 1e78 scaled by -77 is 10, which fits; the invalid scale is the error.
 	_, err = decimal256.FromString("1e78", 76, -77)
 	assert.EqualError(t, err, "scale -77 out of range for decimal256, must be between -76 and 76")
+	_, err = decimal256.FromString("1e1000", 76, -77)
+	assert.EqualError(t, err, "scale -77 out of range for decimal256, must be between -76 and 76")
 	_, err = decimal256.FromString("Inf", 76, 77)
 	assert.EqualError(t, err, "cannot convert Inf to decimal256")
 }
