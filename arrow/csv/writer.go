@@ -23,6 +23,7 @@ import (
 	"sync"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
 )
 
 // Writer wraps encoding/csv.Writer and writes arrow.RecordBatch based on a schema.
@@ -78,23 +79,43 @@ func (w *Writer) Write(record arrow.RecordBatch) error {
 		}
 	}
 
-	columns := make([][]string, record.NumCols())
-	for j, col := range record.Columns() {
-		rows, err := w.transformColToStringArr(w.schema.Field(j).Type, col, w.stringReplacer)
-		if err != nil {
-			return err
-		}
-		columns[j] = rows
+	chunkSize := int64(1024)
+	if w.customTypeConverter != nil {
+		// Custom converters receive complete columns, not chunks of a column.
+		chunkSize = max(record.NumRows(), 1)
 	}
 
+	columns := make([][]string, record.NumCols())
 	row := make([]string, record.NumCols())
-	for i := 0; i < int(record.NumRows()); i++ {
-		for j := range columns {
-			row[j] = columns[j][i]
+	// Process empty records too, retaining conversion validation and callbacks.
+	for start := int64(0); ; {
+		end := start + min(chunkSize, record.NumRows()-start)
+		for j, col := range record.Columns() {
+			rows, err := func() ([]string, error) {
+				if w.customTypeConverter == nil && (start != 0 || end < int64(col.Len())) {
+					col = array.NewSlice(col, start, end)
+					defer col.Release()
+				}
+				return w.transformColToStringArr(w.schema.Field(j).Type, col, w.stringReplacer, columns[j])
+			}()
+			if err != nil {
+				return err
+			}
+			columns[j] = rows
 		}
-		if err := w.w.Write(row); err != nil {
-			return err
+
+		for i := 0; i < int(end-start); i++ {
+			for j := range columns {
+				row[j] = columns[j][i]
+			}
+			if err := w.w.Write(row); err != nil {
+				return err
+			}
 		}
+		if end == record.NumRows() {
+			break
+		}
+		start = end
 	}
 
 	w.w.Flush()
