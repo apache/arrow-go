@@ -364,10 +364,17 @@ func (c countingBufferedReader) Outer() utils.Reader { return c.outer }
 
 func unencryptedChunkReader(t *testing.T, nrows int64, chunk []byte) (*serializedPageReader, *int) {
 	t.Helper()
+	return unencryptedChunkReaderAlloc(t, nrows, chunk, memory.DefaultAllocator)
+}
+
+// unencryptedChunkReaderAlloc is unencryptedChunkReader with the allocator the
+// reader allocates from, so a test can check that allocator for leaks.
+func unencryptedChunkReaderAlloc(t *testing.T, nrows int64, chunk []byte, mem memory.Allocator) (*serializedPageReader, *int) {
+	t.Helper()
 	read := new(int)
 	br := utils.NewByteReader(chunk)
 	p, err := NewPageReader(countingBufferedReader{br, countingReader{br, read}}, nrows,
-		compress.Codecs.Uncompressed, memory.DefaultAllocator, nil)
+		compress.Codecs.Uncompressed, mem, nil)
 	require.NoError(t, err)
 	return p.(*serializedPageReader), read
 }
@@ -471,4 +478,62 @@ func TestNextFailedDictionaryPageInvalidatesCachedDictionary(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 2, dict.NumValues())
 	require.Equal(t, []byte{10, 0, 0, 0, 20, 0, 0, 0}, dict.Data())
+}
+
+// Close releases the dictionary buffer and clears the cache, so a closed reader
+// returns errPageReaderClosed from GetDictionaryPage and Next instead of a page
+// that no longer carries its values.
+func TestCloseInvalidatesCachedDictionary(t *testing.T) {
+	indices := []byte{1, 3, 0x46}
+	chunk := append(
+		serializePage(t, dictPageSpec(10, 20)),
+		serializePage(t, dataPageSpec(8, format.Encoding_RLE_DICTIONARY, indices))...,
+	)
+
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	p, _ := unencryptedChunkReaderAlloc(t, 8, chunk, mem)
+	require.True(t, p.Next())
+	dict, err := p.GetDictionaryPage()
+	require.NoError(t, err)
+	require.Equal(t, []byte{10, 0, 0, 0, 20, 0, 0, 0}, dict.Data())
+
+	require.NoError(t, p.Close())
+	dict, err = p.GetDictionaryPage()
+	require.ErrorIs(t, err, errPageReaderClosed)
+	require.Nil(t, dict)
+	require.False(t, p.Next())
+	require.ErrorIs(t, p.Err(), errPageReaderClosed)
+}
+
+// A second Close must not release the buffers again, which the assert build
+// reports as too many releases.
+func TestCloseTwiceReleasesBuffersOnce(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	p, _ := unencryptedChunkReaderAlloc(t, 0, nil, mem)
+
+	require.NoError(t, p.Close())
+	require.NoError(t, p.Close())
+}
+
+// Reset re-creates the buffers Close released, so a closed reader reads again.
+func TestResetReusesClosedPageReader(t *testing.T) {
+	indices := []byte{1, 3, 0x46}
+	chunk := append(
+		serializePage(t, dictPageSpec(10, 20)),
+		serializePage(t, dataPageSpec(8, format.Encoding_RLE_DICTIONARY, indices))...,
+	)
+
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	p, _ := unencryptedChunkReaderAlloc(t, 8, chunk, mem)
+	require.NoError(t, p.Close())
+
+	p.Reset(utils.NewByteReader(chunk), 8, compress.Codecs.Uncompressed, nil)
+	require.True(t, p.Next())
+	dict, err := p.GetDictionaryPage()
+	require.NoError(t, err)
+	require.Equal(t, []byte{10, 0, 0, 0, 20, 0, 0, 0}, dict.Data())
+	require.NoError(t, p.Close())
 }
