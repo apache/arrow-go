@@ -173,7 +173,7 @@ func TestCDCWriteErrorsPassThrough(t *testing.T) {
 }
 
 // TestCDCMissingLevelsError checks that values without the definition levels
-// their column needs fail to write instead of being dropped: the column is
+// their column needs fail to write with arrow.ErrInvalid: the column is
 // optional, but the array's struct field is not nullable, so it produces no
 // definition levels.
 func TestCDCMissingLevelsError(t *testing.T) {

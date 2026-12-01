@@ -135,14 +135,26 @@ func DefaultColumnProperties() ColumnProperties {
 
 // CDCOptions configures content-defined chunking of data pages.
 type CDCOptions struct {
-	// MinChunkSize is the minimum chunk size in bytes.
+	// MinChunkSize is the minimum chunk size in bytes, 256 KiB by default. The
+	// rolling hash is not updated until this size is reached for each chunk. All
+	// data sent through the hash function counts towards the chunk size, including
+	// the definition and repetition levels, as 2 bytes each.
 	MinChunkSize int64
-	// MaxChunkSize is the maximum chunk size in bytes.
+	// MaxChunkSize is the maximum chunk size in bytes, 1 MiB by default. A new
+	// chunk is created whenever the chunk size reaches this value, but a nested
+	// record is never split, so a chunk of a nested column can exceed it by up to
+	// one record. The writer's DataPageSize limits the size of an encoded data page
+	// as well: setting it below MaxChunkSize doesn't affect the chunking
+	// effectiveness, but results in more small data pages.
 	MaxChunkSize int64
-	// NormLevel is the normalization level, a signed integer where 0 is the default.
-	// Positive values make chunk boundaries more likely: the boundary mask has fewer
-	// bits, so chunk sizes are more uniform at the cost of more small pages. Negative
-	// values make boundaries less likely.
+	// NormLevel is the number of bits the gear hash mask is adjusted by, to center
+	// the chunk size around the average size more aggressively, 0 by default.
+	// Increasing it increases the probability of finding a chunk boundary, which
+	// improves the deduplication ratio but also increases the number of small
+	// chunks, resulting in many small data pages. Use 1 or 2 to reach a higher
+	// deduplication ratio at the expense of fragmentation. Negative values reduce
+	// the probability of finding a chunk boundary, resulting in larger chunks and
+	// fewer data pages. Values outside [-3, 3] are not recommended.
 	NormLevel int
 }
 
@@ -499,18 +511,14 @@ func WithStoreDecimalAsInteger(enabled bool) WriterProperty {
 	}
 }
 
-// WithContentDefinedChunking enables content-defined chunking of data pages with the given options.
+// WithContentDefinedChunking enables content-defined chunking of data pages with
+// the given options, see CDCOptions. Content-defined chunking is experimental.
 //
-// Content-defined chunking is experimental. Only pqarrow.FileWriter honors it:
-// pqarrow.WriteArrowToColumn returns an error when it is enabled, and the column
-// writers of the file package ignore it. The chunking state of each leaf column
-// carries over across row groups and write calls for the life of the file, as in
-// Arrow C++ 27.0.0 and later; earlier C++ versions restart it at every row group.
-//
-// The chunk size counts logical value bytes plus 2 bytes per definition/repetition level,
-// measured before encoding and compression. DataPageSize can still split chunks.
-// A chunk is cut at MaxChunkSize, so a forced cut can exceed MaxChunkSize by less than
-// one value, and nested records are never split across chunks.
+// Only pqarrow.FileWriter honors it: pqarrow.WriteArrowToColumn returns an error
+// when it is enabled, and the column writers of the file package ignore it. The
+// chunking state of each leaf column carries over across row groups and write
+// calls for the life of the file, as in Arrow C++ 27.0.0 and later; earlier C++
+// versions restart it at every row group.
 //
 // Unlike the C++ implementation, a dictionary fallback does not end the current page,
 // and the cost-based dictionary fallback is only evaluated until the first page is cut,
