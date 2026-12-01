@@ -745,26 +745,26 @@ func (c *CastSuite) TestFloatingToIntOutOfRange() {
 		inRange  string
 		expected string
 	}{
-		{arrow.PrimitiveTypes.Float64, arrow.PrimitiveTypes.Int8, `[128]`, `[127, -128]`, `[127, -128]`},
-		{arrow.PrimitiveTypes.Float64, arrow.PrimitiveTypes.Uint8, `[256]`, `[255]`, `[255]`},
-		{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Int32, `[2147483648]`,
+		{arrow.PrimitiveTypes.Float64, arrow.PrimitiveTypes.Int8, `128`, `[127, -128]`, `[127, -128]`},
+		{arrow.PrimitiveTypes.Float64, arrow.PrimitiveTypes.Uint8, `256`, `[255]`, `[255]`},
+		{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Int32, `2147483648`,
 			`[2147483520, -2147483648]`, `[2147483520, -2147483648]`},
-		{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Uint32, `[4294967296]`, `[4294967040]`, `[4294967040]`},
-		{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Int64, `[9223372036854775808]`,
+		{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Uint32, `4294967296`, `[4294967040]`, `[4294967040]`},
+		{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Int64, `9223372036854775808`,
 			`[9223371487098961920, -9223372036854775808]`, `[9223371487098961920, -9223372036854775808]`},
-		{arrow.PrimitiveTypes.Float64, arrow.PrimitiveTypes.Int64, `[9223372036854775808]`,
+		{arrow.PrimitiveTypes.Float64, arrow.PrimitiveTypes.Int64, `9223372036854775808`,
 			`[9223372036854774784, -9223372036854775808]`, `[9223372036854774784, -9223372036854775808]`},
-		{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Uint64, `[18446744073709551616]`,
+		{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Uint64, `18446744073709551616`,
 			`[18446742974197923840]`, `[18446742974197923840]`},
-		{arrow.PrimitiveTypes.Float64, arrow.PrimitiveTypes.Uint64, `[18446744073709551616]`,
+		{arrow.PrimitiveTypes.Float64, arrow.PrimitiveTypes.Uint64, `18446744073709551616`,
 			`[18446744073709549568]`, `[18446744073709549568]`},
-		{arrow.FixedWidthTypes.Float16, arrow.PrimitiveTypes.Int16, `[32768]`, `[32752, -32768]`, `[32752, -32768]`},
+		{arrow.FixedWidthTypes.Float16, arrow.PrimitiveTypes.Int16, `32768`, `[32752, -32768]`, `[32752, -32768]`},
 	}
 
 	for _, tt := range tests {
 		c.Run(tt.from.String()+" to "+tt.to.String(), func() {
-			c.checkCastFails(tt.from, tt.tooLarge, compute.SafeCastOptions(tt.to))
-			c.checkCastFails(tt.from, `[1, null, `+tt.tooLarge[1:], compute.SafeCastOptions(tt.to))
+			c.checkCastFails(tt.from, `[`+tt.tooLarge+`]`, compute.SafeCastOptions(tt.to))
+			c.checkCastFails(tt.from, `[1, null, `+tt.tooLarge+`]`, compute.SafeCastOptions(tt.to))
 			c.checkCast(tt.from, tt.to, tt.inRange, tt.expected)
 		})
 	}
