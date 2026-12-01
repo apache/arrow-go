@@ -210,8 +210,8 @@ func ImportCArrayStream(stream *CArrowArrayStream, schema *arrow.Schema) arrio.R
 //
 // If the reader is never released, a cleanup registered with runtime.AddCleanup runs
 // after the reader becomes unreachable, on the garbage collector's schedule and possibly
-// not before the program exits. That cleanup releases the stream and the reader's
-// temporary ArrowArray; it does not release the current record batch.
+// not before the program exits. That cleanup releases the stream; it does not release
+// the current record batch.
 //
 // Read returns (nil, io.EOF) when there are no more record batches.
 //

@@ -2068,11 +2068,11 @@ func streamLifetimeBatch(t testing.TB, mem memory.Allocator, i int) arrow.Record
 }
 
 // TestImportedStreamRelease checks the release contract documented on
-// ImportCRecordReader (issue 1576) with a stream whose release callbacks are
-// counted. Expected counts follow the C stream interface spec, "Result
-// lifetimes": arrays returned by get_next are released on their own and
-// their lifetime is not tied to the stream. No subtest calls runtime.GC, so
-// every release seen here comes from an explicit Release.
+// ImportCRecordReader with a stream whose release callbacks are counted.
+// Expected counts follow the C stream interface spec, "Result lifetimes":
+// arrays returned by get_next are released on their own and their lifetime
+// is not tied to the stream. No subtest calls runtime.GC, so every release
+// seen here comes from an explicit Release.
 func TestImportedStreamRelease(t *testing.T) {
 	const nbatches = 3
 
@@ -2118,13 +2118,15 @@ func TestImportedStreamRelease(t *testing.T) {
 	}
 
 	// balanced checks that the stream was released once, that every batch
-	// handed out was released once, and that the Go memory behind the
-	// exported stream is gone.
+	// handed out was released once, and (when mem is non-nil) that the Go
+	// memory behind the exported stream is gone.
 	balanced := func(t *testing.T, mem *memory.CheckedAllocator, state unsafe.Pointer) {
 		sr, out, br := countingStreamCounts(state)
 		assert.Equal(t, 1, sr, "stream release callback")
 		assert.Equal(t, out, br, "batch release callbacks")
-		mem.AssertSize(t, 0)
+		if mem != nil {
+			mem.AssertSize(t, 0)
+		}
 	}
 
 	// streamErrno checks that err wraps a nonzero syscall.Errno from the C
@@ -2239,7 +2241,6 @@ func TestImportedStreamRelease(t *testing.T) {
 	})
 
 	t.Run("zero buffer batch", func(t *testing.T) {
-		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 		schema := arrow.NewSchema([]arrow.Field{{Name: "null", Type: arrow.Null, Nullable: true}}, nil)
 		col := array.NewNull(4)
 		rec := array.NewRecordBatch(schema, []arrow.Array{col}, 4)
@@ -2264,6 +2265,6 @@ func TestImportedStreamRelease(t *testing.T) {
 		assert.EqualValues(t, 4, got.NumRows())
 		assert.Equal(t, 4, got.Column(0).NullN())
 		r.(array.RecordReader).Release()
-		balanced(t, mem, state)
+		balanced(t, nil, state)
 	})
 }

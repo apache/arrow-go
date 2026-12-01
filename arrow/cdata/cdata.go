@@ -1245,6 +1245,8 @@ type nativeCRecordBatchReader struct {
 	cleanUps [2]runtime.Cleanup
 }
 
+var _ array.RecordReader = (*nativeCRecordBatchReader)(nil)
+
 func (n *nativeCRecordBatchReader) Retain() {
 	n.refCount.Add(1)
 }
