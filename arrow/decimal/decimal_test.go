@@ -286,14 +286,14 @@ func TestFromString(t *testing.T) {
 	}{
 		{"12.3", 123, 1},
 		{"0.00123", 123, 5},
-		{"1.23e-7", 123, 9},
-		{"-1.23E-7", -123, 9},
+		{"1.23e-8", 123, 10},
+		{"-1.23E-8", -123, 10},
 		{"1.23e+3", 1230, 0},
 		{"-1.23E+3", -1230, 0},
 		{"1.23e+5", 123000, 0},
 		{"1.2345E+7", 12345000, 0},
-		{"1.23e-7", 123, 9},
-		{"-1.23E-7", -123, 9},
+		{"1.23e-8", 123, 10},
+		{"-1.23E-8", -123, 10},
 		{"0000000", 0, 0},
 		{"000.0000", 0, 4},
 		{".0000", 0, 5},
@@ -358,8 +358,9 @@ func TestFromString(t *testing.T) {
 	}{
 		{"9223372036854775808", -1, 922337203685477581},
 		{"18446744073709551615", -2, 184467440737095516},
-		{"1000000000000000000", -18, 1},
-		{"1", -18, 0},
+		{"10000000000000000000", -19, 1},
+		{"18000000000000000000", -20, 0},
+		{"1", math.MinInt32, 0},
 	} {
 		n64, err := decimal.Decimal64FromString(tc.s, 18, tc.scale)
 		require.NoError(t, err, tc.s)
@@ -372,8 +373,8 @@ func TestFromString(t *testing.T) {
 		want        int64
 		wantErr     bool
 	}{
-		{"1e-18", 9, 18, 1, false},
-		{"1e-17", 9, 18, 10, false},
+		{"1e-18", 9, 19, 10, false},
+		{"1e-18", 9, 20, 100, false},
 		{"-1e-76", 1, 76, -1, false},
 		{"3000000000", 9, -2, 30000000, false},
 		{"1e-18", 1, 20, 0, true},
@@ -414,8 +415,9 @@ func TestFromStringNegativeScaleLargeLiterals(t *testing.T) {
 		want        int64
 	}{
 		{"5000000000", 2, -9, 5},
-		{"3e9", 1, -9, 3},
+		{"3e19", 1, -19, 3},
 		{"71432e5", 8, -2, 71432000},
+		{"1e1000000000", 9, -1000000000, 1},
 	} {
 		t.Run(tc.s, func(t *testing.T) {
 			n32, err := decimal.Decimal32FromString(tc.s, tc.prec, tc.scale)
@@ -427,14 +429,6 @@ func TestFromStringNegativeScaleLargeLiterals(t *testing.T) {
 			assert.Equal(t, decimal.Decimal64(tc.want), n64)
 		})
 	}
-}
-
-func TestFromStringScaleOutOfRange(t *testing.T) {
-	_, err := decimal.Decimal32FromString("1e1000000000", 9, -1000000000)
-	assert.EqualError(t, err, "scale -1000000000 out of range for decimal32, must be between -9 and 9")
-
-	_, err = decimal.Decimal64FromString("1e1000000000", 18, -1000000000)
-	assert.EqualError(t, err, "scale -1000000000 out of range for decimal64, must be between -18 and 18")
 }
 
 func TestCmp(t *testing.T) {
