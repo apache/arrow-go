@@ -57,12 +57,9 @@ func New(f float32) Num {
 		res = 0x1f
 		fc = 0
 	case res < 0x01:
-		if shift := uint(14 - res); shift < 24 {
-			sig := (b & 0x007fffff) | 0x00800000
-			fc = uint16(sig >> shift)
-		} else {
-			fc = 0
-		}
+		shift := uint(14 - res)
+		sig := (b & 0x007fffff) | 0x00800000
+		fc = uint16(sig >> shift)
 		res = 0
 	}
 	return Num{bits: (sn << 15) | uint16(res<<10) | fc}

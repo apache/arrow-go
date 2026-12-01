@@ -319,7 +319,7 @@ func TestIsInf(t *testing.T) {
 }
 
 func TestSubnormalAndSpecialFloat32Conversions(t *testing.T) {
-	// Exhaustively check all 65,536 binary16 encodings against IEEE 754 semantics.
+	// Exhaustively check all 65,536 binary16 encodings for subnormal, Inf, NaN, and round-trip handling.
 	for u := uint32(0); u <= 0xffff; u++ {
 		n := FromBits(uint16(u))
 		f32 := n.Float32()
@@ -340,12 +340,7 @@ func TestSubnormalAndSpecialFloat32Conversions(t *testing.T) {
 		}
 
 		roundTrip := New(f32)
-		if n.IsNaN() {
-			assert.True(t, roundTrip.IsNaN(), "NaN round-trip failed for 0x%04x", u)
-			assert.False(t, roundTrip.IsInf(), "NaN round-tripped to Inf for 0x%04x", u)
-		} else {
-			assert.Equal(t, n.Uint16(), roundTrip.Uint16(), "round-trip mismatch for 0x%04x", u)
-		}
+		assert.Equal(t, n, roundTrip, "round-trip mismatch for 0x%04x", u)
 	}
 
 	// Float32 subnormals must underflow to signed zero in float16.
