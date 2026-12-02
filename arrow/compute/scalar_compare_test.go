@@ -32,9 +32,9 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	"github.com/apache/arrow-go/v18/arrow/compute/internal/kernels"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
-	"github.com/apache/arrow-go/v18/arrow/internal/testing/gen"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/arrow/scalar"
+	"github.com/apache/arrow-go/v18/internal/testing/gen"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -1480,9 +1480,9 @@ const benchSeed = 0x94378165
 func benchArrayScalar(b *testing.B, sz int, nullprob float64, op string, dt arrow.DataType) {
 	b.Run(dt.String(), func(b *testing.B) {
 		rng := gen.NewRandomArrayGenerator(benchSeed, memory.DefaultAllocator)
-		arr := rng.ArrayOf(dt.ID(), int64(sz), nullprob)
+		arr := rng.ArrayOf(dt, int64(sz), nullprob)
 		defer arr.Release()
-		s := rng.ArrayOf(dt.ID(), 1, 0)
+		s := rng.ArrayOf(dt, 1, 0)
 		defer s.Release()
 		sc, _ := scalar.GetScalar(s, 0)
 
@@ -2130,9 +2130,9 @@ func TestScalarValidity(t *testing.T) {
 func benchArrayArray(b *testing.B, sz int, nullprob float64, op string, dt arrow.DataType) {
 	b.Run(dt.String(), func(b *testing.B) {
 		rng := gen.NewRandomArrayGenerator(benchSeed, memory.DefaultAllocator)
-		lhsArr := rng.ArrayOf(dt.ID(), int64(sz), nullprob)
+		lhsArr := rng.ArrayOf(dt, int64(sz), nullprob)
 		defer lhsArr.Release()
-		rhsArr := rng.ArrayOf(dt.ID(), int64(sz), nullprob)
+		rhsArr := rng.ArrayOf(dt, int64(sz), nullprob)
 		defer rhsArr.Release()
 
 		lhs, rhs := compute.NewDatumWithoutOwning(lhsArr), compute.NewDatumWithoutOwning(rhsArr)
