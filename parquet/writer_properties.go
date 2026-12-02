@@ -77,6 +77,9 @@ const (
 	PFORDeltaDisabled PFORDeltaMode = iota
 	// PFORDeltaSequential lets each vector pack sequential differences when smaller.
 	PFORDeltaSequential
+	// PFORDeltaFastLanes stores full INT32 delta vectors in FastLanes FL_ORDER
+	// (packing mode 1). On INT64 columns, it falls back to sequential deltas.
+	PFORDeltaFastLanes
 )
 
 const (
@@ -1070,7 +1073,7 @@ func (w *WriterProperties) PFORDeltaModePath(path ColumnPath) PFORDeltaMode {
 
 func checkPFORDeltaMode(path string, mode PFORDeltaMode) {
 	switch mode {
-	case PFORDeltaDisabled, PFORDeltaSequential:
+	case PFORDeltaDisabled, PFORDeltaSequential, PFORDeltaFastLanes:
 		return
 	}
 	target := "the PFOR delta mode"

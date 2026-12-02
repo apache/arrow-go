@@ -286,3 +286,21 @@ func TestPFORFileDeltaSwitch(t *testing.T) {
 		})
 	}
 }
+
+// The column writer passes the FastLanes delta setting to the encoder. The
+// first byte of a page is its packing mode, so it says which columns were
+// written with it, and every column reads back the same values.
+func TestPFORFileFastLanesSwitch(t *testing.T) {
+	const n = 4096 + 300
+	values := make([]int32, n)
+	for i := range values {
+		values[i] = 1_000_000 + int32(i)*7 + int32(i%5)
+	}
+	reader := pforWriteRequiredColumns(t, parquet.Types.Int32, []string{"fastlanes", "sequential"}, values,
+		parquet.WithPFORDeltaModeFor("fastlanes", parquet.PFORDeltaFastLanes))
+	for col, wantMode := range []byte{1, 0} {
+		pforCheckColumn(t, reader, col, values, func(page file.DataPage) {
+			require.Equal(t, wantMode, page.Data()[0], "column %d packing mode", col)
+		})
+	}
+}

@@ -285,8 +285,13 @@ func (enc *pforEncoder[T]) SetDeltaMode(mode parquet.PFORDeltaMode) error {
 	switch mode {
 	case parquet.PFORDeltaDisabled:
 		enc.plan.delta = false
+		enc.fastLanesDeltaEnabled = false
 	case parquet.PFORDeltaSequential:
 		enc.plan.delta = true
+		enc.fastLanesDeltaEnabled = false
+	case parquet.PFORDeltaFastLanes:
+		enc.plan.delta = true
+		enc.fastLanesDeltaEnabled = true
 	default:
 		return fmt.Errorf("parquet: invalid PFOR delta mode: %d", mode)
 	}

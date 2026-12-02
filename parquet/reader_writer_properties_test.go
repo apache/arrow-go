@@ -189,6 +189,19 @@ func TestWriterPropPFORDelta(t *testing.T) {
 	assert.Panics(t, func() { parquet.NewWriterProperties(parquet.WithPFORDeltaModeFor("ts", parquet.PFORDeltaMode(-1))) })
 }
 
+func TestWriterPropPFORFastLanesDelta(t *testing.T) {
+	props := parquet.NewWriterProperties()
+	assert.Equal(t, parquet.PFORDeltaSequential, props.PFORDeltaMode(), "FastLanes delta is off by default")
+	assert.Equal(t, parquet.PFORDeltaSequential, props.PFORDeltaModeFor("ts"))
+
+	props = parquet.NewWriterProperties(
+		parquet.WithPFORDeltaMode(parquet.PFORDeltaFastLanes),
+		parquet.WithPFORDeltaModeFor("id", parquet.PFORDeltaSequential))
+	assert.Equal(t, parquet.PFORDeltaFastLanes, props.PFORDeltaModeFor("ts"))
+	assert.Equal(t, parquet.PFORDeltaSequential, props.PFORDeltaModeFor("id"))
+	assert.Equal(t, parquet.PFORDeltaSequential, props.PFORDeltaModePath(parquet.ColumnPathFromString("id")))
+}
+
 func TestWriterPropALPVectorSize(t *testing.T) {
 	props := parquet.NewWriterProperties(
 		parquet.WithALPVectorSize(4096),
