@@ -621,3 +621,13 @@ type (
 	PFORInt32Decoder = pforDecoder[int32]
 	PFORInt64Decoder = pforDecoder[int64]
 )
+
+// PFOREncoder lets a column writer configure either PFOR encoder.
+type PFOREncoder interface {
+	SetDeltaEnabled(enabled bool)
+}
+
+var (
+	_ PFOREncoder = (*PFORInt32Encoder)(nil)
+	_ PFOREncoder = (*PFORInt64Encoder)(nil)
+)

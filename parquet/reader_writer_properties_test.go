@@ -173,6 +173,17 @@ func TestWriterPropPFOREncodingOptIn(t *testing.T) {
 	}, "the column-specific setting wins over the default one")
 }
 
+func TestWriterPropPFORDelta(t *testing.T) {
+	props := parquet.NewWriterProperties()
+	assert.True(t, props.PFORDeltaEncodingEnabled(), "the delta mode is on by default")
+	assert.True(t, props.PFORDeltaEncodingEnabledFor("id"))
+
+	props = parquet.NewWriterProperties(parquet.WithPFORDeltaEncoding(false), parquet.WithPFORDeltaEncodingFor("ts", true))
+	assert.False(t, props.PFORDeltaEncodingEnabledFor("id"))
+	assert.True(t, props.PFORDeltaEncodingEnabledFor("ts"))
+	assert.True(t, props.PFORDeltaEncodingEnabledPath(parquet.ColumnPathFromString("ts")))
+}
+
 func TestWriterPropALPVectorSize(t *testing.T) {
 	props := parquet.NewWriterProperties(
 		parquet.WithALPVectorSize(4096),

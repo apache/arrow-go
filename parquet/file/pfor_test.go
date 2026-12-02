@@ -192,3 +192,97 @@ func TestPFORFileRejectsMissingValues(t *testing.T) {
 		require.NoError(t, reader.Close())
 	}
 }
+
+type pforBatchWriter[T int32 | int64] interface {
+	WriteBatch(values []T, defLevels, repLevels []int16) (int64, error)
+}
+
+type pforBatchReader[T int32 | int64] interface {
+	ReadBatch(batchSize int64, values []T, defLvls, repLvls []int16) (int64, int, error)
+}
+
+// pforWriteRequiredColumns writes values to one required column per name, with
+// PFOR as the default encoding and no dictionary, and returns a reader over the
+// file. extra holds further writer properties, such as per-column settings.
+func pforWriteRequiredColumns[T int32 | int64](t *testing.T, typ parquet.Type, names []string,
+	values []T, extra ...parquet.WriterProperty) *file.Reader {
+	t.Helper()
+	nodes := make(schema.FieldList, len(names))
+	for i, name := range names {
+		node, err := schema.NewPrimitiveNode(name, parquet.Repetitions.Required, typ, -1, -1)
+		require.NoError(t, err)
+		nodes[i] = node
+	}
+	sc, err := schema.NewGroupNode("test", parquet.Repetitions.Required, nodes, -1)
+	require.NoError(t, err)
+	props := parquet.NewWriterProperties(append([]parquet.WriterProperty{
+		parquet.WithDictionaryDefault(false),
+		parquet.WithPFOREncoding(true),
+		parquet.WithEncoding(parquet.Encodings.PFOR),
+	}, extra...)...)
+
+	var sink bytes.Buffer
+	writer := file.NewParquetWriter(&sink, sc, file.WithWriterProps(props))
+	rgw := writer.AppendRowGroup()
+	for range names {
+		cw, err := rgw.NextColumn()
+		require.NoError(t, err)
+		_, err = cw.(pforBatchWriter[T]).WriteBatch(values, nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, cw.Close())
+	}
+	require.NoError(t, rgw.Close())
+	require.NoError(t, writer.Close())
+
+	reader, err := file.NewParquetReader(bytes.NewReader(sink.Bytes()))
+	require.NoError(t, err)
+	t.Cleanup(func() { reader.Close() })
+	return reader
+}
+
+// pforCheckColumn calls check on every data page of column col, then reads the
+// column back and requires it to equal values.
+func pforCheckColumn[T int32 | int64](t *testing.T, reader *file.Reader, col int, values []T,
+	check func(page file.DataPage)) {
+	t.Helper()
+	pr, err := reader.RowGroup(0).GetColumnPageReader(col)
+	require.NoError(t, err)
+	for pr.Next() {
+		if page, ok := pr.Page().(file.DataPage); ok {
+			check(page)
+		}
+	}
+	require.NoError(t, pr.Err())
+	require.NoError(t, pr.Close())
+
+	cr, err := reader.RowGroup(0).Column(col)
+	require.NoError(t, err)
+	got := make([]T, len(values))
+	_, read, err := cr.(pforBatchReader[T]).ReadBatch(int64(len(values)), got, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, values, got[:read])
+	require.NoError(t, cr.Close())
+}
+
+// The column writer passes the delta switch to the encoder: with it on, a
+// sorted column packs its differences, and with it off for one column that
+// column packs its values. Bit 7 of each vector's width byte says which.
+func TestPFORFileDeltaSwitch(t *testing.T) {
+	const n = 4096
+	values := make([]int64, n)
+	for i := range values {
+		values[i] = 1_700_000_000_000 + int64(i)*1000
+	}
+	reader := pforWriteRequiredColumns(t, parquet.Types.Int64, []string{"with_delta", "without_delta"}, values,
+		parquet.WithPFORDeltaEncodingFor("without_delta", false))
+	for col, wantDelta := range []bool{true, false} {
+		pforCheckColumn(t, reader, col, values, func(page file.DataPage) {
+			data := page.Data()
+			numVectors := (int(binary.LittleEndian.Uint32(data[3:7])) + 1023) / 1024
+			for v := range numVectors {
+				at := 7 + int(binary.LittleEndian.Uint32(data[7+4*v:])) + 8
+				require.Equal(t, wantDelta, data[at]&0x80 != 0, "column %d vector %d", col, v)
+			}
+		})
+	}
+}

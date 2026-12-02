@@ -71,6 +71,9 @@ const (
 	// DefaultPFOREnabled is false: PFOR is opt-in, because readers without
 	// PFOR support cannot read its pages.
 	DefaultPFOREnabled = false
+	// DefaultPFORDeltaEnabled is true: the delta mode is part of PFOR, and
+	// every PFOR reader handles it.
+	DefaultPFORDeltaEnabled = true
 
 	minALPVectorSize = 1 << 3
 	maxALPVectorSize = 1 << 15
@@ -106,6 +109,9 @@ type ColumnProperties struct {
 	ALPVectorSize int
 	// PFOREnabled permits this column to use the PFOR encoding.
 	PFOREnabled bool
+	// PFORDeltaEnabled lets a PFOR vector of this column pack the differences
+	// between neighbors when that is smaller.
+	PFORDeltaEnabled bool
 }
 
 // DefaultColumnProperties returns the default properties which get utilized for writing.
@@ -140,6 +146,7 @@ func DefaultColumnProperties() ColumnProperties {
 		ALPEnabled:                 DefaultALPEnabled,
 		ALPVectorSize:              DefaultALPVectorSize,
 		PFOREnabled:                DefaultPFOREnabled,
+		PFORDeltaEnabled:           DefaultPFORDeltaEnabled,
 	}
 }
 
@@ -200,6 +207,7 @@ type writerPropConfig struct {
 	alpEnabled                 map[string]bool
 	alpVectorSize              map[string]int
 	pforEnabled                map[string]bool
+	pforDeltaEnabled           map[string]bool
 }
 
 // WriterProperty is used as the options for building a writer properties instance
@@ -431,6 +439,32 @@ func WithPFOREncodingFor(path string, enabled bool) WriterProperty {
 // ColumnPath.
 func WithPFOREncodingPath(path ColumnPath, enabled bool) WriterProperty {
 	return WithPFOREncodingFor(path.String(), enabled)
+}
+
+// WithPFORDeltaEncoding sets whether PFOR vectors may pack the differences
+// between neighbors, which they do only when that is smaller. It is on by
+// default. Every PFOR reader handles both forms, so turning it off changes no
+// reader requirement; it only saves the writer the work of deciding.
+//
+// WithPFORDeltaEncodingFor overrides this setting for one column.
+func WithPFORDeltaEncoding(enabled bool) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		cfg.wr.defColumnProps.PFORDeltaEnabled = enabled
+	}
+}
+
+// WithPFORDeltaEncodingFor sets the PFOR delta mode for one column. See
+// WithPFORDeltaEncoding.
+func WithPFORDeltaEncodingFor(path string, enabled bool) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		cfg.pforDeltaEnabled[path] = enabled
+	}
+}
+
+// WithPFORDeltaEncodingPath is the same as WithPFORDeltaEncodingFor but takes a
+// ColumnPath.
+func WithPFORDeltaEncodingPath(path ColumnPath, enabled bool) WriterProperty {
+	return WithPFORDeltaEncodingFor(path.String(), enabled)
 }
 
 // WithALPVectorSize sets how many values each ALP vector holds for all
@@ -829,6 +863,7 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 		alpEnabled:                 make(map[string]bool),
 		alpVectorSize:              make(map[string]int),
 		pforEnabled:                make(map[string]bool),
+		pforDeltaEnabled:           make(map[string]bool),
 	}
 	for _, o := range opts {
 		o(&cfg)
@@ -900,6 +935,9 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 	}
 	for key, value := range cfg.pforEnabled {
 		get(key).PFOREnabled = value
+	}
+	for key, value := range cfg.pforDeltaEnabled {
+		get(key).PFORDeltaEnabled = value
 	}
 
 	// The check runs here rather than in the options, because an option that
@@ -989,6 +1027,26 @@ func (w *WriterProperties) PFOREncodingEnabledFor(path string) bool {
 // ColumnPath object.
 func (w *WriterProperties) PFOREncodingEnabledPath(path ColumnPath) bool {
 	return w.PFOREncodingEnabledFor(path.String())
+}
+
+// PFORDeltaEncodingEnabled reports whether PFOR vectors may use the delta mode
+// by default. Use PFORDeltaEncodingEnabledFor for a specific column.
+func (w *WriterProperties) PFORDeltaEncodingEnabled() bool { return w.defColumnProps.PFORDeltaEnabled }
+
+// PFORDeltaEncodingEnabledFor reports whether PFOR vectors of the given column
+// may use the delta mode, or the default value if the column was not separately
+// specified.
+func (w *WriterProperties) PFORDeltaEncodingEnabledFor(path string) bool {
+	if p, ok := w.columnProps[path]; ok {
+		return p.PFORDeltaEnabled
+	}
+	return w.defColumnProps.PFORDeltaEnabled
+}
+
+// PFORDeltaEncodingEnabledPath is the same as PFORDeltaEncodingEnabledFor but
+// takes a ColumnPath object.
+func (w *WriterProperties) PFORDeltaEncodingEnabledPath(path ColumnPath) bool {
+	return w.PFORDeltaEncodingEnabledFor(path.String())
 }
 
 func checkALPVectorSize(path string, size int) {
