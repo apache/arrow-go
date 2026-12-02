@@ -23,20 +23,15 @@ import (
 	"hash/crc32"
 	"io"
 	"math"
-	"math/rand/v2"
 	"slices"
-	"strconv"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
-	"github.com/apache/arrow-go/v18/arrow/bitutil"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
-	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
-	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/arrow/util"
+	"github.com/apache/arrow-go/v18/internal/testing/gen"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/file"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
@@ -337,244 +332,17 @@ func TestCDCEmptyAndAllNull(t *testing.T) {
 	}
 }
 
-func TestCDCGenerateArray(t *testing.T) {
-	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
-	defer mem.AssertSize(t, 0)
-
-	t.Run("Integer", func(t *testing.T) {
-		arr := generateArray(t, mem, arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true}, 10, 0)
-		defer arr.Release()
-		require.Equal(t, 10, arr.Len())
-		assert.True(t, arrow.TypeEqual(arr.DataType(), arrow.PrimitiveTypes.Int32))
-		assert.Greater(t, arr.NullN(), 0)
-	})
-
-	t.Run("ListOfInteger", func(t *testing.T) {
-		field := arrow.Field{Name: "a", Type: arrow.ListOf(arrow.PrimitiveTypes.Int32), Nullable: true}
-		arr := generateArray(t, mem, field, 12, 0)
-		defer arr.Release()
-		require.Equal(t, 12, arr.Len())
-
-		list := arr.(*array.List)
-		// null, empty list, list of 1 element, list of 3 elements
-		for i, elements := range []int64{-1, 0, 1, 3, -1, 0, 1, 3, -1, 0, 1, 3} {
-			assert.Equal(t, elements < 0, list.IsNull(i))
-			if elements >= 0 {
-				start, end := list.ValueOffsets(i)
-				assert.Equal(t, elements, end-start)
-			}
-		}
-	})
-
-	t.Run("MapOfInteger", func(t *testing.T) {
-		field := arrow.Field{Name: "a", Type: arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32), Nullable: true}
-		arr := generateArray(t, mem, field, 8, 0)
-		defer arr.Release()
-		m := arr.(*array.Map)
-		require.Equal(t, 8, m.Len())
-		// null, empty map, map of 1 entry, map of 3 entries, with unique non-null keys
-		for i, entries := range []int64{-1, 0, 1, 3, -1, 0, 1, 3} {
-			assert.Equal(t, entries < 0, m.IsNull(i))
-			if entries >= 0 {
-				start, end := m.ValueOffsets(i)
-				assert.Equal(t, entries, end-start)
-			}
-		}
-		assert.Zero(t, m.Keys().NullN())
-		keys := map[string]bool{}
-		for i := 0; i < m.Keys().Len(); i++ {
-			keys[m.Keys().ValueStr(i)] = true
-		}
-		assert.Len(t, keys, m.Keys().Len())
-	})
-
-	t.Run("Dictionary", func(t *testing.T) {
-		field := arrow.Field{Name: "a", Type: &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int16, ValueType: arrow.BinaryTypes.String}, Nullable: true}
-		first := generateArray(t, mem, field, 100, 0).(*array.Dictionary)
-		defer first.Release()
-		second := generateArray(t, mem, field, 100, 1).(*array.Dictionary)
-		defer second.Release()
-		require.Equal(t, 100, first.Len())
-		assert.True(t, arrow.TypeEqual(first.DataType(), field.Type))
-		assert.Greater(t, first.NullN(), 0)
-
-		// the arrays share the dictionary regardless of the seed, and its values are
-		// unique so the column writers can write it directly
-		assert.True(t, array.Equal(first.Dictionary(), second.Dictionary()))
-		assert.False(t, array.Equal(first.Indices(), second.Indices()))
-		unique := map[string]bool{}
-		dict := first.Dictionary().(*array.String)
-		for i := 0; i < dict.Len(); i++ {
-			unique[dict.Value(i)] = true
-		}
-		assert.Len(t, unique, dict.Len())
-	})
-}
-
-// generateArray generates length deterministic values of the field's type from the
-// seed, about a tenth of them null if the field is nullable.
-func generateArray(t testing.TB, mem memory.Allocator, field arrow.Field, length int64, seed uint64) arrow.Array {
-	t.Helper()
-	switch typ := field.Type.(type) {
-	case *arrow.StructType:
-		children := make([]arrow.Array, typ.NumFields())
-		for i := range children {
-			child := generateArray(t, mem, typ.Field(i), length, seed+uint64(i)*10)
-			defer child.Release()
-			children[i] = child
-		}
-		arr, err := array.NewStructArrayWithFields(children, typ.Fields())
-		require.NoError(t, err)
-		return arr
-
-	case *arrow.ListType, *arrow.MapType:
-		// repeat the same pattern in the list or map array: null, empty, 1 element,
-		// 3 elements. The entries of a map are structs generated like any other,
-		// so their keys are never null.
-		require.Zero(t, length%4, "the length of a list or map array must be divisible by 4")
-		values := generateArray(t, mem, arrow.Field{Name: "item", Type: typ.(arrow.ListLikeType).Elem(), Nullable: true}, length*4, seed)
-		defer values.Release()
-
-		offsets := make([]int32, 1, length+1)
-		validity := make([]byte, bitutil.BytesForBits(length))
-		nulls := 0
-		for offset := int32(0); offset < int32(length); offset += 4 {
-			// a null, or an empty list if the field isn't nullable
-			if field.Nullable {
-				nulls++
-			} else {
-				bitutil.SetBit(validity, len(offsets)-1)
-			}
-			offsets = append(offsets, offset)
-			// an empty list, a list of 1 element, a list of 3 elements
-			for _, end := range []int32{offset, offset + 1, offset + 4} {
-				bitutil.SetBit(validity, len(offsets)-1)
-				offsets = append(offsets, end)
-			}
-		}
-		data := array.NewData(typ, int(length),
-			[]*memory.Buffer{memory.NewBufferBytes(validity), memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(offsets))},
-			[]arrow.ArrayData{values.Data()}, nulls, 0)
-		defer data.Release()
-		arr := array.MakeFromData(data)
-		require.NoError(t, array.ValidateFull(arr))
-		return arr
-
-	case *arrow.DictionaryType:
-		// the dictionary doesn't depend on the seed, so the generated arrays share it
-		// and can be concatenated without unifying their dictionaries, only the
-		// indices are generated from the seed
-		const dictionaryLength = 100
-		dictionary := generateArray(t, mem, arrow.Field{Name: "dictionary", Type: typ.ValueType}, dictionaryLength, 0)
-		defer dictionary.Release()
-		ib := array.NewBuilder(mem, typ.IndexType)
-		defer ib.Release()
-		rng := rand.NewPCG(seed, 0)
-		for range length {
-			val := rng.Uint64()
-			if field.Nullable && val%10 == 0 {
-				ib.AppendNull()
-				continue
-			}
-			switch b := ib.(type) {
-			case *array.Int8Builder:
-				b.Append(int8(val % dictionaryLength))
-			case *array.Int16Builder:
-				b.Append(int16(val % dictionaryLength))
-			case *array.Int32Builder:
-				b.Append(int32(val % dictionaryLength))
-			case *array.Int64Builder:
-				b.Append(int64(val % dictionaryLength))
-			default:
-				t.Fatalf("unsupported dictionary index type %s", typ.IndexType)
-			}
-		}
-		indices := ib.NewArray()
-		defer indices.Release()
-		return array.NewDictionaryArray(typ, indices, dictionary)
-
-	case arrow.ExtensionType:
-		storage := generateArray(t, mem, arrow.Field{Name: "storage", Type: typ.StorageType(), Nullable: true}, length, seed)
-		defer storage.Release()
-		return array.NewExtensionArrayWithStorage(typ, storage)
-	}
-
-	bldr := array.NewBuilder(mem, field.Type)
-	defer bldr.Release()
-	rng := rand.NewPCG(seed, 0)
-	for range length {
-		val := rng.Uint64()
-		if field.Nullable && val%10 == 0 {
-			bldr.AppendNull()
-			continue
-		}
-		switch b := bldr.(type) {
-		case *array.BooleanBuilder:
-			b.Append(val%2 == 0)
-		case *array.Int8Builder:
-			b.Append(int8(val))
-		case *array.Int16Builder:
-			b.Append(int16(val))
-		case *array.Int32Builder:
-			b.Append(int32(val))
-		case *array.Int64Builder:
-			b.Append(int64(val))
-		case *array.Uint8Builder:
-			b.Append(uint8(val))
-		case *array.Uint16Builder:
-			b.Append(uint16(val))
-		case *array.Uint32Builder:
-			b.Append(uint32(val))
-		case *array.Uint64Builder:
-			b.Append(val)
-		case *array.Float16Builder:
-			b.Append(float16.FromBits(uint16(val % 1000)))
-		case *array.Float32Builder:
-			b.Append(float32(val%1000) / 1000.0)
-		case *array.Float64Builder:
-			b.Append(float64(val%100000) / 1000.0)
-		case *array.Decimal128Builder:
-			// limit the value to fit within the specified precision
-			dt := field.Type.(*arrow.Decimal128Type)
-			b.Append(decimal128.FromU64(val % uint64(math.Pow10(int(dt.Precision-dt.Scale))-1)))
-		case *array.Decimal256Builder:
-			// limit the value to fit within the specified precision, capped at 9 to
-			// avoid int64 overflow
-			dt := field.Type.(*arrow.Decimal256Type)
-			b.Append(decimal256.FromU64(val % uint64(math.Pow10(min(9, int(dt.Precision-dt.Scale)))-1)))
-		case *array.Date32Builder:
-			b.Append(arrow.Date32(int32(val)))
-		case *array.Time32Builder:
-			b.Append(arrow.Time32(max(int32(val)%86400000, -(int32(val) % 86400000))))
-		case *array.Time64Builder:
-			b.Append(arrow.Time64(max(int64(val)%86400000000, -(int64(val) % 86400000000))))
-		case *array.TimestampBuilder:
-			b.Append(arrow.Timestamp(val))
-		case *array.StringBuilder:
-			b.Append("str_" + strconv.FormatUint(val, 10))
-		case *array.LargeStringBuilder:
-			b.Append("str_" + strconv.FormatUint(val, 10))
-		case *array.BinaryBuilder:
-			b.Append([]byte("bin_" + strconv.FormatUint(val, 10)))
-		case *array.FixedSizeBinaryBuilder:
-			digits := strconv.FormatUint(val, 10)
-			width := field.Type.(*arrow.FixedSizeBinaryType).ByteWidth
-			require.GreaterOrEqual(t, len(digits), width-4, "fixed size binary of width %d is too wide", width)
-			b.Append([]byte("bin_" + digits[:width-4]))
-		default:
-			t.Fatalf("unsupported data type %s", field.Type)
-		}
-	}
-	return bldr.NewArray()
-}
-
-// generateTable generates a column per field of the schema, each from its own seed.
-func generateTable(t *testing.T, mem memory.Allocator, schema *arrow.Schema, length int64, seed uint64) arrow.Table {
-	t.Helper()
+// generateTable generates length rows of the schema from the seed, about a tenth of the
+// values of its nullable fields null.
+func generateTable(mem memory.Allocator, schema *arrow.Schema, length int64, seed uint64) arrow.Table {
+	rng := gen.NewRandomArrayGenerator(seed, mem)
 	cols := make([][]arrow.Array, schema.NumFields())
 	for i, field := range schema.Fields() {
-		seed++
-		arr := generateArray(t, mem, field, length, seed)
+		nullprob := 0.0
+		if field.Nullable {
+			nullprob = 0.1
+		}
+		arr := rng.ArrayOf(field.Type, length, nullprob)
 		defer arr.Release()
 		cols[i] = []arrow.Array{arr}
 	}
@@ -844,24 +612,33 @@ func TestCDCSingleRowGroup(t *testing.T) {
 			}
 			partLength, editLength := partSize/bytesPerRecord, editSize/bytesPerRecord
 
+			// the parts are slices of one table, so that they share the dictionary of a
+			// dictionary column and concatenate without renumbering its values
+			whole := generateTable(mem, schema, 3*partLength+4*editLength, 0)
+			defer whole.Release()
 			var parts []arrow.Table
-			for _, spec := range []struct{ length, seed int64 }{
-				{partLength, 0}, {editLength, 1}, {partLength, partLength}, {editLength, 2},
-				{partLength, 2 * partLength}, {editLength, 3}, {editLength, 4},
-			} {
-				tbl := generateTable(t, mem, schema, spec.length, uint64(spec.seed))
-				defer tbl.Release()
-				parts = append(parts, tbl)
+			var offset int64
+			for _, length := range []int64{partLength, editLength, partLength, editLength, partLength, editLength, editLength} {
+				column := array.NewSlice(whole.Column(0).Data().Chunk(0), offset, offset+length)
+				defer column.Release()
+				part := array.NewTableFromSlice(schema, [][]arrow.Array{{column}})
+				defer part.Release()
+				parts = append(parts, part)
+				offset += length
 			}
 			// numbered as in the C++ test
 			p1, p2, p3, p4, p5, p6, p7 := parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6]
 			table := concatTables(t, mem, p1, p2, p3)
 			defer table.Release()
-			// the levels of each edit part, which the page lengths count
-			var e int64
-			for _, n := range rowLevels(p2.Column(0).Data().Chunk(0)) {
-				e += n
+			// the levels of an edit part, which the page lengths count
+			levels := func(part arrow.Table) int64 {
+				var n int64
+				for _, l := range rowLevels(part.Column(0).Data().Chunk(0)) {
+					n += l
+				}
+				return n
 			}
+			e2, e4, e6, e7 := levels(p2), levels(p4), levels(p6), levels(p7)
 
 			// write writes the parts into a single row group of more than one page and
 			// checks the chunk sizes of its pages. It doesn't use dictionary encoding, as
@@ -885,13 +662,13 @@ func TestCDCSingleRowGroup(t *testing.T) {
 			}{
 				// a single row group, so no other page changes than the ones around the
 				// deleted part 2
-				{"DeleteOnce", tables(p1, p2, p3), tables(p1, p3), []int64{-e}},
-				{"DeleteTwice", tables(p1, p2, p3, p4, p5), tables(p1, p3, p5), []int64{-e, -e}},
-				// an update shifts no level, so its pages hold as many levels
-				{"UpdateOnce", tables(p1, p2, p3), tables(p1, p4, p3), []int64{0}},
-				{"UpdateTwice", tables(p1, p2, p3, p4, p5), tables(p1, p6, p3, p7, p5), []int64{0, 0}},
-				{"InsertOnce", tables(p1, p3), tables(p1, p2, p3), []int64{e}},
-				{"InsertTwice", tables(p1, p3, p5), tables(p1, p2, p3, p4, p5), []int64{e, e}},
+				{"DeleteOnce", tables(p1, p2, p3), tables(p1, p3), []int64{-e2}},
+				{"DeleteTwice", tables(p1, p2, p3, p4, p5), tables(p1, p3, p5), []int64{-e2, -e4}},
+				{"UpdateOnce", tables(p1, p2, p3), tables(p1, p4, p3), []int64{e4 - e2}},
+				{"UpdateTwice", tables(p1, p2, p3, p4, p5), tables(p1, p6, p3, p7, p5), []int64{e6 - e2, e7 - e4}},
+				{"InsertOnce", tables(p1, p3), tables(p1, p2, p3), []int64{e2}},
+				{"InsertTwice", tables(p1, p3, p5), tables(p1, p2, p3, p4, p5), []int64{e2, e4}},
+				{"Prepend", tables(p1, p2, p3), tables(p4, p1, p2, p3), []int64{e4}},
 			} {
 				t.Run(s.name, func(t *testing.T) {
 					before, after := write(t, s.before...), write(t, s.after...)
@@ -900,14 +677,6 @@ func TestCDCSingleRowGroup(t *testing.T) {
 					assert.Equal(t, before[len(before)-1], after[len(after)-1])
 				})
 			}
-
-			// as many pages or more at the start, and no later page larger
-			t.Run("Prepend", func(t *testing.T) {
-				before, after := write(t, p1, p2, p3), write(t, p4, p1, p2, p3)
-				assert.LessOrEqual(t, len(before), len(after))
-				assert.Equal(t, []int64{e}, lengthDifferences(t, before, after))
-				assert.Equal(t, before[len(before)-1], after[len(after)-1])
-			})
 
 			// more pages or a larger last page, every other page is the same
 			t.Run("Append", func(t *testing.T) {
@@ -930,7 +699,7 @@ func TestCDCSingleRowGroup(t *testing.T) {
 			})
 
 			t.Run("EmptyTable", func(t *testing.T) {
-				empty := generateTable(t, mem, schema, 0, 0)
+				empty := generateTable(mem, schema, 0, 0)
 				defer empty.Release()
 				for _, dictionary := range []bool{false, true} {
 					data := writeCDCTable(t, mem, empty, rowGroupLength, dictionary, c.version)
@@ -1024,18 +793,22 @@ func TestCDCColumnByColumnMatchesWrite(t *testing.T) {
 			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 			defer mem.AssertSize(t, 0)
 
-			secondType, secondSeed := arrow.DataType(arrow.BinaryTypes.String), uint64(2)
+			secondType := arrow.DataType(arrow.BinaryTypes.String)
 			if identical {
-				secondType, secondSeed = arrow.PrimitiveTypes.Int32, 1
+				secondType = arrow.PrimitiveTypes.Int32
 			}
 			schema := arrow.NewSchema([]arrow.Field{
 				{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
 				{Name: "b", Type: secondType, Nullable: true},
 			}, nil)
-			first := generateArray(t, mem, schema.Field(0), rows, 1)
+			rng := gen.NewRandomArrayGenerator(0, mem)
+			first := rng.ArrayOf(schema.Field(0).Type, rows, 0.1)
 			defer first.Release()
-			other := generateArray(t, mem, schema.Field(1), rows, secondSeed)
-			defer other.Release()
+			other := first
+			if !identical {
+				other = rng.ArrayOf(schema.Field(1).Type, rows, 0.1)
+				defer other.Release()
+			}
 			rec := array.NewRecordBatch(schema, []arrow.Array{first, other}, rows)
 			defer rec.Release()
 
@@ -1079,7 +852,7 @@ func TestCDCIndependentOfArrowChunks(t *testing.T) {
 		{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
 		{Name: "b", Type: arrow.BinaryTypes.String, Nullable: true},
 	}, nil)
-	whole := generateTable(t, mem, schema, rows, 0)
+	whole := generateTable(mem, schema, rows, 0)
 	defer whole.Release()
 
 	cols := make([][]arrow.Array, schema.NumFields())
@@ -1161,7 +934,7 @@ func TestCDCMultipleRowGroups(t *testing.T) {
 	for _, spec := range []struct{ length, seed int64 }{
 		{partLength, 0}, {partLength, 2}, {partLength, 4}, {editLength, 1}, {editLength, 3}, {editLength, 5},
 	} {
-		tbl := generateTable(t, mem, schema, spec.length, uint64(spec.seed))
+		tbl := generateTable(mem, schema, spec.length, uint64(spec.seed))
 		defer tbl.Release()
 		generated = append(generated, tbl)
 	}
@@ -1256,7 +1029,7 @@ func TestCDCMultipleRowGroups(t *testing.T) {
 			nullable("list", arrow.ListOf(arrow.PrimitiveTypes.Int32)),
 			nullable("map", arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32)),
 		}, nil)
-		table := generateTable(t, mem, nestedSchema, 4*nestedRowGroupLength, 0)
+		table := generateTable(mem, nestedSchema, 4*nestedRowGroupLength, 0)
 		defer table.Release()
 		for _, version := range []parquet.DataPageVersion{parquet.DataPageV1, parquet.DataPageV2} {
 			single := writeCDCTable(t, mem, table, table.NumRows(), false, version)
@@ -1279,7 +1052,7 @@ func TestCDCMultipleRowGroups(t *testing.T) {
 			{Name: "int64", Type: &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.PrimitiveTypes.Int64}},
 			{Name: "list", Type: arrow.ListOf(&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String})},
 		}, nil)
-		table := generateTable(t, mem, dictionarySchema, 4*dictionaryRowGroupLength, 0)
+		table := generateTable(mem, dictionarySchema, 4*dictionaryRowGroupLength, 0)
 		defer table.Release()
 		for _, dictionary := range []bool{false, true} {
 			single := writeCDCTable(t, mem, table, table.NumRows(), dictionary, parquet.DataPageV1)
@@ -1339,15 +1112,22 @@ func TestCDCDictionaryChangesBetweenWriteCalls(t *testing.T) {
 			dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: valueType}
 			field := arrow.Field{Name: "f0", Type: dictType, Nullable: true}
 			schema := arrow.NewSchema([]arrow.Field{field}, nil)
-			arr := generateArray(t, mem, field, length, 0).(*array.Dictionary)
+			rng := gen.NewRandomArrayGenerator(0, mem)
+			arr := rng.ArrayOf(dictType, length, 0.1).(*array.Dictionary)
 			defer arr.Release()
 
-			// records of the same indices, with the dictionary of the seed of each record
-			records := func(seeds []uint64) []arrow.RecordBatch {
+			// records of the same indices, with the dictionary rotated by the shift of each
+			// record
+			records := func(shifts []int64) []arrow.RecordBatch {
 				var recs []arrow.RecordBatch
 				begin := int64(0)
 				for i, end := range callEnds {
-					dictionary := generateArray(t, mem, arrow.Field{Name: "dictionary", Type: valueType}, int64(arr.Dictionary().Len()), seeds[i])
+					head := array.NewSlice(arr.Dictionary(), 0, shifts[i])
+					tail := array.NewSlice(arr.Dictionary(), shifts[i], int64(arr.Dictionary().Len()))
+					dictionary, err := array.Concatenate([]arrow.Array{tail, head}, mem)
+					require.NoError(t, err)
+					head.Release()
+					tail.Release()
 					indices := array.NewSlice(arr.Indices(), begin, end)
 					chunk := array.NewDictionaryArray(dictType, indices, dictionary)
 					recs = append(recs, array.NewRecordBatch(schema, []arrow.Array{chunk}, end-begin))
@@ -1358,7 +1138,7 @@ func TestCDCDictionaryChangesBetweenWriteCalls(t *testing.T) {
 				}
 				return recs
 			}
-			changing, constant := records([]uint64{0, 1, 2}), records([]uint64{0, 0, 0})
+			changing, constant := records([]int64{0, 1, 2}), records([]int64{0, 0, 0})
 			defer func() {
 				for _, rec := range append(changing, constant...) {
 					rec.Release()
@@ -1404,9 +1184,10 @@ func TestCDCDictionaryWithNaNStaysEncoded(t *testing.T) {
 	dictionary := db.NewArray()
 	defer dictionary.Release()
 	dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.PrimitiveTypes.Float64}
-	generated := generateArray(t, mem, arrow.Field{Name: "f0", Type: dictType}, length, 0).(*array.Dictionary)
-	defer generated.Release()
-	arr := array.NewDictionaryArray(dictType, generated.Indices(), dictionary)
+	rng := gen.NewRandomArrayGenerator(0, mem)
+	indices := rng.Int32(length, 0, int32(dictionary.Len())-1, 0)
+	defer indices.Release()
+	arr := array.NewDictionaryArray(dictType, indices, dictionary)
 	defer arr.Release()
 	schema := arrow.NewSchema([]arrow.Field{{Name: "f0", Type: dictType}}, nil)
 	rec := array.NewRecordBatch(schema, []arrow.Array{arr}, length)
@@ -1433,7 +1214,8 @@ func TestCDCChunkEndingBeforeAPageStarts(t *testing.T) {
 	defer mem.AssertSize(t, 0)
 
 	schema := arrow.NewSchema([]arrow.Field{{Name: "f0", Type: &arrow.FixedSizeBinaryType{ByteWidth: 16}}}, nil)
-	arr := generateArray(t, mem, schema.Field(0), 10, 0)
+	rng := gen.NewRandomArrayGenerator(0, mem)
+	arr := rng.ArrayOf(schema.Field(0).Type, 10, 0)
 	defer arr.Release()
 	rec := array.NewRecordBatch(schema, []arrow.Array{arr}, 10)
 	defer rec.Release()
@@ -1454,7 +1236,8 @@ func BenchmarkWriteContentDefinedChunking(b *testing.B) {
 
 	for _, dt := range []arrow.DataType{arrow.PrimitiveTypes.Int64, arrow.BinaryTypes.String} {
 		field := arrow.Field{Name: "c", Type: dt}
-		arr := generateArray(b, mem, field, numRows, 42)
+		rng := gen.NewRandomArrayGenerator(42, mem)
+		arr := rng.ArrayOf(dt, numRows, 0)
 		defer arr.Release()
 		rec := array.NewRecordBatch(arrow.NewSchema([]arrow.Field{field}, nil), []arrow.Array{arr}, numRows)
 		defer rec.Release()
