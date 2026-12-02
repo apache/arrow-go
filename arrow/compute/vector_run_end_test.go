@@ -30,8 +30,8 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
-	"github.com/apache/arrow-go/v18/arrow/internal/testing/gen"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/internal/testing/gen"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -341,7 +341,7 @@ func benchRunEndEncode(b *testing.B, sz int, nullProb float64, runEndType, value
 			rng = gen.NewRandomArrayGenerator(seed, mem)
 		)
 
-		values := rng.ArrayOf(valueType.ID(), int64(sz), nullProb)
+		values := rng.ArrayOf(valueType, int64(sz), nullProb)
 		b.Cleanup(func() {
 			values.Release()
 		})
@@ -383,7 +383,7 @@ func benchRunEndDecode(b *testing.B, sz int, nullProb float64, runEndType, value
 			rng = gen.NewRandomArrayGenerator(seed, mem)
 		)
 
-		values := rng.ArrayOf(valueType.ID(), int64(sz), nullProb)
+		values := rng.ArrayOf(valueType, int64(sz), nullProb)
 		b.Cleanup(func() {
 			values.Release()
 		})
