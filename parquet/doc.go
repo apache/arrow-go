@@ -80,8 +80,12 @@
 //     enable it with WithPFOREncoding or WithPFOREncodingFor, then select it
 //     per column as for ALP. The writer chooses per vector whether to store
 //     the values or their differences; WithPFORDeltaEncoding and
-//     WithPFORDeltaEncodingFor turn the differences off. Reading needs no
-//     option.
+//     WithPFORDeltaEncodingFor turn the differences off.
+//     WithPFORFastLanesDeltaEncoding and WithPFORFastLanesDeltaEncodingFor store
+//     every full INT32 delta vector in FastLanes' FL_ORDER, whose 32
+//     independent lane sums a reader can run in parallel, at the cost of 31
+//     more values per vector; a reader that predates this packing mode rejects
+//     the page. Reading needs no option.
 //
 // Tip: Some platforms don't necessarily support all kinds of encodings. If you're not
 // sure what to use, just use Plain and Dictionary encoding.
