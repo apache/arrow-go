@@ -925,6 +925,33 @@ func TestCSVWriterReaderTime32RoundTrip(t *testing.T) {
 	}
 }
 
+func TestCSVWriterReaderListOfTime32RoundTrip(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	typ := arrow.ListOf(arrow.FixedWidthTypes.Time32ms)
+	input, _, err := array.FromJSON(mem, typ, strings.NewReader(`[[0, 3723004], [null, 86399999], [], null]`))
+	require.NoError(t, err)
+	defer input.Release()
+	schema := arrow.NewSchema([]arrow.Field{{Name: "times", Type: typ, Nullable: true}}, nil)
+	record := array.NewRecordBatch(schema, []arrow.Array{input}, int64(input.Len()))
+	defer record.Release()
+
+	var output bytes.Buffer
+	writer := csv.NewWriter(&output, schema, csv.WithNullWriter("NULL"))
+	require.NoError(t, writer.Write(record))
+	require.NoError(t, writer.Flush())
+	assert.Equal(t, "\"{00:00:00.000,01:02:03.004}\"\n\"{NULL,23:59:59.999}\"\n{}\nNULL\n", output.String())
+
+	reader := csv.NewReader(strings.NewReader(output.String()), schema,
+		csv.WithAllocator(mem), csv.WithChunk(-1), csv.WithNullReader(true, "NULL"))
+	defer reader.Release()
+	require.True(t, reader.Next())
+	require.NoError(t, reader.Err())
+	got := reader.RecordBatch().Column(0)
+	assert.Truef(t, array.Equal(input, got), "expected %s, got %s", input, got)
+}
+
 func TestCSVWriterWritesInferredTime32(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)
