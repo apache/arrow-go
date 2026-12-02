@@ -252,6 +252,90 @@ func TestGetFieldReadersReleasesPartialReadersOnError(t *testing.T) {
 	require.Zero(t, mem.CurrentAlloc())
 }
 
+func TestGetFieldReadersPrunesNestedFields(t *testing.T) {
+	xy := arrow.StructOf(
+		arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		arrow.Field{Name: "y", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+	)
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "s", Nullable: true, Type: arrow.StructOf(
+			arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+			arrow.Field{Name: "inner", Type: xy, Nullable: true},
+		)},
+		{Name: "l", Nullable: true, Type: arrow.ListOf(xy)},
+		{Name: "ll", Nullable: true, Type: arrow.LargeListOf(xy)},
+		{Name: "fl", Nullable: true, Type: arrow.FixedSizeListOf(1, xy)},
+	}, nil)
+	record, _, err := array.RecordFromJSON(memory.DefaultAllocator, schema, strings.NewReader(`[
+		{"s": {"a": 1, "inner": {"x": 2, "y": 3}}, "l": [{"x": 4, "y": 5}],
+		 "ll": [{"x": 6, "y": 7}], "fl": [{"x": 8, "y": 9}]}
+	]`))
+	require.NoError(t, err)
+	defer record.Release()
+
+	var buf bytes.Buffer
+	writer, err := pqarrow.NewFileWriter(schema, &buf, nil,
+		pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema()))
+	require.NoError(t, err)
+	require.NoError(t, writer.Write(record))
+	require.NoError(t, writer.Close())
+
+	x := arrow.StructOf(arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Int32, Nullable: true})
+	expected := []arrow.DataType{
+		arrow.StructOf(arrow.Field{Name: "inner", Type: x, Nullable: true}),
+		arrow.ListOf(x),
+		arrow.LargeListOf(x),
+		arrow.FixedSizeListOf(1, x),
+	}
+
+	for _, parallel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("parallel=%t", parallel), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			parquetReader, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()))
+			require.NoError(t, err)
+			defer parquetReader.Close()
+
+			reader, err := pqarrow.NewFileReader(parquetReader,
+				pqarrow.ArrowReadProperties{Parallel: parallel, BatchSize: 10}, mem)
+			require.NoError(t, err)
+
+			pqSchema := parquetReader.MetaData().Schema
+			var leaves []int
+			for _, path := range []string{"s.inner.x", "l.list.element.x", "ll.list.element.x", "fl.list.element.x"} {
+				idx := pqSchema.ColumnIndexByName(path)
+				require.GreaterOrEqual(t, idx, 0, path)
+				leaves = append(leaves, idx)
+			}
+
+			readers, outSchema, err := reader.GetFieldReaders(context.Background(), leaves, nil)
+			require.NoError(t, err)
+			for _, r := range readers {
+				r.Release()
+			}
+			require.Equal(t, len(expected), outSchema.NumFields())
+			for i, want := range expected {
+				assert.Truef(t, arrow.TypeEqual(want, outSchema.Field(i).Type),
+					"field %d: want %s, got %s", i, want, outSchema.Field(i).Type)
+			}
+
+			rr, err := reader.GetRecordReader(context.Background(), leaves, nil)
+			require.NoError(t, err)
+			defer rr.Release()
+			require.True(t, rr.Next())
+			batch := rr.RecordBatch()
+			for i, col := range batch.Columns() {
+				assert.Truef(t, arrow.TypeEqual(expected[i], col.DataType()),
+					"column %d: want %s, got %s", i, expected[i], col.DataType())
+			}
+			assert.NoError(t, array.ValidateRecordFull(batch))
+			assert.False(t, rr.Next())
+			require.NoError(t, rr.Err())
+		})
+	}
+}
+
 func TestGetFieldReaderReturnsNilReaderOnError(t *testing.T) {
 	schema := arrow.NewSchema([]arrow.Field{
 		{Name: "first", Type: arrow.PrimitiveTypes.Int32},
