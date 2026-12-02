@@ -686,7 +686,7 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 				if reader == nil {
 					continue
 				}
-				childFields[n] = *child.Field
+				childFields[n] = *reader.Field()
 				childReaders[n] = reader
 			}
 		} else {
@@ -706,7 +706,7 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 					if reader == nil {
 						return nil
 					}
-					childFields[n] = *child.Field
+					childFields[n] = *reader.Field()
 					childReaders[n] = reader
 					return nil
 				})
@@ -761,21 +761,33 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 		}
 		defer childReader.Release()
 
-		switch arrowField.Type.(type) {
+		switch dt := arrowField.Type.(type) {
 		case *arrow.MapType:
 			if len(child.Children) != 2 {
 				arrowField.Type = arrow.ListOf(childReader.Field().Type)
 			}
 			out = newListReader(&rctx, &arrowField, field.LevelInfo, childReader, fr.Props)
-		case *arrow.ListType, *arrow.LargeListType:
+		case *arrow.ListType:
+			arrowField.Type = arrow.ListOfField(listElemField(dt.ElemField(), childReader))
+			out = newListReader(&rctx, &arrowField, field.LevelInfo, childReader, fr.Props)
+		case *arrow.LargeListType:
+			arrowField.Type = arrow.LargeListOfField(listElemField(dt.ElemField(), childReader))
 			out = newListReader(&rctx, &arrowField, field.LevelInfo, childReader, fr.Props)
 		case *arrow.FixedSizeListType:
+			arrowField.Type = arrow.FixedSizeListOfField(dt.Len(), listElemField(dt.ElemField(), childReader))
 			out = newFixedSizeListReader(&rctx, &arrowField, field.LevelInfo, childReader, fr.Props)
 		default:
 			return nil, fmt.Errorf("unknown list type: %s", field.Field.String())
 		}
 	}
 	return
+}
+
+// listElemField returns elem with the type read by childReader, which leaves
+// out any nested fields that were not selected.
+func listElemField(elem arrow.Field, childReader *ColumnReader) arrow.Field {
+	elem.Type = childReader.Field().Type
+	return elem
 }
 
 // RowGroupReader is a reader for getting data only from a single row group of the file
