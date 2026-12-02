@@ -112,6 +112,8 @@ func (intEncodingTraits[T]) Encoder(e format.Encoding, useDict bool, descr *sche
 				encoder: newEncoderBase(e, descr, mem),
 			},
 		}
+	case format.Encoding_PFOR:
+		return newPFOREncoder[T](e, descr, mem)
 	default:
 		panic("unimplemented encoding for integral types: " + e.String())
 	}
@@ -267,6 +269,8 @@ func (intDecoderTraits[T]) Decoder(e parquet.Encoding, descr *schema.Column, use
 		}
 	case parquet.Encodings.ByteStreamSplit:
 		return &ByteStreamSplitDecoder[T]{decoder: newDecoderBase(format.Encoding(e), descr)}
+	case parquet.Encodings.PFOR:
+		return newPFORDecoder[T](format.Encoding(e), descr)
 	default:
 		panic("unimplemented encoding for integral types: " + e.String())
 	}
