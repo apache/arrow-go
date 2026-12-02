@@ -353,6 +353,14 @@ func (b *BinaryArithmeticSuite[T]) TestAdd() {
 					val := fmt.Sprintf("[%v]", b.max)
 					b.assertBinopErr(compute.Add, val, val, "overflow")
 				}
+				if arrow.IsSignedInteger(b.DataType().ID()) {
+					minVal, maxVal := fmt.Sprintf("[%v]", b.min), fmt.Sprintf("[%v]", b.max)
+					b.assertBinop(compute.Add, minVal, maxVal, `[-1]`)
+					if overflow {
+						b.assertBinopErr(compute.Add, minVal, `[-1]`, "overflow")
+						b.assertBinopErr(compute.Add, minVal, minVal, "overflow")
+					}
+				}
 			})
 		}
 	})
@@ -387,6 +395,15 @@ func (b *BinaryArithmeticSuite[T]) TestSub() {
 
 				if !arrow.IsFloating(b.DataType().ID()) && overflow {
 					b.assertBinopErr(compute.Subtract, fmt.Sprintf("[%v]", b.min), fmt.Sprintf("[%v]", b.max), "overflow")
+				}
+				if arrow.IsSignedInteger(b.DataType().ID()) {
+					minVal, maxVal := fmt.Sprintf("[%v]", b.min), fmt.Sprintf("[%v]", b.max)
+					b.assertBinop(compute.Subtract, minVal, minVal, `[0]`)
+					b.assertBinop(compute.Subtract, `[-1]`, maxVal, minVal)
+					if overflow {
+						b.assertBinopErr(compute.Subtract, maxVal, `[-1]`, "overflow")
+						b.assertBinopErr(compute.Subtract, `[0]`, minVal, "overflow")
+					}
 				}
 			})
 		}
