@@ -627,7 +627,7 @@ func checkFloatTrunc[InT constraints.Float | float16.Num, OutT arrow.IntType | a
 
 	bitmap := in.Buffers[0].Buf
 	bitCounter := bitutils.NewOptionalBitBlockCounter(bitmap, in.Offset, in.Len)
-	pos, offsetPos := int64(0), int64(0)
+	pos, offsetPos := int64(0), in.Offset
 	for pos < in.Len {
 		block := bitCounter.NextBlock()
 		outOfBounds := false
