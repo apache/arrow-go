@@ -47,6 +47,7 @@ func NewInt32ColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager 
 	ret.currentEncoder = encoding.Int32EncoderTraits.Encoder(format.Encoding(enc), useDict, meta.Descr(), props.Allocator())
 	if pfor, ok := ret.currentEncoder.(encoding.PFOREncoder); ok {
 		pfor.SetDeltaEnabled(props.PFORDeltaEncodingEnabledFor(meta.Descr().Path()))
+		pfor.SetFastLanesDeltaEnabled(props.PFORFastLanesDeltaEncodingEnabledFor(meta.Descr().Path()))
 	}
 	if useDict && ret.bloomFilter != nil {
 		ret.currentEncoder.(encoding.DictEncoder).EnableDictionaryReferenceTracking()
@@ -328,6 +329,7 @@ func NewInt64ColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager 
 	ret.currentEncoder = encoding.Int64EncoderTraits.Encoder(format.Encoding(enc), useDict, meta.Descr(), props.Allocator())
 	if pfor, ok := ret.currentEncoder.(encoding.PFOREncoder); ok {
 		pfor.SetDeltaEnabled(props.PFORDeltaEncodingEnabledFor(meta.Descr().Path()))
+		pfor.SetFastLanesDeltaEnabled(props.PFORFastLanesDeltaEncodingEnabledFor(meta.Descr().Path()))
 	}
 	if useDict && ret.bloomFilter != nil {
 		ret.currentEncoder.(encoding.DictEncoder).EnableDictionaryReferenceTracking()

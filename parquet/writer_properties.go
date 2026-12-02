@@ -74,6 +74,9 @@ const (
 	// DefaultPFORDeltaEnabled is true: the delta mode is part of PFOR, and
 	// every PFOR reader handles it.
 	DefaultPFORDeltaEnabled = true
+	// DefaultPFORFastLanesDeltaEnabled is false: FastLanes delta vectors are in
+	// packing mode 1, and a reader that predates it rejects the page.
+	DefaultPFORFastLanesDeltaEnabled = false
 
 	minALPVectorSize = 1 << 3
 	maxALPVectorSize = 1 << 15
@@ -112,6 +115,9 @@ type ColumnProperties struct {
 	// PFORDeltaEnabled lets a PFOR vector of this column pack the differences
 	// between neighbors when that is smaller.
 	PFORDeltaEnabled bool
+	// PFORFastLanesDeltaEnabled stores the delta vectors of this column, when it
+	// holds INT32 values, in FastLanes' FL_ORDER.
+	PFORFastLanesDeltaEnabled bool
 }
 
 // DefaultColumnProperties returns the default properties which get utilized for writing.
@@ -147,6 +153,7 @@ func DefaultColumnProperties() ColumnProperties {
 		ALPVectorSize:              DefaultALPVectorSize,
 		PFOREnabled:                DefaultPFOREnabled,
 		PFORDeltaEnabled:           DefaultPFORDeltaEnabled,
+		PFORFastLanesDeltaEnabled:  DefaultPFORFastLanesDeltaEnabled,
 	}
 }
 
@@ -208,6 +215,7 @@ type writerPropConfig struct {
 	alpVectorSize              map[string]int
 	pforEnabled                map[string]bool
 	pforDeltaEnabled           map[string]bool
+	pforFastLanesDeltaEnabled  map[string]bool
 }
 
 // WriterProperty is used as the options for building a writer properties instance
@@ -465,6 +473,34 @@ func WithPFORDeltaEncodingFor(path string, enabled bool) WriterProperty {
 // ColumnPath.
 func WithPFORDeltaEncodingPath(path ColumnPath, enabled bool) WriterProperty {
 	return WithPFORDeltaEncodingFor(path.String(), enabled)
+}
+
+// WithPFORFastLanesDeltaEncoding sets whether the delta vectors of INT32 PFOR
+// columns are stored in FastLanes' FL_ORDER, which lets a reader sum 32
+// independent chains instead of one. It is off by default, because the page is
+// then in packing mode 1, and a reader that predates it rejects the page. It
+// has no effect on INT64 columns, or on a column whose delta mode is off, whose
+// pages stay sequential.
+//
+// WithPFORFastLanesDeltaEncodingFor overrides this setting for one column.
+func WithPFORFastLanesDeltaEncoding(enabled bool) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		cfg.wr.defColumnProps.PFORFastLanesDeltaEnabled = enabled
+	}
+}
+
+// WithPFORFastLanesDeltaEncodingFor sets FastLanes delta for one column. See
+// WithPFORFastLanesDeltaEncoding.
+func WithPFORFastLanesDeltaEncodingFor(path string, enabled bool) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		cfg.pforFastLanesDeltaEnabled[path] = enabled
+	}
+}
+
+// WithPFORFastLanesDeltaEncodingPath is the same as
+// WithPFORFastLanesDeltaEncodingFor but takes a ColumnPath.
+func WithPFORFastLanesDeltaEncodingPath(path ColumnPath, enabled bool) WriterProperty {
+	return WithPFORFastLanesDeltaEncodingFor(path.String(), enabled)
 }
 
 // WithALPVectorSize sets how many values each ALP vector holds for all
@@ -864,6 +900,7 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 		alpVectorSize:              make(map[string]int),
 		pforEnabled:                make(map[string]bool),
 		pforDeltaEnabled:           make(map[string]bool),
+		pforFastLanesDeltaEnabled:  make(map[string]bool),
 	}
 	for _, o := range opts {
 		o(&cfg)
@@ -938,6 +975,9 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 	}
 	for key, value := range cfg.pforDeltaEnabled {
 		get(key).PFORDeltaEnabled = value
+	}
+	for key, value := range cfg.pforFastLanesDeltaEnabled {
+		get(key).PFORFastLanesDeltaEnabled = value
 	}
 
 	// The check runs here rather than in the options, because an option that
@@ -1047,6 +1087,29 @@ func (w *WriterProperties) PFORDeltaEncodingEnabledFor(path string) bool {
 // takes a ColumnPath object.
 func (w *WriterProperties) PFORDeltaEncodingEnabledPath(path ColumnPath) bool {
 	return w.PFORDeltaEncodingEnabledFor(path.String())
+}
+
+// PFORFastLanesDeltaEncodingEnabled reports whether INT32 PFOR delta vectors are
+// stored in FL_ORDER by default. Use PFORFastLanesDeltaEncodingEnabledFor for a
+// specific column.
+func (w *WriterProperties) PFORFastLanesDeltaEncodingEnabled() bool {
+	return w.defColumnProps.PFORFastLanesDeltaEnabled
+}
+
+// PFORFastLanesDeltaEncodingEnabledFor reports whether the delta vectors of the
+// given column are stored in FL_ORDER, or the default value if the column was
+// not separately specified.
+func (w *WriterProperties) PFORFastLanesDeltaEncodingEnabledFor(path string) bool {
+	if p, ok := w.columnProps[path]; ok {
+		return p.PFORFastLanesDeltaEnabled
+	}
+	return w.defColumnProps.PFORFastLanesDeltaEnabled
+}
+
+// PFORFastLanesDeltaEncodingEnabledPath is the same as
+// PFORFastLanesDeltaEncodingEnabledFor but takes a ColumnPath object.
+func (w *WriterProperties) PFORFastLanesDeltaEncodingEnabledPath(path ColumnPath) bool {
+	return w.PFORFastLanesDeltaEncodingEnabledFor(path.String())
 }
 
 func checkALPVectorSize(path string, size int) {

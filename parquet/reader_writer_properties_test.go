@@ -184,6 +184,17 @@ func TestWriterPropPFORDelta(t *testing.T) {
 	assert.True(t, props.PFORDeltaEncodingEnabledPath(parquet.ColumnPathFromString("ts")))
 }
 
+func TestWriterPropPFORFastLanesDelta(t *testing.T) {
+	props := parquet.NewWriterProperties()
+	assert.False(t, props.PFORFastLanesDeltaEncodingEnabled(), "FastLanes delta is off by default")
+	assert.False(t, props.PFORFastLanesDeltaEncodingEnabledFor("ts"))
+
+	props = parquet.NewWriterProperties(parquet.WithPFORFastLanesDeltaEncoding(true), parquet.WithPFORFastLanesDeltaEncodingFor("id", false))
+	assert.True(t, props.PFORFastLanesDeltaEncodingEnabledFor("ts"))
+	assert.False(t, props.PFORFastLanesDeltaEncodingEnabledFor("id"))
+	assert.False(t, props.PFORFastLanesDeltaEncodingEnabledPath(parquet.ColumnPathFromString("id")))
+}
+
 func TestWriterPropALPVectorSize(t *testing.T) {
 	props := parquet.NewWriterProperties(
 		parquet.WithALPVectorSize(4096),

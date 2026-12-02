@@ -800,6 +800,7 @@ type (
 // PFOREncoder lets a column writer configure either PFOR encoder.
 type PFOREncoder interface {
 	SetDeltaEnabled(enabled bool)
+	SetFastLanesDeltaEnabled(enabled bool)
 }
 
 var (
