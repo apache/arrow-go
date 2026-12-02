@@ -153,7 +153,7 @@ func requireRoundTrip(t *testing.T, mem memory.Allocator, data []byte, tbl arrow
 	}
 }
 
-func TestCDCFileWriterCreatesChunkersOnOpen(t *testing.T) {
+func TestCDCFileWriterValidatesOptionsOnOpen(t *testing.T) {
 	var buf bytes.Buffer
 	schema := arrow.NewSchema([]arrow.Field{{Name: "i", Type: arrow.PrimitiveTypes.Int64}}, nil)
 	props := parquet.NewWriterProperties(parquet.WithContentDefinedChunking(parquet.CDCOptions{MinChunkSize: 1024 * 1024, MaxChunkSize: 256 * 1024}))
@@ -465,15 +465,25 @@ func lengthDifferences(t *testing.T, original, modified []page) []int64 {
 func assertPageSizes(t *testing.T, column *arrow.Chunked, pages []page, nullable bool) {
 	t.Helper()
 	// the size the CDC chunker counts for a fixed width value, or 0 for the binary
-	// values counting their bytes
-	var width int64
+	// values counting their bytes, and the largest size it counts for a value
+	var width, largest int64
 	switch typ := column.DataType().(type) {
 	case arrow.FixedWidthDataType:
 		width = int64(typ.Bytes())
+		largest = width
 	case *arrow.StringType, *arrow.LargeStringType, *arrow.BinaryType, *arrow.LargeBinaryType:
+		for _, chunk := range column.Chunks() {
+			for i := range chunk.Len() {
+				largest = max(largest, int64(chunk.(array.BinaryLike).ValueLen(i)))
+			}
+		}
 	default:
 		// the size of the other types isn't tracked
 		return
+	}
+	if nullable {
+		// plus 2 bytes per definition level
+		largest += 2
 	}
 
 	var offset int64
@@ -491,15 +501,16 @@ func assertPageSizes(t *testing.T, column *arrow.Chunked, pages []page, nullable
 		}
 		slice.Release()
 		if nullable {
-			// plus 2 bytes per definition level
 			size += 2 * p.length
 		}
 		offset += p.length
 
-		assert.LessOrEqual(t, size, cdcOptions.MaxChunkSize)
+		// the value ending a chunk counts towards it but starts the next page, so a
+		// page can be a value larger or smaller than the chunk sizes allow
+		assert.LessOrEqual(t, size, cdcOptions.MaxChunkSize+largest)
 		// the min chunk size is not guaranteed for the last page
 		if i < len(pages)-1 {
-			assert.GreaterOrEqual(t, size, cdcOptions.MinChunkSize)
+			assert.GreaterOrEqual(t, size, cdcOptions.MinChunkSize-largest)
 		}
 	}
 	// the sum of the page lengths should be equal to the length of the column
