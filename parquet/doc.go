@@ -78,7 +78,10 @@
 //
 //   - PFOR, Patched Frame of Reference (Int32, Int64). Writing it is opt-in too:
 //     enable it with WithPFOREncoding or WithPFOREncodingFor, then select it
-//     per column as for ALP. Reading needs no option.
+//     per column as for ALP. The writer chooses per vector whether to store
+//     the values or their differences; WithPFORDeltaEncoding and
+//     WithPFORDeltaEncodingFor turn the differences off. Reading needs no
+//     option.
 //
 // Tip: Some platforms don't necessarily support all kinds of encodings. If you're not
 // sure what to use, just use Plain and Dictionary encoding.
