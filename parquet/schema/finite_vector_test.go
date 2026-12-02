@@ -60,3 +60,43 @@ func TestFiniteVectorSchema(t *testing.T) {
 	_, err = FromParquet(encoded)
 	require.ErrorContains(t, err, "must have a positive size")
 }
+
+func TestFiniteVectorRejectsInvalidStructure(t *testing.T) {
+	logical, err := NewFiniteVectorLogicalType(3)
+	require.NoError(t, err)
+	primitive := func(name string, repetition parquet.Repetition, physical parquet.Type) Node {
+		return Must(NewPrimitiveNodeLogical(name, repetition, nil, physical, -1, -1))
+	}
+	list := func(name string, repetition parquet.Repetition, children ...Node) Node {
+		return Must(NewGroupNode(name, repetition, children, -1))
+	}
+	required, optional, repeated := parquet.Repetitions.Required, parquet.Repetitions.Optional, parquet.Repetitions.Repeated
+	newElement := func() Node { return primitive("element", required, parquet.Types.Float) }
+	annotatedList := Must(NewGroupNodeLogical("list", repeated, FieldList{newElement()}, ListLogicalType{}, -1))
+	for _, tc := range []struct {
+		name     string
+		children FieldList
+		message  string
+	}{
+		{"no child", nil, "with one child"},
+		{"two level list", FieldList{primitive("element", repeated, parquet.Types.Float)}, "repeated group named list"},
+		{"wrong list name", FieldList{list("items", repeated, newElement())}, "repeated group named list"},
+		{"non-repeated list", FieldList{list("list", required, newElement())}, "repeated group named list"},
+		{"annotated list", FieldList{annotatedList}, "repeated group named list"},
+		{"empty list group", FieldList{list("list", repeated)}, "repeated group named list"},
+		{"wrong element name", FieldList{list("list", repeated, primitive("item", required, parquet.Types.Float))}, "supported required primitive named element"},
+		{"optional element", FieldList{list("list", repeated, primitive("element", optional, parquet.Types.Float))}, "supported required primitive named element"},
+		{"group element", FieldList{list("list", repeated, list("element", required))}, "supported required primitive named element"},
+		{"unsupported type", FieldList{list("list", repeated, primitive("element", required, parquet.Types.ByteArray))}, "supported required primitive named element"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewGroupNodeLogical("v", required, tc.children, logical, -1)
+			require.ErrorContains(t, err, tc.message)
+		})
+	}
+
+	t.Run("primitive vector node", func(t *testing.T) {
+		_, err := NewPrimitiveNodeLogical("v", required, logical, parquet.Types.Float, -1, -1)
+		require.ErrorContains(t, err, "cannot be applied to a non-group node")
+	})
+}

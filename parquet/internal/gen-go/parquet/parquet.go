@@ -3787,7 +3787,7 @@ func (p *TimeUnit) Validate() error {
 
 // Timestamp logical type annotation
 // 
-// Allowed for physical types: INT64
+// Allowed for physical types: INT64 and FIXED_LEN_BYTE_ARRAY with `type_length` = 12.
 // 
 // Attributes:
 //  - IsAdjustedToUTC
@@ -5043,17 +5043,105 @@ func (p *GeographyType) Validate() error {
 	return nil
 }
 
+// File logical type annotation
+// 
+// Annotates a group that represents a reference to a file, or to a range of
+// bytes that may be stored inline or in an external file.
+// 
+// See LogicalTypes.md for details.
+type FileType struct {
+}
+
+func NewFileType() *FileType {
+	return &FileType{}
+}
+
+func (p *FileType) Read(ctx context.Context, iprot thrift.TProtocol) error {
+	if _, err := iprot.ReadStructBegin(ctx); err != nil {
+		return thrift.PrependError(fmt.Sprintf("%T read error: ", p), err)
+	}
+
+
+	for {
+		_, fieldTypeId, fieldId, err := iprot.ReadFieldBegin(ctx)
+		if err != nil {
+			return thrift.PrependError(fmt.Sprintf("%T field %d read error: ", p, fieldId), err)
+		}
+		if fieldTypeId == thrift.STOP {
+			break
+		}
+		if err := iprot.Skip(ctx, fieldTypeId); err != nil {
+			return err
+		}
+		if err := iprot.ReadFieldEnd(ctx); err != nil {
+			return err
+		}
+	}
+	if err := iprot.ReadStructEnd(ctx); err != nil {
+		return thrift.PrependError(fmt.Sprintf("%T read struct end error: ", p), err)
+	}
+	return nil
+}
+
+func (p *FileType) Write(ctx context.Context, oprot thrift.TProtocol) error {
+	if err := oprot.WriteStructBegin(ctx, "FileType"); err != nil {
+		return thrift.PrependError(fmt.Sprintf("%T write struct begin error: ", p), err)
+	}
+	if p != nil {
+	}
+	if err := oprot.WriteFieldStop(ctx); err != nil {
+		return thrift.PrependError("write field stop error: ", err)
+	}
+	if err := oprot.WriteStructEnd(ctx); err != nil {
+		return thrift.PrependError("write struct stop error: ", err)
+	}
+	return nil
+}
+
+func (p *FileType) Equals(other *FileType) bool {
+	if p == other {
+		return true
+	} else if p == nil || other == nil {
+		return false
+	}
+	return true
+}
+
+func (p *FileType) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("FileType(%+v)", *p)
+}
+
+func (p *FileType) LogValue() slog.Value {
+	if p == nil {
+		return slog.AnyValue(nil)
+	}
+	v := thrift.SlogTStructWrapper{
+		Type: "*parquet.FileType",
+		Value: p,
+	}
+	return slog.AnyValue(v)
+}
+
+var _ slog.LogValuer = (*FileType)(nil)
+
+func (p *FileType) Validate() error {
+	return nil
+}
+
 // Finite fixed-length vector logical type annotation
-//
+// 
 // Annotates the outer group of a three-level structure that is the same as
 // the one used for LIST-annotated groups. Each non-null vector MUST contain
 // exactly num_elements elements.
-//
+// 
 // See LogicalTypes.md for details.
-//
+// 
 // Attributes:
 //  - NumElements
-//
+// 
 type FiniteVectorType struct {
 	NumElements int32 `thrift:"num_elements,1,required" db:"num_elements" json:"num_elements"`
 }
@@ -5209,6 +5297,7 @@ func (p *FiniteVectorType) Validate() error {
 //  - VARIANT
 //  - GEOMETRY
 //  - GEOGRAPHY
+//  - FILE
 //  - FINITE_VECTOR
 // 
 type LogicalType struct {
@@ -5230,7 +5319,7 @@ type LogicalType struct {
 	VARIANT *VariantType `thrift:"VARIANT,16" db:"VARIANT" json:"VARIANT,omitempty"`
 	GEOMETRY *GeometryType `thrift:"GEOMETRY,17" db:"GEOMETRY" json:"GEOMETRY,omitempty"`
 	GEOGRAPHY *GeographyType `thrift:"GEOGRAPHY,18" db:"GEOGRAPHY" json:"GEOGRAPHY,omitempty"`
-	// unused field # 19
+	FILE *FileType `thrift:"FILE,19" db:"FILE" json:"FILE,omitempty"`
 	FINITE_VECTOR *FiniteVectorType `thrift:"FINITE_VECTOR,20" db:"FINITE_VECTOR" json:"FINITE_VECTOR,omitempty"`
 }
 
@@ -5391,6 +5480,15 @@ func (p *LogicalType) GetGEOGRAPHY() *GeographyType {
 	return p.GEOGRAPHY
 }
 
+var LogicalType_FILE_DEFAULT *FileType
+
+func (p *LogicalType) GetFILE() *FileType {
+	if !p.IsSetFILE() {
+		return LogicalType_FILE_DEFAULT
+	}
+	return p.FILE
+}
+
 var LogicalType_FINITE_VECTOR_DEFAULT *FiniteVectorType
 
 func (p *LogicalType) GetFINITE_VECTOR() *FiniteVectorType {
@@ -5451,6 +5549,9 @@ func (p *LogicalType) CountSetFieldsLogicalType() int {
 		count++
 	}
 	if (p.IsSetGEOGRAPHY()) {
+		count++
+	}
+	if (p.IsSetFILE()) {
 		count++
 	}
 	if (p.IsSetFINITE_VECTOR()) {
@@ -5526,6 +5627,10 @@ func (p *LogicalType) IsSetGEOMETRY() bool {
 
 func (p *LogicalType) IsSetGEOGRAPHY() bool {
 	return p.GEOGRAPHY != nil
+}
+
+func (p *LogicalType) IsSetFILE() bool {
+	return p.FILE != nil
 }
 
 func (p *LogicalType) IsSetFINITE_VECTOR() bool {
@@ -5717,6 +5822,16 @@ func (p *LogicalType) Read(ctx context.Context, iprot thrift.TProtocol) error {
 					return err
 				}
 			}
+		case 19:
+			if fieldTypeId == thrift.STRUCT {
+				if err := p.ReadField19(ctx, iprot); err != nil {
+					return err
+				}
+			} else {
+				if err := iprot.Skip(ctx, fieldTypeId); err != nil {
+					return err
+				}
+			}
 		case 20:
 			if fieldTypeId == thrift.STRUCT {
 				if err := p.ReadField20(ctx, iprot); err != nil {
@@ -5878,6 +5993,14 @@ func (p *LogicalType) ReadField18(ctx context.Context, iprot thrift.TProtocol) e
 	return nil
 }
 
+func (p *LogicalType) ReadField19(ctx context.Context, iprot thrift.TProtocol) error {
+	p.FILE = &FileType{}
+	if err := p.FILE.Read(ctx, iprot); err != nil {
+		return thrift.PrependError(fmt.Sprintf("%T error reading struct: ", p.FILE), err)
+	}
+	return nil
+}
+
 func (p *LogicalType) ReadField20(ctx context.Context, iprot thrift.TProtocol) error {
 	p.FINITE_VECTOR = &FiniteVectorType{}
 	if err := p.FINITE_VECTOR.Read(ctx, iprot); err != nil {
@@ -5911,6 +6034,7 @@ func (p *LogicalType) Write(ctx context.Context, oprot thrift.TProtocol) error {
 		if err := p.writeField16(ctx, oprot); err != nil { return err }
 		if err := p.writeField17(ctx, oprot); err != nil { return err }
 		if err := p.writeField18(ctx, oprot); err != nil { return err }
+		if err := p.writeField19(ctx, oprot); err != nil { return err }
 		if err := p.writeField20(ctx, oprot); err != nil { return err }
 	}
 	if err := oprot.WriteFieldStop(ctx); err != nil {
@@ -6177,6 +6301,21 @@ func (p *LogicalType) writeField18(ctx context.Context, oprot thrift.TProtocol) 
 	return err
 }
 
+func (p *LogicalType) writeField19(ctx context.Context, oprot thrift.TProtocol) (err error) {
+	if p.IsSetFILE() {
+		if err := oprot.WriteFieldBegin(ctx, "FILE", thrift.STRUCT, 19); err != nil {
+			return thrift.PrependError(fmt.Sprintf("%T write field begin error 19:FILE: ", p), err)
+		}
+		if err := p.FILE.Write(ctx, oprot); err != nil {
+			return thrift.PrependError(fmt.Sprintf("%T error writing struct: ", p.FILE), err)
+		}
+		if err := oprot.WriteFieldEnd(ctx); err != nil {
+			return thrift.PrependError(fmt.Sprintf("%T write field end error 19:FILE: ", p), err)
+		}
+	}
+	return err
+}
+
 func (p *LogicalType) writeField20(ctx context.Context, oprot thrift.TProtocol) (err error) {
 	if p.IsSetFINITE_VECTOR() {
 		if err := oprot.WriteFieldBegin(ctx, "FINITE_VECTOR", thrift.STRUCT, 20); err != nil {
@@ -6215,6 +6354,7 @@ func (p *LogicalType) Equals(other *LogicalType) bool {
 	if !p.VARIANT.Equals(other.VARIANT) { return false }
 	if !p.GEOMETRY.Equals(other.GEOMETRY) { return false }
 	if !p.GEOGRAPHY.Equals(other.GEOGRAPHY) { return false }
+	if !p.FILE.Equals(other.FILE) { return false }
 	if !p.FINITE_VECTOR.Equals(other.FINITE_VECTOR) { return false }
 	return true
 }

@@ -27,6 +27,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/file"
@@ -36,79 +37,110 @@ import (
 )
 
 func TestWriteFiniteVector(t *testing.T) {
-	ctx := context.Background()
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
-	typ := arrow.FixedSizeListOf(3, arrow.PrimitiveTypes.Float32)
-	field := arrow.Field{Name: "v", Type: typ, Nullable: true}
-	sc := arrow.NewSchema([]arrow.Field{field}, nil)
-	write := func(values arrow.Array, opts ...pqarrow.WriterOption) ([]byte, error) {
-		col := arrow.NewColumnFromArr(field, values)
-		defer col.Release()
-		table := array.NewTable(sc, []arrow.Column{col}, int64(values.Len()))
-		defer table.Release()
-		var sink bytes.Buffer
-		opts = append(opts, pqarrow.WithAllocator(mem))
-		err := pqarrow.WriteTable(table, &sink, 2, parquet.NewWriterProperties(parquet.WithAllocator(mem)), pqarrow.NewArrowWriterProperties(opts...))
-		return sink.Bytes(), err
-	}
-
-	values, _, err := array.FromJSON(mem, typ, strings.NewReader("[[1, 2, 3], null, [4, 5, 6]]"))
-	require.NoError(t, err)
-	defer values.Release()
-	for _, storeSchema := range []bool{false, true} {
-		opts := []pqarrow.WriterOption{pqarrow.WithFiniteVectorLogicalType()}
-		if storeSchema {
-			opts = append(opts, pqarrow.WithStoreSchema())
-		}
-		encoded, err := write(values, opts...)
-		require.NoError(t, err)
-		reader, err := file.NewParquetReader(bytes.NewReader(encoded))
-		require.NoError(t, err)
-		node := reader.MetaData().Schema.Root().Field(0)
-		logical, ok := node.LogicalType().(schema.FiniteVectorLogicalType)
-		require.True(t, ok)
-		require.Equal(t, int32(3), logical.NumElements())
-		require.Equal(t, schema.ConvertedTypes.List, node.ConvertedType())
-		require.NoError(t, reader.Close())
-
-		result, err := pqarrow.ReadTable(ctx, bytes.NewReader(encoded), parquet.NewReaderProperties(mem), pqarrow.ArrowReadProperties{}, mem)
-		require.NoError(t, err)
-		defer result.Release()
-		gotType := result.Schema().Field(0).Type.(*arrow.FixedSizeListType)
-		require.Equal(t, int32(3), gotType.Len())
-		require.Equal(t, storeSchema, gotType.ElemField().Nullable)
-		got, err := array.Concatenate(result.Column(0).Data().Chunks(), mem)
-		require.NoError(t, err)
-		defer got.Release()
-		want, _, err := array.FromJSON(mem, gotType, strings.NewReader("[[1, 2, 3], null, [4, 5, 6]]"))
-		require.NoError(t, err)
-		defer want.Release()
-		require.True(t, array.Equal(want, got))
-	}
-
 	for _, tc := range []struct {
-		name    string
-		bad     float32
-		valid   bool
-		message string
+		elem arrow.DataType
+		rows string
 	}{
-		{"null", 0, false, "contains a null element"},
-		{"NaN", float32(math.NaN()), true, "contains a non-finite element"},
-		{"infinity", float32(math.Inf(1)), true, "contains a non-finite element"},
+		{arrow.FixedWidthTypes.Boolean, `[[true, false, true], null]`},
+		{arrow.PrimitiveTypes.Int8, `[[-128, 0, 127], null]`},
+		{arrow.PrimitiveTypes.Int16, `[[-32768, 0, 32767], null]`},
+		{arrow.PrimitiveTypes.Int32, `[[-2147483648, 0, 2147483647], null]`},
+		{arrow.PrimitiveTypes.Int64, `[[-9223372036854775808, 0, 9223372036854775807], null]`},
+		{arrow.PrimitiveTypes.Uint8, `[[0, 128, 255], null]`},
+		{arrow.PrimitiveTypes.Uint16, `[[0, 32768, 65535], null]`},
+		{arrow.PrimitiveTypes.Uint32, `[[0, 2147483648, 4294967295], null]`},
+		{arrow.PrimitiveTypes.Uint64, `[[0, 9223372036854775808, 18446744073709551615], null]`},
+		{arrow.FixedWidthTypes.Float16, `[[1.5, -2, 3], null]`},
+		{arrow.PrimitiveTypes.Float32, `[[1.5, -2, 3], null]`},
+		{arrow.PrimitiveTypes.Float64, `[[1.5, -2, 3], null]`},
+		{&arrow.Decimal128Type{Precision: 38, Scale: 2}, `[["1.25", "-2.50", "3.00"], null]`},
+		{&arrow.Decimal256Type{Precision: 60, Scale: 2}, `[["1.25", "-2.50", "3.00"], null]`},
+	} {
+		t.Run(tc.elem.Name(), func(t *testing.T) {
+			typ := arrow.FixedSizeListOfField(3, arrow.Field{Name: "element", Type: tc.elem, Nullable: true})
+			values, _, err := array.FromJSON(mem, typ, strings.NewReader(tc.rows))
+			require.NoError(t, err)
+			defer values.Release()
+			// A null vector can have nulls in every one of its unused child slots.
+			require.Equal(t, 3, values.(*array.FixedSizeList).ListValues().NullN())
+			for _, storeSchema := range []bool{false, true} {
+				opts := []pqarrow.WriterOption{pqarrow.WithFiniteVectorLogicalType()}
+				if storeSchema {
+					opts = append(opts, pqarrow.WithStoreSchema())
+				}
+				encoded, err := writeListTestColumn(mem, values, opts...)
+				require.NoError(t, err)
+				reader, err := file.NewParquetReader(bytes.NewReader(encoded))
+				require.NoError(t, err)
+				node := reader.MetaData().Schema.Root().Field(0)
+				require.NoError(t, reader.Close())
+				logical, ok := node.LogicalType().(schema.FiniteVectorLogicalType)
+				require.True(t, ok)
+				require.Equal(t, int32(3), logical.NumElements())
+				require.Equal(t, schema.ConvertedTypes.List, node.ConvertedType())
+
+				got := readListTestColumn(t, mem, encoded)
+				defer got.Release()
+				elem := typ.ElemField()
+				elem.Nullable = storeSchema
+				wantType := arrow.FixedSizeListOfField(3, elem)
+				require.True(t, arrow.TypeEqual(wantType, got.DataType()), "got %s, want %s", got.DataType(), wantType)
+				want, _, err := array.FromJSON(mem, wantType, strings.NewReader(tc.rows))
+				require.NoError(t, err)
+				defer want.Release()
+				require.True(t, array.Equal(want, got), "got %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestWriteFiniteVectorRejectsInvalidElements(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	for _, tc := range []struct {
+		name string
+		kind arrow.DataType
+	}{
+		{"float16", arrow.FixedWidthTypes.Float16},
+		{"float32", arrow.PrimitiveTypes.Float32},
+		{"float64", arrow.PrimitiveTypes.Float64},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := array.NewFixedSizeListBuilder(mem, 3, arrow.PrimitiveTypes.Float32)
+			b := array.NewFixedSizeListBuilder(mem, 1, tc.kind)
 			defer b.Release()
-			b.Append(true)
-			items := b.ValueBuilder().(*array.Float32Builder)
-			items.AppendValues([]float32{1, tc.bad, 3}, []bool{true, tc.valid, true})
-			bad := b.NewArray()
-			defer bad.Release()
-			_, err := write(bad, pqarrow.WithFiniteVectorLogicalType())
-			require.ErrorContains(t, err, tc.message)
-			_, err = write(bad)
-			require.NoError(t, err, "ordinary lists allow these values")
+			for _, invalid := range []struct {
+				name    string
+				value   float64
+				message string
+			}{
+				{"null", 0, "contains a null element"},
+				{"NaN", math.NaN(), "contains a non-finite element"},
+				{"infinity", math.Inf(1), "contains a non-finite element"},
+			} {
+				t.Run(invalid.name, func(t *testing.T) {
+					b.Append(true)
+					if invalid.name == "null" {
+						b.ValueBuilder().AppendNull()
+					} else {
+						switch items := b.ValueBuilder().(type) {
+						case *array.Float16Builder:
+							items.Append(float16.New(float32(invalid.value)))
+						case *array.Float32Builder:
+							items.Append(float32(invalid.value))
+						case *array.Float64Builder:
+							items.Append(invalid.value)
+						}
+					}
+					bad := b.NewArray()
+					defer bad.Release()
+					_, err := writeListTestColumn(mem, bad, pqarrow.WithFiniteVectorLogicalType())
+					require.ErrorContains(t, err, invalid.message)
+					_, err = writeListTestColumn(mem, bad)
+					require.NoError(t, err, "ordinary lists allow these values")
+				})
+			}
 		})
 	}
 }
@@ -121,23 +153,147 @@ func TestFiniteVectorUnderNullStruct(t *testing.T) {
 		arrow.Field{Name: "score", Type: arrow.PrimitiveTypes.Int32},
 		arrow.Field{Name: "v", Type: vector},
 	)
-	field := arrow.Field{Name: "player", Type: typ, Nullable: true}
 	values, _, err := array.FromJSON(mem, typ, strings.NewReader(`[{"score":1,"v":[1,2,3]},null,{"score":2,"v":[4,5,6]}]`))
 	require.NoError(t, err)
 	defer values.Release()
+	for _, tc := range []struct {
+		name string
+		opts []pqarrow.WriterOption
+	}{
+		{"finite_vector", []pqarrow.WriterOption{pqarrow.WithFiniteVectorLogicalType()}},
+		{"plain_list", []pqarrow.WriterOption{pqarrow.WithStoreSchema()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := writeListTestColumn(mem, values, tc.opts...)
+			require.NoError(t, err)
+			got := readListTestColumn(t, mem, encoded)
+			defer got.Release()
+			require.True(t, array.Equal(values, got), "got %s, want %s", got, values)
+		})
+	}
+}
+
+func TestReadStoredListElementMetadata(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	item := arrow.Field{
+		Name: "element", Type: arrow.PrimitiveTypes.Int32, Nullable: true,
+		Metadata: arrow.MetadataFrom(map[string]string{"k": "v"}),
+	}
+	for _, typ := range []arrow.ListLikeType{
+		arrow.ListOfField(item), arrow.LargeListOfField(item), arrow.FixedSizeListOfField(2, item),
+	} {
+		t.Run(typ.Name(), func(t *testing.T) {
+			values, _, err := array.FromJSON(mem, typ, strings.NewReader(`[[1, 2], null]`))
+			require.NoError(t, err)
+			defer values.Release()
+			encoded, err := writeListTestColumn(mem, values, pqarrow.WithStoreSchema())
+			require.NoError(t, err)
+			got := readListTestColumn(t, mem, encoded)
+			defer got.Release()
+			require.Equal(t, typ.ID(), got.DataType().ID())
+			value, ok := got.DataType().(arrow.ListLikeType).ElemField().Metadata.GetValue("k")
+			require.True(t, ok)
+			require.Equal(t, "v", value)
+		})
+	}
+}
+
+func TestWriteNestedFiniteVector(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	vector := arrow.FixedSizeListOfField(2, arrow.Field{Name: "element", Type: arrow.PrimitiveTypes.Int32})
+	for _, tc := range []struct {
+		typ      arrow.DataType
+		rows     string
+		childIdx int
+	}{
+		{arrow.ListOf(vector), `[[[1, 2], null, [3, 4]], [], null]`, 0},
+		{arrow.MapOf(arrow.BinaryTypes.String, vector), `[[{"key":"a","value":[1, 2]},{"key":"b","value":null}], [], null]`, 1},
+	} {
+		t.Run(tc.typ.Name(), func(t *testing.T) {
+			values, _, err := array.FromJSON(mem, tc.typ, strings.NewReader(tc.rows))
+			require.NoError(t, err)
+			defer values.Release()
+			encoded, err := writeListTestColumn(mem, values, pqarrow.WithFiniteVectorLogicalType())
+			require.NoError(t, err)
+			reader, err := file.NewParquetReader(bytes.NewReader(encoded))
+			require.NoError(t, err)
+			node := reader.MetaData().Schema.Root().Field(0).(*schema.GroupNode)
+			require.NoError(t, reader.Close())
+			logical, ok := node.Field(0).(*schema.GroupNode).Field(tc.childIdx).LogicalType().(schema.FiniteVectorLogicalType)
+			require.True(t, ok)
+			require.Equal(t, int32(2), logical.NumElements())
+			got := readListTestColumn(t, mem, encoded)
+			defer got.Release()
+			require.True(t, array.Equal(values, got), "got %s, want %s", got, values)
+		})
+	}
+}
+
+func TestWriteSlicedFiniteVector(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	typ := arrow.FixedSizeListOf(2, arrow.PrimitiveTypes.Float32)
+	values, _, err := array.FromJSON(mem, typ, strings.NewReader(`[[null, 0], [1, 2], null, [3, 4], [0, null]]`))
+	require.NoError(t, err)
+	defer values.Release()
+	sliced := array.NewSlice(values, 1, 4)
+	defer sliced.Release()
+	encoded, err := writeListTestColumn(mem, sliced, pqarrow.WithFiniteVectorLogicalType(), pqarrow.WithStoreSchema())
+	require.NoError(t, err)
+	got := readListTestColumn(t, mem, encoded)
+	defer got.Release()
+	require.True(t, array.Equal(sliced, got), "got %s, want %s", got, sliced)
+}
+
+func TestWriteFiniteVectorFallsBackToList(t *testing.T) {
+	for _, typ := range []*arrow.FixedSizeListType{
+		arrow.FixedSizeListOf(3, arrow.BinaryTypes.String),
+		arrow.FixedSizeListOf(3, arrow.FixedWidthTypes.Date32),
+		arrow.FixedSizeListOf(3, &arrow.DictionaryType{
+			IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.PrimitiveTypes.Float32,
+		}),
+		arrow.FixedSizeListOf(0, arrow.PrimitiveTypes.Float32),
+	} {
+		t.Run(typ.String(), func(t *testing.T) {
+			var sink bytes.Buffer
+			sc := arrow.NewSchema([]arrow.Field{{Name: "v", Type: typ}}, nil)
+			writer, err := pqarrow.NewFileWriter(sc, &sink, nil,
+				pqarrow.NewArrowWriterProperties(pqarrow.WithFiniteVectorLogicalType()))
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+			reader, err := file.NewParquetReader(bytes.NewReader(sink.Bytes()))
+			require.NoError(t, err)
+			node := reader.MetaData().Schema.Root().Field(0)
+			require.NoError(t, reader.Close())
+			require.IsType(t, schema.ListLogicalType{}, node.LogicalType())
+			require.Equal(t, schema.ConvertedTypes.List, node.ConvertedType())
+		})
+	}
+}
+
+func writeListTestColumn(mem memory.Allocator, values arrow.Array, opts ...pqarrow.WriterOption) ([]byte, error) {
+	field := arrow.Field{Name: "v", Type: values.DataType(), Nullable: true}
 	col := arrow.NewColumnFromArr(field, values)
 	defer col.Release()
-	table := array.NewTable(arrow.NewSchema([]arrow.Field{field}, nil), []arrow.Column{col}, 3)
+	table := array.NewTable(arrow.NewSchema([]arrow.Field{field}, nil), []arrow.Column{col}, int64(values.Len()))
 	defer table.Release()
-
 	var sink bytes.Buffer
-	require.NoError(t, pqarrow.WriteTable(table, &sink, 3, parquet.NewWriterProperties(parquet.WithAllocator(mem)),
-		pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem), pqarrow.WithFiniteVectorLogicalType())))
-	got, err := pqarrow.ReadTable(context.Background(), bytes.NewReader(sink.Bytes()),
+	opts = append(opts, pqarrow.WithAllocator(mem))
+	err := pqarrow.WriteTable(table, &sink, 2, parquet.NewWriterProperties(parquet.WithAllocator(mem)), pqarrow.NewArrowWriterProperties(opts...))
+	return sink.Bytes(), err
+}
+
+func readListTestColumn(t *testing.T, mem memory.Allocator, encoded []byte) arrow.Array {
+	t.Helper()
+	result, err := pqarrow.ReadTable(context.Background(), bytes.NewReader(encoded),
 		parquet.NewReaderProperties(mem), pqarrow.ArrowReadProperties{}, mem)
 	require.NoError(t, err)
-	defer got.Release()
-	require.True(t, array.Equal(values, got.Column(0).Data().Chunk(0)))
+	defer result.Release()
+	values, err := array.Concatenate(result.Column(0).Data().Chunks(), mem)
+	require.NoError(t, err)
+	return values
 }
 
 func TestWriteFiniteVectorRejectsDictionaryArray(t *testing.T) {

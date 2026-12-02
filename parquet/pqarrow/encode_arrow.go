@@ -191,7 +191,7 @@ type arrowColumnWriter struct {
 //
 // Using an arrow column writer is a convenience to avoid having to process the arrow array yourself
 // and determine the correct definition and repetition levels manually.
-func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *SchemaManifest, rgw file.RowGroupWriter, leafColIdx int, writeFiniteVector bool) (arrowColumnWriter, error) {
+func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *SchemaManifest, rgw file.RowGroupWriter, leafColIdx int) (arrowColumnWriter, error) {
 	if data.Len() == 0 {
 		return arrowColumnWriter{leafCount: calcLeafCount(data.DataType()), rgw: rgw}, nil
 	}
@@ -235,14 +235,12 @@ func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *Sch
 	isNullable = nullableRoot(manifest, schemaField)
 
 	var vectorLeaves []bool
-	if writeFiniteVector {
-		for leaf := 0; leaf < leafCount; leaf++ {
-			if isFiniteVectorLeaf(manifest.descr.Column(leafColIdx + leaf).SchemaNode()) {
-				if vectorLeaves == nil {
-					vectorLeaves = make([]bool, leafCount)
-				}
-				vectorLeaves[leaf] = true
+	for leaf := 0; leaf < leafCount; leaf++ {
+		if isFiniteVectorLeaf(manifest.descr.Column(leafColIdx + leaf).SchemaNode()) {
+			if vectorLeaves == nil {
+				vectorLeaves = make([]bool, leafCount)
 			}
+			vectorLeaves[leaf] = true
 		}
 	}
 
