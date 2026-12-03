@@ -1298,3 +1298,27 @@ func TestFixedLenByteArrayDeltaByteArrayRejectsWrongLength(t *testing.T) {
 		})
 	}
 }
+
+// TestFlushCurrentPageWithoutBufferedValues checks that flushing twice in a row
+// writes a single page: the second flush, with nothing buffered, used to write
+// an empty data page, or panic for an optional column with V1 data pages.
+func TestFlushCurrentPageWithoutBufferedValues(t *testing.T) {
+	for _, rep := range []parquet.Repetition{parquet.Repetitions.Required, parquet.Repetitions.Optional} {
+		t.Run(rep.String(), func(t *testing.T) {
+			sc := schema.NewSchema(schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
+				schema.NewInt32Node("v", rep, -1),
+			}, -1)))
+			props := parquet.NewWriterProperties(parquet.WithDictionaryDefault(false), parquet.WithDataPageVersion(parquet.DataPageV1))
+			pager := new(mockpagewriter)
+			defer pager.AssertExpectations(t)
+			pager.On("HasCompressor").Return(false)
+			pager.On("WriteDataPage", mock.Anything).Return(10, nil).Once()
+			wr := file.NewColumnChunkWriter(metadata.NewColumnChunkMetaDataBuilder(props, sc.Column(0)), pager, props).(*file.Int32ColumnChunkWriter)
+
+			_, err := wr.WriteBatch([]int32{1, 2, 3}, []int16{1, 1, 1}, nil)
+			require.NoError(t, err)
+			require.NoError(t, wr.FlushCurrentPage())
+			require.NoError(t, wr.FlushCurrentPage())
+		})
+	}
+}
