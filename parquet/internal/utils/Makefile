@@ -81,7 +81,7 @@ _lib/bit_packing_neon.s: _lib/bit_packing_neon.c
 
 bit_packing_neon_arm64.s: _lib/bit_packing_neon.c _lib/neon2goasm.py
 	clang -c $(C_FLAGS_NEON_GOASM) $< -o _lib/bit_packing_neon.o
-	python3 _lib/neon2goasm.py _lib/bit_packing_neon.o > $@
+	python3 _lib/neon2goasm.py _lib/bit_packing_neon.o _lib/bit_packing_neon.c 'unpack32_neon(in,out,batchSize,nbits)num' > $@
 	rm -f _lib/bit_packing_neon.o
 
 bit_packing_avx2_amd64.s: _lib/bit_packing_avx2.s
