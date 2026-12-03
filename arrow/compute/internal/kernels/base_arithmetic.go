@@ -248,12 +248,17 @@ func getGoArithmeticOpIntegral[InT, OutT arrow.UintType | arrow.IntType](op Arit
 		}))
 	case OpAddChecked:
 		shiftBy := (SizeOf[InT]() * 8) - 1
-		// ie: uint32 does a >> 31 at the end, int32 does >> 30
-		if ^InT(0) < 0 {
-			shiftBy--
-		}
+		signed := ^InT(0) < 0
 		return ScalarBinaryNotNull(func(_ *exec.KernelCtx, a, b InT, e *error) (out OutT) {
 			out = OutT(a + b)
+			if signed {
+				// signed overflow: both operands have the same sign and
+				// the sum has the opposite sign
+				if (OutT(a)^out)&(OutT(b)^out) < 0 {
+					*e = errOverflow
+				}
+				return
+			}
 			// see math/bits/bits.go Add64 for explanation of logic
 			carry := (OutT(a&b) | (OutT(a|b) &^ out)) >> shiftBy
 			if carry > 0 {
@@ -263,12 +268,17 @@ func getGoArithmeticOpIntegral[InT, OutT arrow.UintType | arrow.IntType](op Arit
 		})
 	case OpSubChecked:
 		shiftBy := (SizeOf[InT]() * 8) - 1
-		// ie: uint32 does a >> 31 at the end, int32 does >> 30
-		if ^InT(0) < 0 {
-			shiftBy--
-		}
+		signed := ^InT(0) < 0
 		return ScalarBinaryNotNull(func(_ *exec.KernelCtx, a, b InT, e *error) (out OutT) {
 			out = OutT(a - b)
+			if signed {
+				// signed overflow: operands have different signs and the
+				// difference has the opposite sign of the minuend
+				if (OutT(a)^OutT(b))&(OutT(a)^out) < 0 {
+					*e = errOverflow
+				}
+				return
+			}
 			// see math/bits/bits.go Sub64 for explanation of bit logic
 			carry := (OutT(^a&b) | (^OutT(a^b) & out)) >> shiftBy
 			if carry > 0 {
