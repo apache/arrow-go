@@ -387,10 +387,16 @@ func (w *columnWriter) commitWriteAndCheckPageLimit(numLevels, numValues int64) 
 	} else {
 		bufferedSize = w.currentEncoder.EstimatedDataEncodedSize()
 	}
-	if bufferedSize >= w.props.DataPageSize() {
-		return w.FlushCurrentPage()
+	if bufferedSize < w.props.DataPageSize() {
+		return nil
 	}
-	return nil
+	// with content-defined chunking, end the page only at a batch end of
+	// nextBatchSize, unless it grows too large to be written
+	if _, cdc := w.props.ContentDefinedChunking(); cdc && bufferedSize < maxSafeArrowBatchDataSize &&
+		w.numBufferedValues%max(w.props.WriteBatchSize(), 1) >= numLevels {
+		return nil
+	}
+	return w.FlushCurrentPage()
 }
 
 // FlushCurrentPage keeps any failure (not only page writes) so a later Close
@@ -915,12 +921,27 @@ func (w *columnWriter) release() {
 	w.currentEncoder = nil
 }
 
+// nextBatchSize returns the number of levels of the next batch, at most remaining.
+// With content-defined chunking, the batches end every WriteBatchSize levels
+// counted from the start of the current page, so the page size checks after them
+// don't depend on how the levels were split into write calls.
+func (w *columnWriter) nextBatchSize(remaining int64) int64 {
+	batchSize := max(w.props.WriteBatchSize(), 1)
+	if _, cdc := w.props.ContentDefinedChunking(); cdc {
+		batchSize -= w.numBufferedValues % batchSize
+	}
+	return min(batchSize, remaining)
+}
+
 func (w *columnWriter) doBatches(total int64, repLevels []int16, action func(offset, batch int64)) {
-	batchSize := w.props.WriteBatchSize()
 	requiresRowAlignment := w.props.DataPageVersion() != parquet.DataPageV1 ||
 		w.props.PageIndexEnabledFor(w.descr.Path())
 	if !requiresRowAlignment || repLevels == nil || w.descr.MaxRepetitionLevel() == 0 {
-		doBatches(total, batchSize, action)
+		for offset := int64(0); offset < total; {
+			batch := w.nextBatchSize(total - offset)
+			action(offset, batch)
+			offset += batch
+		}
 		return
 	}
 
@@ -951,29 +972,13 @@ func (w *columnWriter) doBatches(total int64, repLevels []int16, action func(off
 		panic("columnwriter: row-aligned batch writing must start at a row boundary")
 	}
 
-	// loop by batchSize, but make sure we're ending/starting each batch on a row boundary
-	var (
-		batchStart, batch int64
-	)
-	for batchStart = 0; batchStart+batchSize < int64(len(repLevels)); batchStart += batch {
+	// make sure we're ending/starting each batch on a row boundary
+	for batchStart := int64(0); batchStart < total; {
+		batch := w.nextBatchSize(total - batchStart)
 		// batchStart <--> batch now begins and ends on a row boundary!
-		batch = alignBatchToRowBoundary(repLevels, batchStart, batchSize)
+		batch = alignBatchToRowBoundary(repLevels, batchStart, batch)
 		action(batchStart, batch)
-	}
-	// a grow-to-end alignment on an oversized final row can leave batchStart
-	// already at len(repLevels); skip the trailing zero-length action.
-	if batchStart < int64(len(repLevels)) {
-		action(batchStart, int64(len(repLevels))-batchStart)
-	}
-}
-
-func doBatches(total, batchSize int64, action func(offset, batch int64)) {
-	numBatches := total / batchSize
-	for i := int64(0); i < numBatches; i++ {
-		action(i*batchSize, batchSize)
-	}
-	if total%batchSize > 0 {
-		action(numBatches*batchSize, total%batchSize)
+		batchStart += batch
 	}
 }
 

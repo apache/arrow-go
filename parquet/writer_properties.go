@@ -534,8 +534,9 @@ func WithStoreDecimalAsInteger(enabled bool) WriterProperty {
 // WithContentDefinedChunking enables content-defined chunking of data pages with
 // the given options, see CDCOptions. Content-defined chunking is experimental.
 //
-// Only pqarrow.FileWriter honors it: pqarrow.WriteArrowToColumn returns an error
-// when it is enabled, and the column writers of the file package ignore it. The
+// Only pqarrow.FileWriter cuts pages at chunk boundaries: pqarrow.WriteArrowToColumn
+// returns an error when it is enabled, and the column writers of the file package
+// only use it to split pages by size independently of their write calls. The
 // chunking state of each leaf column carries over across row groups and write
 // calls for the life of the file, as in Arrow C++ 27.0.0 and later; earlier C++
 // versions restart it at every row group.
