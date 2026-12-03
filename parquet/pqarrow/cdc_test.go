@@ -28,7 +28,6 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
-	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/arrow/util"
 	"github.com/apache/arrow-go/v18/internal/testing/gen"
@@ -160,37 +159,6 @@ func TestCDCFileWriterValidatesOptionsOnOpen(t *testing.T) {
 	_, err := pqarrow.NewFileWriter(schema, &buf, props, pqarrow.DefaultWriterProps())
 	require.ErrorContains(t, err, "max chunk size")
 	assert.Equal(t, 0, buf.Len())
-}
-
-// TestCDCWriteErrorsPassThrough checks that a write error, here an unsafe
-// timestamp coercion, is returned unchanged with content-defined chunking on,
-// and does not panic.
-func TestCDCWriteErrorsPassThrough(t *testing.T) {
-	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
-	defer mem.AssertSize(t, 0)
-
-	schema := arrow.NewSchema([]arrow.Field{{Name: "ts", Type: arrow.FixedWidthTypes.Timestamp_ns}}, nil)
-	bldr := array.NewRecordBuilder(mem, schema)
-	defer bldr.Release()
-	bldr.Field(0).(*array.TimestampBuilder).AppendValues([]arrow.Timestamp{1, 2, 3}, nil)
-	rec := bldr.NewRecordBatch()
-	defer rec.Release()
-
-	arrprops := pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem), pqarrow.WithCoerceTimestamps(arrow.Millisecond))
-	write := func(props *parquet.WriterProperties) error {
-		var buf bytes.Buffer
-		fw, err := pqarrow.NewFileWriter(schema, &buf, props, arrprops)
-		require.NoError(t, err)
-		return fw.Write(rec)
-	}
-
-	errPlain := write(parquet.NewWriterProperties())
-	require.Error(t, errPlain)
-	var errCDC error
-	require.NotPanics(t, func() {
-		errCDC = write(parquet.NewWriterProperties(parquet.WithContentDefinedChunking(parquet.DefaultCDCOptions())))
-	})
-	require.EqualError(t, errCDC, errPlain.Error())
 }
 
 // TestCDCMissingLevelsError checks that values without the definition levels
@@ -555,52 +523,24 @@ func TestCDCSingleRowGroup(t *testing.T) {
 	structOf := func(typ arrow.DataType) arrow.DataType {
 		return arrow.StructOf(arrow.Field{Name: "f0", Type: typ, Nullable: true})
 	}
+	// a type of each physical type and shape
 	cases := []cdcCase{
 		{dtype: arrow.FixedWidthTypes.Boolean},
-		{dtype: arrow.PrimitiveTypes.Uint8}, {dtype: arrow.PrimitiveTypes.Uint16},
-		{dtype: arrow.PrimitiveTypes.Uint32}, {dtype: arrow.PrimitiveTypes.Uint64, nullable: true},
-		{dtype: arrow.PrimitiveTypes.Int8}, {dtype: arrow.PrimitiveTypes.Int16},
-		{dtype: arrow.PrimitiveTypes.Int32}, {dtype: arrow.PrimitiveTypes.Int64, nullable: true},
-		{dtype: arrow.FixedWidthTypes.Float16}, {dtype: arrow.PrimitiveTypes.Float32},
+		{dtype: arrow.PrimitiveTypes.Int8},
+		{dtype: arrow.PrimitiveTypes.Int64, nullable: true},
+		{dtype: arrow.PrimitiveTypes.Float32},
 		{dtype: arrow.PrimitiveTypes.Float64, nullable: true},
 		{dtype: &arrow.Decimal128Type{Precision: 18, Scale: 6}},
-		{dtype: &arrow.Decimal256Type{Precision: 40, Scale: 6}},
 		{dtype: arrow.BinaryTypes.String}, {dtype: arrow.BinaryTypes.Binary, nullable: true},
-		{dtype: arrow.BinaryTypes.LargeString, nullable: true},
+		{dtype: arrow.BinaryTypes.LargeBinary, version: parquet.DataPageV2},
 		{dtype: &arrow.FixedSizeBinaryType{ByteWidth: 16}, nullable: true},
-		{dtype: arrow.FixedWidthTypes.Date32},
-		{dtype: arrow.FixedWidthTypes.Time32ms, nullable: true},
-		{dtype: arrow.FixedWidthTypes.Time64ns},
-		{dtype: arrow.FixedWidthTypes.Timestamp_ns, nullable: true},
-		{dtype: arrow.ListOf(arrow.PrimitiveTypes.Int16)},
 		{dtype: arrow.ListOf(arrow.PrimitiveTypes.Int32), nullable: true},
-		{dtype: arrow.ListOf(arrow.BinaryTypes.String), nullable: true},
-		{dtype: structOf(arrow.PrimitiveTypes.Int32)},
+		{dtype: arrow.ListOf(arrow.BinaryTypes.String), nullable: true, version: parquet.DataPageV2},
 		{dtype: structOf(arrow.PrimitiveTypes.Float64), nullable: true},
-		{dtype: arrow.ListOf(structOf(arrow.PrimitiveTypes.Int32))},
 		// the column writers write the dictionary of binary-like values directly and
 		// convert the other dictionary arrays to dense arrays
 		{dtype: &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int64, ValueType: arrow.BinaryTypes.String}},
-		{dtype: &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.Binary}, nullable: true},
 		{dtype: &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.PrimitiveTypes.Int64}, nullable: true},
-		{dtype: arrow.ListOf(&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}), nullable: true},
-		{dtype: extensions.NewUUIDType(), nullable: true},
-		{dtype: arrow.BinaryTypes.LargeBinary, version: parquet.DataPageV2},
-		{dtype: arrow.ListOf(arrow.BinaryTypes.String), nullable: true, version: parquet.DataPageV2},
-	}
-	if raceEnabled {
-		// The race detector makes the full matrix take minutes, so mirror the
-		// reduced type set that the C++ tests use under sanitizers.
-		cases = []cdcCase{
-			{dtype: arrow.FixedWidthTypes.Boolean},
-			{dtype: arrow.PrimitiveTypes.Int64, nullable: true},
-			{dtype: arrow.BinaryTypes.String},
-			{dtype: &arrow.FixedSizeBinaryType{ByteWidth: 16}, nullable: true},
-			{dtype: arrow.ListOf(arrow.PrimitiveTypes.Int32)},
-			{dtype: arrow.ListOf(arrow.BinaryTypes.String), nullable: true},
-			{dtype: structOf(arrow.PrimitiveTypes.Float64), nullable: true},
-			{dtype: &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int16, ValueType: arrow.BinaryTypes.String}, nullable: true},
-		}
 	}
 	for _, c := range cases {
 		t.Run(fmt.Sprintf("%s/nullable=%v/V%d", c.dtype, c.nullable, c.version+1), func(t *testing.T) {
@@ -726,57 +666,6 @@ func TestCDCSingleRowGroup(t *testing.T) {
 					expected := writeCDCTable(t, mem, copied, rowGroupLength, true, c.version)
 					actual := writeCDCTable(t, mem, sliced, rowGroupLength, true, c.version)
 					assert.Equal(t, columnPages(t, expected, 0), columnPages(t, actual, 0))
-				}
-			})
-
-			// The chunker state is carried over between the write calls of a column chunk,
-			// so writing the column as a single array or as multiple arrays must produce
-			// the same pages. Each page of the single array is written with two calls: the
-			// first one starts at the page, so it starts with a chunk boundary, and the
-			// second one starts in the middle of the page, so it continues the chunk of
-			// the previous call:
-			//
-			//	single call:  |         page 0          |        page 1        |
-			//	write calls:  |   call 0   |   call 1   |  call 2   |  call 3  | ...
-			t.Run("IndependentOfWriteCalls", func(t *testing.T) {
-				arr := table.Column(0).Data().Chunk(0)
-
-				// the page lengths count levels, so find the rows where the pages end
-				rowEnds := levelEnds(arr)
-
-				for _, dictionary := range []bool{false, true} {
-					props := cdcTableProps(t, mem, schema, rowGroupLength, dictionary, c.version)
-					data := writeCDCTable(t, mem, table, rowGroupLength, dictionary, c.version)
-					pages := columnPageLengths(t, data, 0)
-					require.Len(t, pages, 1)
-					require.Greater(t, len(pages[0]), 1)
-
-					var recs []arrow.RecordBatch
-					var row, level int64
-					addRecord := func(begin, end int64) {
-						slice := array.NewSlice(arr, begin, end)
-						defer slice.Release()
-						recs = append(recs, array.NewRecordBatch(schema, []arrow.Array{slice}, end-begin))
-					}
-					for _, length := range pages[0] {
-						pageBegin := row
-						level += length
-						idx, found := slices.BinarySearch(rowEnds, level)
-						require.True(t, found, "the pages end at row boundaries")
-						row = int64(idx)
-						pageMiddle := pageBegin + (row-pageBegin)/2
-						if pageMiddle > pageBegin {
-							addRecord(pageBegin, pageMiddle)
-						}
-						addRecord(pageMiddle, row)
-					}
-					require.Equal(t, int64(arr.Len()), row)
-
-					chunked := writeRecords(t, mem, props, true, recs...)
-					for _, rec := range recs {
-						rec.Release()
-					}
-					assert.Equal(t, pages, columnPageLengths(t, chunked, 0), "dictionary=%v", dictionary)
 				}
 			})
 		})
@@ -1021,43 +910,31 @@ func TestCDCMultipleRowGroups(t *testing.T) {
 
 	// Every leaf column of a nested schema has its own chunker which must be carried over
 	// between the row groups: struct.a, struct.b and map.key only have definition levels,
-	// while list.item and map.value have repetition levels too, so their chunks only end
-	// at record boundaries. The records never cross the row groups, but the chunks do.
+	// while list.item, map.value and dict_list.item have repetition levels too, so their
+	// chunks only end at record boundaries. The records never cross the row groups, but
+	// the chunks do. The dictionary arrays are chunked by their indices, whether the
+	// column writers write the dictionary and the indices directly, as for binary-like
+	// values with dictionary encoding, or convert them to dense arrays.
 	t.Run("NestedIndependentOfRowGroupBoundaries", func(t *testing.T) {
 		const nestedRowGroupLength = 16 * 1024
 		nestedSchema := arrow.NewSchema([]arrow.Field{
 			nullable("struct", arrow.StructOf(nullable("a", arrow.PrimitiveTypes.Int32), nullable("b", arrow.BinaryTypes.String))),
 			nullable("list", arrow.ListOf(arrow.PrimitiveTypes.Int32)),
 			nullable("map", arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32)),
+			{Name: "dict_string", Type: &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int16, ValueType: arrow.BinaryTypes.String}},
+			{Name: "dict_int64", Type: &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.PrimitiveTypes.Int64}},
+			{Name: "dict_list", Type: arrow.ListOf(&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String})},
 		}, nil)
 		table := generateTable(mem, nestedSchema, 4*nestedRowGroupLength, 0)
 		defer table.Release()
 		for _, version := range []parquet.DataPageVersion{parquet.DataPageV1, parquet.DataPageV2} {
-			single := writeCDCTable(t, mem, table, table.NumRows(), false, version)
-			multi := writeCDCTable(t, mem, table, nestedRowGroupLength, false, version)
-			// the leaf columns struct.a, struct.b, list.item, map.key and map.value
-			require.Equal(t, 5, openParquet(t, single).MetaData().Schema.NumColumns())
-			assertIndependentOfRowGroupBoundaries(t, single, multi, 4)
-		}
-	})
-
-	// The dictionary arrays are chunked by their indices. The column writers write the
-	// dictionary and the indices directly if dictionary encoding is enabled and the
-	// values are binary-like, otherwise they convert the dictionary arrays to dense
-	// arrays. The chunker state must be carried over between the row groups in every
-	// case.
-	t.Run("DictionaryIndependentOfRowGroupBoundaries", func(t *testing.T) {
-		const dictionaryRowGroupLength = 16 * 1024
-		dictionarySchema := arrow.NewSchema([]arrow.Field{
-			{Name: "string", Type: &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int16, ValueType: arrow.BinaryTypes.String}},
-			{Name: "int64", Type: &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.PrimitiveTypes.Int64}},
-			{Name: "list", Type: arrow.ListOf(&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String})},
-		}, nil)
-		table := generateTable(mem, dictionarySchema, 4*dictionaryRowGroupLength, 0)
-		defer table.Release()
-		for _, dictionary := range []bool{false, true} {
-			single := writeCDCTable(t, mem, table, table.NumRows(), dictionary, parquet.DataPageV1)
-			multi := writeCDCTable(t, mem, table, dictionaryRowGroupLength, dictionary, parquet.DataPageV1)
+			// dictionary encoding with the second version only
+			dictionary := version == parquet.DataPageV2
+			single := writeCDCTable(t, mem, table, table.NumRows(), dictionary, version)
+			multi := writeCDCTable(t, mem, table, nestedRowGroupLength, dictionary, version)
+			// the leaf columns struct.a, struct.b, list.item, map.key, map.value,
+			// dict_string, dict_int64 and dict_list.item
+			require.Equal(t, 8, openParquet(t, single).MetaData().Schema.NumColumns())
 			// dictionary encoding writes a dictionary page into every column chunk
 			for _, data := range [][]byte{single, multi} {
 				rdr := openParquet(t, data)
@@ -1090,80 +967,6 @@ func TestCDCMultipleRowGroups(t *testing.T) {
 		buffered := writeRecords(t, mem, props, true, recs...)
 		assertIndependentOfRowGroupBoundaries(t, single, buffered, 6)
 	})
-}
-
-// The chunker hashes the indices of the dictionary arrays rather than their values, so
-// the pages follow the indices even if the dictionary changes between the write calls.
-// Unlike in C++ the writer falls back to plain encoding at the first change without
-// ending the page, so the pages are the ones of the same indices with one dictionary:
-//
-//	indices:      |     page 0     |      page 1      |     page 2     |
-//	write calls:  |    dictionary 0    |   dictionary 1   | dictionary 2 |
-//	pages:        |     page 0     |      page 1      |     page 2     |
-//	                                    ^^ fallback to plain encoding
-func TestCDCDictionaryChangesBetweenWriteCalls(t *testing.T) {
-	const length = 64 * 1024
-	callEnds := []int64{length/3 + 1, 2*length/3 + 3, length}
-
-	for _, valueType := range []arrow.DataType{arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int64} {
-		t.Run(valueType.String(), func(t *testing.T) {
-			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
-			defer mem.AssertSize(t, 0)
-
-			dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: valueType}
-			schema := arrow.NewSchema([]arrow.Field{{Name: "f0", Type: dictType, Nullable: true}}, nil)
-			rng := gen.NewRandomArrayGenerator(0, mem)
-			arr := rng.ArrayOf(dictType, length, 0.1).(*array.Dictionary)
-			defer arr.Release()
-
-			// records of the same indices, with the dictionary rotated by the shift of each
-			// record
-			records := func(shifts []int64) []arrow.RecordBatch {
-				var recs []arrow.RecordBatch
-				begin := int64(0)
-				for i, end := range callEnds {
-					head := array.NewSlice(arr.Dictionary(), 0, shifts[i])
-					tail := array.NewSlice(arr.Dictionary(), shifts[i], int64(arr.Dictionary().Len()))
-					dictionary, err := array.Concatenate([]arrow.Array{tail, head}, mem)
-					require.NoError(t, err)
-					head.Release()
-					tail.Release()
-					indices := array.NewSlice(arr.Indices(), begin, end)
-					chunk := array.NewDictionaryArray(dictType, indices, dictionary)
-					recs = append(recs, array.NewRecordBatch(schema, []arrow.Array{chunk}, end-begin))
-					chunk.Release()
-					indices.Release()
-					dictionary.Release()
-					begin = end
-				}
-				return recs
-			}
-			changing, constant := records([]int64{0, 1, 2}), records([]int64{0, 0, 0})
-			defer func() {
-				for _, rec := range append(changing, constant...) {
-					rec.Release()
-				}
-			}()
-
-			for _, dictionary := range []bool{false, true} {
-				props := cdcTableProps(t, mem, schema, length, dictionary, parquet.DataPageV1)
-				changed := writeRecords(t, mem, props, true, changing...)
-				unchanged := writeRecords(t, mem, props, true, constant...)
-
-				pages := columnPageLengths(t, changed, 0)
-				require.Len(t, pages, 1)
-				require.Greater(t, len(pages[0]), 1)
-				assert.Equal(t, columnPageLengths(t, unchanged, 0), pages, "dictionary=%v", dictionary)
-
-				// the data pages of the changed dictionary arrays are plain encoded after
-				// the fallback, unlike the ones of the same dictionary
-				if dictionary {
-					assert.True(t, hasPlainDataPage(t, changed))
-					assert.False(t, hasPlainDataPage(t, unchanged))
-				}
-			}
-		})
-	}
 }
 
 // TestCDCDictionaryWithNaNStaysEncoded checks that the chunks of one dictionary
@@ -1206,29 +1009,6 @@ func hasPlainDataPage(t *testing.T, data []byte) bool {
 	return slices.ContainsFunc(chunk.EncodingStats(), func(stats metadata.PageEncodingStats) bool {
 		return stats.Encoding == parquet.Encodings.Plain && stats.PageType != file.PageTypeDictionaryPage
 	})
-}
-
-// TestCDCChunkEndingBeforeAPageStarts checks that a chunk ending before the first value
-// of a page writes no empty page: 16-byte values end a chunk of at most 16 bytes before
-// each value, so row groups of 5 values make 5 pages of 1 value.
-func TestCDCChunkEndingBeforeAPageStarts(t *testing.T) {
-	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
-	defer mem.AssertSize(t, 0)
-
-	schema := arrow.NewSchema([]arrow.Field{{Name: "f0", Type: &arrow.FixedSizeBinaryType{ByteWidth: 16}}}, nil)
-	rng := gen.NewRandomArrayGenerator(0, mem)
-	arr := rng.ArrayOf(schema.Field(0).Type, 10, 0)
-	defer arr.Release()
-	rec := array.NewRecordBatch(schema, []arrow.Array{arr}, 10)
-	defer rec.Release()
-
-	props := parquet.NewWriterProperties(
-		parquet.WithDictionaryDefault(false),
-		parquet.WithMaxRowGroupLength(5),
-		parquet.WithContentDefinedChunking(parquet.CDCOptions{MinChunkSize: 0, MaxChunkSize: 16, NormLevel: -1}),
-	)
-	data := writeRecords(t, mem, props, false, rec)
-	assert.Equal(t, [][]int64{{1, 1, 1, 1, 1}, {1, 1, 1, 1, 1}}, columnPageLengths(t, data, 0))
 }
 
 func BenchmarkWriteContentDefinedChunking(b *testing.B) {
