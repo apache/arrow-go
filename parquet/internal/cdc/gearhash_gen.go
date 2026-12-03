@@ -53,7 +53,12 @@ func main() {
 				}
 			}
 			sum := md5.Sum(buf[:])
-			fmt.Fprintf(&out, "\t\t0x%016x,\n", binary.BigEndian.Uint64(sum[:8]))
+			// four values per line, as in C++'s chunker_internal_generated.h
+			sep := " "
+			if n%4 == 3 {
+				sep = "\n"
+			}
+			fmt.Fprintf(&out, "0x%016x,%s", binary.BigEndian.Uint64(sum[:8]), sep)
 		}
 		out.WriteString("\t},\n")
 	}
