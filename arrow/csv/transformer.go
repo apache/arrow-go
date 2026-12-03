@@ -169,6 +169,16 @@ func (w *Writer) transformColToStringArr(typ arrow.DataType, col arrow.Array, st
 				res[i] = w.nullValue
 			}
 		}
+	case *arrow.Time64Type:
+		arr := col.(*array.Time64)
+		unit := typ.(*arrow.Time64Type).Unit
+		for i := 0; i < arr.Len(); i++ {
+			if arr.IsValid(i) {
+				res[i] = arr.Value(i).FormattedString(unit)
+			} else {
+				res[i] = w.nullValue
+			}
+		}
 	case *arrow.Date32Type:
 		arr := col.(*array.Date32)
 		for i := 0; i < arr.Len(); i++ {

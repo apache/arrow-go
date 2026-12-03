@@ -1242,3 +1242,40 @@ func TestCSVListWithCustomComma(t *testing.T) {
 	got := r.RecordBatch().Column(0)
 	assert.Truef(t, array.Equal(input, got), "expected %s, got %s", input, got)
 }
+
+func TestCSVTime64RoundTrip(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		typ  *arrow.Time64Type
+		text string
+		last arrow.Time64
+	}{
+		{"microseconds", &arrow.Time64Type{Unit: arrow.Microsecond}, "23:59:59.999999", 86399999999},
+		{"nanoseconds", &arrow.Time64Type{Unit: arrow.Nanosecond}, "23:59:59.999999999", 86399999999999},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+			schema := arrow.NewSchema([]arrow.Field{{Name: "time", Type: tt.typ, Nullable: true}}, nil)
+			builder := array.NewRecordBuilder(mem, schema)
+			defer builder.Release()
+			timeBuilder := builder.Field(0).(*array.Time64Builder)
+			timeBuilder.Append(tt.last)
+			timeBuilder.AppendNull()
+			record := builder.NewRecordBatch()
+			defer record.Release()
+
+			var buf bytes.Buffer
+			w := csv.NewWriter(&buf, schema)
+			require.NoError(t, w.Write(record))
+			require.Equal(t, tt.text+"\nNULL\n", buf.String())
+
+			r := csv.NewReader(&buf, schema, csv.WithAllocator(mem), csv.WithNullReader(false, "NULL"), csv.WithChunk(-1))
+			defer r.Release()
+			require.True(t, r.Next(), "%v", r.Err())
+			require.True(t, array.RecordEqual(record, r.RecordBatch()))
+			require.False(t, r.Next())
+			require.NoError(t, r.Err())
+		})
+	}
+}
