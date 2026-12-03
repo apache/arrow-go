@@ -735,6 +735,43 @@ func (c *CastSuite) TestFloatingToInt() {
 	}
 }
 
+func (c *CastSuite) TestFloatingToIntSliced() {
+	// The padding starts with a null so that reading the validity bitmap from
+	// bit 0 instead of the slice offset picks different slots.
+	for _, pad := range []int{0, 64} {
+		c.Run(fmt.Sprintf("offset=%d", pad), func() {
+			build := func(vals []float64, valid []bool) arrow.Array {
+				bldr := array.NewFloat64Builder(c.mem)
+				defer bldr.Release()
+				if pad > 0 {
+					padValid := make([]bool, pad)
+					for i := 1; i < pad; i++ {
+						padValid[i] = true
+					}
+					bldr.AppendValues(make([]float64, pad), padValid)
+				}
+				bldr.AppendValues(vals, valid)
+				return bldr.NewArray()
+			}
+			opts := compute.SafeCastOptions(arrow.PrimitiveTypes.Int32)
+
+			// [1.5, 2, null] must fail like the unsliced array
+			arr := build([]float64{0, 1.5, 2, 0}, []bool{false, true, true, false})
+			defer arr.Release()
+			sliced := array.NewSlice(arr, int64(pad+1), int64(pad+4))
+			defer sliced.Release()
+			checkCastFails(c.T(), sliced, *opts)
+
+			// [2, null] with 9.5 stored under the null must not fail
+			arr = build([]float64{0, 2, 9.5}, []bool{false, true, false})
+			defer arr.Release()
+			sliced = array.NewSlice(arr, int64(pad+1), int64(pad+3))
+			defer sliced.Release()
+			c.checkCastArr(sliced, arrow.PrimitiveTypes.Int32, `[2, null]`, *opts)
+		})
+	}
+}
+
 func (c *CastSuite) TestFloatingToIntOutOfRange() {
 	// tooLarge is the smallest power of two the target can't hold. Out-of-range
 	// conversions saturate on arm64, and for 32- and 64-bit targets the saturated
