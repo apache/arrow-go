@@ -173,7 +173,6 @@ func writeBatchArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, valu
 		return 0
 	}
 
-	batchSize := w.props.WriteBatchSize()
 	maxDefLevel := w.descr.MaxDefinitionLevel()
 	requiresRowAlignment := (w.props.DataPageVersion() != parquet.DataPageV1 ||
 		w.props.PageIndexEnabledFor(w.descr.Path())) &&
@@ -195,8 +194,7 @@ func writeBatchArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, valu
 	}
 
 	for levelOffset < n {
-		remaining := n - levelOffset
-		batch := min(remaining, batchSize)
+		batch := w.nextBatchSize(n - levelOffset)
 
 		// At most batch physical values can be present. Usually their full
 		// range fits, even when definition levels lower the actual count.
@@ -251,7 +249,6 @@ func writeBatchSpacedArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter
 		return 0
 	}
 
-	batchSize := w.props.WriteBatchSize()
 	requiresRowAlignment := (w.props.DataPageVersion() != parquet.DataPageV1 ||
 		w.props.PageIndexEnabledFor(w.descr.Path())) &&
 		repLevels != nil && w.descr.MaxRepetitionLevel() > 0
@@ -273,8 +270,7 @@ func writeBatchSpacedArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter
 	}
 
 	for levelOffset < n {
-		remaining := n - levelOffset
-		batch := min(remaining, batchSize)
+		batch := w.nextBatchSize(n - levelOffset)
 
 		if !arrowBatchFits(offsets, valueOffset, min(batch, valueCount-valueOffset)) {
 			var cumDataSize int64
