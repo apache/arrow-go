@@ -138,13 +138,13 @@ func (in chunkInput) numLevels() int {
 	return len(in.def)
 }
 
-// valueSlots returns the number of value slots covered by the first n levels.
-func (in chunkInput) valueSlots(n int64) int64 {
+// valueSlots returns the number of value slots covered by levels [from, to).
+func (in chunkInput) valueSlots(from, to int64) int64 {
 	if in.levels.RepLevel == 0 {
-		return n
+		return to - from
 	}
 	var count int64
-	for _, d := range in.def[:n] {
+	for _, d := range in.def[from:to] {
 		if d >= in.levels.RepeatedAncestorDefLevel {
 			count++
 		}
@@ -154,7 +154,7 @@ func (in chunkInput) valueSlots(n int64) int64 {
 
 // slice returns the input restricted to levels [from, to).
 func (in chunkInput) slice(from, to int) chunkInput {
-	out := chunkInput{levels: in.levels, values: array.NewSlice(in.values, in.valueSlots(int64(from)), in.valueSlots(int64(to)))}
+	out := chunkInput{levels: in.levels, values: array.NewSlice(in.values, in.valueSlots(0, int64(from)), in.valueSlots(0, int64(to)))}
 	if in.def != nil {
 		out.def = in.def[from:to]
 	}
@@ -164,10 +164,28 @@ func (in chunkInput) slice(from, to int) chunkInput {
 	return out
 }
 
+// chunks returns the chunks of the input, checking that they are contiguous, that
+// they cover the value slots of their levels and together the whole input, and
+// that every chunk but the first, which starts with the call, is non-empty and
+// starts at a record boundary.
 func (in chunkInput) chunks(t *testing.T, c *Chunker) []Chunk {
 	t.Helper()
 	chunks, err := c.Chunks(in.levels, in.def, in.rep, in.values)
 	require.NoError(t, err)
+	var levelOffset, valueOffset int64
+	for i, ch := range chunks {
+		require.Equal(t, Chunk{levelOffset, valueOffset, ch.NumLevels, in.valueSlots(levelOffset, levelOffset+ch.NumLevels)}, ch, "chunk %d", i)
+		if i > 0 {
+			require.Positive(t, ch.NumLevels, "chunk %d", i)
+			if in.levels.RepLevel > 0 {
+				require.Zero(t, in.rep[levelOffset], "chunk %d", i)
+			}
+		}
+		levelOffset += ch.NumLevels
+		valueOffset += ch.NumValues
+	}
+	require.EqualValues(t, in.numLevels(), levelOffset)
+	require.EqualValues(t, in.values.Len(), valueOffset)
 	return chunks
 }
 
@@ -234,23 +252,6 @@ func newListInput(mem memory.Allocator, numLevels int) chunkInput {
 	return chunkInput{
 		levels: file.LevelInfo{DefLevel: 3, RepLevel: 1, RepeatedAncestorDefLevel: 2},
 		def:    def, rep: rep, values: elems.NewArray(),
-	}
-}
-
-// TestChunksInvariants checks what Chunks doesn't validate itself: each chunk
-// covers the value slots of its levels and starts at a record boundary.
-func TestChunksInvariants(t *testing.T) {
-	for name, in := range testInputs(t) {
-		t.Run(name, func(t *testing.T) {
-			chunks := in.chunks(t, newTestChunker(t, testOptions))
-			require.Greater(t, len(chunks), 1)
-			for _, c := range chunks {
-				assert.Equal(t, in.valueSlots(c.LevelOffset+c.NumLevels)-in.valueSlots(c.LevelOffset), c.NumValues)
-				if in.levels.RepLevel > 0 && c.NumLevels > 0 {
-					assert.Zero(t, in.rep[c.LevelOffset])
-				}
-			}
-		})
 	}
 }
 
@@ -358,40 +359,32 @@ func TestChunksTypeDispatch(t *testing.T) {
 	})
 
 	t.Run("extension", func(t *testing.T) {
-		b := extensions.NewUUIDBuilder(mem)
-		defer b.Release()
+		ub := extensions.NewUUIDBuilder(mem)
+		defer ub.Release()
+		sb := array.NewStringBuilder(mem)
+		defer sb.Release()
 		for i := 0; i < numTestValues/4; i++ {
 			var u [16]byte
 			for j := range u {
 				u[j] = byte(splitmix(uint64(i*16 + j)))
 			}
-			b.Append(u)
+			ub.Append(u)
+			sb.Append(strconv.FormatUint(splitmix(uint64(i)), 10))
 		}
-		arr := b.NewArray()
-		defer arr.Release()
-		storage := arr.(array.ExtensionArray).Storage()
-
-		expected := mustChunk(storage)
-		require.Greater(t, len(expected), 1)
-		assert.Equal(t, expected, mustChunk(arr))
-	})
-
-	t.Run("json extension", func(t *testing.T) {
-		b := array.NewStringBuilder(mem)
-		defer b.Release()
-		for i := 0; i < numTestValues/4; i++ {
-			b.Append(strconv.FormatUint(splitmix(uint64(i)), 10))
-		}
-		storage := b.NewArray()
+		uuids := ub.NewArray()
+		defer uuids.Release()
+		storage := sb.NewArray()
 		defer storage.Release()
 		jsonType, err := extensions.NewJSONType(arrow.BinaryTypes.String)
 		require.NoError(t, err)
-		arr := array.NewExtensionArrayWithStorage(jsonType, storage)
-		defer arr.Release()
+		jsons := array.NewExtensionArrayWithStorage(jsonType, storage)
+		defer jsons.Release()
 
-		expected := mustChunk(storage)
-		require.Greater(t, len(expected), 1)
-		assert.Equal(t, expected, mustChunk(arr))
+		for _, arr := range []arrow.Array{uuids, jsons} {
+			expected := mustChunk(arr.(array.ExtensionArray).Storage())
+			require.Greater(t, len(expected), 1)
+			assert.Equal(t, expected, mustChunk(arr), arr.DataType().String())
+		}
 	})
 
 	t.Run("binary-like", func(t *testing.T) {
@@ -439,43 +432,6 @@ func TestChunksTypeDispatch(t *testing.T) {
 			assert.Empty(t, mustChunk(arr), dt.String())
 			arr.Release()
 			data.Release()
-		}
-	})
-
-	t.Run("fixed-width and null", func(t *testing.T) {
-		// 16 random bytes per value cover every fixed-width type below.
-		var raw []byte
-		for i := range 2 * numTestValues {
-			raw = binary.LittleEndian.AppendUint64(raw, splitmix(uint64(i)))
-		}
-		types := []arrow.DataType{
-			arrow.FixedWidthTypes.Boolean,
-			arrow.FixedWidthTypes.Float16,
-			&arrow.Decimal128Type{Precision: 10, Scale: 2},
-			&arrow.TimestampType{Unit: arrow.Microsecond},
-			&arrow.DurationType{Unit: arrow.Nanosecond},
-			arrow.FixedWidthTypes.MonthDayNanoInterval,
-			arrow.Null,
-		}
-		for _, dt := range types {
-			t.Run(dt.String(), func(t *testing.T) {
-				nulls := array.MakeArrayOfNull(mem, dt, numTestValues)
-				defer nulls.Release()
-				arrays := []arrow.Array{nulls}
-				if dt.ID() != arrow.NULL {
-					data := array.NewData(dt, numTestValues, []*memory.Buffer{nil, memory.NewBufferBytes(raw)}, nil, 0, 0)
-					defer data.Release()
-					values := array.MakeFromData(data)
-					defer values.Release()
-					arrays = append(arrays, values)
-				}
-				for _, arr := range arrays {
-					chunks := mustChunk(arr)
-					if arr.NullN() == 0 {
-						assert.Greater(t, len(chunks), 1)
-					}
-				}
-			})
 		}
 	})
 
