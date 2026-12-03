@@ -1385,3 +1385,15 @@ func TestInferCSVOptions(t *testing.T) {
 	assert.True(t, expSchema.Equal(r.Schema()), expSchema.String(), r.Schema().String())
 	assert.Truef(t, array.RecordEqual(expRec, rec), "expected: %s\ngot: %s", expRec, rec)
 }
+
+func TestCSVTime64RejectsExcessPrecision(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+	schema := arrow.NewSchema([]arrow.Field{{Name: "time", Type: arrow.FixedWidthTypes.Time64us}}, nil)
+	r := csv.NewReader(strings.NewReader("00:00:00.0000001\n"), schema, csv.WithAllocator(mem))
+	defer r.Release()
+	require.True(t, r.Next())
+	require.True(t, r.RecordBatch().Column(0).IsNull(0))
+	require.ErrorContains(t, r.Err(), "microsecond precision")
+	require.False(t, r.Next())
+}

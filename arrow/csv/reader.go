@@ -537,6 +537,10 @@ func (r *Reader) initFieldConverter(bldr array.Builder) func(string) {
 		return func(str string) {
 			r.parseTime32(bldr, str, dt.Unit)
 		}
+	case *arrow.Time64Type:
+		return func(str string) {
+			r.parseTime64(bldr, str, dt.Unit)
+		}
 	case *arrow.Decimal128Type:
 		return func(str string) {
 			r.parseDecimal128(bldr, str, dt.Precision, dt.Scale)
@@ -817,6 +821,21 @@ func (r *Reader) parseTime32(field array.Builder, str string, unit arrow.TimeUni
 		return
 	}
 	field.(*array.Time32Builder).Append(val)
+}
+
+func (r *Reader) parseTime64(field array.Builder, str string, unit arrow.TimeUnit) {
+	if r.isNull(str) {
+		field.AppendNull()
+		return
+	}
+
+	val, err := arrow.Time64FromString(str, unit)
+	if err != nil {
+		r.setParseError(err)
+		field.AppendNull()
+		return
+	}
+	field.(*array.Time64Builder).Append(val)
 }
 
 func (r *Reader) parseDecimal128(field array.Builder, str string, prec, scale int32) {
