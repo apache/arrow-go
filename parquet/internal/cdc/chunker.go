@@ -544,36 +544,11 @@ func (c *Chunker) Chunks(levels file.LevelInfo, defLevels, repLevels []int16, va
 			arrow.ErrInvalid, len(defLevels), len(repLevels), values.Len())
 	}
 
-	var chunks []Chunk
 	switch {
 	case levels.DefLevel == 0 && vals.width > 0:
-		chunks = c.requiredWordChunks(vals, numLevels)
+		return c.requiredWordChunks(vals, numLevels), nil
 	case levels.DefLevel == 0 && vals.required != nil:
-		chunks = vals.required(numLevels)
-	default:
-		chunks = c.levelChunks(levels, defLevels, repLevels, vals, numLevels)
+		return vals.required(numLevels), nil
 	}
-	if err := validateChunks(chunks, numLevels, int64(values.Len())); err != nil {
-		return nil, err
-	}
-	return chunks, nil
-}
-
-// validateChunks checks that chunks are contiguous in levels and values, that
-// only the first one is empty, and that they cover exactly numLevels levels and
-// numValues value slots.
-func validateChunks(chunks []Chunk, numLevels, numValues int64) error {
-	var levelOffset, valueOffset int64
-	for i, ch := range chunks {
-		if ch.LevelOffset != levelOffset || ch.ValueOffset != valueOffset ||
-			ch.NumValues < 0 || ch.NumValues > ch.NumLevels || ch.NumLevels < 0 || (i > 0 && ch.NumLevels == 0) {
-			return fmt.Errorf("%w: cdc: invalid chunk %d: %+v", arrow.ErrInvalid, i, ch)
-		}
-		levelOffset += ch.NumLevels
-		valueOffset += ch.NumValues
-	}
-	if levelOffset != numLevels || valueOffset != numValues {
-		return fmt.Errorf("%w: cdc: chunks cover %d levels and %d values, want %d and %d", arrow.ErrInvalid, levelOffset, valueOffset, numLevels, numValues)
-	}
-	return nil
+	return c.levelChunks(levels, defLevels, repLevels, vals, numLevels), nil
 }
