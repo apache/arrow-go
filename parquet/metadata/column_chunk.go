@@ -417,15 +417,15 @@ func (c *ColumnChunkMetaDataBuilder) Finish(info ChunkMetaInfo, hasDict, dictFal
 	c.chunk.MetaData.TotalUncompressedSize = info.UncompressedSize
 	c.chunk.MetaData.TotalCompressedSize = info.CompressedSize
 
-	// no matter the configuration, the maximum number of thrift encodings we'll
+	// In the common case, the number of Thrift encodings we will
 	// populate is going to be 3:
 	// 	1. potential dictionary index encoding
 	//	2. page encoding
 	//	3. RLE for repetition and definition levels
 	// so let's preallocate a capacity of 3 but initialize the slice at 0 len
-	const maxEncodings = 3
+	const typicalEncodings = 3
 
-	thriftEncodings := make([]format.Encoding, 0, maxEncodings)
+	thriftEncodings := make([]format.Encoding, 0, typicalEncodings)
 	if hasDict {
 		thriftEncodings = append(thriftEncodings, format.Encoding(c.props.DictionaryIndexEncoding()))
 		if c.props.Version() == parquet.V1_0 {
@@ -433,10 +433,15 @@ func (c *ColumnChunkMetaDataBuilder) Finish(info ChunkMetaInfo, hasDict, dictFal
 		} else {
 			thriftEncodings = append(thriftEncodings, format.Encoding(c.props.DictionaryPageEncoding()))
 		}
+		for _, e := range slices.Sorted(maps.Keys(encStats.DataEncodingStats)) {
+			if enc := format.Encoding(e); !slices.Contains(thriftEncodings, enc) {
+				thriftEncodings = append(thriftEncodings, enc)
+			}
+		}
 	} else if len(encStats.DataEncodingStats) > 0 {
 		// List what the data pages used rather than what was asked for: a
 		// writer whose dictionary was dropped before its first page writes
-		// PLAIN pages whatever encoding the properties name.
+		// pages using the fallback encoding, not the original encoding.
 		for _, e := range slices.Sorted(maps.Keys(encStats.DataEncodingStats)) {
 			thriftEncodings = append(thriftEncodings, format.Encoding(e))
 		}
@@ -449,9 +454,8 @@ func (c *ColumnChunkMetaDataBuilder) Finish(info ChunkMetaInfo, hasDict, dictFal
 	if !slices.Contains(thriftEncodings, format.Encoding_RLE) {
 		thriftEncodings = append(thriftEncodings, format.Encoding_RLE)
 	}
-	// Only PLAIN encoding is supported for fallback in V1
-	// TODO(zeroshade): Use user specified encoding for V2
-	if dictFallback && !slices.Contains(thriftEncodings, format.Encoding_PLAIN) {
+	// Older direct callers may omit page encoding stats entirely.
+	if dictFallback && len(encStats.DataEncodingStats) == 0 && !slices.Contains(thriftEncodings, format.Encoding_PLAIN) {
 		thriftEncodings = append(thriftEncodings, format.Encoding_PLAIN)
 	}
 	c.chunk.MetaData.Encodings = thriftEncodings

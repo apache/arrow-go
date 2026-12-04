@@ -237,7 +237,7 @@ func (w *Int32ColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -273,12 +273,16 @@ func (w *Int32ColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *Int32ColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *Int32ColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.Int32EncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.Int32Encoder)
+	nextEnc := encoding.Int32EncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.Int32Encoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -291,13 +295,13 @@ func (w *Int32ColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -508,7 +512,7 @@ func (w *Int64ColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -544,12 +548,16 @@ func (w *Int64ColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *Int64ColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *Int64ColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.Int64EncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.Int64Encoder)
+	nextEnc := encoding.Int64EncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.Int64Encoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -562,13 +570,13 @@ func (w *Int64ColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -779,7 +787,7 @@ func (w *Int96ColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -815,12 +823,16 @@ func (w *Int96ColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *Int96ColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *Int96ColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.Int96EncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.Int96Encoder)
+	nextEnc := encoding.Int96EncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.Int96Encoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -833,13 +845,13 @@ func (w *Int96ColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -1056,7 +1068,7 @@ func (w *Float32ColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -1092,12 +1104,16 @@ func (w *Float32ColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *Float32ColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *Float32ColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.Float32EncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.Float32Encoder)
+	nextEnc := encoding.Float32EncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.Float32Encoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -1110,13 +1126,13 @@ func (w *Float32ColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -1333,7 +1349,7 @@ func (w *Float64ColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -1369,12 +1385,16 @@ func (w *Float64ColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *Float64ColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *Float64ColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.Float64EncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.Float64Encoder)
+	nextEnc := encoding.Float64EncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.Float64Encoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -1387,13 +1407,13 @@ func (w *Float64ColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -1750,7 +1770,7 @@ func (w *BooleanColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -1786,12 +1806,16 @@ func (w *BooleanColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *BooleanColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *BooleanColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.BooleanEncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.BooleanEncoder)
+	nextEnc := encoding.BooleanEncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.BooleanEncoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -1804,13 +1828,13 @@ func (w *BooleanColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -2156,7 +2180,7 @@ func (w *ByteArrayColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -2192,12 +2216,16 @@ func (w *ByteArrayColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *ByteArrayColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *ByteArrayColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.ByteArrayEncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.ByteArrayEncoder)
+	nextEnc := encoding.ByteArrayEncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.ByteArrayEncoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -2210,13 +2238,13 @@ func (w *ByteArrayColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -2545,7 +2573,7 @@ func (w *FixedLenByteArrayColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -2581,12 +2609,16 @@ func (w *FixedLenByteArrayColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *FixedLenByteArrayColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *FixedLenByteArrayColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.FixedLenByteArrayEncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.FixedLenByteArrayEncoder)
+	nextEnc := encoding.FixedLenByteArrayEncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.FixedLenByteArrayEncoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -2599,13 +2631,13 @@ func (w *FixedLenByteArrayColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -2619,6 +2651,10 @@ func NewColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager PageW
 func newColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager PageWriter, props *parquet.WriterProperties, rowGroup, column int) ColumnChunkWriter {
 	descr := meta.Descr()
 	useDict := props.DictionaryEnabledFor(descr.Path()) && descr.PhysicalType() != parquet.Types.Boolean && descr.PhysicalType() != parquet.Types.Int96
+	if props.DictionarySizeFallbackFor(descr.Path()) == parquet.Encodings.DeltaBinaryPacked &&
+		descr.PhysicalType() != parquet.Types.Int32 && descr.PhysicalType() != parquet.Types.Int64 {
+		panic("parquet: DELTA_BINARY_PACKED dictionary fallback requires INT32 or INT64")
+	}
 	enc := props.EncodingFor(descr.Path())
 	if useDict {
 		enc = props.DictionaryIndexEncoding()
