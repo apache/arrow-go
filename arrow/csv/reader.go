@@ -573,6 +573,13 @@ func (r *Reader) initFieldConverter(bldr array.Builder) func(string) {
 		return func(s string) {
 			r.parseExtension(bldr, s)
 		}
+	case *arrow.NullType:
+		return func(s string) {
+			if s != "" && !r.isNull(s) {
+				r.setParseError(fmt.Errorf("%w: expected null, got %s", arrow.ErrInvalid, s))
+			}
+			bldr.AppendNull()
+		}
 	default:
 		panic(fmt.Errorf("arrow/csv: unhandled field type %T", bldr.Type()))
 	}

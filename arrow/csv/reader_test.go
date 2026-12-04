@@ -194,6 +194,14 @@ func TestCSVReadInvalidFields(t *testing.T) {
 			},
 			ExpectedError: true,
 		},
+		{
+			Name: "InvalidNull",
+			Data: "hello",
+			Fields: []arrow.Field{
+				{Name: "null", Type: arrow.Null, Nullable: true},
+			},
+			ExpectedError: true,
+		},
 	}
 	for _, tc := range tests {
 		tc := tc
@@ -217,6 +225,26 @@ func TestCSVReadInvalidFields(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCSVReaderNullColumn(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	schema := arrow.NewSchema(
+		[]arrow.Field{
+			{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+			{Name: "nothing", Type: arrow.Null, Nullable: true},
+		},
+		nil,
+	)
+	r := csv.NewReader(strings.NewReader("1,\n2,\n"), schema, csv.WithAllocator(mem), csv.WithChunk(-1))
+	defer r.Release()
+
+	require.True(t, r.Next())
+	require.NoError(t, r.Err())
+	record := r.RecordBatch()
+	require.EqualValues(t, 2, record.NumRows())
+	assert.Equal(t, 2, record.Column(1).NullN())
 }
 
 func TestCSVListRoundTrip(t *testing.T) {
