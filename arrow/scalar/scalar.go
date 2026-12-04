@@ -32,7 +32,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/encoded"
 	"github.com/apache/arrow-go/v18/arrow/endian"
 	"github.com/apache/arrow-go/v18/arrow/float16"
@@ -278,7 +277,7 @@ func NewFloat16Scalar(val float16.Num) *Float16 {
 
 type Decimal128 struct {
 	scalar
-	Value decimal128.Num
+	Value decimal.Decimal128
 }
 
 func (s *Decimal128) Data() []byte {
@@ -341,7 +340,7 @@ func (s *Decimal128) CastTo(to arrow.DataType) (Scalar, error) {
 	return nil, fmt.Errorf("cannot cast non-nil decimal128 scalar to type %s", to)
 }
 
-func NewDecimal128Scalar(val decimal128.Num, typ arrow.DataType) *Decimal128 {
+func NewDecimal128Scalar(val decimal.Decimal128, typ arrow.DataType) *Decimal128 {
 	return &Decimal128{scalar{typ, true}, val}
 }
 
@@ -912,7 +911,7 @@ func MakeArrayFromScalar(sc Scalar, length int, mem memory.Allocator) (arrow.Arr
 		}()
 		return array.MakeFromData(data), nil
 	case *Decimal128:
-		data := finishFixedWidth(arrow.Decimal128Traits.CastToBytes([]decimal128.Num{s.Value}))
+		data := finishFixedWidth(arrow.Decimal128Traits.CastToBytes([]decimal.Decimal128{s.Value}))
 		defer data.Release()
 		return array.MakeFromData(data), nil
 	case *Decimal256:
@@ -1214,7 +1213,7 @@ func Hash(seed maphash.Seed, s Scalar) uint64 {
 			binary.Write(&h, endian.Native, uint64(v))
 		case float16.Num:
 			binary.Write(&h, endian.Native, v.Uint16())
-		case decimal128.Num:
+		case decimal.Decimal128:
 			binary.Write(&h, endian.Native, v.LowBits())
 			hash()
 			binary.Write(&h, endian.Native, uint64(v.HighBits()))

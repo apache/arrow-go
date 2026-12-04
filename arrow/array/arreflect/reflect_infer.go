@@ -24,7 +24,6 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 )
 
 var (
@@ -32,7 +31,7 @@ var (
 	typeOfDuration  = reflect.TypeOf(time.Duration(0))
 	typeOfDec32     = reflect.TypeOf(decimal.Decimal32(0))
 	typeOfDec64     = reflect.TypeOf(decimal.Decimal64(0))
-	typeOfDec128    = reflect.TypeOf(decimal128.Num{})
+	typeOfDec128    = reflect.TypeOf(decimal.Decimal128{})
 	typeOfDec256    = reflect.TypeOf(decimal.Decimal256{})
 	typeOfByteSlice = reflect.TypeOf([]byte{})
 	typeOfInt       = reflect.TypeOf(int(0))

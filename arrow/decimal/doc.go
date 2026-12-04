@@ -18,7 +18,8 @@
 // [Decimal128] and [Decimal256]. A value holds only the integer coefficient:
 // functions and methods take the precision and scale as arguments.
 //
-// The decimal256 package provides the Decimal256 API under its original
-// names, such as decimal256.Num and decimal256.FromString, as aliases of and
-// forwarders to this package.
+// The decimal128 and decimal256 packages provide the Decimal128 and Decimal256
+// APIs under their original names, such as decimal128.Num, decimal128.FromString,
+// decimal256.Num and decimal256.FromString, as aliases of and forwarders to this
+// package.
 package decimal

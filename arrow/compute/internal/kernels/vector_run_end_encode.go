@@ -28,7 +28,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	dec "github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -498,7 +497,7 @@ func newEncoder[R RunEndsType](input *exec.ArraySpan) encoder {
 	case arrow.FLOAT64:
 		return createEncoder[R, float64](input)
 	case arrow.DECIMAL128:
-		return createEncoder[R, decimal128.Num](input)
+		return createEncoder[R, dec.Decimal128](input)
 	case arrow.DECIMAL256:
 		return createEncoder[R, dec.Decimal256](input)
 	case arrow.INTERVAL_DAY_TIME:

@@ -30,7 +30,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -66,7 +65,7 @@ func nullableRoot(manifest *SchemaManifest, field *SchemaField) bool {
 	return nullable
 }
 
-func decimal128FitsInt32(val decimal128.Num) bool {
+func decimal128FitsInt32(val decimal.Decimal128) bool {
 	switch val.HighBits() {
 	case 0:
 		return val.LowBits() <= math.MaxInt32
@@ -77,7 +76,7 @@ func decimal128FitsInt32(val decimal128.Num) bool {
 	}
 }
 
-func decimal128FitsInt64(val decimal128.Num) bool {
+func decimal128FitsInt64(val decimal.Decimal128) bool {
 	switch val.HighBits() {
 	case 0:
 		return val.LowBits() <= math.MaxInt64
@@ -120,8 +119,8 @@ func targetDecimalPrecision(cw file.ColumnChunkWriter) (int32, bool) {
 	return logical.Precision(), true
 }
 
-func decimal128FitsTargetPrecision(val decimal128.Num, precision int32) bool {
-	if precision <= 0 || precision > decimal128.MaxPrecision {
+func decimal128FitsTargetPrecision(val decimal.Decimal128, precision int32) bool {
+	if precision <= 0 || precision > int32(decimal.MaxPrecision[decimal.Decimal128]()) {
 		return false
 	}
 	// Abs overflows for the minimum two's-complement value.
@@ -765,7 +764,7 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			ctx.dataBuffer.ResizeNoShrink((leafArr.Len() - leafArr.NullN()) * dt.BitWidth())
 			scratch := ctx.dataBuffer.Bytes()
 			typeLen := wr.Descr().TypeLength()
-			fixDecimalEndianness := func(in decimal128.Num) parquet.FixedLenByteArray {
+			fixDecimalEndianness := func(in decimal.Decimal128) parquet.FixedLenByteArray {
 				out := scratch[offset : offset+typeLen]
 				binary.BigEndian.PutUint64(scratch, uint64(in.HighBits()))
 				binary.BigEndian.PutUint64(scratch[arrow.Uint64SizeBytes:], in.LowBits())

@@ -24,7 +24,6 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 )
 
 // FormatDecimalG formats n, a value of type typ, in 'g' style. It returns an
@@ -37,7 +36,7 @@ func FormatDecimalG[T interface{ ToBigFloat(int32) *big.Float }](n T, typ arrow.
 	var maxScale int32
 	switch typ.ID() {
 	case arrow.DECIMAL128:
-		maxScale = decimal128.MaxScale
+		maxScale = int32(decimal.MaxScale[decimal.Decimal128]())
 	case arrow.DECIMAL256:
 		maxScale = int32(decimal.MaxScale[decimal.Decimal256]())
 	}

@@ -22,7 +22,6 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/internal/utils"
 )
 
@@ -102,7 +101,7 @@ func (s *decimalScalar[T]) CastTo(to arrow.DataType) (Scalar, error) {
 	case arrow.DECIMAL64:
 		return NewDecimal64Scalar(decimal.Decimal64(newVal.LowBits()), to), nil
 	case arrow.DECIMAL128:
-		return NewDecimal128Scalar(decimal128.New(int64(newVal.Array()[1]), newVal.LowBits()), to), nil
+		return NewDecimal128Scalar(decimal.NewDecimal128(int64(newVal.Array()[1]), newVal.LowBits()), to), nil
 	default:
 		return NewDecimal256Scalar(newVal, to), nil
 	}
@@ -114,7 +113,7 @@ func toDecimal256[T decimal.DecimalTypes](v T) decimal.Decimal256 {
 		return decimal.Decimal256FromI64(int64(v))
 	case decimal.Decimal64:
 		return decimal.Decimal256FromI64(int64(v))
-	case decimal128.Num:
+	case decimal.Decimal128:
 		return decimal.Decimal256FromDecimal128(v)
 	default:
 		return v.(decimal.Decimal256)

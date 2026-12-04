@@ -28,7 +28,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/json"
@@ -1702,12 +1701,12 @@ func (b *shreddedPrimitiveBuilder) tryTyped(v variant.Value) (residual []byte) {
 		switch val := v.Value().(type) {
 		case variant.DecimalValue[decimal.Decimal32]:
 			if decimalCanFit(dt, val) {
-				bldr.Append(decimal128.FromI64(int64(val.Value.(decimal.Decimal32))))
+				bldr.Append(decimal.Decimal128FromI64(int64(val.Value.(decimal.Decimal32))))
 				return nil
 			}
 		case variant.DecimalValue[decimal.Decimal64]:
 			if decimalCanFit(dt, val) {
-				bldr.Append(decimal128.FromI64(int64(val.Value.(decimal.Decimal64))))
+				bldr.Append(decimal.Decimal128FromI64(int64(val.Value.(decimal.Decimal64))))
 				return nil
 			}
 		case variant.DecimalValue[decimal.Decimal128]:

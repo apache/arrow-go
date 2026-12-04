@@ -26,7 +26,7 @@ import (
 	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	hambaAvro "github.com/hamba/avro/v2"
@@ -542,7 +542,7 @@ func avroLogicalToArrowField(n *schemaNode) {
 	// precision, a JSON integer representing the (maximum) precision of decimals stored in this type (required).
 	case "decimal":
 		id := arrow.DECIMAL128
-		if n.node.Precision > decimal128.MaxPrecision {
+		if n.node.Precision > decimal.MaxPrecision[decimal.Decimal128]() {
 			id = arrow.DECIMAL256
 		}
 		var err error

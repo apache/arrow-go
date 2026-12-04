@@ -27,7 +27,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
@@ -586,7 +585,7 @@ func MakeScalarParam(val interface{}, dt arrow.DataType) (Scalar, error) {
 				return NewFixedSizeBinaryScalar(memory.NewBufferBytes([]byte(v)), ty), nil
 			case arrow.DECIMAL128:
 				ty := dt.(*arrow.Decimal128Type)
-				n, err := decimal128.FromString(v, ty.Precision, ty.Scale)
+				n, err := decimal.Decimal128FromString(v, ty.Precision, ty.Scale)
 				if err != nil {
 					return nil, err
 				}
@@ -670,7 +669,7 @@ func MakeScalarParam(val interface{}, dt arrow.DataType) (Scalar, error) {
 		}
 
 		return NewDecimal64Scalar(v, dt), nil
-	case decimal128.Num:
+	case decimal.Decimal128:
 		if _, ok := dt.(*arrow.Decimal128Type); !ok {
 			return nil, fmt.Errorf("mismatch cannot create decimal128 scalar with incorrect data type")
 		}
@@ -938,7 +937,7 @@ func ParseScalar(dt arrow.DataType, val string) (Scalar, error) {
 		return NewDecimal64Scalar(n, typ), nil
 	case arrow.DECIMAL128:
 		typ := dt.(*arrow.Decimal128Type)
-		n, err := decimal128.FromString(val, typ.Precision, typ.Scale)
+		n, err := decimal.Decimal128FromString(val, typ.Precision, typ.Scale)
 		if err != nil {
 			return nil, err
 		}

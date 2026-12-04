@@ -26,7 +26,6 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 )
 
 type Int8 struct {
@@ -87,7 +86,7 @@ func (s *Int8) CastTo(dt arrow.DataType) (Scalar, error) {
 	case *arrow.LargeStringType:
 		return NewLargeStringScalar(fmt.Sprintf("%v", s.Value)), nil
 	case *arrow.Decimal128Type:
-		return NewDecimal128Scalar(decimal128.FromI64(int64(s.Value)), dt), nil
+		return NewDecimal128Scalar(decimal.Decimal128FromI64(int64(s.Value)), dt), nil
 	case *arrow.Decimal256Type:
 		return NewDecimal256Scalar(decimal.Decimal256FromI64(int64(s.Value)), dt), nil
 	}
@@ -157,7 +156,7 @@ func (s *Int16) CastTo(dt arrow.DataType) (Scalar, error) {
 	case *arrow.LargeStringType:
 		return NewLargeStringScalar(fmt.Sprintf("%v", s.Value)), nil
 	case *arrow.Decimal128Type:
-		return NewDecimal128Scalar(decimal128.FromI64(int64(s.Value)), dt), nil
+		return NewDecimal128Scalar(decimal.Decimal128FromI64(int64(s.Value)), dt), nil
 	case *arrow.Decimal256Type:
 		return NewDecimal256Scalar(decimal.Decimal256FromI64(int64(s.Value)), dt), nil
 	}
@@ -227,7 +226,7 @@ func (s *Int32) CastTo(dt arrow.DataType) (Scalar, error) {
 	case *arrow.LargeStringType:
 		return NewLargeStringScalar(fmt.Sprintf("%v", s.Value)), nil
 	case *arrow.Decimal128Type:
-		return NewDecimal128Scalar(decimal128.FromI64(int64(s.Value)), dt), nil
+		return NewDecimal128Scalar(decimal.Decimal128FromI64(int64(s.Value)), dt), nil
 	case *arrow.Decimal256Type:
 		return NewDecimal256Scalar(decimal.Decimal256FromI64(int64(s.Value)), dt), nil
 	}
@@ -297,7 +296,7 @@ func (s *Int64) CastTo(dt arrow.DataType) (Scalar, error) {
 	case *arrow.LargeStringType:
 		return NewLargeStringScalar(fmt.Sprintf("%v", s.Value)), nil
 	case *arrow.Decimal128Type:
-		return NewDecimal128Scalar(decimal128.FromI64(int64(s.Value)), dt), nil
+		return NewDecimal128Scalar(decimal.Decimal128FromI64(int64(s.Value)), dt), nil
 	case *arrow.Decimal256Type:
 		return NewDecimal256Scalar(decimal.Decimal256FromI64(int64(s.Value)), dt), nil
 	}
@@ -367,7 +366,7 @@ func (s *Uint8) CastTo(dt arrow.DataType) (Scalar, error) {
 	case *arrow.LargeStringType:
 		return NewLargeStringScalar(fmt.Sprintf("%v", s.Value)), nil
 	case *arrow.Decimal128Type:
-		return NewDecimal128Scalar(decimal128.FromI64(int64(s.Value)), dt), nil
+		return NewDecimal128Scalar(decimal.Decimal128FromI64(int64(s.Value)), dt), nil
 	case *arrow.Decimal256Type:
 		return NewDecimal256Scalar(decimal.Decimal256FromI64(int64(s.Value)), dt), nil
 	}
@@ -437,7 +436,7 @@ func (s *Uint16) CastTo(dt arrow.DataType) (Scalar, error) {
 	case *arrow.LargeStringType:
 		return NewLargeStringScalar(fmt.Sprintf("%v", s.Value)), nil
 	case *arrow.Decimal128Type:
-		return NewDecimal128Scalar(decimal128.FromI64(int64(s.Value)), dt), nil
+		return NewDecimal128Scalar(decimal.Decimal128FromI64(int64(s.Value)), dt), nil
 	case *arrow.Decimal256Type:
 		return NewDecimal256Scalar(decimal.Decimal256FromI64(int64(s.Value)), dt), nil
 	}
@@ -507,7 +506,7 @@ func (s *Uint32) CastTo(dt arrow.DataType) (Scalar, error) {
 	case *arrow.LargeStringType:
 		return NewLargeStringScalar(fmt.Sprintf("%v", s.Value)), nil
 	case *arrow.Decimal128Type:
-		return NewDecimal128Scalar(decimal128.FromI64(int64(s.Value)), dt), nil
+		return NewDecimal128Scalar(decimal.Decimal128FromI64(int64(s.Value)), dt), nil
 	case *arrow.Decimal256Type:
 		return NewDecimal256Scalar(decimal.Decimal256FromI64(int64(s.Value)), dt), nil
 	}
@@ -577,7 +576,7 @@ func (s *Uint64) CastTo(dt arrow.DataType) (Scalar, error) {
 	case *arrow.LargeStringType:
 		return NewLargeStringScalar(fmt.Sprintf("%v", s.Value)), nil
 	case *arrow.Decimal128Type:
-		return NewDecimal128Scalar(decimal128.FromU64(s.Value), dt), nil
+		return NewDecimal128Scalar(decimal.Decimal128FromU64(s.Value), dt), nil
 	case *arrow.Decimal256Type:
 		return NewDecimal256Scalar(decimal.Decimal256FromU64(s.Value), dt), nil
 	}
@@ -658,7 +657,7 @@ func (s *Float32) CastTo(dt arrow.DataType) (Scalar, error) {
 	case *arrow.LargeStringType:
 		return NewLargeStringScalar(fmt.Sprintf("%v", s.Value)), nil
 	case *arrow.Decimal128Type:
-		v, err := decimal128.FromFloat32(s.Value, dt.Precision, dt.Scale)
+		v, err := decimal.Decimal128FromFloat32(s.Value, dt.Precision, dt.Scale)
 		if err != nil {
 			return nil, err
 		}
@@ -747,7 +746,7 @@ func (s *Float64) CastTo(dt arrow.DataType) (Scalar, error) {
 	case *arrow.LargeStringType:
 		return NewLargeStringScalar(fmt.Sprintf("%v", s.Value)), nil
 	case *arrow.Decimal128Type:
-		v, err := decimal128.FromFloat64(s.Value, dt.Precision, dt.Scale)
+		v, err := decimal.Decimal128FromFloat(s.Value, dt.Precision, dt.Scale)
 		if err != nil {
 			return nil, err
 		}

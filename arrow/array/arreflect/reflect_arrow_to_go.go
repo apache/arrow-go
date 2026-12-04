@@ -324,7 +324,7 @@ func setDecimalValue(v reflect.Value, arr arrow.Array, i int) error {
 			return err
 		}
 		if v.Type() != typeOfDec128 {
-			return fmt.Errorf("cannot set decimal128.Num into %s: %w", v.Type(), ErrTypeMismatch)
+			return fmt.Errorf("cannot set decimal.Decimal128 into %s: %w", v.Type(), ErrTypeMismatch)
 		}
 		num := a.Value(i)
 		v.Set(reflect.ValueOf(num))
