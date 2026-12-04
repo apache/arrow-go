@@ -23,14 +23,50 @@ import (
 	"sync"
 )
 
+type bloomCleanup struct {
+	active bool
+}
+
 func addCleanup(bf *blockSplitBloomFilter, bufferPool *sync.Pool) {
+	if bufferPool != nil {
+		bf.pooled = true
+	}
 	runtime.SetFinalizer(bf, func(f *blockSplitBloomFilter) {
 		if bufferPool != nil {
 			f.data.ResizeNoShrink(0)
 			bufferPool.Put(f.data)
 		} else {
-			f.data.Release()
+			releaseBuffer(f.data)
 		}
 	})
-	bf.cancelCleanup = func() { runtime.SetFinalizer(bf, nil) }
+	bf.cleanup.active = true
+}
+
+func addTrackedCleanup(bf *blockSplitBloomFilter, state *bloomBufferPoolState) {
+	bf.pooled = true
+	runtime.SetFinalizer(bf, func(f *blockSplitBloomFilter) {
+		state.put(f.data)
+	})
+	bf.cleanup.active = true
+}
+
+func stopCleanup(bf *blockSplitBloomFilter) {
+	if bf.cleanup.active {
+		runtime.SetFinalizer(bf, nil)
+		bf.cleanup.active = false
+	}
+}
+
+func addPoolCleanup(p *bloomBufferPool) {
+	runtime.SetFinalizer(p, func(pool *bloomBufferPool) {
+		pool.state.close()
+	})
+	p.cleanup.active = true
+}
+
+func stopPoolCleanup(p *bloomBufferPool) {
+	if p.cleanup.active {
+		runtime.SetFinalizer(p, nil)
+		p.cleanup.active = false
+	}
 }

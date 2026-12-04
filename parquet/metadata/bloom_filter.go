@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"runtime"
 	"sync"
 	"unsafe"
 
@@ -550,11 +551,12 @@ type blockSplitBloomFilter struct {
 	data     *memory.Buffer
 	bitset32 []uint32
 
-	hasher        Hasher
-	algorithm     format.BloomFilterAlgorithm
-	hashStrategy  format.BloomFilterHash
-	compression   format.BloomFilterCompression
-	cancelCleanup func()
+	hasher       Hasher
+	algorithm    format.BloomFilterAlgorithm
+	hashStrategy format.BloomFilterHash
+	compression  format.BloomFilterCompression
+	cleanup      bloomCleanup
+	pooled       bool
 }
 
 func (b *blockSplitBloomFilter) getAlg() *format.BloomFilterAlgorithm {
@@ -595,15 +597,22 @@ func (b *blockSplitBloomFilter) Size() int64 {
 	return int64(len(b.bitset32) * 4)
 }
 
-func (b *blockSplitBloomFilter) Release() {
-	if b.cancelCleanup != nil {
-		b.cancelCleanup()
-		b.cancelCleanup = nil
+func releaseBuffer(buf *memory.Buffer) {
+	if buf == nil {
+		return
 	}
+	// Clear any GC finalizer (e.g. from file.Reader's bufferPool) before explicit release.
+	runtime.SetFinalizer(buf, nil)
+	buf.Release()
+}
+
+func (b *blockSplitBloomFilter) Release() {
+	stopCleanup(b)
 	if b.data != nil {
-		b.data.Release()
+		releaseBuffer(b.data)
 		b.data = nil
 		b.bitset32 = nil
+		b.pooled = false
 	}
 }
 
@@ -707,12 +716,140 @@ func validateBloomFilterHeader(hdr *format.BloomFilterHeader) error {
 	return nil
 }
 
+type bloomBufferPoolState struct {
+	mu     sync.Mutex
+	mem    memory.Allocator
+	idle   []*memory.Buffer
+	closed bool
+}
+
+func (s *bloomBufferPoolState) get() *memory.Buffer {
+	s.mu.Lock()
+	if n := len(s.idle); n > 0 {
+		buf := s.idle[n-1]
+		s.idle[n-1] = nil
+		s.idle = s.idle[:n-1]
+		s.mu.Unlock()
+		return buf
+	}
+	mem := s.mem
+	s.mu.Unlock()
+	return memory.NewResizableBuffer(mem)
+}
+
+func (s *bloomBufferPoolState) put(buf *memory.Buffer) {
+	if buf == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		releaseBuffer(buf)
+		return
+	}
+	buf.ResizeNoShrink(0)
+	s.idle = append(s.idle, buf)
+	s.mu.Unlock()
+}
+
+func (s *bloomBufferPoolState) close() {
+	s.mu.Lock()
+	s.closed = true
+	idle := s.idle
+	s.idle = nil
+	s.mu.Unlock()
+	for _, buf := range idle {
+		releaseBuffer(buf)
+	}
+}
+
+type bloomBufferPool struct {
+	state     *bloomBufferPoolState
+	closeOnce sync.Once
+	cleanup   bloomCleanup
+}
+
+func newBloomBufferPool(mem memory.Allocator) *bloomBufferPool {
+	if mem == nil {
+		mem = memory.DefaultAllocator
+	}
+	p := &bloomBufferPool{
+		state: &bloomBufferPoolState{mem: mem},
+	}
+	addPoolCleanup(p)
+	return p
+}
+
+func (p *bloomBufferPool) close() {
+	if p == nil {
+		return
+	}
+	p.closeOnce.Do(func() {
+		stopPoolCleanup(p)
+		p.state.close()
+	})
+}
+
 type BloomFilterReader struct {
 	Input         parquet.ReaderAtSeeker
 	FileMetadata  *FileMetaData
 	Props         *parquet.ReaderProperties
 	FileDecryptor encryption.FileDecryptor
-	BufferPool    *sync.Pool
+	// BufferPool is used by struct-literal BloomFilterReaders when non-nil.
+	// Readers constructed via NewBloomFilterReader use an internal tracked
+	// freelist drained by Close and ignore BufferPool.
+	BufferPool *sync.Pool
+
+	poolMu      sync.Mutex
+	trackedPool *bloomBufferPool
+	closed      bool
+}
+
+// NewBloomFilterReader returns a BloomFilterReader backed by a reader-owned
+// tracked buffer freelist (ignoring BufferPool). Call Close to deterministically
+// release idle buffers.
+func NewBloomFilterReader(input parquet.ReaderAtSeeker, fileMeta *FileMetaData, props *parquet.ReaderProperties, fileDecryptor encryption.FileDecryptor) *BloomFilterReader {
+	var mem memory.Allocator
+	if props != nil {
+		mem = props.Allocator()
+	}
+	return &BloomFilterReader{
+		Input:         input,
+		FileMetadata:  fileMeta,
+		Props:         props,
+		FileDecryptor: fileDecryptor,
+		trackedPool:   newBloomBufferPool(mem),
+	}
+}
+
+func (r *BloomFilterReader) getTrackedPool() *bloomBufferPool {
+	r.poolMu.Lock()
+	defer r.poolMu.Unlock()
+	if r.trackedPool == nil && r.BufferPool == nil {
+		var mem memory.Allocator
+		if r.Props != nil {
+			mem = r.Props.Allocator()
+		}
+		r.trackedPool = newBloomBufferPool(mem)
+		if r.closed {
+			r.trackedPool.close()
+		}
+	}
+	return r.trackedPool
+}
+
+// Close deterministically releases all idle buffers held by the reader's
+// internal bloom filter buffer pool. It is safe to call more than once.
+func (r *BloomFilterReader) Close() error {
+	if r == nil {
+		return nil
+	}
+	r.poolMu.Lock()
+	r.closed = true
+	pool := r.trackedPool
+	r.poolMu.Unlock()
+	pool.close()
+	return nil
 }
 
 func (r *BloomFilterReader) RowGroup(i int) (*RowGroupBloomFilterReader, error) {
@@ -727,6 +864,7 @@ func (r *BloomFilterReader) RowGroup(i int) (*RowGroupBloomFilterReader, error) 
 		fileDecryptor:  r.FileDecryptor,
 		rgOrdinal:      int16(i),
 		bufferPool:     r.BufferPool,
+		trackedPool:    r.getTrackedPool(),
 		sourceFileSize: r.FileMetadata.sourceFileSize,
 	}, nil
 }
@@ -738,10 +876,41 @@ type RowGroupBloomFilterReader struct {
 	rgOrdinal      int16
 	sourceFileSize int64
 
-	bufferPool *sync.Pool
+	bufferPool  *sync.Pool
+	trackedPool *bloomBufferPool
+}
+
+func (r *RowGroupBloomFilterReader) getBuffer() *memory.Buffer {
+	if r.trackedPool != nil {
+		return r.trackedPool.state.get()
+	}
+	if r.bufferPool != nil {
+		return r.bufferPool.Get().(*memory.Buffer)
+	}
+	return memory.NewResizableBuffer(memory.DefaultAllocator)
+}
+
+func (r *RowGroupBloomFilterReader) putBuffer(buf *memory.Buffer) {
+	if buf == nil {
+		return
+	}
+	if r.trackedPool != nil {
+		r.trackedPool.state.put(buf)
+		return
+	}
+	if r.bufferPool != nil {
+		buf.ResizeNoShrink(0)
+		r.bufferPool.Put(buf)
+		return
+	}
+	releaseBuffer(buf)
 }
 
 func (r *RowGroupBloomFilterReader) GetColumnBloomFilter(i int) (BloomFilter, error) {
+	return r.getColumnBloomFilter(i, true)
+}
+
+func (r *RowGroupBloomFilterReader) getColumnBloomFilter(i int, registerCleanup bool) (BloomFilter, error) {
 	if i < 0 || i >= r.rgMeta.NumColumns() {
 		return nil, fmt.Errorf("column index %d out of range", i)
 	}
@@ -809,15 +978,14 @@ func (r *RowGroupBloomFilterReader) GetColumnBloomFilter(i int) (BloomFilter, er
 		}, nil
 	}
 
-	headerBuf := r.bufferPool.Get().(*memory.Buffer)
+	headerBuf := r.getBuffer()
 	headerBuf.ResizeNoShrink(int(bloomFilterReadSize))
 	if sectionSize := sectionRdr.Size(); sectionSize < int64(headerBuf.Len()) {
 		headerBuf.ResizeNoShrink(int(sectionSize))
 	}
 	defer func() {
 		if headerBuf != nil {
-			headerBuf.ResizeNoShrink(0)
-			r.bufferPool.Put(headerBuf)
+			r.putBuffer(headerBuf)
 		}
 	}()
 
@@ -841,7 +1009,7 @@ func (r *RowGroupBloomFilterReader) GetColumnBloomFilter(i int) (BloomFilter, er
 		// bloom filter data is entirely contained in the buffer we just read
 		bitset = headerBuf.Bytes()[headerSize : headerSize+int(bloomFilterSz)]
 	} else {
-		buf := r.bufferPool.Get().(*memory.Buffer)
+		buf := r.getBuffer()
 		buf.ResizeNoShrink(int(bloomFilterSz))
 		filterBytesInHeader := headerBuf.Len() - headerSize
 		if filterBytesInHeader > 0 {
@@ -849,13 +1017,11 @@ func (r *RowGroupBloomFilterReader) GetColumnBloomFilter(i int) (BloomFilter, er
 		}
 
 		if _, err = io.ReadFull(sectionRdr, buf.Bytes()[filterBytesInHeader:]); err != nil {
-			buf.ResizeNoShrink(0)
-			r.bufferPool.Put(buf)
+			r.putBuffer(buf)
 			return nil, err
 		}
 		bitset = buf.Bytes()
-		headerBuf.ResizeNoShrink(0)
-		r.bufferPool.Put(headerBuf)
+		r.putBuffer(headerBuf)
 		headerBuf = buf
 	}
 
@@ -866,9 +1032,16 @@ func (r *RowGroupBloomFilterReader) GetColumnBloomFilter(i int) (BloomFilter, er
 		algorithm:    *header.Algorithm,
 		hashStrategy: *header.Hash,
 		compression:  *header.Compression,
+		pooled:       r.trackedPool != nil || r.bufferPool != nil,
 	}
 	headerBuf = nil
-	addCleanup(bf, r.bufferPool)
+	if registerCleanup {
+		if r.trackedPool != nil {
+			addTrackedCleanup(bf, r.trackedPool.state)
+		} else {
+			addCleanup(bf, r.bufferPool)
+		}
+	}
 	return bf, nil
 }
 
@@ -878,7 +1051,7 @@ func (r *RowGroupBloomFilterReader) GetColumnBloomFilter(i int) (BloomFilter, er
 // is recycled immediately after fn returns. Callers must not retain, store,
 // or use the BloomFilter or its data outside the scope of the fn function.
 func (r *RowGroupBloomFilterReader) VisitColumnBloomFilter(i int, fn func(BloomFilter) error) error {
-	bf, err := r.GetColumnBloomFilter(i)
+	bf, err := r.getColumnBloomFilter(i, false)
 	if err != nil || bf == nil {
 		return err
 	}
@@ -899,31 +1072,49 @@ func (r *RowGroupBloomFilterReader) recycle(bf BloomFilter) {
 	}
 
 	b.bitset32 = nil
+	stopCleanup(b)
 
-	if r.bufferPool != nil && b.cancelCleanup != nil {
-		// Stop the GC cleanup so it can't return b.data to the pool a second time.
-		b.cancelCleanup()
-		b.cancelCleanup = nil
-		b.data.ResizeNoShrink(0)
-		r.bufferPool.Put(b.data)
-	} else if b.data != nil {
-		b.data.Release()
+	if b.data != nil {
+		if b.pooled {
+			r.putBuffer(b.data)
+		} else {
+			releaseBuffer(b.data)
+		}
+		b.data = nil
 	}
-
-	b.data = nil
+	b.pooled = false
 }
 
 type FileBloomFilterBuilder struct {
 	Schema    *schema.Schema
 	Encryptor encryption.FileEncryptor
 
-	rgMetaBldrs  []*RowGroupMetaDataBuilder
-	bloomFilters []map[string]BloomFilterBuilder
+	rgMetaBldrs      []*RowGroupMetaDataBuilder
+	bloomFilters     []map[string]BloomFilterBuilder
+	writtenRowGroups int
 }
 
 func (f *FileBloomFilterBuilder) AppendRowGroup(rgMeta *RowGroupMetaDataBuilder, filters map[string]BloomFilterBuilder) {
 	f.rgMetaBldrs = append(f.rgMetaBldrs, rgMeta)
 	f.bloomFilters = append(f.bloomFilters, filters)
+}
+
+// Release frees all bloom filter builders retained by f and clears its
+// internal state. It is safe to call on a nil receiver or more than once.
+func (f *FileBloomFilterBuilder) Release() {
+	if f == nil {
+		return
+	}
+	for _, filters := range f.bloomFilters {
+		for _, bf := range filters {
+			if bf != nil {
+				bf.Release()
+			}
+		}
+	}
+	f.rgMetaBldrs = nil
+	f.bloomFilters = nil
+	f.writtenRowGroups = 0
 }
 
 func (f *FileBloomFilterBuilder) WriteTo(w utils.WriterTell) error {
@@ -935,8 +1126,10 @@ func (f *FileBloomFilterBuilder) WriteTo(w utils.WriterTell) error {
 		hdr        format.BloomFilterHeader
 		serializer = thrift.NewThriftSerializer()
 	)
-	for rg, rgMeta := range f.rgMetaBldrs {
+	for rg := f.writtenRowGroups; rg < len(f.rgMetaBldrs); rg++ {
+		rgMeta := f.rgMetaBldrs[rg]
 		if len(f.bloomFilters[rg]) == 0 {
+			f.writtenRowGroups = rg + 1
 			continue
 		}
 
@@ -983,6 +1176,7 @@ func (f *FileBloomFilterBuilder) WriteTo(w utils.WriterTell) error {
 			dataWritten := int32(w.Tell() - offset)
 			col.chunk.MetaData.BloomFilterLength = &dataWritten
 		}
+		f.writtenRowGroups = rg + 1
 	}
 	return nil
 }
