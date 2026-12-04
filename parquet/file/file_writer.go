@@ -163,6 +163,26 @@ func (fw *Writer) TotalCompressedBytes() int64 {
 	return total
 }
 
+// RowGroupEstimatedBufferedStats returns the estimated byte breakdown of
+// unflushed encoder data currently buffered in memory for the open row group
+// (excluding buffered pages), or zero if no row group is open.
+func (fw *Writer) RowGroupEstimatedBufferedStats() BufferedStats {
+	if fw.rowGroupWriter != nil {
+		return fw.rowGroupWriter.EstimatedBufferedStats()
+	}
+	return BufferedStats{}
+}
+
+// RowGroupEstimatedBufferedBytes returns the estimated total in-memory buffered
+// bytes for the currently open row group, including buffered pages and
+// unflushed column encoder data, or 0 if no row group is open.
+func (fw *Writer) RowGroupEstimatedBufferedBytes() int64 {
+	if fw.rowGroupWriter != nil {
+		return fw.rowGroupWriter.EstimatedBufferedBytes()
+	}
+	return 0
+}
+
 // AppendBufferedRowGroup appends a rowgroup to the file and returns a writer
 // that buffers the row group in memory allowing writing multiple columns
 // at once to the row group. Data is not flushed out until the row group

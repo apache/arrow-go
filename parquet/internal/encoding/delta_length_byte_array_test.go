@@ -22,6 +22,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -121,4 +122,57 @@ func TestDeltaLengthByteArrayDecoderReusesLengthScratch(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, len(secondValues), decoded)
 	require.Equal(t, secondValues, secondOut)
+}
+
+func TestDeltaLengthByteArrayEstimatedDataEncodedSize(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	enc := NewEncoder(parquet.Types.ByteArray, parquet.Encodings.DeltaLengthByteArray, false, nil, mem).(*DeltaLengthByteArrayEncoder)
+	defer enc.Release()
+
+	assert.Zero(t, enc.EstimatedDataEncodedSize())
+
+	const n = 256
+	vals := make([]parquet.ByteArray, n)
+	var rawBytes int64
+	for i := range vals {
+		vals[i] = parquet.ByteArray("hello")
+		rawBytes += int64(len(vals[i]))
+	}
+	enc.Put(vals)
+
+	est := enc.EstimatedDataEncodedSize()
+	assert.Greater(t, est, rawBytes, "estimate should include both length encoder and raw byte buffers")
+
+	buf, err := enc.FlushValues()
+	require.NoError(t, err)
+	buf.Release()
+	assert.Zero(t, enc.EstimatedDataEncodedSize())
+
+	// Small batch (< 128 values) of empty strings still has buffered lengths.
+	enc.Put(make([]parquet.ByteArray, 10))
+	assert.Greater(t, enc.EstimatedDataEncodedSize(), int64(0))
+	buf, err = enc.FlushValues()
+	require.NoError(t, err)
+	buf.Release()
+	assert.Zero(t, enc.EstimatedDataEncodedSize())
+}
+
+func TestDeltaBitPackEstimatedDataEncodedSizeSmallBatch(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	enc := NewEncoder(parquet.Types.Int64, parquet.Encodings.DeltaBinaryPacked, false, nil, mem).(*DeltaBitPackInt64Encoder)
+	defer enc.Release()
+
+	assert.Zero(t, enc.EstimatedDataEncodedSize())
+
+	enc.Put([]int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
+	assert.Greater(t, enc.EstimatedDataEncodedSize(), int64(0))
+
+	buf, err := enc.FlushValues()
+	require.NoError(t, err)
+	buf.Release()
+	assert.Zero(t, enc.EstimatedDataEncodedSize())
 }
