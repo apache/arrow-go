@@ -133,6 +133,41 @@ func DefaultColumnProperties() ColumnProperties {
 	}
 }
 
+// CDCOptions configures content-defined chunking of data pages.
+type CDCOptions struct {
+	// MinChunkSize is the minimum chunk size in bytes, 256 KiB by default. The
+	// rolling hash is not updated until this size is reached for each chunk. All
+	// data sent through the hash function counts towards the chunk size, including
+	// the definition and repetition levels, as 2 bytes each.
+	MinChunkSize int64
+	// MaxChunkSize is the maximum chunk size in bytes, 1 MiB by default. A new
+	// chunk is created whenever the chunk size reaches this value, but a nested
+	// record is never split, so a chunk of a nested column can exceed it by up to
+	// one record. The writer's DataPageSize limits the size of an encoded data page
+	// as well: setting it below MaxChunkSize doesn't affect the chunking
+	// effectiveness, but results in more small data pages.
+	MaxChunkSize int64
+	// NormLevel is the number of bits the gear hash mask is adjusted by, to center
+	// the chunk size around the average size more aggressively, 0 by default.
+	// Increasing it increases the probability of finding a chunk boundary, which
+	// improves the deduplication ratio but also increases the number of small
+	// chunks, resulting in many small data pages. Use 1 or 2 to reach a higher
+	// deduplication ratio at the expense of fragmentation. Negative values reduce
+	// the probability of finding a chunk boundary, resulting in larger chunks and
+	// fewer data pages. Values outside [-3, 3] are not recommended.
+	NormLevel int
+}
+
+// DefaultCDCOptions returns the default content-defined chunking options:
+// MinChunkSize of 256 KiB, MaxChunkSize of 1 MiB and NormLevel 0.
+func DefaultCDCOptions() CDCOptions {
+	return CDCOptions{
+		MinChunkSize: 256 * 1024,
+		MaxChunkSize: 1024 * 1024,
+		NormLevel:    0,
+	}
+}
+
 // SortingColumn specifies a sort order within a rowgroup of a specific leaf column.
 type SortingColumn = format.SortingColumn
 
@@ -476,6 +511,28 @@ func WithStoreDecimalAsInteger(enabled bool) WriterProperty {
 	}
 }
 
+// WithContentDefinedChunking enables content-defined chunking of data pages with
+// the given options, see CDCOptions. Content-defined chunking is experimental.
+//
+// Only pqarrow.FileWriter cuts pages at chunk boundaries: pqarrow.WriteArrowToColumn
+// returns an error when it is enabled, and the column writers of the file package
+// only use it to split pages by size independently of their write calls. The
+// chunking state of each leaf column carries over across row groups and write
+// calls for the life of the file, as in Arrow C++ 27.0.0 and later; earlier C++
+// versions restart it at every row group.
+//
+// Unlike the C++ implementation, a dictionary fallback does not end the current page,
+// and the cost-based dictionary fallback is only evaluated until the first page is cut,
+// so pages forced by CDC end that window earlier.
+//
+// Invalid options make pqarrow.NewFileWriter return an error.
+func WithContentDefinedChunking(opts CDCOptions) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		cfg.wr.cdcEnabled = true
+		cfg.wr.cdcOpts = opts
+	}
+}
+
 // WithSortingColumns allow specifying the sorting columns in the written metadata.
 // If this is set, the user should ensure that records are sorted by these columns,
 // otherwise the sorting data will be inconsistent with the sorting_columns metadata.
@@ -651,6 +708,8 @@ type WriterProperties struct {
 	rootRepetition      Repetition
 	storeDecimalAsInt   bool
 	maxBloomFilterBytes int64
+	cdcEnabled          bool
+	cdcOpts             CDCOptions
 
 	defColumnProps  ColumnProperties
 	columnProps     map[string]*ColumnProperties
@@ -1042,6 +1101,12 @@ func (w *WriterProperties) ColumnEncryptionProperties(path string) *ColumnEncryp
 // a fixed len byte array.
 func (w *WriterProperties) StoreDecimalAsInteger() bool {
 	return w.storeDecimalAsInt
+}
+
+// ContentDefinedChunking returns the content-defined chunking options and whether
+// content-defined chunking is enabled.
+func (w *WriterProperties) ContentDefinedChunking() (CDCOptions, bool) {
+	return w.cdcOpts, w.cdcEnabled
 }
 
 // MaxBloomFilterBytes returns the maximum number of bytes that a bloom filter can use

@@ -103,7 +103,6 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBatch(values []{{.name}}, defLevels, r
   // overflow in FlushCurrentPage when computing uncompressed page size.
   const maxSafeBatchDataSize int64 = 1 << 30 // 1GB
 
-  batchSize := w.props.WriteBatchSize()
   maxDefLevel := w.descr.MaxDefinitionLevel()
   requiresRowAlignment := (w.props.DataPageVersion() != parquet.DataPageV1 ||
     w.props.PageIndexEnabledFor(w.descr.Path())) &&
@@ -128,8 +127,7 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBatch(values []{{.name}}, defLevels, r
   }
 
   for levelOffset < n {
-    remaining := n - levelOffset
-    batch := min(remaining, batchSize)
+    batch := w.nextBatchSize(n - levelOffset)
 
     // Scan values to find safe batch boundary
     if values != nil {
@@ -242,7 +240,6 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBatchSpacedWithError(values []{{.name}
 {{- if .isByteArray}}
   const maxSafeBatchDataSize int64 = 1 << 30 // 1GB
 
-  batchSize := w.props.WriteBatchSize()
   requiresRowAlignment := (w.props.DataPageVersion() != parquet.DataPageV1 ||
     w.props.PageIndexEnabledFor(w.descr.Path())) &&
     repLevels != nil && w.descr.MaxRepetitionLevel() > 0
@@ -264,8 +261,7 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBatchSpacedWithError(values []{{.name}
   }
 
   for levelOffset < n {
-    remaining := n - levelOffset
-    batch := min(remaining, batchSize)
+    batch := w.nextBatchSize(n - levelOffset)
 
     if values != nil {
       var cumDataSize int64
