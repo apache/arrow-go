@@ -626,7 +626,13 @@ func (c *columnChunkReader) determineNumToRead(batchLen int64, defLvls, repLvls 
 		toRead = size
 	}
 
-	if c.descr.MaxRepetitionLevel() > 0 && repLvls != nil {
+	if c.descr.MaxRepetitionLevel() > 0 {
+		if repLvls == nil {
+			// keep the repetition levels in step with the definition levels for
+			// later reads and skips on this page
+			err = c.cacheRepLevels()
+			return
+		}
 		nreps, repErr := c.readRepetitionLevels(repLvls[:size])
 		if repErr != nil {
 			err = repErr
@@ -695,6 +701,22 @@ func (c *columnChunkReader) seekEnded(rowIdx int64) error {
 	return c.err
 }
 
+// cacheRepLevels decodes the rest of the page's repetition levels into
+// repLvlBuffer, at their page positions, unless they are already there.
+func (c *columnChunkReader) cacheRepLevels() error {
+	if len(c.repLvlBuffer) > 0 {
+		return nil
+	}
+	buf := c.getRepLvlBuffer(c.numBuffered)
+	nreps, _, err := c.repetitionDecoder.Decode(buf[c.numDecoded:])
+	if err != nil {
+		c.repLvlBuffer = c.repLvlBuffer[:0]
+		return err
+	}
+	c.repLvlBuffer = buf[:c.numDecoded+int64(nreps)]
+	return nil
+}
+
 func (c *columnChunkReader) skipRows(nrows int64) (int64, error) {
 	toSkip := nrows
 	for c.HasNext() {
@@ -737,15 +759,9 @@ func (c *columnChunkReader) skipRows(nrows int64) (int64, error) {
 			// because there could be multiple values per row. So we decode the
 			// rest of the page's repetition levels once, at their page
 			// positions, and then go through them to find the right row.
-			if len(c.repLvlBuffer) == 0 {
-				buf := c.getRepLvlBuffer(c.numBuffered)
-				nreps, _, err := c.repetitionDecoder.Decode(buf[c.numDecoded:])
-				if err != nil {
-					c.repLvlBuffer = c.repLvlBuffer[:0]
-					c.err = err
-					return nrows - toSkip, err
-				}
-				c.repLvlBuffer = buf[:c.numDecoded+int64(nreps)]
+			if err := c.cacheRepLevels(); err != nil {
+				c.err = err
+				return nrows - toSkip, err
 			}
 
 			// A record can span a page boundary, so the page may begin with the tail
