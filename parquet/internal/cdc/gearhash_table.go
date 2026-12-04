@@ -16,12 +16,12 @@
 
 package cdc
 
-// numGearTables is the number of gear hash tables.
-const numGearTables = 8
+// numGearhashTables is the number of gear hash tables.
+const numGearhashTables = 8
 
-// gearTables are the gear hash tables of the rolling hash, copied from
+// gearhashTable holds the gear hash tables of the rolling hash, copied from
 // Arrow C++'s cpp/src/parquet/chunker_internal_generated.h.
-var gearTables = [numGearTables][256]uint64{
+var gearhashTable = [numGearhashTables][256]uint64{
 	{ // seed = 0
 		0xf09f35a563783945, 0x0dcc5b3bc5ae410a, 0x63f1ea8d22554270, 0xfbe5ee7bd05a7b61,
 		0x3f692ed5e9934aba, 0xaab3755952250eb8, 0xdefb168dc2888fa5, 0x501b36f7c77a7d47,

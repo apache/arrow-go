@@ -61,7 +61,7 @@ func TestNewChunkerValidation(t *testing.T) {
 	for _, tt := range valid {
 		c, err := NewChunker(tt.opts)
 		require.NoError(t, err, "%+v", tt.opts)
-		assert.Equal(t, tt.mask, c.mask, "%+v", tt.opts)
+		assert.Equal(t, tt.mask, c.rollingHashMask, "%+v", tt.opts)
 	}
 
 	invalid := []parquet.CDCOptions{
@@ -152,7 +152,7 @@ func (in chunkInput) slice(from, to int) chunkInput {
 // starts at a record boundary.
 func (in chunkInput) chunks(t *testing.T, c *Chunker) []Chunk {
 	t.Helper()
-	chunks, err := c.Chunks(in.levels, in.def, in.rep, in.values)
+	chunks, err := c.GetChunks(in.levels, in.def, in.rep, in.values)
 	require.NoError(t, err)
 	var levelOffset, valueOffset int64
 	for i, ch := range chunks {
@@ -249,9 +249,9 @@ func TestChunksMissingLevels(t *testing.T) {
 	inputs := testInputs(t)
 	nullable, list := inputs["nullable"], inputs["list"]
 	c := newTestChunker(t, testOptions)
-	_, err := c.Chunks(nullable.levels, nil, nil, nullable.values)
+	_, err := c.GetChunks(nullable.levels, nil, nil, nullable.values)
 	assert.ErrorIs(t, err, arrow.ErrInvalid)
-	_, err = c.Chunks(list.levels, list.def, nil, list.values)
+	_, err = c.GetChunks(list.levels, list.def, nil, list.values)
 	assert.ErrorIs(t, err, arrow.ErrInvalid)
 
 	// fewer values than the levels of a flat column
@@ -260,7 +260,7 @@ func TestChunksMissingLevels(t *testing.T) {
 	sb.AppendValues([]string{"a", "b", "c", "d", "e"}, nil)
 	short := sb.NewArray()
 	defer short.Release()
-	_, err = newTestChunker(t, parquet.CDCOptions{MinChunkSize: 0, MaxChunkSize: 64}).Chunks(
+	_, err = newTestChunker(t, parquet.CDCOptions{MinChunkSize: 0, MaxChunkSize: 64}).GetChunks(
 		file.LevelInfo{DefLevel: 1}, slices.Repeat([]int16{1}, 10), nil, short)
 	assert.ErrorIs(t, err, arrow.ErrInvalid)
 }
@@ -375,8 +375,7 @@ func TestChunksTypeDispatch(t *testing.T) {
 			h := splitmix(uint64(i))
 			values[i] = string(slices.Repeat([]byte{byte('a' + h%26)}, int(h>>32%24)))
 		}
-		// The view types take the general loop, the others the required one; a
-		// slice checks that both loops honor the array offset.
+		// They all chunk alike; a slice checks that the array offset is honored.
 		def := slices.Repeat([]int16{1}, len(values)-3)
 		var expected, expectedSlice, expectedNullable []Chunk
 		for i, dt := range []arrow.DataType{
@@ -420,14 +419,14 @@ func TestChunksTypeDispatch(t *testing.T) {
 	t.Run("struct", func(t *testing.T) {
 		arr := array.MakeArrayOfNull(mem, arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true}), 4)
 		defer arr.Release()
-		_, err := newTestChunker(t, testOptions).Chunks(file.LevelInfo{}, nil, nil, arr)
+		_, err := newTestChunker(t, testOptions).GetChunks(file.LevelInfo{}, nil, nil, arr)
 		require.ErrorIs(t, err, arrow.ErrNotImplemented)
 	})
 }
 
-// TestChunksWordsMatchBytes checks that fixed-width values, read by word for 1,
-// 2, 4 and 8 bytes, chunk exactly like the fixed-size binary values of their
-// little-endian bytes, on any host.
+// TestChunksWordsMatchBytes checks that fixed-width values chunk exactly like the
+// fixed-size binary values of their bytes: integers of 1, 2, 4 and 8 bytes, read
+// by word, as their little-endian bytes on any host.
 func TestChunksWordsMatchBytes(t *testing.T) {
 	const numLevels = 1 << 13
 	intTypes := map[int]arrow.DataType{
@@ -459,12 +458,13 @@ func TestChunksWordsMatchBytes(t *testing.T) {
 						nulls++
 					}
 				}
-				// Decimals are native-endian 64-bit words, least significant first.
-				native, lane := raw, min(width, 8)
-				if endian.IsBigEndian {
+				// Integers are rolled as their little-endian bytes on any host,
+				// wider values as their bytes in memory.
+				native := raw
+				if endian.IsBigEndian && width <= 8 {
 					native = slices.Clone(raw)
-					for i := 0; i < len(native); i += lane {
-						slices.Reverse(native[i : i+lane])
+					for i := 0; i < len(native); i += width {
+						slices.Reverse(native[i : i+width])
 					}
 				}
 				newView := func(dt arrow.DataType, values []byte) arrow.Array {
@@ -648,7 +648,7 @@ func BenchmarkChunks(b *testing.B) {
 			require.NoError(b, err)
 			b.SetBytes(bm.bytes)
 			for b.Loop() {
-				_, err := c.Chunks(bm.in.levels, bm.in.def, bm.in.rep, bm.in.values)
+				_, err := c.GetChunks(bm.in.levels, bm.in.def, bm.in.rep, bm.in.values)
 				require.NoError(b, err)
 			}
 		})
