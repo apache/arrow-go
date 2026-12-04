@@ -670,6 +670,8 @@ type dictionaryBuilder struct {
 	dict        *Data
 }
 
+var errInsertDictNulls = fmt.Errorf("%w: cannot insert dictionary values containing nulls", arrow.ErrInvalid)
+
 func createDictBuilder[T arrow.ValueType](mem memory.Allocator, idxbldr IndexBuilder, memo hashing.MemoTable, dt *arrow.DictionaryType, init arrow.Array) DictionaryBuilder {
 	ret := &dictBuilder[T]{
 		dictionaryBuilder: dictionaryBuilder{
@@ -683,6 +685,7 @@ func createDictBuilder[T arrow.ValueType](mem memory.Allocator, idxbldr IndexBui
 
 	if init != nil {
 		if err := ret.InsertDictValues(init.(arrValues[T])); err != nil {
+			ret.Release()
 			panic(err)
 		}
 	}
@@ -704,22 +707,23 @@ func createBinaryDictBuilder(mem memory.Allocator, idxbldr IndexBuilder, memo ha
 		switch v := init.(type) {
 		case *String:
 			if err := ret.InsertStringDictValues(v); err != nil {
+				ret.Release()
 				panic(err)
 			}
 		case *Binary:
 			if err := ret.InsertDictValues(v); err != nil {
+				ret.Release()
 				panic(err)
 			}
 		case *LargeString, *LargeBinary, *StringView, *BinaryView:
+			if v.NullN() > 0 {
+				ret.Release()
+				panic(errInsertDictNulls)
+			}
 			valfn := getvalFn(v)
 			for i := 0; i < v.Len(); i++ {
-				var err error
-				if v.IsNull(i) {
-					err = ret.insertDictBytes(nil)
-				} else {
-					err = ret.insertDictValue(valfn(i))
-				}
-				if err != nil {
+				if err := ret.insertDictValue(valfn(i)); err != nil {
+					ret.Release()
 					panic(err)
 				}
 			}
@@ -742,7 +746,12 @@ func createFixedSizeDictBuilder[T fsbType](mem memory.Allocator, idxbldr IndexBu
 	ret.refCount.Add(1)
 
 	if init != nil {
+		if init.NullN() > 0 {
+			ret.Release()
+			panic(errInsertDictNulls)
+		}
 		if err := ret.InsertDictValues(init.(arrValues[T])); err != nil {
+			ret.Release()
 			panic(err)
 		}
 	}
@@ -778,6 +787,10 @@ func NewDictionaryBuilderWithDict(mem memory.Allocator, dt *arrow.DictionaryType
 			},
 		}
 		ret.refCount.Add(1)
+		if init != nil && init.NullN() > 0 {
+			ret.Release()
+			panic(errInsertDictNulls)
+		}
 		debug.Assert(init == nil, "arrow/array: doesn't make sense to init a null dictionary")
 		return ret
 	case arrow.UINT8:
@@ -818,6 +831,7 @@ func NewDictionaryBuilderWithDict(mem memory.Allocator, dt *arrow.DictionaryType
 
 		if init != nil {
 			if err = ret.InsertDictValues(init.(*FixedSizeBinary)); err != nil {
+				ret.Release()
 				panic(err)
 			}
 		}
@@ -1378,9 +1392,13 @@ func (b *dictBuilder[T]) Append(v T) error {
 
 type arrValues[T arrow.ValueType] interface {
 	Values() []T
+	NullN() int
 }
 
 func (b *dictBuilder[T]) InsertDictValues(arr arrValues[T]) (err error) {
+	if arr.NullN() > 0 {
+		return errInsertDictNulls
+	}
 	for _, v := range arr.Values() {
 		if err = b.insertDictValue(v); err != nil {
 			break
@@ -1438,6 +1456,9 @@ func (b *BinaryDictionaryBuilder) InsertDictValues(arr *Binary) (err error) {
 	if !arrow.TypeEqual(arr.DataType(), b.dt.ValueType) {
 		return fmt.Errorf("dictionary insert type mismatch: cannot insert values of type %T to dictionary type %T", arr.DataType(), b.dt.ValueType)
 	}
+	if arr.NullN() > 0 {
+		return errInsertDictNulls
+	}
 
 	for i := 0; i < arr.Len(); i++ {
 		if err = b.insertDictBytes(arr.Value(i)); err != nil {
@@ -1450,6 +1471,9 @@ func (b *BinaryDictionaryBuilder) InsertDictValues(arr *Binary) (err error) {
 func (b *BinaryDictionaryBuilder) InsertStringDictValues(arr *String) (err error) {
 	if !arrow.TypeEqual(arr.DataType(), b.dt.ValueType) {
 		return fmt.Errorf("dictionary insert type mismatch: cannot insert values of type %T to dictionary type %T", arr.DataType(), b.dt.ValueType)
+	}
+	if arr.NullN() > 0 {
+		return errInsertDictNulls
 	}
 
 	for i := 0; i < arr.Len(); i++ {
@@ -1527,6 +1551,9 @@ func (b *fixedSizeDictionaryBuilder[T]) Append(v T) error {
 }
 
 func (b *fixedSizeDictionaryBuilder[T]) InsertDictValues(arr arrValues[T]) (err error) {
+	if arr.NullN() > 0 {
+		return errInsertDictNulls
+	}
 	data := arrow.GetBytes(arr.Values())
 	for len(data) > 0 {
 		if err = b.insertDictBytes(data[:b.byteWidth]); err != nil {
@@ -1553,6 +1580,9 @@ func (b *FixedSizeBinaryDictionaryBuilder) Append(v []byte) error {
 }
 
 func (b *FixedSizeBinaryDictionaryBuilder) InsertDictValues(arr *FixedSizeBinary) (err error) {
+	if arr.NullN() > 0 {
+		return errInsertDictNulls
+	}
 	var (
 		beg = arr.data.offset * b.byteWidth
 		end = (arr.data.offset + arr.data.length) * b.byteWidth
