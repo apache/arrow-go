@@ -194,6 +194,14 @@ func TestCSVReadInvalidFields(t *testing.T) {
 			},
 			ExpectedError: true,
 		},
+		{
+			Name: "InvalidNull",
+			Data: "hello",
+			Fields: []arrow.Field{
+				{Name: "null", Type: arrow.Null, Nullable: true},
+			},
+			ExpectedError: true,
+		},
 	}
 	for _, tc := range tests {
 		tc := tc

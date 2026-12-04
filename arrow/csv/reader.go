@@ -570,7 +570,10 @@ func (r *Reader) initFieldConverter(bldr array.Builder) func(string) {
 			r.parseExtension(bldr, s)
 		}
 	case *arrow.NullType:
-		return func(string) {
+		return func(s string) {
+			if s != "" && !r.isNull(s) {
+				r.setParseError(fmt.Errorf("%w: expected null, got %s", arrow.ErrInvalid, s))
+			}
 			bldr.AppendNull()
 		}
 	default:
