@@ -3286,6 +3286,26 @@ func TestFromScalarMapUnsupportedKeyOrItemType(t *testing.T) {
 	}
 }
 
+func TestFromScalarMapMetadataOwnsStrings(t *testing.T) {
+	mem := memory.NewCheckedAllocator(&zeroingAllocator{})
+	defer mem.AssertSize(t, 0)
+
+	meta := arrow.NewMetadata([]string{"k0", "k1"}, []string{"v0", "v1"})
+	sc, err := scalar.ToScalar(MetadataScalarTest{FieldMeta: []*arrow.Metadata{&meta}}, mem)
+	require.NoError(t, err)
+
+	var out MetadataScalarTest
+	err = scalar.FromScalarWithAllocator(sc.(*scalar.Struct), &out, mem)
+	sc.(*scalar.Struct).Release()
+	require.NoError(t, err)
+	mem.AssertSize(t, 0)
+
+	require.Len(t, out.FieldMeta, 1)
+	require.NotNil(t, out.FieldMeta[0])
+	assert.Equal(t, []string{"k0", "k1"}, out.FieldMeta[0].Keys())
+	assert.Equal(t, []string{"v0", "v1"}, out.FieldMeta[0].Values())
+}
+
 func TestToScalarReleasesPartialStructOnError(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)
