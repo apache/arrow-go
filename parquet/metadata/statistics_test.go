@@ -1197,6 +1197,108 @@ func TestNumericUpdateFromArrowNullsAndSlices(t *testing.T) {
 			assert.Equal(t, int64(0), stats.NumValues())
 		}
 	})
+
+	t.Run("same-width numeric mismatches leave counts unchanged", func(t *testing.T) {
+		f32Data := array.NewData(arrow.PrimitiveTypes.Float32, 3, []*memory.Buffer{
+			memory.NewBufferBytes([]byte{0b101}),
+			memory.NewBufferBytes(arrow.Float32Traits.CastToBytes([]float32{1.5, 0, -2.5})),
+		}, nil, 1, 0)
+		defer f32Data.Release()
+		f32Arr := array.MakeFromData(f32Data)
+		defer f32Arr.Release()
+
+		i32Data := array.NewData(arrow.PrimitiveTypes.Int32, 3, []*memory.Buffer{
+			memory.NewBufferBytes([]byte{0b101}),
+			memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{1, 0, -2})),
+		}, nil, 1, 0)
+		defer i32Data.Release()
+		i32Arr := array.MakeFromData(i32Data)
+		defer i32Arr.Release()
+
+		f64Data := array.NewData(arrow.PrimitiveTypes.Float64, 3, []*memory.Buffer{
+			memory.NewBufferBytes([]byte{0b101}),
+			memory.NewBufferBytes(arrow.Float64Traits.CastToBytes([]float64{1.5, 0, -2.5})),
+		}, nil, 1, 0)
+		defer f64Data.Release()
+		f64Arr := array.MakeFromData(f64Data)
+		defer f64Arr.Release()
+
+		i64Data := array.NewData(arrow.PrimitiveTypes.Int64, 3, []*memory.Buffer{
+			memory.NewBufferBytes([]byte{0b101}),
+			memory.NewBufferBytes(arrow.Int64Traits.CastToBytes([]int64{1, 0, -2})),
+		}, nil, 1, 0)
+		defer i64Data.Release()
+		i64Arr := array.MakeFromData(i64Data)
+		defer i64Arr.Release()
+
+		t.Run("Float32 array into Int32Statistics", func(t *testing.T) {
+			descr := schema.NewColumn(schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1), 1, 0)
+			stats := metadata.NewStatistics(descr, mem).(*metadata.Int32Statistics)
+			require.ErrorIs(t, stats.UpdateFromArrow(f32Arr, true), arrow.ErrInvalid)
+			assert.Equal(t, int64(0), stats.NullCount())
+			assert.Equal(t, int64(0), stats.NumValues())
+			assert.False(t, stats.HasMinMax())
+
+			stats.Update([]int32{10, 20}, 1)
+			require.ErrorIs(t, stats.UpdateFromArrow(f32Arr, true), arrow.ErrInvalid)
+			assert.Equal(t, int64(1), stats.NullCount())
+			assert.Equal(t, int64(2), stats.NumValues())
+			require.True(t, stats.HasMinMax())
+			assert.Equal(t, int32(10), stats.Min())
+			assert.Equal(t, int32(20), stats.Max())
+		})
+
+		t.Run("Int32 array into Float32Statistics", func(t *testing.T) {
+			descr := schema.NewColumn(schema.NewFloat32Node("f32", parquet.Repetitions.Optional, -1), 1, 0)
+			stats := metadata.NewStatistics(descr, mem).(*metadata.Float32Statistics)
+			require.ErrorIs(t, stats.UpdateFromArrow(i32Arr, true), arrow.ErrInvalid)
+			assert.Equal(t, int64(0), stats.NullCount())
+			assert.Equal(t, int64(0), stats.NumValues())
+			assert.False(t, stats.HasMinMax())
+
+			stats.Update([]float32{0.5, 2.5}, 1)
+			require.ErrorIs(t, stats.UpdateFromArrow(i32Arr, true), arrow.ErrInvalid)
+			assert.Equal(t, int64(1), stats.NullCount())
+			assert.Equal(t, int64(2), stats.NumValues())
+			require.True(t, stats.HasMinMax())
+			assert.Equal(t, float32(0.5), stats.Min())
+			assert.Equal(t, float32(2.5), stats.Max())
+		})
+
+		t.Run("Float64 array into Int64Statistics", func(t *testing.T) {
+			descr := schema.NewColumn(schema.NewInt64Node("i64", parquet.Repetitions.Optional, -1), 1, 0)
+			stats := metadata.NewStatistics(descr, mem).(*metadata.Int64Statistics)
+			require.ErrorIs(t, stats.UpdateFromArrow(f64Arr, true), arrow.ErrInvalid)
+			assert.Equal(t, int64(0), stats.NullCount())
+			assert.Equal(t, int64(0), stats.NumValues())
+			assert.False(t, stats.HasMinMax())
+
+			stats.Update([]int64{-5, 5}, 1)
+			require.ErrorIs(t, stats.UpdateFromArrow(f64Arr, true), arrow.ErrInvalid)
+			assert.Equal(t, int64(1), stats.NullCount())
+			assert.Equal(t, int64(2), stats.NumValues())
+			require.True(t, stats.HasMinMax())
+			assert.Equal(t, int64(-5), stats.Min())
+			assert.Equal(t, int64(5), stats.Max())
+		})
+
+		t.Run("Int64 array into Float64Statistics", func(t *testing.T) {
+			descr := schema.NewColumn(schema.NewFloat64Node("f64", parquet.Repetitions.Optional, -1), 1, 0)
+			stats := metadata.NewStatistics(descr, mem).(*metadata.Float64Statistics)
+			require.ErrorIs(t, stats.UpdateFromArrow(i64Arr, true), arrow.ErrInvalid)
+			assert.Equal(t, int64(0), stats.NullCount())
+			assert.Equal(t, int64(0), stats.NumValues())
+			assert.False(t, stats.HasMinMax())
+
+			stats.Update([]float64{-0.5, 0.5}, 1)
+			require.ErrorIs(t, stats.UpdateFromArrow(i64Arr, true), arrow.ErrInvalid)
+			assert.Equal(t, int64(1), stats.NullCount())
+			assert.Equal(t, int64(2), stats.NumValues())
+			require.True(t, stats.HasMinMax())
+			assert.Equal(t, -0.5, stats.Min())
+			assert.Equal(t, 0.5, stats.Max())
+		})
+	})
 }
 
 func TestFixedLenByteArrayUpdateFromArrowNullsAndSlices(t *testing.T) {
