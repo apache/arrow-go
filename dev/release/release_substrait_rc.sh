@@ -65,7 +65,7 @@ if grep -Eq '^[[:space:]]*replace([[:space:]]|\()' substrait/go.mod; then
   echo "substrait/go.mod must not have replace directives."
   exit 1
 fi
-arrow_go_version=$(awk '$1 == "github.com/apache/arrow-go/v18" { print $2 }' substrait/go.mod)
+arrow_go_version=$(awk '$1 ~ /^github\.com\/apache\/arrow-go\/v[0-9]+$/ { print $2 }' substrait/go.mod)
 if ! [[ "${arrow_go_version}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "substrait/go.mod must require a released Arrow Go version, not ${arrow_go_version:-none}."
   exit 1
@@ -108,9 +108,10 @@ if [ "${RELEASE_SIGN}" -gt 0 ]; then
     --dir . \
     --pattern "${tar_gz}" \
     --repo "${repository}" \
-    --skip-existing
+    --clobber
 
   echo "Signing tar.gz and creating checksums"
+  rm -f "${tar_gz}.asc"
   gpg --armor --output "${tar_gz}.asc" --detach-sig "${tar_gz}"
 fi
 
