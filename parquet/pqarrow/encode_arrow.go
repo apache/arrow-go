@@ -406,7 +406,7 @@ func writeArrowToColumn(ctx context.Context, cw file.ColumnChunkWriter, chunker 
 	if !ok {
 		return fmt.Errorf("%w: pqarrow: content-defined chunking needs a column writer that can end pages, got %T", arrow.ErrNotImplemented, cw)
 	}
-	chunks, err := chunker.Chunks(colLevelInfo, defLevels, repLevels, leafArr)
+	chunks, err := chunker.GetChunks(colLevelInfo, defLevels, repLevels, leafArr)
 	if err != nil {
 		return err
 	}
