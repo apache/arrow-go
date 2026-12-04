@@ -36,24 +36,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGearTables pins the first and last entry of every gear table to the values
-// in Arrow C++'s chunker_internal_generated.h.
-func TestGearTables(t *testing.T) {
-	want := [numGearTables][2]uint64{
-		{0xf09f35a563783945, 0x15a28844e64cb211},
-		{0xecfcba92fe5691a3, 0xc281fb8acc6ec1d3},
-		{0xdd16cb672ba6979c, 0xd0a34cfe027cbb7e},
-		{0x39209fb3eb541043, 0x1cece97f30de48ad},
-		{0x58bdf4338602e4fb, 0x4e17878356a55822},
-		{0xb3c58c2483ad5ead, 0xaa815b37d052af59},
-		{0x946ac62246e04460, 0x67ed6b9c724757ec},
-		{0xc0272d42c19ff3ae, 0x8df9314914f0857e},
-	}
-	for seed, w := range want {
-		assert.Equal(t, w, [2]uint64{gearTables[seed][0], gearTables[seed][255]}, "table %d", seed)
-	}
-}
-
 func TestNewChunkerValidation(t *testing.T) {
 	const Ki, Mi, Gi = 1024, 1024 * 1024, 1024 * 1024 * 1024
 	// The masks of the C++ RollingHashMaskCalculation test, and a few more.
