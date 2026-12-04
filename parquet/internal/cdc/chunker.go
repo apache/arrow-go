@@ -59,8 +59,6 @@
 //     section 6.2.1), https://www.cidrdb.org/cidr2023/papers/p43-low.pdf
 package cdc
 
-//go:generate go run gearhash_gen.go
-
 import (
 	"encoding/binary"
 	"fmt"
