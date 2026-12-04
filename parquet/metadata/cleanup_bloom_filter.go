@@ -25,14 +25,46 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
+type bloomCleanup struct {
+	cleanup runtime.Cleanup
+}
+
+func (c *bloomCleanup) stop() {
+	c.cleanup.Stop()
+	c.cleanup = runtime.Cleanup{}
+}
+
 func addCleanup(bf *blockSplitBloomFilter, bufferPool *sync.Pool) {
-	c := runtime.AddCleanup(bf, func(data *memory.Buffer) {
+	if bufferPool != nil {
+		bf.pooled = true
+	}
+	bf.cleanup.cleanup = runtime.AddCleanup(bf, func(data *memory.Buffer) {
 		if bufferPool != nil {
 			data.ResizeNoShrink(0)
 			bufferPool.Put(data)
 		} else {
-			data.Release()
+			releaseBuffer(data)
 		}
 	}, bf.data)
-	bf.cancelCleanup = c.Stop
+}
+
+func addTrackedCleanup(bf *blockSplitBloomFilter, state *bloomBufferPoolState) {
+	bf.pooled = true
+	bf.cleanup.cleanup = runtime.AddCleanup(bf, func(data *memory.Buffer) {
+		state.put(data)
+	}, bf.data)
+}
+
+func stopCleanup(bf *blockSplitBloomFilter) {
+	bf.cleanup.stop()
+}
+
+func addPoolCleanup(p *bloomBufferPool) {
+	p.cleanup.cleanup = runtime.AddCleanup(p, func(state *bloomBufferPoolState) {
+		state.close()
+	}, p.state)
+}
+
+func stopPoolCleanup(p *bloomBufferPool) {
+	p.cleanup.stop()
 }

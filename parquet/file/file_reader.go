@@ -146,6 +146,9 @@ func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, er
 		Decryptor:    f.fileDecryptor,
 	}
 
+	f.bloomFilterReader = metadata.NewBloomFilterReader(f.r, f.metadata, f.props, f.fileDecryptor)
+	f.bloomFilterReader.BufferPool = &f.bufferPool
+
 	return f, nil
 }
 
@@ -160,6 +163,9 @@ func (f *Reader) BufferPool() *sync.Pool {
 // Close will close the current reader, and if the underlying reader being used
 // is an `io.Closer` then Close will be called on it too.
 func (f *Reader) Close() error {
+	if f.bloomFilterReader != nil {
+		_ = f.bloomFilterReader.Close()
+	}
 	if r, ok := f.r.(io.Closer); ok {
 		return r.Close()
 	}
@@ -348,14 +354,5 @@ func (f *Reader) GetPageIndexReader() *metadata.PageIndexReader {
 }
 
 func (f *Reader) GetBloomFilterReader() *metadata.BloomFilterReader {
-	if f.bloomFilterReader == nil {
-		f.bloomFilterReader = &metadata.BloomFilterReader{
-			Input:         f.r,
-			FileMetadata:  f.metadata,
-			Props:         f.props,
-			FileDecryptor: f.fileDecryptor,
-			BufferPool:    &f.bufferPool,
-		}
-	}
 	return f.bloomFilterReader
 }
