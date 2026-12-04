@@ -459,23 +459,34 @@ func fromListScalar(s ListScalar, v reflect.Value) error {
 			return fmt.Errorf("unimplemented fromListScalar type %s to %s", arr.DataType(), v.Type().String())
 		}
 
-		var (
-			offsets    = arr.Offsets()
-			keys       = arr.Keys().(*array.Binary)
-			values     = arr.Items().(*array.Binary)
-			metaKeys   []string
-			metaValues []string
-		)
+		entries, ok := arr.ListValues().(*array.Struct)
+		if !ok || entries.NumField() < 2 {
+			return fmt.Errorf("%w: unsupported map entries type %s", arrow.ErrInvalid, arr.ListValues().DataType())
+		}
+		keys, ok := entries.Field(0).(*array.Binary)
+		if !ok {
+			return fmt.Errorf("%w: unsupported map key type %s", arrow.ErrInvalid, entries.Field(0).DataType())
+		}
+		values, ok := entries.Field(1).(*array.Binary)
+		if !ok {
+			return fmt.Errorf("%w: unsupported map item type %s", arrow.ErrInvalid, entries.Field(1).DataType())
+		}
 
-		for i, o := range offsets[:len(offsets)-1] {
-			start := o
-			end := offsets[i+1]
+		for i := 0; i < arr.Len(); i++ {
+			if arr.IsNull(i) {
+				continue
+			}
 
-			metaKeys = make([]string, 0, end-start)
-			metaValues = make([]string, 0, end-start)
+			start, end := arr.ValueOffsets(i)
+			metaKeys := make([]string, 0, end-start)
+			metaValues := make([]string, 0, end-start)
 			for j := start; j < end; j++ {
-				metaKeys = append(metaKeys, keys.ValueString(int(j)))
-				metaValues = append(metaValues, values.ValueString(int(j)))
+				metaKeys = append(metaKeys, string(keys.Value(int(j))))
+				if values.IsNull(int(j)) {
+					metaValues = append(metaValues, "")
+				} else {
+					metaValues = append(metaValues, string(values.Value(int(j))))
+				}
 			}
 
 			m := arrow.NewMetadata(metaKeys, metaValues)
