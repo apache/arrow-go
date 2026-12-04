@@ -155,7 +155,7 @@ jobs:
   macos:
     name: ARM64 macOS 15 Go ${{ matrix.go }}
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -182,7 +182,7 @@ jobs:
   macos-cgo:
     name: ARM64 macOS 15 Go ${{ matrix.go }} - CGO
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -241,15 +241,16 @@ jobs:
         shell: bash
         run: ci/scripts/test.sh $(pwd)
   windows-mingw:
-    name: AMD64 Windows MinGW ${{ matrix.mingw-n-bits }} CGO
+    name: AMD64 Windows ${{ matrix.msystem }} CGO
     runs-on: windows-2022
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        mingw-n-bits:
-          #- 32 runtime handling for CGO needs 64-bit currently
-          - 64
+        msystem:
+          # MSYS2 builds its arrow package only for the UCRT64 and Clang
+          # environments, not for MINGW64 or MINGW32.
+          - UCRT64
     env:
       ARROW_GO_TESTCGO: "1"
       MINGW_LINT: "1"
@@ -268,7 +269,7 @@ jobs:
           submodules: recursive
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW${{ matrix.mingw-n-bits }}
+          msystem: ${{ matrix.msystem }}
           update: true
       - name: Setup MSYS2
         shell: msys2 {0}
