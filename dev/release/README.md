@@ -114,3 +114,46 @@ $ dev/release/verify_rc.sh 18.0.0 1
 ```
 
 If the verification is successful, the message `RC looks good!` is shown.
+
+## Substrait module
+
+The `github.com/apache/arrow-go/substrait` module in `substrait/` is released separately from Arrow Go, with its own version number, vote and source archive. It follows semantic versioning on its own: a change in substrait-go that breaks the module's API needs a new major version of the module, not of Arrow Go.
+
+Its tags are `substrait/v${VERSION}-rc${RC}` for release candidates and `substrait/v${VERSION}` for releases, which is the form the Go module proxy expects for a module in a subdirectory. Its source archive is `apache-arrow-go-substrait-${VERSION}.tar.gz` and holds only the `substrait/` directory.
+
+### Prepare a substrait RC and vote
+
+  1. Make sure `substrait/go.mod` requires a released Arrow Go version and has no `replace` directives. The release script checks this.
+  2. Run `dev/release/release_substrait_rc.sh` on a working copy of `git@github.com:apache/arrow-go`, with the same requirements as `release_rc.sh`:
+
+     ```console
+     $ GH_TOKEN=${YOUR_GITHUB_TOKEN} dev/release/release_substrait_rc.sh ${VERSION} ${RC}
+     ```
+
+     For example, for 0.1.0 RC1:
+
+     ```console
+     $ GH_TOKEN=${YOUR_GITHUB_TOKEN} dev/release/release_substrait_rc.sh 0.1.0 1
+     ```
+
+  3. Send a vote email to dev@arrow.apache.org. The script prints a draft.
+
+The RC tag is also a Go module version, so users can try an RC with `go get github.com/apache/arrow-go/substrait@v${VERSION}-rc${RC}`.
+
+### Publish a substrait release
+
+```console
+$ GH_TOKEN=${YOUR_GITHUB_TOKEN} dev/release/release_substrait.sh ${VERSION} ${RC}
+```
+
+This pushes the `substrait/v${VERSION}` tag, which creates the GitHub release, and uploads the source archive to apache.org. Then add the release to ASF's report database via [Apache Committee Report Helper](https://reporter.apache.org/addrelease.html?arrow).
+
+### Verify a substrait RC
+
+You need the commands listed in [Verify](#verify), as well as `jq` and Go 1.21 or later. Go downloads the toolchain version that the module's `go.mod` requires.
+
+```console
+$ dev/release/verify_substrait_rc.sh ${VERSION} ${RC}
+```
+
+The script builds and tests the module against the released Arrow Go version in its `go.mod`. If the verification is successful, the message `RC looks good!` is shown.
