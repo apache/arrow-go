@@ -30,7 +30,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -1004,7 +1003,7 @@ func transferDecimalIntegerValues[In parquetInteger](values []In, dt arrow.Type)
 		data := make([]byte, arrow.Decimal128Traits.BytesRequired(len(values)))
 		out := arrow.Decimal128Traits.CastFromBytes(data)
 		for i, value := range values {
-			out[i] = decimal128.FromI64(int64(value))
+			out[i] = decimal.Decimal128FromI64(int64(value))
 		}
 		return data
 	case arrow.DECIMAL256:
@@ -1049,14 +1048,14 @@ func uint64FromBigEndianShifted(buf []byte) uint64 {
 
 // parquet's defined encoding for decimal data is for it to be written as big
 // endian bytes, so convert a bit endian byte order to a decimal128
-func bigEndianToDecimal128(buf []byte) (decimal128.Num, error) {
+func bigEndianToDecimal128(buf []byte) (decimal.Decimal128, error) {
 	const (
 		minDecimalBytes = 1
 		maxDecimalBytes = 16
 	)
 
 	if len(buf) < minDecimalBytes || len(buf) > maxDecimalBytes {
-		return decimal128.Num{}, fmt.Errorf("length of byte array passed to bigEndianToDecimal128 was %d but must be between %d and %d",
+		return decimal.Decimal128{}, fmt.Errorf("length of byte array passed to bigEndianToDecimal128 was %d but must be between %d and %d",
 			len(buf), minDecimalBytes, maxDecimalBytes)
 	}
 
@@ -1099,7 +1098,7 @@ func bigEndianToDecimal128(buf []byte) (decimal128.Num, error) {
 		lo |= int64(lowBits)
 	}
 
-	return decimal128.New(hi, uint64(lo)), nil
+	return decimal.NewDecimal128(hi, uint64(lo)), nil
 }
 
 func bigEndianToDecimal256(buf []byte) (decimal.Decimal256, error) {

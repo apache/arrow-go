@@ -22,7 +22,6 @@ import (
 	"math/big"
 
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 )
 
 const (
@@ -43,7 +42,7 @@ func GetMaxValue(prec int32) Num { return decimal.Decimal256MaxValue(prec) }
 //	    {4, 3, 2, 1} but each value is still represented as the native endianness
 func New(x1, x2, x3, x4 uint64) Num { return decimal.NewDecimal256(x1, x2, x3, x4) }
 
-func FromDecimal128(n decimal128.Num) Num { return decimal.Decimal256FromDecimal128(n) }
+func FromDecimal128(n decimal.Decimal128) Num { return decimal.Decimal256FromDecimal128(n) }
 
 func FromU64(v uint64) Num { return decimal.Decimal256FromU64(v) }
 

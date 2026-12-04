@@ -24,7 +24,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet/variant"
@@ -736,15 +735,15 @@ func decimalScale(v variant.Value) uint8 {
 	return 0
 }
 
-func decimalAsNum128(v variant.Value) (decimal128.Num, bool) {
+func decimalAsNum128(v variant.Value) (decimal.Decimal128, bool) {
 	switch d := v.Value().(type) {
 	case variant.DecimalValue[decimal.Decimal32]:
-		return decimal128.FromI64(int64(d.Value.(decimal.Decimal32))), true
+		return decimal.Decimal128FromI64(int64(d.Value.(decimal.Decimal32))), true
 	case variant.DecimalValue[decimal.Decimal64]:
-		return decimal128.FromI64(int64(d.Value.(decimal.Decimal64))), true
+		return decimal.Decimal128FromI64(int64(d.Value.(decimal.Decimal64))), true
 	case variant.DecimalValue[decimal.Decimal128]:
 		return d.Value.(decimal.Decimal128), true
 	}
 
-	return decimal128.Num{}, false
+	return decimal.Decimal128{}, false
 }

@@ -26,7 +26,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	dec "github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"golang.org/x/exp/constraints"
@@ -736,7 +735,7 @@ func SubtractDate32(op ArithmeticOp) exec.ArrayKernelExec {
 	panic("invalid op for subtractDate32")
 }
 
-type decOps[T decimal128.Num | dec.Decimal256] struct {
+type decOps[T dec.Decimal128 | dec.Decimal256] struct {
 	Add  func(T, T) T
 	Sub  func(T, T) T
 	Div  func(T, T) T
@@ -746,17 +745,17 @@ type decOps[T decimal128.Num | dec.Decimal256] struct {
 	Sign func(T) int
 }
 
-var dec128Ops = decOps[decimal128.Num]{
-	Add: func(a, b decimal128.Num) decimal128.Num { return a.Add(b) },
-	Sub: func(a, b decimal128.Num) decimal128.Num { return a.Sub(b) },
-	Mul: func(a, b decimal128.Num) decimal128.Num { return a.Mul(b) },
-	Div: func(a, b decimal128.Num) decimal128.Num {
+var dec128Ops = decOps[dec.Decimal128]{
+	Add: func(a, b dec.Decimal128) dec.Decimal128 { return a.Add(b) },
+	Sub: func(a, b dec.Decimal128) dec.Decimal128 { return a.Sub(b) },
+	Mul: func(a, b dec.Decimal128) dec.Decimal128 { return a.Mul(b) },
+	Div: func(a, b dec.Decimal128) dec.Decimal128 {
 		a, _ = a.Div(b)
 		return a
 	},
-	Abs:  func(a decimal128.Num) decimal128.Num { return a.Abs() },
-	Neg:  func(a decimal128.Num) decimal128.Num { return a.Negate() },
-	Sign: func(a decimal128.Num) int { return a.Sign() },
+	Abs:  func(a dec.Decimal128) dec.Decimal128 { return a.Abs() },
+	Neg:  func(a dec.Decimal128) dec.Decimal128 { return a.Negate() },
+	Sign: func(a dec.Decimal128) int { return a.Sign() },
 }
 
 var dec256Ops = decOps[dec.Decimal256]{
@@ -772,7 +771,7 @@ var dec256Ops = decOps[dec.Decimal256]{
 	Sign: func(a dec.Decimal256) int { return a.Sign() },
 }
 
-func getArithmeticOpDecimalImpl[T decimal128.Num | dec.Decimal256](op ArithmeticOp, fns decOps[T]) exec.ArrayKernelExec {
+func getArithmeticOpDecimalImpl[T dec.Decimal128 | dec.Decimal256](op ArithmeticOp, fns decOps[T]) exec.ArrayKernelExec {
 	if op >= OpAddChecked {
 		op -= OpAddChecked // decimal128/256 checked is the same as unchecked
 	}
@@ -816,10 +815,10 @@ func getArithmeticOpDecimalImpl[T decimal128.Num | dec.Decimal256](op Arithmetic
 	return nil
 }
 
-func getArithmeticDecimal[T decimal128.Num | dec.Decimal256](op ArithmeticOp) exec.ArrayKernelExec {
+func getArithmeticDecimal[T dec.Decimal128 | dec.Decimal256](op ArithmeticOp) exec.ArrayKernelExec {
 	var def T
 	switch any(def).(type) {
-	case decimal128.Num:
+	case dec.Decimal128:
 		return getArithmeticOpDecimalImpl(op, dec128Ops)
 	case dec.Decimal256:
 		return getArithmeticOpDecimalImpl(op, dec256Ops)

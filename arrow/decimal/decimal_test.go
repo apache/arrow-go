@@ -26,7 +26,6 @@ import (
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -752,7 +751,7 @@ func TestDecimal256FromI64AndDecimal128(t *testing.T) {
 		}
 
 		lo := next()
-		for _, d := range []decimal128.Num{decimal128.New(v, lo), decimal128.New(v, 0), decimal128.New(v, math.MaxUint64), decimal128.FromI64(v)} {
+		for _, d := range []decimal.Decimal128{decimal.NewDecimal128(v, lo), decimal.NewDecimal128(v, 0), decimal.NewDecimal128(v, math.MaxUint64), decimal.Decimal128FromI64(v)} {
 			n := decimal.Decimal256FromDecimal128(d)
 			if want := [4]uint64{d.LowBits(), uint64(d.HighBits()), ext, ext}; n.Array() != want {
 				t.Fatalf("Decimal256FromDecimal128(%v).Array() = %x, want %x", d, n.Array(), want)
@@ -848,6 +847,122 @@ func TestDecimal256FromBigInt(t *testing.T) {
 		t.Run("overflow_"+tc.name, func(t *testing.T) {
 			assert.PanicsWithValue(t, overflowMsg, func() {
 				_ = decimal.Decimal256FromBigInt(tc.val)
+			})
+		})
+	}
+}
+
+func TestDecimal128FromI64(t *testing.T) {
+	ints := []int64{
+		0, 1, -1, 2, -2, math.MaxInt32, math.MinInt32, 1 << 32, -(1 << 32),
+		math.MaxInt64, math.MinInt64, math.MinInt64 + 1,
+	}
+	x := uint64(0x9e3779b97f4a7c15)
+	next := func() uint64 {
+		x ^= x << 13
+		x ^= x >> 7
+		x ^= x << 17
+		return x
+	}
+	for range 1000 {
+		ints = append(ints, int64(next())>>(next()%63))
+	}
+
+	for _, v := range ints {
+		ext := int64(0)
+		if v < 0 {
+			ext = -1
+		}
+		n := decimal.Decimal128FromI64(v)
+		if n.LowBits() != uint64(v) || n.HighBits() != ext {
+			t.Fatalf("Decimal128FromI64(%d) = (%x, %x), want (%x, %x)", v, n.HighBits(), n.LowBits(), ext, uint64(v))
+		}
+		if n.BigInt().Cmp(big.NewInt(v)) != 0 {
+			t.Fatalf("Decimal128FromI64(%d) = %v", v, n.BigInt())
+		}
+	}
+}
+
+func TestDecimal128FromBigInt(t *testing.T) {
+	one := big.NewInt(1)
+	pow2 := func(shift uint) *big.Int {
+		return new(big.Int).Lsh(one, shift)
+	}
+	maxPos := new(big.Int).Sub(pow2(127), one)
+	minNeg := new(big.Int).Neg(maxPos)
+
+	distinct := new(big.Int).SetUint64(0x2222333344445555)
+	distinct.Lsh(distinct, 64).Or(distinct, new(big.Int).SetUint64(0xaaaabbbbccccdddd))
+
+	exactCases := []struct {
+		name   string
+		val    *big.Int
+		wantHi int64
+		wantLo uint64
+	}{
+		{"zero", big.NewInt(0), 0, 0},
+		{"pos_1", big.NewInt(1), 0, 1},
+		{"neg_1", big.NewInt(-1), -1, math.MaxUint64},
+		{"pos_2word_pow64", pow2(64), 1, 0},
+		{"neg_2word_pow64", new(big.Int).Neg(pow2(64)), -1, 0},
+		{"pos_distinct", distinct, 0x2222333344445555, 0xaaaabbbbccccdddd},
+		{"neg_distinct", new(big.Int).Neg(distinct), ^int64(0x2222333344445555), ^uint64(0xaaaabbbbccccdddd) + 1},
+		{"max_pos_2_127_minus_1", maxPos, math.MaxInt64, math.MaxUint64},
+		{"min_neg_minus_2_127_plus_1", minNeg, math.MinInt64, 1},
+	}
+	for _, tc := range exactCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decimal.Decimal128FromBigInt(tc.val)
+			assert.Equal(t, tc.wantHi, got.HighBits())
+			assert.Equal(t, tc.wantLo, got.LowBits())
+			assert.Equal(t, 0, got.BigInt().Cmp(tc.val), "round-trip %s: got %v, want %v", tc.name, got.BigInt(), tc.val)
+		})
+	}
+
+	// Carry-propagation and multi-word round-trip coverage across 1..127 bits.
+	x := uint64(0x9e3779b97f4a7c15)
+	next := func() uint64 {
+		x ^= x << 13
+		x ^= x >> 7
+		x ^= x << 17
+		return x
+	}
+	var buf [16]byte
+	for bitlen := uint(1); bitlen <= 127; bitlen++ {
+		for _, sign := range []int{1, -1} {
+			for i := 0; i < 2; i++ {
+				w := next()
+				for j := 0; j < 8; j++ {
+					buf[i*8+j] = byte(w >> (8 * j))
+				}
+			}
+			v := new(big.Int).SetBytes(buf[:])
+			v.Rsh(v, 128-bitlen)
+			if sign < 0 {
+				v.Neg(v)
+			}
+			got := decimal.Decimal128FromBigInt(v)
+			if got.BigInt().Cmp(v) != 0 {
+				t.Fatalf("Decimal128FromBigInt(bitlen=%d, sign=%d): got %v, want %v", bitlen, sign, got.BigInt(), v)
+			}
+		}
+	}
+
+	const overflowMsg = "arrow/decimal128: cannot represent value larger than 128bits"
+	for _, tc := range []struct {
+		name string
+		val  *big.Int
+	}{
+		{"pos_2_127", pow2(127)},
+		{"neg_2_127", new(big.Int).Neg(pow2(127))},
+		{"pos_2_128", pow2(128)},
+		{"neg_2_128", new(big.Int).Neg(pow2(128))},
+		{"pos_2_200", pow2(200)},
+		{"neg_2_200", new(big.Int).Neg(pow2(200))},
+	} {
+		t.Run("overflow_"+tc.name, func(t *testing.T) {
+			assert.PanicsWithValue(t, overflowMsg, func() {
+				_ = decimal.Decimal128FromBigInt(tc.val)
 			})
 		})
 	}
