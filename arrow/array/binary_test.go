@@ -788,4 +788,92 @@ func TestViewBuilderReleasesOwnedBlocks(t *testing.T) {
 		b.Release()
 		assert.Equal(t, value, arr.Value(0))
 	})
+
+	t.Run("reserved data with empty NewArray", func(t *testing.T) {
+		t.Run("BinaryViewBuilder", func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			b := NewBinaryViewBuilder(mem)
+			b.ReserveData(64)
+			arr := b.NewBinaryViewArray()
+			assert.Zero(t, arr.Len())
+			arr.Release()
+			b.Release()
+		})
+
+		t.Run("StringViewBuilder", func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			b := NewStringViewBuilder(mem)
+			b.ReserveData(64)
+			arr := b.NewStringViewArray()
+			assert.Zero(t, arr.Len())
+			arr.Release()
+			b.Release()
+		})
+	})
+
+	t.Run("reserved data with nulls or inline values", func(t *testing.T) {
+		t.Run("only nulls", func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			b := NewBinaryViewBuilder(mem)
+			b.ReserveData(64)
+			b.AppendNull()
+			arr := b.NewArray()
+			assert.Equal(t, 1, arr.Len())
+			assert.True(t, arr.IsNull(0))
+			arr.Release()
+			b.Release()
+		})
+
+		t.Run("only inline values", func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			b := NewStringViewBuilder(mem)
+			b.ReserveData(64)
+			b.Append("short")
+			arr := b.NewStringViewArray()
+			assert.Equal(t, 1, arr.Len())
+			assert.Equal(t, "short", arr.Value(0))
+			arr.Release()
+			b.Release()
+		})
+	})
+
+	t.Run("reserved data across reused builder cycles", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		b := NewBinaryViewBuilder(mem)
+		b.ReserveData(64)
+		emptyArr := b.NewArray()
+		assert.Zero(t, emptyArr.Len())
+		emptyArr.Release()
+
+		value := []byte("a value stored outside the view header")
+		b.ReserveData(len(value))
+		b.Append(value)
+		arr := b.NewBinaryViewArray()
+		assert.Equal(t, value, arr.Value(0))
+		arr.Release()
+		b.Release()
+	})
+
+	t.Run("Reserve and ReserveData with empty NewArray", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		b := NewBinaryViewBuilder(mem)
+		b.Reserve(16)
+		b.ReserveData(64)
+		arr := b.NewArray()
+		assert.Zero(t, arr.Len())
+		arr.Release()
+		b.Release()
+	})
 }
