@@ -100,6 +100,14 @@ func (enc *DeltaLengthByteArrayEncoder) FlushValues() (Buffer, error) {
 	return poolBuffer{output}, nil
 }
 
+func (enc *DeltaLengthByteArrayEncoder) EstimatedDataEncodedSize() int64 {
+	lengthEstimatedSize := int64(0)
+	if enc.lengthEncoder != nil {
+		lengthEstimatedSize = enc.lengthEncoder.EstimatedDataEncodedSize()
+	}
+	return enc.encoder.EstimatedDataEncodedSize() + lengthEstimatedSize
+}
+
 func (enc *DeltaLengthByteArrayEncoder) Reset() {
 	enc.encoder.Reset()
 	enc.lengthEncoder.Reset()

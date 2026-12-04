@@ -169,22 +169,27 @@ func (enc *PlainBooleanEncoder) PutSpacedBitmap(bitmap []byte, bitmapOffset int6
 // EstimatedDataEncodedSize returns the current number of bytes that have
 // been buffered so far
 func (enc *PlainBooleanEncoder) EstimatedDataEncodedSize() int64 {
+	if enc.wr == nil {
+		return int64(enc.sink.Len())
+	}
 	return int64(enc.sink.Len() + int(bitutil.BytesForBits(int64(enc.wr.Pos()))))
 }
 
 // FlushValues returns the buffered data, the responsibility is on the caller
 // to release the buffer memory
 func (enc *PlainBooleanEncoder) FlushValues() (Buffer, error) {
-	if enc.wr.Pos() > 0 {
-		nbits := int64(enc.wr.Pos())
-		nbytes := bitutil.BytesForBits(nbits)
-		// Clear the bits after the last value: the buffer is reused across pages,
-		// so stale bits would make identical values encode to different bytes.
-		bitutil.SetBitsTo(enc.bitsBuffer, nbits, nbytes*8-nbits, false)
-		enc.append(enc.bitsBuffer[:nbytes])
-	}
+	if enc.wr != nil {
+		if enc.wr.Pos() > 0 {
+			nbits := int64(enc.wr.Pos())
+			nbytes := bitutil.BytesForBits(nbits)
+			// Clear the bits after the last value: the buffer is reused across pages,
+			// so stale bits would make identical values encode to different bytes.
+			bitutil.SetBitsTo(enc.bitsBuffer, nbits, nbytes*8-nbits, false)
+			enc.append(enc.bitsBuffer[:nbytes])
+		}
 
-	enc.wr.Reset(0, boolsInBuf)
+		enc.wr.Reset(0, boolsInBuf)
+	}
 
 	return enc.sink.Finish(), nil
 }

@@ -315,10 +315,11 @@ func (b *PooledBufferWriter) Bytes() []byte {
 
 // Len provides the current Length of the byte slice
 func (b *PooledBufferWriter) Len() int {
-	if b.buf.Len() < b.pos {
-		b.buf.ResizeNoShrink(b.pos)
+	bufLen := 0
+	if b.buf != nil {
+		bufLen = b.buf.Len()
 	}
-	return b.buf.Len() - b.offset
+	return max(bufLen, b.pos) - b.offset
 }
 
 // BufferWriter is a utility class for building and writing to a memory.Buffer

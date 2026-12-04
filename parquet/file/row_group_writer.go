@@ -25,6 +25,43 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 )
 
+// BufferedStats reports the estimated byte sizes of data currently buffered
+// in memory by open column writers that have not yet been serialized into
+// data or dictionary pages.
+type BufferedStats struct {
+	// DefLevelBytes is the encoded definition level buffer size for the current page.
+	DefLevelBytes int64
+	// RepLevelBytes is the encoded repetition level buffer size for the current page.
+	RepLevelBytes int64
+	// ValueBytes is the estimated encoded value size for the current page
+	// (RLE index bytes while dictionary encoding is active).
+	ValueBytes int64
+	// DictBytes is the encoded size of an active dictionary that has not yet
+	// been written or fallen back to plain encoding.
+	DictBytes int64
+}
+
+// Total returns the sum of all buffered byte estimates.
+func (s BufferedStats) Total() int64 {
+	return s.DefLevelBytes + s.RepLevelBytes + s.ValueBytes + s.DictBytes
+}
+
+// BufferedStatsProvider is implemented by row group and column writers
+// that report estimated in-memory buffered byte counts. It supplements
+// RowGroupWriter and ColumnChunkWriter without changing those interfaces.
+type BufferedStatsProvider interface {
+	// EstimatedBufferedStats returns the breakdown of unflushed encoder data
+	// currently buffered in memory, excluding already-serialized buffered pages.
+	// Returns zero after Close.
+	EstimatedBufferedStats() BufferedStats
+	// EstimatedBufferedBytes returns the estimated total bytes currently buffered
+	// in memory, including buffered pages plus unflushed encoder data.
+	// Returns 0 after Close.
+	EstimatedBufferedBytes() int64
+}
+
+var _ BufferedStatsProvider = (*rowGroupWriter)(nil)
+
 // RowGroupWriter is the base interface for writing rowgroups, the actual writer
 // will be either the SerialRowGroupWriter or the BufferedRowGroupWriter
 type RowGroupWriter interface {
@@ -231,6 +268,36 @@ func (rg *rowGroupWriter) TotalBytesWritten() int64 {
 		}
 	}
 	return total + rg.bytesWritten
+}
+
+func (rg *rowGroupWriter) EstimatedBufferedStats() BufferedStats {
+	if rg.closed {
+		return BufferedStats{}
+	}
+	var total BufferedStats
+	for _, wr := range rg.columnWriters {
+		if p, ok := wr.(BufferedStatsProvider); ok {
+			s := p.EstimatedBufferedStats()
+			total.DefLevelBytes += s.DefLevelBytes
+			total.RepLevelBytes += s.RepLevelBytes
+			total.ValueBytes += s.ValueBytes
+			total.DictBytes += s.DictBytes
+		}
+	}
+	return total
+}
+
+func (rg *rowGroupWriter) EstimatedBufferedBytes() int64 {
+	if rg.closed {
+		return 0
+	}
+	var total int64
+	for _, wr := range rg.columnWriters {
+		if p, ok := wr.(BufferedStatsProvider); ok {
+			total += p.EstimatedBufferedBytes()
+		}
+	}
+	return total
 }
 
 func (rg *rowGroupWriter) Close() error {

@@ -310,8 +310,64 @@ func (w *columnWriter) concatBuffers(defLevelsSize, repLevelsSize int32, values 
 	wr.Write(values)
 }
 
+var _ BufferedStatsProvider = (*columnWriter)(nil)
+
+// EstimatedBufferedValueBytes returns the estimated encoded byte size of
+// unflushed values buffered in the current encoder, or 0 when closed or empty.
 func (w *columnWriter) EstimatedBufferedValueBytes() int64 {
+	if w.closed || w.currentEncoder == nil || w.numBufferedValues == 0 {
+		return 0
+	}
 	return w.currentEncoder.EstimatedDataEncodedSize()
+}
+
+// EstimatedBufferedStats returns the estimated byte breakdown of unflushed
+// encoder data currently buffered in memory (excluding buffered pages), or
+// zero when closed.
+func (w *columnWriter) EstimatedBufferedStats() BufferedStats {
+	if w.closed || w.currentEncoder == nil {
+		return BufferedStats{}
+	}
+	var stats BufferedStats
+	if w.numBufferedValues > 0 {
+		stats.ValueBytes = w.currentEncoder.EstimatedDataEncodedSize()
+		if w.descr.MaxDefinitionLevel() > 0 && w.defLevelSink != nil {
+			stats.DefLevelBytes = int64(w.defLevelSink.Len())
+		}
+		if w.descr.MaxRepetitionLevel() > 0 && w.repLevelSink != nil {
+			stats.RepLevelBytes = int64(w.repLevelSink.Len())
+		}
+	}
+	if w.hasDict && !w.fallbackToNonDict && !w.dictPageWritten {
+		if dictEnc, ok := w.currentEncoder.(encoding.DictEncoder); ok {
+			stats.DictBytes = int64(dictEnc.DictEncodedSize())
+		}
+	}
+	return stats
+}
+
+func (w *columnWriter) bufferedPageBytes() int64 {
+	if w.closed {
+		return 0
+	}
+	var total int64
+	for _, p := range w.pages {
+		total += int64(len(p.Data()))
+	}
+	if bw, ok := w.pager.(*bufferedPageWriter); ok && bw.inMemSink != nil {
+		total += bw.inMemSink.Tell()
+	}
+	return total
+}
+
+// EstimatedBufferedBytes returns the estimated total bytes currently buffered
+// in memory for this column, including buffered pages and unflushed encoder
+// data, or 0 when closed.
+func (w *columnWriter) EstimatedBufferedBytes() int64 {
+	if w.closed {
+		return 0
+	}
+	return w.bufferedPageBytes() + w.EstimatedBufferedStats().Total()
 }
 
 func (w *columnWriter) commitWriteAndCheckPageLimit(numLevels, numValues int64) error {
