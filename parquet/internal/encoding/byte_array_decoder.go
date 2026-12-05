@@ -212,6 +212,8 @@ func ReserveBinaryData(bldr *array.BinaryBuilder, required uint64) error {
 	return nil
 }
 
+const dictBinaryBatchSize = 1024
+
 // DecodeToBinaryBuilder appends count dictionary values in bounded batches.
 // On error it restores the builder to its starting length.
 func (d *DictByteArrayDecoder) DecodeToBinaryBuilder(bldr *array.BinaryBuilder, count int) (_ int, err error) {
@@ -223,11 +225,19 @@ func (d *DictByteArrayDecoder) DecodeToBinaryBuilder(bldr *array.BinaryBuilder, 
 	}
 
 	dict := d.dictValueDecoder.(*dictConverter[parquet.ByteArray])
-	var indices [1024]uint64
-	var values [len(indices)][]byte
+	if len(d.idxScratch) < dictBinaryBatchSize {
+		d.idxScratch = make([]uint64, dictBinaryBatchSize)
+	}
+	if len(d.valScratch) < dictBinaryBatchSize {
+		d.valScratch = make([][]byte, dictBinaryBatchSize)
+	}
+	indices := d.idxScratch
+	values := d.valScratch
 
+	maxWritten := 0
 	start := bldr.Len()
 	defer func() {
+		clear(values[:maxWritten])
 		if err != nil && bldr.Len() > start {
 			bldr.Resize(start)
 		}
@@ -262,6 +272,7 @@ func (d *DictByteArrayDecoder) DecodeToBinaryBuilder(bldr *array.BinaryBuilder, 
 			values[i] = value
 			size += uint64(len(value))
 		}
+		maxWritten = max(maxWritten, n)
 		if err := ReserveBinaryData(bldr, size); err != nil {
 			return 0, err
 		}

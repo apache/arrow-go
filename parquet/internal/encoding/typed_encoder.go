@@ -627,7 +627,7 @@ func (byteArrayDecoderTraits) BytesRequired(n int) int {
 // Decoder returns a decoder for byteArray typed data of the requested encoding type if available
 func (byteArrayDecoderTraits) Decoder(e parquet.Encoding, descr *schema.Column, useDict bool, mem memory.Allocator) TypedDecoder {
 	if useDict {
-		return &DictByteArrayDecoder{dictDecoder[parquet.ByteArray]{decoder: newDecoderBase(format.Encoding_RLE_DICTIONARY, descr), mem: mem}}
+		return &DictByteArrayDecoder{dictDecoder: dictDecoder[parquet.ByteArray]{decoder: newDecoderBase(format.Encoding_RLE_DICTIONARY, descr), mem: mem}}
 	}
 
 	switch e {
@@ -668,6 +668,9 @@ func (enc *DictByteArrayEncoder) Type() parquet.Type {
 // DictByteArrayDecoder is a decoder for decoding dictionary encoded data for parquet.ByteArray columns
 type DictByteArrayDecoder struct {
 	dictDecoder[parquet.ByteArray]
+
+	idxScratch []uint64
+	valScratch [][]byte
 }
 
 // Type returns the underlying physical type that can be decoded with this decoder
