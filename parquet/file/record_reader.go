@@ -27,6 +27,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/internal/bitutils"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
@@ -1024,30 +1025,105 @@ func (br *byteArrayRecordReader) ReadValuesDense(toRead int64) error {
 }
 
 func (br *byteArrayRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int64) error {
+	if valuesWithNulls < 0 || nullCount < 0 || nullCount > valuesWithNulls {
+		return errors.New("parquet: invalid null count for spaced byte array decode")
+	}
+	if valuesWithNulls == 0 {
+		br.ResetValues()
+		return nil
+	}
+
 	validBits := br.validBits.Bytes()
 	offset := br.valuesWritten
+	dec := br.ColumnChunkReader.(*ByteArrayColumnChunkReader).curDecoder.(encoding.ByteArrayDecoder)
+
+	if bldr, ok := br.bldr.(*array.BinaryBuilder); ok {
+		if dict, ok := dec.(*encoding.DictByteArrayDecoder); ok {
+			n, err := dict.DecodeSpacedToBinaryBuilder(bldr, int(valuesWithNulls), int(nullCount), validBits, offset)
+			if err := checkDecoded(n, err, valuesWithNulls); err != nil {
+				return err
+			}
+			br.ResetValues()
+			return nil
+		}
+
+		nonNull := valuesWithNulls - nullCount
+		if nonNull == 0 {
+			if bitutil.CountSetBits(validBits, int(offset), int(valuesWithNulls)) != 0 {
+				return errors.New("parquet: number of values / definition levels read did not match")
+			}
+			bldr.AppendNulls(int(valuesWithNulls))
+			br.ResetValues()
+			return nil
+		}
+
+		if int64(cap(br.valueBuf)) < nonNull {
+			br.valueBuf = make([]parquet.ByteArray, 0, nonNull)
+		}
+		values := br.valueBuf[:nonNull]
+		n, err := dec.Decode(values)
+		if err = checkDecoded(n, err, nonNull); err != nil {
+			return err
+		}
+
+		requiredBytes := uint64(bldr.DataLen())
+		for _, value := range values {
+			requiredBytes += uint64(len(value))
+		}
+		if err := encoding.ReserveBinaryData(bldr, requiredBytes); err != nil {
+			return err
+		}
+
+		startLen := bldr.Len()
+		bldr.Reserve(int(valuesWithNulls))
+		pos := 0
+		rdr := bitutils.NewBitRunReader(validBits, offset, valuesWithNulls)
+		for {
+			run := rdr.NextRun()
+			if run.Len == 0 {
+				break
+			}
+			runLen := int(run.Len)
+			if !run.Set {
+				if runLen == 1 {
+					bldr.AppendNull()
+				} else {
+					bldr.AppendNulls(runLen)
+				}
+				continue
+			}
+			if pos+runLen > len(values) {
+				bldr.Resize(startLen)
+				return errors.New("parquet: number of values / definition levels read did not match")
+			}
+			if runLen == 1 {
+				bldr.UnsafeAppend(values[pos])
+			} else {
+				// ByteArray and []byte have the same representation. AppendValues
+				// copies the payloads while the decoded page is still live.
+				bldr.AppendValues(unsafe.Slice((*[]byte)(unsafe.SliceData(values[pos:])), runLen), nil)
+			}
+			pos += runLen
+		}
+		if pos != len(values) || bldr.Len()-startLen != int(valuesWithNulls) {
+			bldr.Resize(startLen)
+			return errors.New("parquet: number of values / definition levels read did not match")
+		}
+		br.ResetValues()
+		return nil
+	}
 
 	if int64(cap(br.valueBuf)) < valuesWithNulls {
 		br.valueBuf = make([]parquet.ByteArray, 0, valuesWithNulls)
 	}
 
 	values := br.valueBuf[:valuesWithNulls]
-	dec := br.ColumnChunkReader.(*ByteArrayColumnChunkReader).curDecoder.(encoding.ByteArrayDecoder)
 	_, err := dec.DecodeSpaced(values, int(nullCount), validBits, offset)
 	if err != nil {
 		return err
 	}
 
-	switch bldr := br.bldr.(type) {
-	case *array.BinaryBuilder:
-		for idx, val := range values {
-			if bitutil.BitIsSet(validBits, int(offset)+idx) {
-				bldr.Append(val)
-			} else {
-				bldr.AppendNull()
-			}
-		}
-	case *array.BinaryDictionaryBuilder:
+	if bldr, ok := br.bldr.(*array.BinaryDictionaryBuilder); ok {
 		for idx, val := range values {
 			if bitutil.BitIsSet(validBits, int(offset)+idx) {
 				if err := bldr.Append(val); err != nil {

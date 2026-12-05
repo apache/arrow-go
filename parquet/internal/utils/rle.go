@@ -31,6 +31,7 @@ import (
 
 const (
 	MaxValuesPerLiteralRun = (1 << 6) * 8
+	rleIndexScratchSize    = 1024
 )
 
 func MinRLEBufferSize(bitWidth int) int {
@@ -106,6 +107,15 @@ type RleDecoder struct {
 	curVal   uint64
 	repCount int32
 	litCount int32
+
+	idxScratch []IndexType
+}
+
+func (r *RleDecoder) indexScratch() []IndexType {
+	if len(r.idxScratch) < rleIndexScratchSize {
+		r.idxScratch = make([]IndexType, rleIndexScratchSize)
+	}
+	return r.idxScratch
 }
 
 func NewRleDecoder(data *bytes.Reader, width int) *RleDecoder {
@@ -411,7 +421,7 @@ func (r *RleDecoder) GetBatchSpaced(vals []uint64, nullcount int, validBits []by
 	return totalProcessed, nil
 }
 
-func (r *RleDecoder) consumeRepeatCounts(read, batchSize, remain int, run bitutils.BitRun, bitRdr bitutils.BitRunReader) (int, int, bitutils.BitRun) {
+func (r *RleDecoder) consumeRepeatCounts(read, batchSize, remain int, run bitutils.BitRun, bitRdr *bitutils.BitRunReader) (int, int, bitutils.BitRun) {
 	// Consume the entire repeat counts incrementing repeat_batch to
 	// be the total of nulls + values consumed, we only need to
 	// get the total count because we can fill in the same value for
