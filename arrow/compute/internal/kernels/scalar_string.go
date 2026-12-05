@@ -31,7 +31,7 @@ import (
 )
 
 // MatchSubstringOptions controls the substring matching functions such as
-// starts_with, which match Pattern literally, not as a regular
+// starts_with and ends_with, which match Pattern literally, not as a regular
 // expression. With IgnoreCase, string input matches Unicode simple case
 // folds and binary input matches ASCII case folds.
 type MatchSubstringOptions struct {
@@ -88,6 +88,10 @@ func startsWith(ctx *exec.KernelCtx, v []byte, _ *error) bool {
 	return bytes.HasPrefix(v, ctx.State.(matchSubstringState).pattern)
 }
 
+func endsWith(ctx *exec.KernelCtx, v []byte, _ *error) bool {
+	return bytes.HasSuffix(v, ctx.State.(matchSubstringState).pattern)
+}
+
 // viewStartsWith decides from the view header alone when it can, and
 // reads the data buffer only for the part of pattern past the prefix.
 func viewStartsWith(h *arrow.ViewHeader, data, pattern []byte) bool {
@@ -114,41 +118,51 @@ func viewBytes(h *arrow.ViewHeader, data []byte) []byte {
 	return data[off : off+h.Len()]
 }
 
-// startsWithView reads out-of-line values from Buffers[2], so inputs with
-// more than one data buffer must be coalesced before execution.
-func startsWithView(ctx *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
-	var (
-		arg0       = &in.Values[0].Array
-		views      = arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
-		data       = arg0.Buffers[2].Buf
-		outData    = out.Buffers[1].Buf
-		outPos     = int(out.Offset)
-		visitValid func(pos int64)
-	)
-	visitFold := func(fold func(*exec.KernelCtx, []byte, *error) bool) func(int64) {
-		return func(pos int64) {
-			bitutil.SetBitTo(outData, outPos, fold(ctx, viewBytes(&views[pos], data), nil))
-			outPos++
-		}
+// matchSubstringView reads out-of-line values from Buffers[2], so inputs
+// with more than one data buffer must be coalesced before execution.
+func matchSubstringView(suffix bool) exec.ArrayKernelExec {
+	foldUTF8, foldASCII := startsWithFoldUTF8, startsWithFoldASCII
+	if suffix {
+		foldUTF8, foldASCII = endsWithFoldUTF8, endsWithFoldASCII
 	}
-	switch st := ctx.State.(type) {
-	case matchSubstringState:
-		pattern := st.pattern
-		visitValid = func(pos int64) {
-			bitutil.SetBitTo(outData, outPos, viewStartsWith(&views[pos], data, pattern))
-			outPos++
+	return func(ctx *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
+		var (
+			arg0    = &in.Values[0].Array
+			views   = arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
+			data    = arg0.Buffers[2].Buf
+			outData = out.Buffers[1].Buf
+			outPos  = int(out.Offset)
+		)
+		visitMatch := func(match func(*exec.KernelCtx, []byte, *error) bool) func(int64) {
+			return func(pos int64) {
+				bitutil.SetBitTo(outData, outPos, match(ctx, viewBytes(&views[pos], data), nil))
+				outPos++
+			}
 		}
-	case foldUTF8State:
-		visitValid = visitFold(startsWithFoldUTF8)
-	case foldASCIIState:
-		visitValid = visitFold(startsWithFoldASCII)
+		var visitValid func(pos int64)
+		switch st := ctx.State.(type) {
+		case matchSubstringState:
+			if suffix {
+				visitValid = visitMatch(endsWith)
+			} else {
+				pattern := st.pattern
+				visitValid = func(pos int64) {
+					bitutil.SetBitTo(outData, outPos, viewStartsWith(&views[pos], data, pattern))
+					outPos++
+				}
+			}
+		case foldUTF8State:
+			visitValid = visitMatch(foldUTF8)
+		case foldASCIIState:
+			visitValid = visitMatch(foldASCII)
+		}
+		bitutils.VisitBitBlocks(arg0.Buffers[0].Buf, arg0.Offset, arg0.Len, visitValid,
+			func() {
+				bitutil.ClearBit(outData, outPos)
+				outPos++
+			})
+		return nil
 	}
-	bitutils.VisitBitBlocks(arg0.Buffers[0].Buf, arg0.Offset, arg0.Len, visitValid,
-		func() {
-			bitutil.ClearBit(outData, outPos)
-			outPos++
-		})
-	return nil
 }
 
 func startsWithFoldUTF8(ctx *exec.KernelCtx, v []byte, _ *error) bool {
@@ -158,6 +172,18 @@ func startsWithFoldUTF8(ctx *exec.KernelCtx, v []byte, _ *error) bool {
 			return false
 		}
 		v = v[size:]
+	}
+	return true
+}
+
+func endsWithFoldUTF8(ctx *exec.KernelCtx, v []byte, _ *error) bool {
+	pattern := ctx.State.(foldUTF8State).pattern
+	for i := len(pattern) - 1; i >= 0; i-- {
+		r, size := utf8.DecodeLastRune(v)
+		if (r == utf8.RuneError && size <= 1) || !equalSimpleFold(r, pattern[i]) {
+			return false
+		}
+		v = v[:len(v)-size]
 	}
 	return true
 }
@@ -186,6 +212,14 @@ func startsWithFoldASCII(ctx *exec.KernelCtx, v []byte, _ *error) bool {
 	return true
 }
 
+func endsWithFoldASCII(ctx *exec.KernelCtx, v []byte, err *error) bool {
+	n := len(ctx.State.(foldASCIIState).pattern)
+	if len(v) < n {
+		return false
+	}
+	return startsWithFoldASCII(ctx, v[len(v)-n:], err)
+}
+
 func foldASCII(b byte) byte {
 	if 'A' <= b && b <= 'Z' {
 		return b + 0x20
@@ -193,10 +227,14 @@ func foldASCII(b byte) byte {
 	return b
 }
 
-func startsWithExec[OffsetT int32 | int64]() exec.ArrayKernelExec {
-	caseSensitive := ScalarUnaryNotNullBinaryArgBoolOut[OffsetT](false, startsWith)
-	foldUTF8 := ScalarUnaryNotNullBinaryArgBoolOut[OffsetT](false, startsWithFoldUTF8)
-	foldASCII := ScalarUnaryNotNullBinaryArgBoolOut[OffsetT](false, startsWithFoldASCII)
+func matchSubstringExec[OffsetT int32 | int64](suffix bool) exec.ArrayKernelExec {
+	match, matchUTF8, matchASCII := startsWith, startsWithFoldUTF8, startsWithFoldASCII
+	if suffix {
+		match, matchUTF8, matchASCII = endsWith, endsWithFoldUTF8, endsWithFoldASCII
+	}
+	caseSensitive := ScalarUnaryNotNullBinaryArgBoolOut[OffsetT](false, match)
+	foldUTF8 := ScalarUnaryNotNullBinaryArgBoolOut[OffsetT](false, matchUTF8)
+	foldASCII := ScalarUnaryNotNullBinaryArgBoolOut[OffsetT](false, matchASCII)
 	return func(ctx *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
 		switch ctx.State.(type) {
 		case foldUTF8State:
@@ -209,9 +247,9 @@ func startsWithExec[OffsetT int32 | int64]() exec.ArrayKernelExec {
 	}
 }
 
-// GetStartsWithKernels returns the kernels for the starts_with function
-// over the binary, string and view types.
-func GetStartsWithKernels() []exec.ScalarKernel {
+// GetMatchSubstringKernels returns prefix kernels, or suffix kernels when
+// suffix is true, over the binary, string and view types.
+func GetMatchSubstringKernels(suffix bool) []exec.ScalarKernel {
 	out := exec.NewOutputType(arrow.FixedWidthTypes.Boolean)
 	types := append(slices.Clip(baseBinaryTypes), arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.StringView)
 	kernels := make([]exec.ScalarKernel, 0, len(types))
@@ -219,11 +257,11 @@ func GetStartsWithKernels() []exec.ScalarKernel {
 		var ex exec.ArrayKernelExec
 		switch ty.ID() {
 		case arrow.BINARY_VIEW, arrow.STRING_VIEW:
-			ex = startsWithView
+			ex = matchSubstringView(suffix)
 		case arrow.LARGE_BINARY, arrow.LARGE_STRING:
-			ex = startsWithExec[int64]()
+			ex = matchSubstringExec[int64](suffix)
 		default:
-			ex = startsWithExec[int32]()
+			ex = matchSubstringExec[int32](suffix)
 		}
 		k := exec.NewScalarKernel([]exec.InputType{exec.NewExactInput(ty)}, out, ex,
 			initMatchSubstring(ty.(arrow.BinaryDataType).IsUtf8()))

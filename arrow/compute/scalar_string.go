@@ -26,7 +26,7 @@ import (
 )
 
 // MatchSubstringOptions controls the substring matching functions such as
-// starts_with, which match Pattern literally, not as a regular
+// starts_with and ends_with, which match Pattern literally, not as a regular
 // expression. With IgnoreCase, string and string_view input match Unicode
 // simple case folds and require a valid UTF-8 pattern, while binary and
 // binary_view input match ASCII case folds only. String case folding uses
@@ -37,6 +37,17 @@ type MatchSubstringOptions = kernels.MatchSubstringOptions
 var startsWithDoc = FunctionDoc{
 	Summary: "Check if strings start with a literal pattern",
 	Description: "For each string in \"strings\", emit true iff it starts with a\n" +
+		"given pattern. The pattern must be given in MatchSubstringOptions.\n" +
+		"Null inputs emit null. Dictionary inputs are decoded to their value\n" +
+		"type, and extension inputs use their storage type.",
+	ArgNames:        []string{"strings"},
+	OptionsType:     "MatchSubstringOptions",
+	OptionsRequired: true,
+}
+
+var endsWithDoc = FunctionDoc{
+	Summary: "Check if strings end with a literal pattern",
+	Description: "For each string in \"strings\", emit true iff it ends with a\n" +
 		"given pattern. The pattern must be given in MatchSubstringOptions.\n" +
 		"Null inputs emit null. Dictionary inputs are decoded to their value\n" +
 		"type, and extension inputs use their storage type.",
@@ -91,21 +102,16 @@ var (
 	}
 )
 
-// RegisterScalarString registers the starts_with, utf8_length, utf8_upper
-// and utf8_lower functions.
+// RegisterScalarString registers the scalar string functions.
 func RegisterScalarString(reg FunctionRegistry) {
-	fn := &unaryStringFunc{*NewScalarFunction("starts_with", Unary(), startsWithDoc)}
-	for _, k := range kernels.GetStartsWithKernels() {
-		if err := fn.AddKernel(k); err != nil {
-			panic(err)
-		}
-	}
-	reg.AddFunction(fn, false)
-
 	fns := []struct {
 		fn      *unaryStringFunc
 		kernels []exec.ScalarKernel
 	}{
+		{&unaryStringFunc{*NewScalarFunction("starts_with", Unary(), startsWithDoc)},
+			kernels.GetMatchSubstringKernels(false)},
+		{&unaryStringFunc{*NewScalarFunction("ends_with", Unary(), endsWithDoc)},
+			kernels.GetMatchSubstringKernels(true)},
 		{&unaryStringFunc{*NewScalarFunction("utf8_length", Unary(), utf8LengthDoc)},
 			kernels.GetUtf8LengthKernels()},
 		{&unaryStringFunc{*NewScalarFunction("utf8_upper", Unary(), utf8UpperDoc)},
@@ -128,6 +134,13 @@ func RegisterScalarString(reg FunctionRegistry) {
 // to their value type, and extension inputs use their storage type.
 func StartsWith(ctx context.Context, opts MatchSubstringOptions, input Datum) (Datum, error) {
 	return CallFunction(ctx, "starts_with", &opts, input)
+}
+
+// EndsWith returns, for each value in input, whether it ends with
+// opts.Pattern. Null values produce null. Dictionary inputs are decoded
+// to their value type, and extension inputs use their storage type.
+func EndsWith(ctx context.Context, opts MatchSubstringOptions, input Datum) (Datum, error) {
+	return CallFunction(ctx, "ends_with", &opts, input)
 }
 
 // Utf8Length returns, for each value in input, its length in Unicode code
