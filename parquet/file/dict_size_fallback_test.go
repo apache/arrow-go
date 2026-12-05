@@ -115,7 +115,7 @@ func TestDictionarySizeFallbackInt64ColumnScope(t *testing.T) {
 	props := parquet.NewWriterProperties(
 		parquet.WithVersion(parquet.V2_LATEST),
 		parquet.WithDictionaryPageSizeLimit(32),
-		parquet.WithDictionarySizeFallbackFor(selected, parquet.Encodings.DeltaBinaryPacked),
+		parquet.WithDictionarySizeFallbackPath(parquet.ColumnPath{selected}, parquet.Encodings.DeltaBinaryPacked),
 	)
 	w := file.NewParquetWriter(&out, root, file.WithWriterProps(props))
 	rg := w.AppendRowGroup()
@@ -167,7 +167,10 @@ func TestDictionarySizeFallbackRejectsUnsupportedConfiguration(t *testing.T) {
 	var out bytes.Buffer
 	w := file.NewParquetWriter(&out, root, file.WithWriterProps(parquet.NewWriterProperties(opt, parquet.WithVersion(parquet.V2_LATEST))))
 	rg := w.AppendRowGroup()
-	require.PanicsWithValue(t, "parquet: DELTA_BINARY_PACKED dictionary fallback requires INT32 or INT64", func() {
-		_, _ = rg.NextColumn()
-	})
+	for range 2 {
+		col, err := rg.NextColumn()
+		require.ErrorContains(t, err, "DELTA_BINARY_PACKED dictionary fallback requires INT32 or INT64")
+		require.Nil(t, col)
+		require.Equal(t, -1, rg.CurrentColumn())
+	}
 }

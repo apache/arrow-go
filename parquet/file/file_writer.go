@@ -233,6 +233,16 @@ func (fw *Writer) appendRowGroup(buffered bool) (*rowGroupWriter, error) {
 		return nil, errEncryptedRowGroupLimit
 	}
 
+	// A buffered group constructs every column immediately. Validate before
+	// adding row group metadata or page indexes.
+	if buffered {
+		for i := 0; i < fw.Schema.NumColumns(); i++ {
+			if err := validateDictionarySizeFallback(fw.Schema.Column(i), fw.props); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	if fw.rowGroupWriter != nil {
 		if err := fw.rowGroupWriter.Close(); err != nil {
 			return nil, err
@@ -247,7 +257,7 @@ func (fw *Writer) appendRowGroup(buffered bool) (*rowGroupWriter, error) {
 	}
 
 	rgMeta := fw.metadata.AppendRowGroup()
-	rgw, err := newRowGroupWriter(fw.sink, rgMeta, fw.rowGroups,
+	rgw, err := newRowGroupWriter(fw.sink, rgMeta, fw.Schema, fw.rowGroups,
 		fw.props, buffered, fw.fileEncryptor, fw.pageIndexBuilder)
 	if err != nil {
 		return nil, err

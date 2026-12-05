@@ -2645,16 +2645,15 @@ func (w *FixedLenByteArrayColumnChunkWriter) fallbackToEncoding(enc parquet.Enco
 // and writer properties to determine the correct type of column writer to construct and whether
 // or not to use dictionary encoding.
 func NewColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager PageWriter, props *parquet.WriterProperties) ColumnChunkWriter {
+	if err := validateDictionarySizeFallback(meta.Descr(), props); err != nil {
+		panic(err)
+	}
 	return newColumnChunkWriter(meta, pager, props, -1, -1)
 }
 
 func newColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager PageWriter, props *parquet.WriterProperties, rowGroup, column int) ColumnChunkWriter {
 	descr := meta.Descr()
 	useDict := props.DictionaryEnabledFor(descr.Path()) && descr.PhysicalType() != parquet.Types.Boolean && descr.PhysicalType() != parquet.Types.Int96
-	if props.DictionarySizeFallbackFor(descr.Path()) == parquet.Encodings.DeltaBinaryPacked &&
-		descr.PhysicalType() != parquet.Types.Int32 && descr.PhysicalType() != parquet.Types.Int64 {
-		panic("parquet: DELTA_BINARY_PACKED dictionary fallback requires INT32 or INT64")
-	}
 	enc := props.EncodingFor(descr.Path())
 	if useDict {
 		enc = props.DictionaryIndexEncoding()
