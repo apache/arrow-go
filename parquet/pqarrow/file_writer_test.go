@@ -38,6 +38,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestFileWriterRejectsInvalidDictionarySizeFallback(t *testing.T) {
+	sc := arrow.NewSchema([]arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Float64}}, nil)
+	record, _, err := array.RecordFromJSON(memory.DefaultAllocator, sc, strings.NewReader(`[{"value":1.5}]`))
+	require.NoError(t, err)
+	defer record.Release()
+
+	props := parquet.NewWriterProperties(
+		parquet.WithDictionarySizeFallbackPath(parquet.ColumnPath{"value"}, parquet.Encodings.DeltaBinaryPacked),
+	)
+	for _, tc := range []struct {
+		name  string
+		write func(*pqarrow.FileWriter, arrow.RecordBatch) error
+	}{
+		{"Write", (*pqarrow.FileWriter).Write},
+		{"WriteBuffered", (*pqarrow.FileWriter).WriteBuffered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			writer, err := pqarrow.NewFileWriter(sc, &out, props, pqarrow.DefaultWriterProps())
+			require.NoError(t, err)
+			require.ErrorContains(t, tc.write(writer, record), "DELTA_BINARY_PACKED dictionary fallback requires INT32 or INT64")
+		})
+	}
+}
+
 func TestFileWriterRowGroupNumRows(t *testing.T) {
 	schema := arrow.NewSchema([]arrow.Field{
 		{Name: "one", Nullable: true, Type: arrow.PrimitiveTypes.Float64},

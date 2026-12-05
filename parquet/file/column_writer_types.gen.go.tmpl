@@ -605,7 +605,7 @@ func (w *{{.Name}}ColumnChunkWriter) checkDictionarySizeLimit() {
 
   dictEnc := w.currentEncoder.(encoding.DictEncoder)
   if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-    w.FallbackToPlain()
+    w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
     return
   }
 
@@ -641,12 +641,16 @@ func (w *{{.Name}}ColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *{{.Name}}ColumnChunkWriter) FallbackToPlain() {
+  w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *{{.Name}}ColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
   if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
     return
   }
 
   dictEnc := w.currentEncoder.(encoding.DictEncoder)
-  plainEnc := encoding.{{.Name}}EncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.{{.Name}}Encoder)
+  nextEnc := encoding.{{.Name}}EncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.{{.Name}}Encoder)
 
   if len(w.pages) > 0 {
     if err := w.WriteDictionaryPage(); err != nil {
@@ -659,13 +663,13 @@ func (w *{{.Name}}ColumnChunkWriter) FallbackToPlain() {
     panic(err)
   }
 
-  if err := dictEnc.FallBackTo(plainEnc); err != nil {
+  if err := dictEnc.FallBackTo(nextEnc); err != nil {
     panic(err)
   }
 
   dictEnc.Release()
-  w.currentEncoder = plainEnc
-  w.encoding = parquet.Encodings.Plain
+  w.currentEncoder = nextEnc
+  w.encoding = enc
   w.fallbackToNonDict = true
 }
 {{end}}
@@ -674,6 +678,9 @@ func (w *{{.Name}}ColumnChunkWriter) FallbackToPlain() {
 // and writer properties to determine the correct type of column writer to construct and whether
 // or not to use dictionary encoding.
 func NewColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager PageWriter, props *parquet.WriterProperties) ColumnChunkWriter {
+  if err := validateDictionarySizeFallback(meta.Descr(), props); err != nil {
+    panic(err)
+  }
   return newColumnChunkWriter(meta, pager, props, -1, -1)
 }
 

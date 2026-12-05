@@ -23,6 +23,7 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
 	"github.com/apache/arrow-go/v18/parquet/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
+	"github.com/apache/arrow-go/v18/parquet/schema"
 )
 
 // BufferedStats reports the estimated byte sizes of data currently buffered
@@ -106,6 +107,7 @@ type BufferedRowGroupWriter interface {
 type rowGroupWriter struct {
 	sink                   utils.WriterTell
 	metadata               *metadata.RowGroupMetaDataBuilder
+	schema                 *schema.Schema
 	props                  *parquet.WriterProperties
 	bytesWritten           int64
 	compressedBytesWritten int64
@@ -124,10 +126,11 @@ type rowGroupWriter struct {
 	bloomFilters map[string]metadata.BloomFilterBuilder
 }
 
-func newRowGroupWriter(sink utils.WriterTell, rgMeta *metadata.RowGroupMetaDataBuilder, ordinal int, props *parquet.WriterProperties, buffered bool, fileEncryptor encryption.FileEncryptor, pageIdxBldr *metadata.PageIndexBuilder) (*rowGroupWriter, error) {
+func newRowGroupWriter(sink utils.WriterTell, rgMeta *metadata.RowGroupMetaDataBuilder, sc *schema.Schema, ordinal int, props *parquet.WriterProperties, buffered bool, fileEncryptor encryption.FileEncryptor, pageIdxBldr *metadata.PageIndexBuilder) (*rowGroupWriter, error) {
 	ret := &rowGroupWriter{
 		sink:             sink,
 		metadata:         rgMeta,
+		schema:           sc,
 		props:            props,
 		ordinal:          ordinal,
 		buffered:         buffered,
@@ -184,6 +187,13 @@ func (rg *rowGroupWriter) NextColumn() (ColumnChunkWriter, error) {
 	}
 	if rg.columnWriters[0] != nil {
 		if err := rg.checkRowsWritten(); err != nil {
+			return nil, err
+		}
+	}
+
+	// Check the type before requesting the next chunk, which advances metadata.
+	if next := rg.metadata.CurrentColumn() + 1; next < rg.NumColumns() {
+		if err := validateDictionarySizeFallback(rg.schema.Column(next), rg.props); err != nil {
 			return nil, err
 		}
 	}
@@ -340,6 +350,14 @@ func (rg *rowGroupWriter) Close() error {
 		}
 	}
 	return rg.closeErr
+}
+
+func validateDictionarySizeFallback(col *schema.Column, props *parquet.WriterProperties) error {
+	if props.DictionarySizeFallbackFor(col.Path()) == parquet.Encodings.DeltaBinaryPacked &&
+		col.PhysicalType() != parquet.Types.Int32 && col.PhysicalType() != parquet.Types.Int64 {
+		return fmt.Errorf("parquet: DELTA_BINARY_PACKED dictionary fallback requires INT32 or INT64 for column %q, got %s", col.Path(), col.PhysicalType())
+	}
+	return nil
 }
 
 func (rg *rowGroupWriter) initColumns() error {

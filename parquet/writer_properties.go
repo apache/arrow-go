@@ -80,6 +80,8 @@ type ColumnProperties struct {
 	Encoding          Encoding
 	Codec             compress.Compression
 	DictionaryEnabled bool
+	// DictionarySizeFallback selects the encoding used at the dictionary size limit.
+	DictionarySizeFallback Encoding
 	// DictionaryCostFallback overrides the codec-based default of the
 	// pre-first-page cost-based dictionary fallback; nil keeps the default
 	// (enabled only for columns written without page compression). See
@@ -120,6 +122,7 @@ func DefaultColumnProperties() ColumnProperties {
 		Encoding:                   Encodings.Plain,
 		Codec:                      compress.Codecs.Uncompressed,
 		DictionaryEnabled:          DefaultDictionaryEnabled,
+		DictionarySizeFallback:     Encodings.Plain,
 		StatsEnabled:               DefaultStatsEnabled,
 		PageIndexEnabled:           DefaultPageIndexEnabled,
 		MaxStatsSize:               DefaultMaxStatsSize,
@@ -143,6 +146,7 @@ type writerPropConfig struct {
 	compressLevel              map[string]int
 	dictEnabled                map[string]bool
 	dictCostFallback           map[string]bool
+	dictSizeFallback           map[string]Encoding
 	statsEnabled               map[string]bool
 	indexEnabled               map[string]bool
 	bloomFilterNDVs            map[string]int64
@@ -183,12 +187,31 @@ func WithDictionaryPath(path ColumnPath, dict bool) WriterProperty {
 	return WithDictionaryFor(path.String(), dict)
 }
 
-// WithDictionaryPageSizeLimit is the limit of the dictionary at which the writer
-// will fallback to plain encoding instead
+// WithDictionaryPageSizeLimit sets the size at which dictionary encoding falls
+// back. The default fallback is PLAIN; see [WithDictionarySizeFallbackFor].
 func WithDictionaryPageSizeLimit(limit int64) WriterProperty {
 	return func(cfg *writerPropConfig) {
 		cfg.wr.dictPagesize = limit
 	}
+}
+
+// WithDictionarySizeFallbackFor selects the encoding used when the
+// dictionary of an INT32 or INT64 column exceeds the size limit.
+// PLAIN remains the default. DELTA_BINARY_PACKED requires Parquet version 2.
+// The cost-based fallback still uses PLAIN. This option does not enable dictionary encoding.
+func WithDictionarySizeFallbackFor(path string, enc Encoding) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		if enc != Encodings.Plain && enc != Encodings.DeltaBinaryPacked {
+			panic("parquet: unsupported dictionary size fallback encoding")
+		}
+		cfg.dictSizeFallback[path] = enc
+	}
+}
+
+// WithDictionarySizeFallbackPath is like WithDictionarySizeFallbackFor, but
+// takes a ColumnPath type.
+func WithDictionarySizeFallbackPath(path ColumnPath, enc Encoding) WriterProperty {
+	return WithDictionarySizeFallbackFor(path.String(), enc)
 }
 
 // WithDictionaryCostFallbackFor controls the cost-based dictionary fallback for the
@@ -272,10 +295,8 @@ func WithRootRepetition(repetition Repetition) WriterProperty {
 	}
 }
 
-// WithEncoding defines the encoding that is used when we aren't using dictionary encoding.
-//
-// This is either applied if dictionary encoding is disabled, or if we fallback if the dictionary
-// grew too large.
+// WithEncoding sets the data-page encoding for columns written without a
+// dictionary. To configure size-limit fallback, use [WithDictionarySizeFallbackFor].
 func WithEncoding(encoding Encoding) WriterProperty {
 	return func(cfg *writerPropConfig) {
 		if encoding == Encodings.PlainDict || encoding == Encodings.RLEDict {
@@ -285,8 +306,7 @@ func WithEncoding(encoding Encoding) WriterProperty {
 	}
 }
 
-// WithEncodingFor is for defining the encoding only for a specific column path. This encoding will be used
-// if dictionary encoding is disabled for the column or if we fallback because the dictionary grew too large
+// WithEncodingFor is like [WithEncoding], but for a specific column path.
 func WithEncodingFor(path string, encoding Encoding) WriterProperty {
 	return func(cfg *writerPropConfig) {
 		if encoding == Encodings.PlainDict || encoding == Encodings.RLEDict {
@@ -700,6 +720,7 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 		compressLevel:              make(map[string]int),
 		dictEnabled:                make(map[string]bool),
 		dictCostFallback:           make(map[string]bool),
+		dictSizeFallback:           make(map[string]Encoding),
 		statsEnabled:               make(map[string]bool),
 		indexEnabled:               make(map[string]bool),
 		bloomFilterNDVs:            make(map[string]int64),
@@ -791,6 +812,13 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 				path, path))
 		}
 		checkALPVectorSize(path, props.ALPVectorSize)
+	}
+
+	for key, enc := range cfg.dictSizeFallback {
+		if enc == Encodings.DeltaBinaryPacked && cfg.wr.parquetVersion == V1_0 {
+			panic("parquet: DELTA_BINARY_PACKED dictionary fallback requires Parquet version 2")
+		}
+		get(key).DictionarySizeFallback = enc
 	}
 
 	return cfg.wr
@@ -948,6 +976,14 @@ func (w *WriterProperties) DictionaryEnabledFor(path string) bool {
 		return p.DictionaryEnabled
 	}
 	return w.defColumnProps.DictionaryEnabled
+}
+
+// DictionarySizeFallbackFor returns the size-limit fallback for the given column path.
+func (w *WriterProperties) DictionarySizeFallbackFor(path string) Encoding {
+	if p, ok := w.columnProps[path]; ok {
+		return p.DictionarySizeFallback
+	}
+	return w.defColumnProps.DictionarySizeFallback
 }
 
 // DictionaryCostFallbackEnabledFor returns whether the pre-first-page cost-based
