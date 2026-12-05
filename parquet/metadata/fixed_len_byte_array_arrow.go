@@ -17,12 +17,6 @@
 package metadata
 
 import (
-	"encoding/binary"
-	"fmt"
-
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
-	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
 	"github.com/apache/arrow-go/v18/parquet"
 )
@@ -66,89 +60,6 @@ func (s *FixedLenByteArrayStatistics) setMinMaxFromArrowFixedWidthSpaced(values 
 		}
 	}
 	s.SetMinMax(min, max)
-}
-
-func (s *FixedLenByteArrayStatistics) minMaxFromArrowDecimal(values []byte, byteWidth, typeLen int, validBits []byte, validBitsOffset int64) (minVal, maxVal parquet.FixedLenByteArray, err error) {
-	var (
-		fullBuf [32]byte
-		minBuf  [32]byte
-		maxBuf  [32]byte
-		prefix  = byteWidth - typeLen
-	)
-
-	update := func(be []byte) error {
-		var signExt byte
-		if be[prefix]&0x80 != 0 {
-			signExt = 0xFF
-		}
-		for i := 0; i < prefix; i++ {
-			if be[i] != signExt {
-				return fmt.Errorf("%w: decimal value overflows %d-byte fixed length byte array", arrow.ErrInvalid, typeLen)
-			}
-		}
-
-		v := parquet.FixedLenByteArray(be[prefix:byteWidth])
-		if minVal == nil || s.less(v, minVal) {
-			copy(minBuf[:typeLen], v)
-			minVal = parquet.FixedLenByteArray(minBuf[:typeLen])
-		}
-		if maxVal == nil || s.less(maxVal, v) {
-			copy(maxBuf[:typeLen], v)
-			maxVal = parquet.FixedLenByteArray(maxBuf[:typeLen])
-		}
-		return nil
-	}
-
-	var dec128 []decimal128.Num
-	var dec256 []decimal256.Num
-	if byteWidth == arrow.Decimal128SizeBytes {
-		dec128 = arrow.Decimal128Traits.CastFromBytes(values)
-	} else {
-		dec256 = arrow.Decimal256Traits.CastFromBytes(values)
-	}
-
-	visit := func(pos int) error {
-		if byteWidth == arrow.Decimal128SizeBytes {
-			in := dec128[pos]
-			binary.BigEndian.PutUint64(fullBuf[0:8], uint64(in.HighBits()))
-			binary.BigEndian.PutUint64(fullBuf[8:16], in.LowBits())
-		} else {
-			vals := dec256[pos].Array()
-			binary.BigEndian.PutUint64(fullBuf[0:8], vals[3])
-			binary.BigEndian.PutUint64(fullBuf[8:16], vals[2])
-			binary.BigEndian.PutUint64(fullBuf[16:24], vals[1])
-			binary.BigEndian.PutUint64(fullBuf[24:32], vals[0])
-		}
-		return update(fullBuf[:byteWidth])
-	}
-
-	nvalues := len(values) / byteWidth
-	if len(validBits) > 0 {
-		if s.bitSetReader == nil {
-			s.bitSetReader = bitutils.NewSetBitRunReader(validBits, validBitsOffset, int64(nvalues))
-		} else {
-			s.bitSetReader.Reset(validBits, validBitsOffset, int64(nvalues))
-		}
-		for {
-			run := s.bitSetReader.NextRun()
-			if run.Length == 0 {
-				break
-			}
-			for pos := int(run.Pos); pos < int(run.Pos+run.Length); pos++ {
-				if err := visit(pos); err != nil {
-					return nil, nil, err
-				}
-			}
-		}
-	} else {
-		for pos := 0; pos < nvalues; pos++ {
-			if err := visit(pos); err != nil {
-				return nil, nil, err
-			}
-		}
-	}
-
-	return minVal, maxVal, nil
 }
 
 // UpdateFromArrowFixedWidth updates fixed-length byte-array statistics from

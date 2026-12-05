@@ -253,28 +253,22 @@ func (s *Int32Statistics) UpdateSpaced(values []int32, validBits []byte, validBi
 }
 
 func (s *Int32Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
-
-	switch values.DataType().ID() {
-	case arrow.INT32, arrow.UINT32, arrow.DATE32, arrow.TIME32:
-	default:
-		return fmt.Errorf("%w: cannot update int32 stats with %s arrow array",
-			arrow.ErrInvalid, values.DataType())
-	}
-
-	rawBytes, err := arrowFixedWidthValueBytes(values, arrow.Int32SizeBytes)
-	if err != nil {
-		return err
-	}
-
 	if updateCounts {
 		s.IncNulls(int64(values.NullN()))
 		s.nvalues += int64(values.Len() - values.NullN())
 	}
 
-	if rawBytes == nil {
+	if values.NullN() == values.Len() {
 		return nil
 	}
 
+	if values.DataType().(arrow.FixedWidthDataType).Bytes() != arrow.Int32SizeBytes {
+		return fmt.Errorf("%w: cannot update int32 stats with %s arrow array",
+			arrow.ErrInvalid, values.DataType())
+	}
+
+	start := values.Data().Offset() * arrow.Int32SizeBytes
+	rawBytes := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*arrow.Int32SizeBytes]
 	typedVals := arrow.Int32Traits.CastFromBytes(rawBytes)
 	if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
 		s.SetMinMax(s.getMinMaxSpaced(typedVals, values.NullBitmapBytes(), int64(values.Data().Offset())))
@@ -569,28 +563,22 @@ func (s *Int64Statistics) UpdateSpaced(values []int64, validBits []byte, validBi
 }
 
 func (s *Int64Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
-
-	switch values.DataType().ID() {
-	case arrow.INT64, arrow.UINT64, arrow.TIME64, arrow.TIMESTAMP, arrow.DURATION:
-	default:
-		return fmt.Errorf("%w: cannot update int64 stats with %s arrow array",
-			arrow.ErrInvalid, values.DataType())
-	}
-
-	rawBytes, err := arrowFixedWidthValueBytes(values, arrow.Int64SizeBytes)
-	if err != nil {
-		return err
-	}
-
 	if updateCounts {
 		s.IncNulls(int64(values.NullN()))
 		s.nvalues += int64(values.Len() - values.NullN())
 	}
 
-	if rawBytes == nil {
+	if values.NullN() == values.Len() {
 		return nil
 	}
 
+	if values.DataType().(arrow.FixedWidthDataType).Bytes() != arrow.Int64SizeBytes {
+		return fmt.Errorf("%w: cannot update int64 stats with %s arrow array",
+			arrow.ErrInvalid, values.DataType())
+	}
+
+	start := values.Data().Offset() * arrow.Int64SizeBytes
+	rawBytes := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*arrow.Int64SizeBytes]
 	typedVals := arrow.Int64Traits.CastFromBytes(rawBytes)
 	if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
 		s.SetMinMax(s.getMinMaxSpaced(typedVals, values.NullBitmapBytes(), int64(values.Data().Offset())))
@@ -870,6 +858,14 @@ func (s *Int96Statistics) UpdateSpaced(values []parquet.Int96, validBits []byte,
 }
 
 func (s *Int96Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
+	if updateCounts {
+		s.IncNulls(int64(values.NullN()))
+		s.nvalues += int64(values.Len() - values.NullN())
+	}
+
+	if values.NullN() == values.Len() {
+		return nil
+	}
 
 	return fmt.Errorf("%w: update int96 stats from Arrow", arrow.ErrNotImplemented)
 }
@@ -1153,28 +1149,22 @@ func (s *Float32Statistics) UpdateSpaced(values []float32, validBits []byte, val
 }
 
 func (s *Float32Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
-
-	switch values.DataType().ID() {
-	case arrow.FLOAT32:
-	default:
-		return fmt.Errorf("%w: cannot update float32 stats with %s arrow array",
-			arrow.ErrInvalid, values.DataType())
-	}
-
-	rawBytes, err := arrowFixedWidthValueBytes(values, arrow.Float32SizeBytes)
-	if err != nil {
-		return err
-	}
-
 	if updateCounts {
 		s.IncNulls(int64(values.NullN()))
 		s.nvalues += int64(values.Len() - values.NullN())
 	}
 
-	if rawBytes == nil {
+	if values.NullN() == values.Len() {
 		return nil
 	}
 
+	if values.DataType().(arrow.FixedWidthDataType).Bytes() != arrow.Float32SizeBytes {
+		return fmt.Errorf("%w: cannot update float32 stats with %s arrow array",
+			arrow.ErrInvalid, values.DataType())
+	}
+
+	start := values.Data().Offset() * arrow.Float32SizeBytes
+	rawBytes := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*arrow.Float32SizeBytes]
 	typedVals := arrow.Float32Traits.CastFromBytes(rawBytes)
 	if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
 		s.SetMinMax(s.getMinMaxSpaced(typedVals, values.NullBitmapBytes(), int64(values.Data().Offset())))
@@ -1463,28 +1453,22 @@ func (s *Float64Statistics) UpdateSpaced(values []float64, validBits []byte, val
 }
 
 func (s *Float64Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
-
-	switch values.DataType().ID() {
-	case arrow.FLOAT64:
-	default:
-		return fmt.Errorf("%w: cannot update float64 stats with %s arrow array",
-			arrow.ErrInvalid, values.DataType())
-	}
-
-	rawBytes, err := arrowFixedWidthValueBytes(values, arrow.Float64SizeBytes)
-	if err != nil {
-		return err
-	}
-
 	if updateCounts {
 		s.IncNulls(int64(values.NullN()))
 		s.nvalues += int64(values.Len() - values.NullN())
 	}
 
-	if rawBytes == nil {
+	if values.NullN() == values.Len() {
 		return nil
 	}
 
+	if values.DataType().(arrow.FixedWidthDataType).Bytes() != arrow.Float64SizeBytes {
+		return fmt.Errorf("%w: cannot update float64 stats with %s arrow array",
+			arrow.ErrInvalid, values.DataType())
+	}
+
+	start := values.Data().Offset() * arrow.Float64SizeBytes
+	rawBytes := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*arrow.Float64SizeBytes]
 	typedVals := arrow.Float64Traits.CastFromBytes(rawBytes)
 	if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
 		s.SetMinMax(s.getMinMaxSpaced(typedVals, values.NullBitmapBytes(), int64(values.Data().Offset())))
@@ -1764,6 +1748,14 @@ func (s *BooleanStatistics) UpdateSpaced(values []bool, validBits []byte, validB
 }
 
 func (s *BooleanStatistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
+	if updateCounts {
+		s.IncNulls(int64(values.NullN()))
+		s.nvalues += int64(values.Len() - values.NullN())
+	}
+
+	if values.NullN() == values.Len() {
+		return nil
+	}
 
 	return fmt.Errorf("%w: update boolean stats from Arrow", arrow.ErrNotImplemented)
 }
@@ -2131,11 +2123,6 @@ func (s *ByteArrayStatistics) UpdateSpaced(values []parquet.ByteArray, validBits
 }
 
 func (s *ByteArrayStatistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
-
-	if !arrow.IsBaseBinary(values.DataType().ID()) {
-		return fmt.Errorf("%w: can only update ByteArray stats from binary or string array", arrow.ErrInvalid)
-	}
-
 	if updateCounts {
 		s.IncNulls(int64(values.NullN()))
 		s.nvalues += int64(values.Len() - values.NullN())
@@ -2143,6 +2130,10 @@ func (s *ByteArrayStatistics) UpdateFromArrow(values arrow.Array, updateCounts b
 
 	if values.NullN() == values.Len() {
 		return nil
+	}
+
+	if !arrow.IsBaseBinary(values.DataType().ID()) {
+		return fmt.Errorf("%w: can only update ByteArray stats from binary or string array", arrow.ErrInvalid)
 	}
 
 	var (
@@ -2470,56 +2461,28 @@ func (s *FixedLenByteArrayStatistics) UpdateSpaced(values []parquet.FixedLenByte
 }
 
 func (s *FixedLenByteArrayStatistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
+	if updateCounts {
+		s.IncNulls(int64(values.NullN()))
+		s.nvalues += int64(values.Len() - values.NullN())
+	}
+
+	if values.NullN() == values.Len() {
+		return nil
+	}
 
 	dt := values.DataType()
-	var isDecimal bool
-	switch dt.ID() {
-	case arrow.FIXED_SIZE_BINARY:
-	case arrow.DECIMAL128, arrow.DECIMAL256:
-		isDecimal = true
-	default:
-		return fmt.Errorf("%w: only fixed size binary and decimal arrays are supported to update stats from arrow",
+	if dt.ID() != arrow.FIXED_SIZE_BINARY && dt.ID() != arrow.DECIMAL {
+		return fmt.Errorf("%w: only fixed size binary and decimal128 arrays are supported to update stats from arrow",
 			arrow.ErrInvalid)
 	}
 
 	width := dt.(arrow.FixedWidthDataType).Bytes()
-	typeLen := s.Descr().TypeLength()
-	if isDecimal {
-		if typeLen <= 0 || typeLen > width {
-			return fmt.Errorf("%w: cannot update fixed_len_byte_array stats of length %d with %s arrow array",
-				arrow.ErrInvalid, typeLen, dt)
-		}
-	} else if width != typeLen {
-		return fmt.Errorf("%w: cannot update fixed_len_byte_array stats of length %d with %s arrow array",
-			arrow.ErrInvalid, typeLen, dt)
-	}
-
-	data, err := arrowFixedWidthValueBytes(values, width)
-	if err != nil {
-		return err
-	}
-
-	if values.NullN() < values.Len() {
-		var validBits []byte
-		if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
-			validBits = values.NullBitmapBytes()
-		}
-		if isDecimal {
-			minVal, maxVal, err := s.minMaxFromArrowDecimal(data, width, typeLen, validBits, int64(values.Data().Offset()))
-			if err != nil {
-				return err
-			}
-			s.SetMinMax(minVal, maxVal)
-		} else if len(validBits) > 0 {
-			s.setMinMaxFromArrowFixedWidthSpaced(data, width, validBits, int64(values.Data().Offset()))
-		} else {
-			s.setMinMaxFromArrowFixedWidth(data, width)
-		}
-	}
-
-	if updateCounts {
-		s.IncNulls(int64(values.NullN()))
-		s.nvalues += int64(values.Len() - values.NullN())
+	start := values.Data().Offset() * width
+	data := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*width]
+	if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
+		s.setMinMaxFromArrowFixedWidthSpaced(data, width, values.NullBitmapBytes(), int64(values.Data().Offset()))
+	} else {
+		s.setMinMaxFromArrowFixedWidth(data, width)
 	}
 	return nil
 }
@@ -2837,6 +2800,14 @@ func (s *Float16Statistics) UpdateSpaced(values []parquet.FixedLenByteArray, val
 }
 
 func (s *Float16Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
+	if updateCounts {
+		s.IncNulls(int64(values.NullN()))
+		s.nvalues += int64(values.Len() - values.NullN())
+	}
+
+	if values.NullN() == values.Len() {
+		return nil
+	}
 
 	return fmt.Errorf("%w: update float16 stats from Arrow", arrow.ErrNotImplemented)
 }

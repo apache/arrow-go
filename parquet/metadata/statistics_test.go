@@ -17,17 +17,13 @@
 package metadata_test
 
 import (
-	"encoding/binary"
 	"math"
-	"math/bits"
 	"reflect"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
-	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -1032,7 +1028,7 @@ func TestNumericUpdateFromArrowNullsAndSlices(t *testing.T) {
 		assert.Equal(t, int64(2), stats.NumValues())
 	})
 
-	t.Run("Float32 nulls slice all-NaN and zero normalization", func(t *testing.T) {
+	t.Run("Float32 nulls slice and NaN/zero dispatch", func(t *testing.T) {
 		n := schema.NewFloat32Node("f32", parquet.Repetitions.Optional, -1)
 		descr := schema.NewColumn(n, 1, 0)
 
@@ -1064,10 +1060,9 @@ func TestNumericUpdateFromArrowNullsAndSlices(t *testing.T) {
 		require.NoError(t, nanStats.UpdateFromArrow(nanArr, true))
 		assert.False(t, nanStats.HasMinMax())
 
-		negZero := float32(math.Copysign(0, -1))
 		zeroData := array.NewData(arrow.PrimitiveTypes.Float32, 3, []*memory.Buffer{
 			memory.NewBufferBytes([]byte{0b101}),
-			memory.NewBufferBytes(arrow.Float32Traits.CastToBytes([]float32{0.0, 99.0, negZero})),
+			memory.NewBufferBytes(arrow.Float32Traits.CastToBytes([]float32{0.0, 99.0, float32(math.Copysign(0, -1))})),
 		}, nil, 1, 0)
 		defer zeroData.Release()
 		zeroArr := array.MakeFromData(zeroData)
@@ -1080,7 +1075,7 @@ func TestNumericUpdateFromArrowNullsAndSlices(t *testing.T) {
 		assert.False(t, math.Signbit(float64(zeroStats.Max())))
 	})
 
-	t.Run("Float64 nulls slice all-NaN and zero normalization", func(t *testing.T) {
+	t.Run("Float64 nulls and slice", func(t *testing.T) {
 		n := schema.NewFloat64Node("f64", parquet.Repetitions.Optional, -1)
 		descr := schema.NewColumn(n, 1, 0)
 
@@ -1099,32 +1094,6 @@ func TestNumericUpdateFromArrowNullsAndSlices(t *testing.T) {
 		require.True(t, stats.HasMinMax())
 		assert.Equal(t, float64(1.5), stats.Min())
 		assert.Equal(t, float64(2.5), stats.Max())
-
-		nanData := array.NewData(arrow.PrimitiveTypes.Float64, 3, []*memory.Buffer{
-			memory.NewBufferBytes([]byte{0b101}),
-			memory.NewBufferBytes(arrow.Float64Traits.CastToBytes([]float64{math.NaN(), 42.0, math.NaN()})),
-		}, nil, 1, 0)
-		defer nanData.Release()
-		nanArr := array.MakeFromData(nanData)
-		defer nanArr.Release()
-
-		nanStats := metadata.NewStatistics(descr, mem).(*metadata.Float64Statistics)
-		require.NoError(t, nanStats.UpdateFromArrow(nanArr, true))
-		assert.False(t, nanStats.HasMinMax())
-
-		zeroData := array.NewData(arrow.PrimitiveTypes.Float64, 3, []*memory.Buffer{
-			memory.NewBufferBytes([]byte{0b101}),
-			memory.NewBufferBytes(arrow.Float64Traits.CastToBytes([]float64{0.0, 99.0, math.Copysign(0, -1)})),
-		}, nil, 1, 0)
-		defer zeroData.Release()
-		zeroArr := array.MakeFromData(zeroData)
-		defer zeroArr.Release()
-
-		zeroStats := metadata.NewStatistics(descr, mem).(*metadata.Float64Statistics)
-		require.NoError(t, zeroStats.UpdateFromArrow(zeroArr, true))
-		require.True(t, zeroStats.HasMinMax())
-		assert.True(t, math.Signbit(zeroStats.Min()))
-		assert.False(t, math.Signbit(zeroStats.Max()))
 	})
 
 	t.Run("empty and all-null arrays", func(t *testing.T) {
@@ -1151,478 +1120,33 @@ func TestNumericUpdateFromArrowNullsAndSlices(t *testing.T) {
 		assert.Equal(t, int64(3), stats.NullCount())
 		assert.Equal(t, int64(0), stats.NumValues())
 	})
-
-	t.Run("invalid types including dictionary leave counts unchanged", func(t *testing.T) {
-		sb := array.NewStringBuilder(mem)
-		defer sb.Release()
-		sb.Append("abc")
-		strArr := sb.NewArray()
-		defer strArr.Release()
-
-		emptyStr := sb.NewArray()
-		defer emptyStr.Release()
-
-		dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
-		db := array.NewDictionaryBuilder(mem, dictType).(*array.BinaryDictionaryBuilder)
-		defer db.Release()
-		require.NoError(t, db.AppendString("x"))
-		dictArr := db.NewArray()
-		defer dictArr.Release()
-
-		nodes := []*schema.PrimitiveNode{
-			schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1),
-			schema.NewInt64Node("i64", parquet.Repetitions.Optional, -1),
-			schema.NewFloat32Node("f32", parquet.Repetitions.Optional, -1),
-			schema.NewFloat64Node("f64", parquet.Repetitions.Optional, -1),
-		}
-		for _, n := range nodes {
-			for _, bad := range []arrow.Array{strArr, emptyStr, dictArr} {
-				stats := metadata.NewStatistics(schema.NewColumn(n, 1, 0), mem)
-				require.NotPanics(t, func() {
-					err := stats.UpdateFromArrow(bad, true)
-					require.ErrorIs(t, err, arrow.ErrInvalid)
-				})
-				assert.Equal(t, int64(0), stats.NullCount())
-				assert.Equal(t, int64(0), stats.NumValues())
-				assert.False(t, stats.HasMinMax())
-			}
-		}
-
-		for _, n := range []*schema.PrimitiveNode{
-			schema.NewBooleanNode("b", parquet.Repetitions.Optional, -1),
-			schema.NewInt96Node("i96", parquet.Repetitions.Optional, -1),
-			newFloat16Node("f16", parquet.Repetitions.Optional, -1),
-		} {
-			stats := metadata.NewStatistics(schema.NewColumn(n, 1, 0), mem)
-			require.ErrorIs(t, stats.UpdateFromArrow(emptyStr, true), arrow.ErrNotImplemented)
-			assert.Equal(t, int64(0), stats.NullCount())
-			assert.Equal(t, int64(0), stats.NumValues())
-		}
-	})
-
-	t.Run("same-width numeric mismatches leave counts unchanged", func(t *testing.T) {
-		f32Data := array.NewData(arrow.PrimitiveTypes.Float32, 3, []*memory.Buffer{
-			memory.NewBufferBytes([]byte{0b101}),
-			memory.NewBufferBytes(arrow.Float32Traits.CastToBytes([]float32{1.5, 0, -2.5})),
-		}, nil, 1, 0)
-		defer f32Data.Release()
-		f32Arr := array.MakeFromData(f32Data)
-		defer f32Arr.Release()
-
-		i32Data := array.NewData(arrow.PrimitiveTypes.Int32, 3, []*memory.Buffer{
-			memory.NewBufferBytes([]byte{0b101}),
-			memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{1, 0, -2})),
-		}, nil, 1, 0)
-		defer i32Data.Release()
-		i32Arr := array.MakeFromData(i32Data)
-		defer i32Arr.Release()
-
-		f64Data := array.NewData(arrow.PrimitiveTypes.Float64, 3, []*memory.Buffer{
-			memory.NewBufferBytes([]byte{0b101}),
-			memory.NewBufferBytes(arrow.Float64Traits.CastToBytes([]float64{1.5, 0, -2.5})),
-		}, nil, 1, 0)
-		defer f64Data.Release()
-		f64Arr := array.MakeFromData(f64Data)
-		defer f64Arr.Release()
-
-		i64Data := array.NewData(arrow.PrimitiveTypes.Int64, 3, []*memory.Buffer{
-			memory.NewBufferBytes([]byte{0b101}),
-			memory.NewBufferBytes(arrow.Int64Traits.CastToBytes([]int64{1, 0, -2})),
-		}, nil, 1, 0)
-		defer i64Data.Release()
-		i64Arr := array.MakeFromData(i64Data)
-		defer i64Arr.Release()
-
-		t.Run("Float32 array into Int32Statistics", func(t *testing.T) {
-			descr := schema.NewColumn(schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1), 1, 0)
-			stats := metadata.NewStatistics(descr, mem).(*metadata.Int32Statistics)
-			require.ErrorIs(t, stats.UpdateFromArrow(f32Arr, true), arrow.ErrInvalid)
-			assert.Equal(t, int64(0), stats.NullCount())
-			assert.Equal(t, int64(0), stats.NumValues())
-			assert.False(t, stats.HasMinMax())
-
-			stats.Update([]int32{10, 20}, 1)
-			require.ErrorIs(t, stats.UpdateFromArrow(f32Arr, true), arrow.ErrInvalid)
-			assert.Equal(t, int64(1), stats.NullCount())
-			assert.Equal(t, int64(2), stats.NumValues())
-			require.True(t, stats.HasMinMax())
-			assert.Equal(t, int32(10), stats.Min())
-			assert.Equal(t, int32(20), stats.Max())
-		})
-
-		t.Run("Int32 array into Float32Statistics", func(t *testing.T) {
-			descr := schema.NewColumn(schema.NewFloat32Node("f32", parquet.Repetitions.Optional, -1), 1, 0)
-			stats := metadata.NewStatistics(descr, mem).(*metadata.Float32Statistics)
-			require.ErrorIs(t, stats.UpdateFromArrow(i32Arr, true), arrow.ErrInvalid)
-			assert.Equal(t, int64(0), stats.NullCount())
-			assert.Equal(t, int64(0), stats.NumValues())
-			assert.False(t, stats.HasMinMax())
-
-			stats.Update([]float32{0.5, 2.5}, 1)
-			require.ErrorIs(t, stats.UpdateFromArrow(i32Arr, true), arrow.ErrInvalid)
-			assert.Equal(t, int64(1), stats.NullCount())
-			assert.Equal(t, int64(2), stats.NumValues())
-			require.True(t, stats.HasMinMax())
-			assert.Equal(t, float32(0.5), stats.Min())
-			assert.Equal(t, float32(2.5), stats.Max())
-		})
-
-		t.Run("Float64 array into Int64Statistics", func(t *testing.T) {
-			descr := schema.NewColumn(schema.NewInt64Node("i64", parquet.Repetitions.Optional, -1), 1, 0)
-			stats := metadata.NewStatistics(descr, mem).(*metadata.Int64Statistics)
-			require.ErrorIs(t, stats.UpdateFromArrow(f64Arr, true), arrow.ErrInvalid)
-			assert.Equal(t, int64(0), stats.NullCount())
-			assert.Equal(t, int64(0), stats.NumValues())
-			assert.False(t, stats.HasMinMax())
-
-			stats.Update([]int64{-5, 5}, 1)
-			require.ErrorIs(t, stats.UpdateFromArrow(f64Arr, true), arrow.ErrInvalid)
-			assert.Equal(t, int64(1), stats.NullCount())
-			assert.Equal(t, int64(2), stats.NumValues())
-			require.True(t, stats.HasMinMax())
-			assert.Equal(t, int64(-5), stats.Min())
-			assert.Equal(t, int64(5), stats.Max())
-		})
-
-		t.Run("Int64 array into Float64Statistics", func(t *testing.T) {
-			descr := schema.NewColumn(schema.NewFloat64Node("f64", parquet.Repetitions.Optional, -1), 1, 0)
-			stats := metadata.NewStatistics(descr, mem).(*metadata.Float64Statistics)
-			require.ErrorIs(t, stats.UpdateFromArrow(i64Arr, true), arrow.ErrInvalid)
-			assert.Equal(t, int64(0), stats.NullCount())
-			assert.Equal(t, int64(0), stats.NumValues())
-			assert.False(t, stats.HasMinMax())
-
-			stats.Update([]float64{-0.5, 0.5}, 1)
-			require.ErrorIs(t, stats.UpdateFromArrow(i64Arr, true), arrow.ErrInvalid)
-			assert.Equal(t, int64(1), stats.NullCount())
-			assert.Equal(t, int64(2), stats.NumValues())
-			require.True(t, stats.HasMinMax())
-			assert.Equal(t, -0.5, stats.Min())
-			assert.Equal(t, 0.5, stats.Max())
-		})
-	})
 }
 
 func TestFixedLenByteArrayUpdateFromArrowNullsAndSlices(t *testing.T) {
 	mem := memory.DefaultAllocator
 
-	t.Run("FixedSizeBinary nulls and slice", func(t *testing.T) {
-		n, err := schema.NewPrimitiveNode("flba", parquet.Repetitions.Optional, parquet.Types.FixedLenByteArray, -1, 3)
-		require.NoError(t, err)
-		descr := schema.NewColumn(n, 1, 0)
-
-		data := array.NewData(&arrow.FixedSizeBinaryType{ByteWidth: 3}, 5, []*memory.Buffer{
-			memory.NewBufferBytes([]byte{0b11011}),
-			memory.NewBufferBytes([]byte("aaabbb000dddzzz")),
-		}, nil, 1, 0)
-		defer data.Release()
-		arr := array.MakeFromData(data)
-		defer arr.Release()
-
-		sliced := array.NewSlice(arr, 1, 4)
-		defer sliced.Release()
-
-		stats := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
-		require.NoError(t, stats.UpdateFromArrow(sliced, true))
-		require.True(t, stats.HasMinMax())
-		assert.Equal(t, "bbb", string(stats.Min()))
-		assert.Equal(t, "ddd", string(stats.Max()))
-		assert.Equal(t, int64(1), stats.NullCount())
-		assert.Equal(t, int64(2), stats.NumValues())
-	})
-
-	t.Run("Decimal128 big-endian signed order narrower width nulls and slice", func(t *testing.T) {
-		n, err := schema.NewPrimitiveNodeLogical("dec128", parquet.Repetitions.Optional,
-			schema.NewDecimalLogicalType(9, 2), parquet.Types.FixedLenByteArray, 4, -1)
-		require.NoError(t, err)
-		descr := schema.NewColumn(n, 1, 0)
-
-		vals := []decimal128.Num{
-			decimal128.FromI64(-9999),
-			decimal128.FromI64(1),
-			decimal128.FromI64(256),
-			decimal128.FromI64(-999),
-			decimal128.FromI64(-1),
-			decimal128.FromI64(-256),
-			decimal128.FromI64(9999),
-		}
-		// Index 3 (-999) is null; slice [1:6] contains [1, 256, null(-999), -1, -256]
-		data := array.NewData(&arrow.Decimal128Type{Precision: 9, Scale: 2}, len(vals), []*memory.Buffer{
-			memory.NewBufferBytes([]byte{0b1110111}),
-			memory.NewBufferBytes(arrow.Decimal128Traits.CastToBytes(vals)),
-		}, nil, 1, 0)
-		defer data.Release()
-		arr := array.MakeFromData(data)
-		defer arr.Release()
-
-		sliced := array.NewSlice(arr, 1, 6)
-		defer sliced.Release()
-
-		stats := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
-		require.NoError(t, stats.UpdateFromArrow(sliced, true))
-		require.True(t, stats.HasMinMax())
-		assert.Equal(t, []byte{0xFF, 0xFF, 0xFF, 0x00}, []byte(stats.Min())) // -256 big-endian
-		assert.Equal(t, []byte{0x00, 0x00, 0x01, 0x00}, []byte(stats.Max())) // 256 big-endian
-		assert.Equal(t, int64(1), stats.NullCount())
-		assert.Equal(t, int64(4), stats.NumValues())
-	})
-
-	t.Run("Decimal256 big-endian signed order narrower width nulls and slice", func(t *testing.T) {
-		n, err := schema.NewPrimitiveNodeLogical("dec256", parquet.Repetitions.Optional,
-			schema.NewDecimalLogicalType(9, 2), parquet.Types.FixedLenByteArray, 4, -1)
-		require.NoError(t, err)
-		descr := schema.NewColumn(n, 1, 0)
-
-		vals := []decimal256.Num{
-			decimal256.FromI64(-9999),
-			decimal256.FromI64(1),
-			decimal256.FromI64(256),
-			decimal256.FromI64(-999),
-			decimal256.FromI64(-1),
-			decimal256.FromI64(-256),
-			decimal256.FromI64(9999),
-		}
-		data := array.NewData(&arrow.Decimal256Type{Precision: 9, Scale: 2}, len(vals), []*memory.Buffer{
-			memory.NewBufferBytes([]byte{0b1110111}),
-			memory.NewBufferBytes(arrow.Decimal256Traits.CastToBytes(vals)),
-		}, nil, 1, 0)
-		defer data.Release()
-		arr := array.MakeFromData(data)
-		defer arr.Release()
-
-		sliced := array.NewSlice(arr, 1, 6)
-		defer sliced.Release()
-
-		stats := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
-		require.NoError(t, stats.UpdateFromArrow(sliced, true))
-		require.True(t, stats.HasMinMax())
-		assert.Equal(t, []byte{0xFF, 0xFF, 0xFF, 0x00}, []byte(stats.Min()))
-		assert.Equal(t, []byte{0x00, 0x00, 0x01, 0x00}, []byte(stats.Max()))
-		assert.Equal(t, int64(1), stats.NullCount())
-		assert.Equal(t, int64(4), stats.NumValues())
-	})
-
-	t.Run("Decimal128 and Decimal256 overflow rejected without mutating stats and boundary values accepted", func(t *testing.T) {
-		n, err := schema.NewPrimitiveNodeLogical("dec4", parquet.Repetitions.Optional,
-			schema.NewDecimalLogicalType(9, 0), parquet.Types.FixedLenByteArray, 4, -1)
-		require.NoError(t, err)
-		descr := schema.NewColumn(n, 1, 0)
-
-		t.Run("Decimal128", func(t *testing.T) {
-			for _, badVal := range []int64{math.MaxInt32 + 1, math.MinInt32 - 1} {
-				vals := []decimal128.Num{decimal128.FromI64(1), decimal128.FromI64(badVal)}
-				data := array.NewData(&arrow.Decimal128Type{Precision: 10, Scale: 0}, len(vals), []*memory.Buffer{
-					nil,
-					memory.NewBufferBytes(arrow.Decimal128Traits.CastToBytes(vals)),
-				}, nil, 0, 0)
-				arr := array.MakeFromData(data)
-
-				stats := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
-				require.ErrorIs(t, stats.UpdateFromArrow(arr, true), arrow.ErrInvalid)
-				assert.False(t, stats.HasMinMax())
-				assert.Equal(t, int64(0), stats.NullCount())
-				assert.Equal(t, int64(0), stats.NumValues())
-
-				arr.Release()
-				data.Release()
-			}
-
-			// Boundary representable values with an overflowing value in a null slot
-			vals := []decimal128.Num{
-				decimal128.FromI64(math.MinInt32),
-				decimal128.FromI64(math.MaxInt32 + 1),
-				decimal128.FromI64(math.MaxInt32),
-			}
-			data := array.NewData(&arrow.Decimal128Type{Precision: 10, Scale: 0}, len(vals), []*memory.Buffer{
-				memory.NewBufferBytes([]byte{0b101}),
-				memory.NewBufferBytes(arrow.Decimal128Traits.CastToBytes(vals)),
-			}, nil, 1, 0)
-			defer data.Release()
-			arr := array.MakeFromData(data)
-			defer arr.Release()
-
-			stats := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
-			require.NoError(t, stats.UpdateFromArrow(arr, true))
-			require.True(t, stats.HasMinMax())
-			assert.Equal(t, []byte{0x80, 0x00, 0x00, 0x00}, []byte(stats.Min()))
-			assert.Equal(t, []byte{0x7F, 0xFF, 0xFF, 0xFF}, []byte(stats.Max()))
-			assert.Equal(t, int64(1), stats.NullCount())
-			assert.Equal(t, int64(2), stats.NumValues())
-		})
-
-		t.Run("Decimal256", func(t *testing.T) {
-			for _, badVal := range []int64{math.MaxInt32 + 1, math.MinInt32 - 1} {
-				vals := []decimal256.Num{decimal256.FromI64(1), decimal256.FromI64(badVal)}
-				data := array.NewData(&arrow.Decimal256Type{Precision: 10, Scale: 0}, len(vals), []*memory.Buffer{
-					nil,
-					memory.NewBufferBytes(arrow.Decimal256Traits.CastToBytes(vals)),
-				}, nil, 0, 0)
-				arr := array.MakeFromData(data)
-
-				stats := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
-				require.ErrorIs(t, stats.UpdateFromArrow(arr, true), arrow.ErrInvalid)
-				assert.False(t, stats.HasMinMax())
-				assert.Equal(t, int64(0), stats.NullCount())
-				assert.Equal(t, int64(0), stats.NumValues())
-
-				arr.Release()
-				data.Release()
-			}
-
-			vals := []decimal256.Num{
-				decimal256.FromI64(math.MinInt32),
-				decimal256.FromI64(math.MinInt32 - 1),
-				decimal256.FromI64(math.MaxInt32),
-			}
-			data := array.NewData(&arrow.Decimal256Type{Precision: 10, Scale: 0}, len(vals), []*memory.Buffer{
-				memory.NewBufferBytes([]byte{0b101}),
-				memory.NewBufferBytes(arrow.Decimal256Traits.CastToBytes(vals)),
-			}, nil, 1, 0)
-			defer data.Release()
-			arr := array.MakeFromData(data)
-			defer arr.Release()
-
-			stats := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
-			require.NoError(t, stats.UpdateFromArrow(arr, true))
-			require.True(t, stats.HasMinMax())
-			assert.Equal(t, []byte{0x80, 0x00, 0x00, 0x00}, []byte(stats.Min()))
-			assert.Equal(t, []byte{0x7F, 0xFF, 0xFF, 0xFF}, []byte(stats.Max()))
-			assert.Equal(t, int64(1), stats.NullCount())
-			assert.Equal(t, int64(2), stats.NumValues())
-		})
-	})
-
-	t.Run("mismatched byte width leaves counts unchanged", func(t *testing.T) {
-		n, err := schema.NewPrimitiveNode("flba", parquet.Repetitions.Optional, parquet.Types.FixedLenByteArray, -1, 4)
-		require.NoError(t, err)
-		descr := schema.NewColumn(n, 1, 0)
-
-		bldr := array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: 3})
-		defer bldr.Release()
-		bldr.Append([]byte("abc"))
-		arr := bldr.NewArray()
-		defer arr.Release()
-
-		stats := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
-		require.ErrorIs(t, stats.UpdateFromArrow(arr, true), arrow.ErrInvalid)
-		assert.Equal(t, int64(0), stats.NullCount())
-		assert.Equal(t, int64(0), stats.NumValues())
-		assert.False(t, stats.HasMinMax())
-	})
-}
-
-func TestUpdateFromArrowMalformedBuffers(t *testing.T) {
-	mem := memory.DefaultAllocator
-	overflowOffset := 1 << (bits.UintSize - 2)
-
-	i32Descr := schema.NewColumn(schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1), 1, 0)
-	flbaNode, err := schema.NewPrimitiveNode("flba", parquet.Repetitions.Optional, parquet.Types.FixedLenByteArray, -1, 4)
+	n, err := schema.NewPrimitiveNode("flba", parquet.Repetitions.Optional, parquet.Types.FixedLenByteArray, -1, 3)
 	require.NoError(t, err)
-	flbaDescr := schema.NewColumn(flbaNode, 1, 0)
+	descr := schema.NewColumn(n, 1, 0)
 
-	cases := []struct {
-		name     string
-		descr    *schema.Column
-		dt       arrow.DataType
-		length   int
-		nulls    int
-		offset   int
-		validity []byte
-		values   []byte
-	}{
-		{
-			name:   "FixedLenByteArray/negative length",
-			descr:  flbaDescr,
-			dt:     &arrow.FixedSizeBinaryType{ByteWidth: 4},
-			length: -1,
-			nulls:  -2,
-			offset: 2,
-			values: make([]byte, 16),
-		},
-		{
-			name:   "FixedLenByteArray/offset multiplication overflow",
-			descr:  flbaDescr,
-			dt:     &arrow.FixedSizeBinaryType{ByteWidth: 4},
-			length: 2,
-			nulls:  0,
-			offset: overflowOffset,
-			values: make([]byte, 16),
-		},
-		{
-			name:     "FixedLenByteArray/negative offset with unknown null count",
-			descr:    flbaDescr,
-			dt:       &arrow.FixedSizeBinaryType{ByteWidth: 4},
-			length:   2,
-			nulls:    array.UnknownNullCount,
-			offset:   -1,
-			validity: []byte{0xFF},
-			values:   make([]byte, 16),
-		},
-		{
-			name:   "FixedLenByteArray/nulls greater than length",
-			descr:  flbaDescr,
-			dt:     &arrow.FixedSizeBinaryType{ByteWidth: 4},
-			length: 2,
-			nulls:  5,
-			offset: 0,
-			values: make([]byte, 16),
-		},
-		{
-			name:   "Int32/negative length",
-			descr:  i32Descr,
-			dt:     arrow.PrimitiveTypes.Int32,
-			length: -1,
-			nulls:  -2,
-			offset: 2,
-		},
-		{
-			name:     "Int32/negative offset with unknown null count",
-			descr:    i32Descr,
-			dt:       arrow.PrimitiveTypes.Int32,
-			length:   2,
-			nulls:    array.UnknownNullCount,
-			offset:   -1,
-			validity: []byte{0xFF},
-		},
-		{
-			name:   "Int32/nulls greater than length",
-			descr:  i32Descr,
-			dt:     arrow.PrimitiveTypes.Int32,
-			length: 2,
-			nulls:  5,
-			offset: 0,
-			values: make([]byte, 16),
-		},
-	}
+	data := array.NewData(&arrow.FixedSizeBinaryType{ByteWidth: 3}, 5, []*memory.Buffer{
+		memory.NewBufferBytes([]byte{0b11011}),
+		memory.NewBufferBytes([]byte("aaabbb000dddzzz")),
+	}, nil, 1, 0)
+	defer data.Release()
+	arr := array.MakeFromData(data)
+	defer arr.Release()
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var validBuf, valBuf *memory.Buffer
-			if tc.validity != nil {
-				validBuf = memory.NewBufferBytes(tc.validity)
-			}
-			if tc.values != nil {
-				valBuf = memory.NewBufferBytes(tc.values)
-			}
+	sliced := array.NewSlice(arr, 1, 4)
+	defer sliced.Release()
 
-			data := array.NewData(tc.dt, tc.length, []*memory.Buffer{validBuf, valBuf}, nil, tc.nulls, tc.offset)
-			defer data.Release()
-			arr := array.MakeFromData(data)
-			defer arr.Release()
-
-			stats := metadata.NewStatistics(tc.descr, mem)
-			stats.IncNumValues(7)
-			stats.IncNulls(3)
-
-			require.NotPanics(t, func() {
-				err := stats.UpdateFromArrow(arr, true)
-				require.ErrorIs(t, err, arrow.ErrInvalid)
-			})
-			assert.Equal(t, int64(7), stats.NumValues())
-			assert.Equal(t, int64(3), stats.NullCount())
-			assert.False(t, stats.HasMinMax())
-		})
-	}
+	stats := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
+	require.NoError(t, stats.UpdateFromArrow(sliced, true))
+	require.True(t, stats.HasMinMax())
+	assert.Equal(t, "bbb", string(stats.Min()))
+	assert.Equal(t, "ddd", string(stats.Max()))
+	assert.Equal(t, int64(1), stats.NullCount())
+	assert.Equal(t, int64(2), stats.NumValues())
 }
 
 func TestByteArrayUpdateFromArrowSlicedWithNulls(t *testing.T) {
@@ -1650,146 +1174,4 @@ func TestByteArrayUpdateFromArrowSlicedWithNulls(t *testing.T) {
 	assert.Equal(t, "ddd", string(stats.Max()))
 	assert.Equal(t, int64(1), stats.NullCount())
 	assert.Equal(t, int64(2), stats.NumValues())
-}
-
-func benchValidity(n, nullEvery int) []bool {
-	valid := make([]bool, n)
-	for i := range valid {
-		valid[i] = i%nullEvery != 0
-	}
-	return valid
-}
-
-func benchValues(n int) []int64 {
-	vals := make([]int64, n)
-	for i := range vals {
-		vals[i] = int64(i*7919%1009 - 504)
-	}
-	return vals
-}
-
-func benchInt64Array(b *testing.B, mem memory.Allocator, n int, valid []bool) *array.Int64 {
-	b.Helper()
-	bldr := array.NewInt64Builder(mem)
-	defer bldr.Release()
-	bldr.AppendValues(benchValues(n), valid)
-	return bldr.NewInt64Array()
-}
-
-func benchFloat64Array(b *testing.B, mem memory.Allocator, n int, valid []bool) *array.Float64 {
-	b.Helper()
-	bldr := array.NewFloat64Builder(mem)
-	defer bldr.Release()
-	vals := make([]float64, n)
-	for i, v := range benchValues(n) {
-		vals[i] = float64(v) / 7
-	}
-	bldr.AppendValues(vals, valid)
-	return bldr.NewFloat64Array()
-}
-
-func benchFixedSize16Array(b *testing.B, mem memory.Allocator, n int, valid []bool) *array.FixedSizeBinary {
-	b.Helper()
-	bldr := array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: 16})
-	defer bldr.Release()
-	var value [16]byte
-	for i, v := range benchValues(n) {
-		if valid != nil && !valid[i] {
-			bldr.AppendNull()
-			continue
-		}
-		binary.BigEndian.PutUint64(value[:8], uint64(v))
-		bldr.Append(value[:])
-	}
-	return bldr.NewFixedSizeBinaryArray()
-}
-
-func benchDecimal128Array(b *testing.B, mem memory.Allocator, n int, valid []bool) *array.Decimal128 {
-	b.Helper()
-	bldr := array.NewDecimal128Builder(mem, &arrow.Decimal128Type{Precision: 18, Scale: 0})
-	defer bldr.Release()
-	values := benchValues(n)
-	nums := make([]decimal128.Num, len(values))
-	for i, v := range values {
-		nums[i] = decimal128.FromI64(v)
-	}
-	bldr.AppendValues(nums, valid)
-	return bldr.NewDecimal128Array()
-}
-
-func benchDecimal256Array(b *testing.B, mem memory.Allocator, n int, valid []bool) *array.Decimal256 {
-	b.Helper()
-	bldr := array.NewDecimal256Builder(mem, &arrow.Decimal256Type{Precision: 38, Scale: 0})
-	defer bldr.Release()
-	values := benchValues(n)
-	nums := make([]decimal256.Num, len(values))
-	for i, v := range values {
-		nums[i] = decimal256.FromI64(v)
-	}
-	bldr.AppendValues(nums, valid)
-	return bldr.NewDecimal256Array()
-}
-
-func benchUpdateFromArrow(b *testing.B, descr *schema.Column, arr arrow.Array) {
-	b.Helper()
-	stats := metadata.NewStatistics(descr, memory.DefaultAllocator)
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		stats.Reset()
-		if err := stats.UpdateFromArrow(arr, true); err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkUpdateFromArrow(b *testing.B) {
-	const n = 65536
-	mem := memory.DefaultAllocator
-
-	int64Descr := schema.NewColumn(schema.NewInt64Node("i64", parquet.Repetitions.Optional, -1), 1, 0)
-	float64Descr := schema.NewColumn(schema.NewFloat64Node("f64", parquet.Repetitions.Optional, -1), 1, 0)
-	fsb16Descr := schema.NewColumn(schema.NewFixedLenByteArrayNode("fsb16", parquet.Repetitions.Optional, 16, -1), 1, 0)
-	dec128Descr := schema.NewColumn(schema.MustPrimitive(schema.NewPrimitiveNodeLogical("dec128",
-		parquet.Repetitions.Optional, schema.NewDecimalLogicalType(18, 0), parquet.Types.FixedLenByteArray, 8, -1)), 1, 0)
-	dec256Descr := schema.NewColumn(schema.MustPrimitive(schema.NewPrimitiveNodeLogical("dec256",
-		parquet.Repetitions.Optional, schema.NewDecimalLogicalType(38, 0), parquet.Types.FixedLenByteArray, 16, -1)), 1, 0)
-
-	valid10 := benchValidity(n, 10)
-	valid50 := benchValidity(n, 2)
-
-	i64Dense := benchInt64Array(b, mem, n, nil)
-	defer i64Dense.Release()
-	i64Nulls10 := benchInt64Array(b, mem, n, valid10)
-	defer i64Nulls10.Release()
-	i64Nulls50 := benchInt64Array(b, mem, n, valid50)
-	defer i64Nulls50.Release()
-	i64Sliced := array.NewSlice(i64Dense, n/4, 3*n/4)
-	defer i64Sliced.Release()
-	f64Dense := benchFloat64Array(b, mem, n, nil)
-	defer f64Dense.Release()
-	f64Nulls10 := benchFloat64Array(b, mem, n, valid10)
-	defer f64Nulls10.Release()
-	fsb16Dense := benchFixedSize16Array(b, mem, n, nil)
-	defer fsb16Dense.Release()
-	fsb16Nulls10 := benchFixedSize16Array(b, mem, n, valid10)
-	defer fsb16Nulls10.Release()
-	dec128Dense := benchDecimal128Array(b, mem, n, nil)
-	defer dec128Dense.Release()
-	dec128Nulls10 := benchDecimal128Array(b, mem, n, valid10)
-	defer dec128Nulls10.Release()
-	dec256Dense := benchDecimal256Array(b, mem, n, nil)
-	defer dec256Dense.Release()
-
-	b.Run("Int64/dense", func(b *testing.B) { benchUpdateFromArrow(b, int64Descr, i64Dense) })
-	b.Run("Int64/nulls_10pct", func(b *testing.B) { benchUpdateFromArrow(b, int64Descr, i64Nulls10) })
-	b.Run("Int64/nulls_50pct", func(b *testing.B) { benchUpdateFromArrow(b, int64Descr, i64Nulls50) })
-	b.Run("Int64/sliced_half", func(b *testing.B) { benchUpdateFromArrow(b, int64Descr, i64Sliced) })
-	b.Run("Float64/dense", func(b *testing.B) { benchUpdateFromArrow(b, float64Descr, f64Dense) })
-	b.Run("Float64/nulls_10pct", func(b *testing.B) { benchUpdateFromArrow(b, float64Descr, f64Nulls10) })
-	b.Run("FixedLenByteArray/fsb16_dense", func(b *testing.B) { benchUpdateFromArrow(b, fsb16Descr, fsb16Dense) })
-	b.Run("FixedLenByteArray/fsb16_nulls_10pct", func(b *testing.B) { benchUpdateFromArrow(b, fsb16Descr, fsb16Nulls10) })
-	b.Run("FixedLenByteArray/dec128_len8_dense", func(b *testing.B) { benchUpdateFromArrow(b, dec128Descr, dec128Dense) })
-	b.Run("FixedLenByteArray/dec128_len8_nulls_10pct", func(b *testing.B) { benchUpdateFromArrow(b, dec128Descr, dec128Nulls10) })
-	b.Run("FixedLenByteArray/dec256_len16_dense", func(b *testing.B) { benchUpdateFromArrow(b, dec256Descr, dec256Dense) })
 }
