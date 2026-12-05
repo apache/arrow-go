@@ -45,8 +45,8 @@ type FileEncryptor interface {
 
 type fileEncryptor struct {
 	props                  *parquet.FileEncryptionProperties
-	columnDataMap          map[string]Encryptor
-	columnMetaDataMap      map[string]Encryptor
+	columnDataMap          map[string]*encryptor
+	columnMetaDataMap      map[string]*encryptor
 	footerSigningEncryptor Encryptor
 	footerEncryptor        Encryptor
 
@@ -75,8 +75,8 @@ func NewFileEncryptor(props *parquet.FileEncryptionProperties, mem memory.Alloca
 	return &fileEncryptor{
 		props:             props,
 		mem:               mem,
-		columnDataMap:     make(map[string]Encryptor),
-		columnMetaDataMap: make(map[string]Encryptor),
+		columnDataMap:     make(map[string]*encryptor),
+		columnMetaDataMap: make(map[string]*encryptor),
 	}
 }
 
@@ -141,14 +141,15 @@ func (e *fileEncryptor) GetColumnDataEncryptor(columnPath string) Encryptor {
 }
 
 func (e *fileEncryptor) getColumnEncryptor(columnPath string, metadata bool) Encryptor {
+	var tmpl *encryptor
 	if metadata {
-		if enc, ok := e.columnMetaDataMap[columnPath]; ok {
-			return enc
-		}
+		tmpl = e.columnMetaDataMap[columnPath]
 	} else {
-		if enc, ok := e.columnDataMap[columnPath]; ok {
-			return enc
-		}
+		tmpl = e.columnDataMap[columnPath]
+	}
+	if tmpl != nil {
+		dup := *tmpl
+		return &dup
 	}
 
 	columnProp := e.props.ColumnEncryptionProperties(columnPath)
@@ -172,7 +173,7 @@ func (e *fileEncryptor) getColumnEncryptor(columnPath string, metadata bool) Enc
 	}
 
 	fileAad := e.props.FileAad()
-	ret := &encryptor{
+	tmpl = &encryptor{
 		aesEncryptor: enc,
 		key:          []byte(key),
 		fileAad:      fileAad,
@@ -180,11 +181,12 @@ func (e *fileEncryptor) getColumnEncryptor(columnPath string, metadata bool) Enc
 		mem:          e.mem,
 	}
 	if metadata {
-		e.columnMetaDataMap[columnPath] = ret
+		e.columnMetaDataMap[columnPath] = tmpl
 	} else {
-		e.columnDataMap[columnPath] = ret
+		e.columnDataMap[columnPath] = tmpl
 	}
-	return ret
+	dup := *tmpl
+	return &dup
 }
 
 // Encryptor is the basic interface for encryptors, for now there's only the single

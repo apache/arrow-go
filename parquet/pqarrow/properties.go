@@ -33,6 +33,7 @@ type ArrowWriterProperties struct {
 	allowTruncatedTimestamps bool
 	storeSchema              bool
 	noMapLogicalType         bool
+	maxConcurrency           int
 	// compliantNestedTypes     bool
 }
 
@@ -115,6 +116,21 @@ func WithStoreSchema() WriterOption {
 func WithNoMapLogicalType() WriterOption {
 	return func(c *config) {
 		c.props.noMapLogicalType = true
+	}
+}
+
+// WithMaxConcurrency sets the maximum number of leaf columns encoded
+// concurrently during FileWriter.WriteBuffered calls. Values <= 1 (including
+// the default 0) keep encoding serial with no goroutine overhead. Serial Write,
+// WriteTable, WriteColumnChunked, and WriteColumnData remain sequential.
+//
+// When n > 1, both the Arrow writer allocator (WithAllocator) and the Parquet
+// writer allocator (parquet.WithAllocator) must be safe for concurrent use
+// (memory.DefaultAllocator, memory.GoAllocator, and memory.CheckedAllocator
+// already are).
+func WithMaxConcurrency(n int) WriterOption {
+	return func(c *config) {
+		c.props.maxConcurrency = n
 	}
 }
 

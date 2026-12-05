@@ -820,6 +820,25 @@ func (w *columnWriter) recordError(err error) error {
 	return w.writeErr
 }
 
+func (w *columnWriter) flushPendingPages() error {
+	if w.hasDict && !w.fallbackToNonDict && !w.dictPageWritten {
+		if err := w.WriteDictionaryPage(); err != nil {
+			return err
+		}
+	}
+	return w.FlushBufferedDataPages()
+}
+
+func (w *columnWriter) flushPagesForClose() error {
+	if w.closed || w.writeErr != nil {
+		return w.writeErr
+	}
+	if err := w.flushPendingPages(); err != nil {
+		return w.recordError(err)
+	}
+	return nil
+}
+
 func (w *columnWriter) Close() (err error) {
 	if !w.closed {
 		w.closed = true
@@ -833,13 +852,7 @@ func (w *columnWriter) Close() (err error) {
 			return w.writeErr
 		}
 
-		if w.hasDict && !w.fallbackToNonDict {
-			if err = w.WriteDictionaryPage(); err != nil {
-				return err
-			}
-		}
-
-		if err = w.FlushBufferedDataPages(); err != nil {
+		if err = w.flushPendingPages(); err != nil {
 			return err
 		}
 
@@ -911,8 +924,10 @@ func (w *columnWriter) release() {
 		w.bitsBuffer = nil
 	}
 
-	w.currentEncoder.Release()
-	w.currentEncoder = nil
+	if w.currentEncoder != nil {
+		w.currentEncoder.Release()
+		w.currentEncoder = nil
+	}
 }
 
 func (w *columnWriter) doBatches(total int64, repLevels []int16, action func(offset, batch int64)) {

@@ -283,13 +283,9 @@ type leafWriteJob struct {
 }
 
 func (job leafWriteJob) execute(ctx context.Context) error {
-	return writeLeaf(ctx, job.cw, job.builders, job.leafIdx)
-}
-
-func writeLeaf(ctx context.Context, cw file.ColumnChunkWriter, builders []*multipathLevelBuilder, leafIdx int) error {
 	arrCtx := arrowCtxFromContext(ctx)
-	for _, bldr := range builders {
-		if err := writeLeafChunk(ctx, arrCtx, cw, bldr, leafIdx); err != nil {
+	for _, bldr := range job.builders {
+		if err := writeLeafChunk(ctx, arrCtx, job.cw, bldr, job.leafIdx); err != nil {
 			return err
 		}
 	}
