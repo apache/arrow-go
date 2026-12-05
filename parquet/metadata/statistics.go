@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/bits"
 	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -615,6 +616,38 @@ func validEncodedStat(descr *schema.Column, val []byte) bool {
 	}
 	width, ok := fixedStatByteWidth(descr.PhysicalType())
 	return ok && len(val) == width
+}
+
+func arrowFixedWidthValueBytes(values arrow.Array, width int) ([]byte, error) {
+	data := values.Data()
+	offset := data.Offset()
+	length := values.Len()
+	// Check offset/length before NullN(), which calls bitutil.CountSetBits and
+	// panics on a negative offset when a null bitmap is present.
+	if width <= 0 || offset < 0 || length < 0 {
+		return nil, fmt.Errorf("%w: invalid value buffer for %s arrow array", arrow.ErrInvalid, values.DataType())
+	}
+
+	nulls := values.NullN()
+	if nulls < 0 || nulls > length {
+		return nil, fmt.Errorf("%w: invalid value buffer for %s arrow array", arrow.ErrInvalid, values.DataType())
+	}
+	if nulls == length {
+		return nil, nil
+	}
+
+	bufs := data.Buffers()
+	if len(bufs) < 2 || bufs[1] == nil {
+		return nil, fmt.Errorf("%w: invalid value buffer for %s arrow array", arrow.ErrInvalid, values.DataType())
+	}
+
+	startHi, start := bits.Mul(uint(offset), uint(width))
+	spanHi, span := bits.Mul(uint(length), uint(width))
+	end, carry := bits.Add(start, span, 0)
+	if startHi != 0 || spanHi != 0 || carry != 0 || end > uint(bufs[1].Len()) {
+		return nil, fmt.Errorf("%w: invalid value buffer for %s arrow array", arrow.ErrInvalid, values.DataType())
+	}
+	return bufs[1].Bytes()[int(start):int(end)], nil
 }
 
 func GetStatValue(typ parquet.Type, val []byte) interface{} {

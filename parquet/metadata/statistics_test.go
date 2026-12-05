@@ -19,6 +19,7 @@ package metadata_test
 import (
 	"encoding/binary"
 	"math"
+	"math/bits"
 	"reflect"
 	"testing"
 
@@ -1508,6 +1509,120 @@ func TestFixedLenByteArrayUpdateFromArrowNullsAndSlices(t *testing.T) {
 		assert.Equal(t, int64(0), stats.NumValues())
 		assert.False(t, stats.HasMinMax())
 	})
+}
+
+func TestUpdateFromArrowMalformedBuffers(t *testing.T) {
+	mem := memory.DefaultAllocator
+	overflowOffset := 1 << (bits.UintSize - 2)
+
+	i32Descr := schema.NewColumn(schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1), 1, 0)
+	flbaNode, err := schema.NewPrimitiveNode("flba", parquet.Repetitions.Optional, parquet.Types.FixedLenByteArray, -1, 4)
+	require.NoError(t, err)
+	flbaDescr := schema.NewColumn(flbaNode, 1, 0)
+
+	cases := []struct {
+		name     string
+		descr    *schema.Column
+		dt       arrow.DataType
+		length   int
+		nulls    int
+		offset   int
+		validity []byte
+		values   []byte
+	}{
+		{
+			name:   "FixedLenByteArray/negative length",
+			descr:  flbaDescr,
+			dt:     &arrow.FixedSizeBinaryType{ByteWidth: 4},
+			length: -1,
+			nulls:  -2,
+			offset: 2,
+			values: make([]byte, 16),
+		},
+		{
+			name:   "FixedLenByteArray/offset multiplication overflow",
+			descr:  flbaDescr,
+			dt:     &arrow.FixedSizeBinaryType{ByteWidth: 4},
+			length: 2,
+			nulls:  0,
+			offset: overflowOffset,
+			values: make([]byte, 16),
+		},
+		{
+			name:     "FixedLenByteArray/negative offset with unknown null count",
+			descr:    flbaDescr,
+			dt:       &arrow.FixedSizeBinaryType{ByteWidth: 4},
+			length:   2,
+			nulls:    array.UnknownNullCount,
+			offset:   -1,
+			validity: []byte{0xFF},
+			values:   make([]byte, 16),
+		},
+		{
+			name:   "FixedLenByteArray/nulls greater than length",
+			descr:  flbaDescr,
+			dt:     &arrow.FixedSizeBinaryType{ByteWidth: 4},
+			length: 2,
+			nulls:  5,
+			offset: 0,
+			values: make([]byte, 16),
+		},
+		{
+			name:   "Int32/negative length",
+			descr:  i32Descr,
+			dt:     arrow.PrimitiveTypes.Int32,
+			length: -1,
+			nulls:  -2,
+			offset: 2,
+		},
+		{
+			name:     "Int32/negative offset with unknown null count",
+			descr:    i32Descr,
+			dt:       arrow.PrimitiveTypes.Int32,
+			length:   2,
+			nulls:    array.UnknownNullCount,
+			offset:   -1,
+			validity: []byte{0xFF},
+		},
+		{
+			name:   "Int32/nulls greater than length",
+			descr:  i32Descr,
+			dt:     arrow.PrimitiveTypes.Int32,
+			length: 2,
+			nulls:  5,
+			offset: 0,
+			values: make([]byte, 16),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var validBuf, valBuf *memory.Buffer
+			if tc.validity != nil {
+				validBuf = memory.NewBufferBytes(tc.validity)
+			}
+			if tc.values != nil {
+				valBuf = memory.NewBufferBytes(tc.values)
+			}
+
+			data := array.NewData(tc.dt, tc.length, []*memory.Buffer{validBuf, valBuf}, nil, tc.nulls, tc.offset)
+			defer data.Release()
+			arr := array.MakeFromData(data)
+			defer arr.Release()
+
+			stats := metadata.NewStatistics(tc.descr, mem)
+			stats.IncNumValues(7)
+			stats.IncNulls(3)
+
+			require.NotPanics(t, func() {
+				err := stats.UpdateFromArrow(arr, true)
+				require.ErrorIs(t, err, arrow.ErrInvalid)
+			})
+			assert.Equal(t, int64(7), stats.NumValues())
+			assert.Equal(t, int64(3), stats.NullCount())
+			assert.False(t, stats.HasMinMax())
+		})
+	}
 }
 
 func TestByteArrayUpdateFromArrowSlicedWithNulls(t *testing.T) {

@@ -261,16 +261,9 @@ func (s *Int32Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool)
 			arrow.ErrInvalid, values.DataType())
 	}
 
-	var rawBytes []byte
-	if values.NullN() < values.Len() {
-		start := values.Data().Offset() * arrow.Int32SizeBytes
-		end := start + values.Len()*arrow.Int32SizeBytes
-		bufs := values.Data().Buffers()
-		if len(bufs) < 2 || bufs[1] == nil || start < 0 || end > bufs[1].Len() {
-			return fmt.Errorf("%w: invalid value buffer for %s arrow array",
-				arrow.ErrInvalid, values.DataType())
-		}
-		rawBytes = bufs[1].Bytes()[start:end]
+	rawBytes, err := arrowFixedWidthValueBytes(values, arrow.Int32SizeBytes)
+	if err != nil {
+		return err
 	}
 
 	if updateCounts {
@@ -278,7 +271,7 @@ func (s *Int32Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool)
 		s.nvalues += int64(values.Len() - values.NullN())
 	}
 
-	if values.NullN() == values.Len() {
+	if rawBytes == nil {
 		return nil
 	}
 
@@ -584,16 +577,9 @@ func (s *Int64Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool)
 			arrow.ErrInvalid, values.DataType())
 	}
 
-	var rawBytes []byte
-	if values.NullN() < values.Len() {
-		start := values.Data().Offset() * arrow.Int64SizeBytes
-		end := start + values.Len()*arrow.Int64SizeBytes
-		bufs := values.Data().Buffers()
-		if len(bufs) < 2 || bufs[1] == nil || start < 0 || end > bufs[1].Len() {
-			return fmt.Errorf("%w: invalid value buffer for %s arrow array",
-				arrow.ErrInvalid, values.DataType())
-		}
-		rawBytes = bufs[1].Bytes()[start:end]
+	rawBytes, err := arrowFixedWidthValueBytes(values, arrow.Int64SizeBytes)
+	if err != nil {
+		return err
 	}
 
 	if updateCounts {
@@ -601,7 +587,7 @@ func (s *Int64Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool)
 		s.nvalues += int64(values.Len() - values.NullN())
 	}
 
-	if values.NullN() == values.Len() {
+	if rawBytes == nil {
 		return nil
 	}
 
@@ -1175,16 +1161,9 @@ func (s *Float32Statistics) UpdateFromArrow(values arrow.Array, updateCounts boo
 			arrow.ErrInvalid, values.DataType())
 	}
 
-	var rawBytes []byte
-	if values.NullN() < values.Len() {
-		start := values.Data().Offset() * arrow.Float32SizeBytes
-		end := start + values.Len()*arrow.Float32SizeBytes
-		bufs := values.Data().Buffers()
-		if len(bufs) < 2 || bufs[1] == nil || start < 0 || end > bufs[1].Len() {
-			return fmt.Errorf("%w: invalid value buffer for %s arrow array",
-				arrow.ErrInvalid, values.DataType())
-		}
-		rawBytes = bufs[1].Bytes()[start:end]
+	rawBytes, err := arrowFixedWidthValueBytes(values, arrow.Float32SizeBytes)
+	if err != nil {
+		return err
 	}
 
 	if updateCounts {
@@ -1192,7 +1171,7 @@ func (s *Float32Statistics) UpdateFromArrow(values arrow.Array, updateCounts boo
 		s.nvalues += int64(values.Len() - values.NullN())
 	}
 
-	if values.NullN() == values.Len() {
+	if rawBytes == nil {
 		return nil
 	}
 
@@ -1492,16 +1471,9 @@ func (s *Float64Statistics) UpdateFromArrow(values arrow.Array, updateCounts boo
 			arrow.ErrInvalid, values.DataType())
 	}
 
-	var rawBytes []byte
-	if values.NullN() < values.Len() {
-		start := values.Data().Offset() * arrow.Float64SizeBytes
-		end := start + values.Len()*arrow.Float64SizeBytes
-		bufs := values.Data().Buffers()
-		if len(bufs) < 2 || bufs[1] == nil || start < 0 || end > bufs[1].Len() {
-			return fmt.Errorf("%w: invalid value buffer for %s arrow array",
-				arrow.ErrInvalid, values.DataType())
-		}
-		rawBytes = bufs[1].Bytes()[start:end]
+	rawBytes, err := arrowFixedWidthValueBytes(values, arrow.Float64SizeBytes)
+	if err != nil {
+		return err
 	}
 
 	if updateCounts {
@@ -1509,7 +1481,7 @@ func (s *Float64Statistics) UpdateFromArrow(values arrow.Array, updateCounts boo
 		s.nvalues += int64(values.Len() - values.NullN())
 	}
 
-	if values.NullN() == values.Len() {
+	if rawBytes == nil {
 		return nil
 	}
 
@@ -2522,51 +2494,32 @@ func (s *FixedLenByteArrayStatistics) UpdateFromArrow(values arrow.Array, update
 			arrow.ErrInvalid, typeLen, dt)
 	}
 
-	var data []byte
+	data, err := arrowFixedWidthValueBytes(values, width)
+	if err != nil {
+		return err
+	}
+
 	if values.NullN() < values.Len() {
-		start := values.Data().Offset() * width
-		end := start + values.Len()*width
-		bufs := values.Data().Buffers()
-		if len(bufs) < 2 || bufs[1] == nil || start < 0 || end > bufs[1].Len() {
-			return fmt.Errorf("%w: invalid value buffer for %s arrow array",
-				arrow.ErrInvalid, dt)
+		var validBits []byte
+		if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
+			validBits = values.NullBitmapBytes()
 		}
-		data = bufs[1].Bytes()[start:end]
-	}
-
-	if values.NullN() == values.Len() {
-		if updateCounts {
-			s.IncNulls(int64(values.NullN()))
-			s.nvalues += int64(values.Len() - values.NullN())
+		if isDecimal {
+			minVal, maxVal, err := s.minMaxFromArrowDecimal(data, width, typeLen, validBits, int64(values.Data().Offset()))
+			if err != nil {
+				return err
+			}
+			s.SetMinMax(minVal, maxVal)
+		} else if len(validBits) > 0 {
+			s.setMinMaxFromArrowFixedWidthSpaced(data, width, validBits, int64(values.Data().Offset()))
+		} else {
+			s.setMinMaxFromArrowFixedWidth(data, width)
 		}
-		return nil
-	}
-
-	var validBits []byte
-	if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
-		validBits = values.NullBitmapBytes()
-	}
-	if isDecimal {
-		minVal, maxVal, err := s.minMaxFromArrowDecimal(data, width, typeLen, validBits, int64(values.Data().Offset()))
-		if err != nil {
-			return err
-		}
-		if updateCounts {
-			s.IncNulls(int64(values.NullN()))
-			s.nvalues += int64(values.Len() - values.NullN())
-		}
-		s.SetMinMax(minVal, maxVal)
-		return nil
 	}
 
 	if updateCounts {
 		s.IncNulls(int64(values.NullN()))
 		s.nvalues += int64(values.Len() - values.NullN())
-	}
-	if len(validBits) > 0 {
-		s.setMinMaxFromArrowFixedWidthSpaced(data, width, validBits, int64(values.Data().Offset()))
-	} else {
-		s.setMinMaxFromArrowFixedWidth(data, width)
 	}
 	return nil
 }
