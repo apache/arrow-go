@@ -635,14 +635,13 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 		batchSize = min(fr.Props.BatchSize, int64(bitutil.NextPowerOf2(int(nrows))))
 	}
 	rr := &recordReader{
-		numRows:        nrows,
-		batchSize:      batchSize,
-		parallel:       fr.Props.Parallel,
-		maxConcurrency: fr.Props.MaxConcurrency,
-		sc:             sc,
-		fieldReaders:   readers,
-		mem:            fr.mem,
-		selection:      selection,
+		numRows:      nrows,
+		batchSize:    batchSize,
+		concurrency:  fr.Props.columnConcurrency(len(readers)),
+		sc:           sc,
+		fieldReaders: readers,
+		mem:          fr.mem,
+		selection:    selection,
 	}
 	rr.refCount.Add(1)
 	return rr, nil
@@ -921,25 +920,17 @@ func (c *columnIterator) Descr() *schema.Column { return c.schema.Column(c.index
 // implementation of arrio.Reader for streaming record batches
 // from the parquet data.
 type recordReader struct {
-	numRows        int64
-	batchSize      int64
-	parallel       bool
-	maxConcurrency int
-	sc             *arrow.Schema
-	fieldReaders   []*ColumnReader
-	cur            arrow.RecordBatch
-	err            error
-	mem            memory.Allocator
-	selection      *rowRangeSelection
+	numRows      int64
+	batchSize    int64
+	concurrency  int
+	sc           *arrow.Schema
+	fieldReaders []*ColumnReader
+	cur          arrow.RecordBatch
+	err          error
+	mem          memory.Allocator
+	selection    *rowRangeSelection
 
 	refCount atomic.Int64
-}
-
-func (r *recordReader) columnConcurrency(n int) int {
-	return (ArrowReadProperties{
-		Parallel:       r.parallel,
-		MaxConcurrency: r.maxConcurrency,
-	}).columnConcurrency(n)
 }
 
 func (r *recordReader) SeekToRow(row int64) error {
@@ -963,8 +954,7 @@ func (r *recordReader) seekToInputRow(row int64) error {
 		return fmt.Errorf("invalid row index %d, file only has %d rows", row, r.numRows)
 	}
 
-	np := r.columnConcurrency(len(r.fieldReaders))
-	if np <= 1 {
+	if r.concurrency <= 1 {
 		for _, fr := range r.fieldReaders {
 			if err := fr.SeekToRow(row); err != nil {
 				return err
@@ -974,7 +964,7 @@ func (r *recordReader) seekToInputRow(row int64) error {
 	}
 
 	var g errgroup.Group
-	g.SetLimit(np)
+	g.SetLimit(r.concurrency)
 	for _, fr := range r.fieldReaders {
 		g.Go(func() error { return fr.SeekToRow(row) })
 	}
@@ -1028,8 +1018,7 @@ func (r *recordReader) readBatch(batchSize int64) bool {
 		return nil
 	}
 
-	np := r.columnConcurrency(len(r.fieldReaders))
-	if np <= 1 {
+	if r.concurrency <= 1 {
 		for idx, rdr := range r.fieldReaders {
 			if err := readField(idx, rdr); err != nil {
 				r.err = err
@@ -1045,14 +1034,14 @@ func (r *recordReader) readBatch(batchSize int64) bool {
 		wg sync.WaitGroup
 		// Buffer all field indices so sending never blocks if workers exit early on error.
 		ch    = make(chan int, len(r.fieldReaders))
-		errch = make(chan error, np)
+		errch = make(chan error, r.concurrency)
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	wg.Add(np)
-	for i := 0; i < np; i++ {
+	wg.Add(r.concurrency)
+	for i := 0; i < r.concurrency; i++ {
 		go func() {
 			defer wg.Done()
 			for {
