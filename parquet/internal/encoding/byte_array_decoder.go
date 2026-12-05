@@ -27,6 +27,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/internal/bitutils"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding/streaming"
@@ -214,6 +215,64 @@ func ReserveBinaryData(bldr *array.BinaryBuilder, required uint64) error {
 
 const dictBinaryBatchSize = 1024
 
+func (d *DictByteArrayDecoder) ensureBinaryScratch() ([]uint64, [][]byte) {
+	if len(d.idxScratch) < dictBinaryBatchSize {
+		d.idxScratch = make([]uint64, dictBinaryBatchSize)
+	}
+	if len(d.valScratch) < dictBinaryBatchSize {
+		d.valScratch = make([][]byte, dictBinaryBatchSize)
+	}
+	return d.idxScratch, d.valScratch
+}
+
+func (d *DictByteArrayDecoder) decodeDictBatch(dict *dictConverter[parquet.ByteArray], bldr *array.BinaryBuilder, batch int, indices []uint64, values [][]byte, maxWritten *int) (int, error) {
+	n, err := d.idxDecoder.GetBatch(indices[:batch])
+	d.nvals -= n
+	if err != nil {
+		return 0, err
+	}
+	if n != batch {
+		return 0, io.ErrUnexpectedEOF
+	}
+
+	var maxIndex uint64
+	for _, index := range indices[:n] {
+		maxIndex = max(maxIndex, index)
+	}
+	if maxIndex > math.MaxInt32 {
+		return 0, fmt.Errorf("parquet: dictionary index %d is out of range", maxIndex)
+	}
+	if err := dict.ensure(pqutils.IndexType(maxIndex)); err != nil {
+		return 0, err
+	}
+
+	size := uint64(bldr.DataLen())
+	for i, index := range indices[:n] {
+		value := dict.dict[index]
+		values[i] = value
+		size += uint64(len(value))
+	}
+	*maxWritten = max(*maxWritten, n)
+	if err := ReserveBinaryData(bldr, size); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+func (d *DictByteArrayDecoder) appendDictDense(dict *dictConverter[parquet.ByteArray], bldr *array.BinaryBuilder, count int, indices []uint64, values [][]byte, maxWritten *int) (int, error) {
+	written := 0
+	for written < count {
+		batch := min(count-written, len(indices))
+		n, err := d.decodeDictBatch(dict, bldr, batch, indices, values, maxWritten)
+		if err != nil {
+			return 0, err
+		}
+		bldr.AppendValues(values[:n], nil)
+		written += n
+	}
+	return written, nil
+}
+
 // DecodeToBinaryBuilder appends count dictionary values in bounded batches.
 // On error it restores the builder to its starting length.
 func (d *DictByteArrayDecoder) DecodeToBinaryBuilder(bldr *array.BinaryBuilder, count int) (_ int, err error) {
@@ -225,14 +284,7 @@ func (d *DictByteArrayDecoder) DecodeToBinaryBuilder(bldr *array.BinaryBuilder, 
 	}
 
 	dict := d.dictValueDecoder.(*dictConverter[parquet.ByteArray])
-	if len(d.idxScratch) < dictBinaryBatchSize {
-		d.idxScratch = make([]uint64, dictBinaryBatchSize)
-	}
-	if len(d.valScratch) < dictBinaryBatchSize {
-		d.valScratch = make([][]byte, dictBinaryBatchSize)
-	}
-	indices := d.idxScratch
-	values := d.valScratch
+	indices, values := d.ensureBinaryScratch()
 
 	maxWritten := 0
 	start := bldr.Len()
@@ -243,43 +295,100 @@ func (d *DictByteArrayDecoder) DecodeToBinaryBuilder(bldr *array.BinaryBuilder, 
 		}
 	}()
 	bldr.Reserve(count)
-	written := 0
-	for written < count {
-		batch := min(count-written, len(indices))
-		n, err := d.idxDecoder.GetBatch(indices[:batch])
-		d.nvals -= n
-		if err != nil {
-			return 0, err
-		}
-		if n != batch {
-			return 0, io.ErrUnexpectedEOF
-		}
+	return d.appendDictDense(dict, bldr, count, indices, values, &maxWritten)
+}
 
-		var maxIndex uint64
-		for _, index := range indices[:n] {
-			maxIndex = max(maxIndex, index)
-		}
-		if maxIndex > math.MaxInt32 {
-			return 0, fmt.Errorf("parquet: dictionary index %d is out of range", maxIndex)
-		}
-		if err := dict.ensure(pqutils.IndexType(maxIndex)); err != nil {
-			return 0, err
-		}
-
-		size := uint64(bldr.DataLen())
-		for i, index := range indices[:n] {
-			value := dict.dict[index]
-			values[i] = value
-			size += uint64(len(value))
-		}
-		maxWritten = max(maxWritten, n)
-		if err := ReserveBinaryData(bldr, size); err != nil {
-			return 0, err
-		}
-		bldr.AppendValues(values[:n], nil)
-		written += n
+// DecodeSpacedToBinaryBuilder appends numValues spaced dictionary values
+// directly to bldr according to validBits at validBitsOffset.
+// ValuesLeft decrements by the number of non-null dictionary indices decoded
+// (matching DecodeToBinaryBuilder and DecodeIndicesSpaced).
+// On error it restores the builder to its starting length.
+func (d *DictByteArrayDecoder) DecodeSpacedToBinaryBuilder(bldr *array.BinaryBuilder, numValues, nullCount int, validBits []byte, validBitsOffset int64) (_ int, err error) {
+	if numValues < 0 || nullCount < 0 || nullCount > numValues {
+		return 0, errors.New("parquet: invalid null count for spaced dictionary decode")
 	}
-	return written, nil
+	if numValues == 0 {
+		return 0, nil
+	}
+	nonNull := numValues - nullCount
+	if nonNull > d.nvals {
+		return 0, io.ErrUnexpectedEOF
+	}
+
+	start := bldr.Len()
+	if nonNull == 0 {
+		if bitutil.CountSetBits(validBits, int(validBitsOffset), numValues) != 0 {
+			return 0, errors.New("parquet: number of values / definition levels read did not match")
+		}
+		bldr.Reserve(numValues)
+		bldr.AppendNulls(numValues)
+		return numValues, nil
+	}
+
+	dict := d.dictValueDecoder.(*dictConverter[parquet.ByteArray])
+	indices, values := d.ensureBinaryScratch()
+
+	maxWritten := 0
+	defer func() {
+		clear(values[:maxWritten])
+		if err != nil && bldr.Len() > start {
+			bldr.Resize(start)
+		}
+	}()
+
+	bldr.Reserve(numValues)
+	if nullCount == 0 {
+		if bitutil.CountSetBits(validBits, int(validBitsOffset), numValues) != numValues {
+			return 0, errors.New("parquet: number of values / definition levels read did not match")
+		}
+		return d.appendDictDense(dict, bldr, numValues, indices, values, &maxWritten)
+	}
+
+	decodedValid := 0
+	pos, avail := 0, 0
+	rdr := bitutils.NewBitRunReader(validBits, validBitsOffset, int64(numValues))
+	for {
+		run := rdr.NextRun()
+		if run.Len == 0 {
+			break
+		}
+		runLen := int(run.Len)
+		if !run.Set {
+			if runLen == 1 {
+				bldr.AppendNull()
+			} else {
+				bldr.AppendNulls(runLen)
+			}
+			continue
+		}
+		if decodedValid+runLen > nonNull {
+			return 0, errors.New("parquet: number of values / definition levels read did not match")
+		}
+		rem := runLen
+		for rem > 0 {
+			if pos == avail {
+				batch := min(nonNull-decodedValid, len(indices))
+				n, err := d.decodeDictBatch(dict, bldr, batch, indices, values, &maxWritten)
+				if err != nil {
+					return 0, err
+				}
+				pos, avail = 0, n
+			}
+			take := min(rem, avail-pos)
+			if take == 1 {
+				bldr.UnsafeAppend(values[pos])
+			} else {
+				bldr.AppendValues(values[pos:pos+take], nil)
+			}
+			pos += take
+			rem -= take
+			decodedValid += take
+		}
+	}
+	if decodedValid != nonNull {
+		return 0, errors.New("parquet: number of values / definition levels read did not match")
+	}
+	return numValues, nil
 }
 
 func (d *DictByteArrayDecoder) InsertDictionary(bldr array.Builder) error {
