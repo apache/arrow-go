@@ -606,8 +606,29 @@ func releaseBuffer(buf *memory.Buffer) {
 	buf.Release()
 }
 
+func addCleanup(bf *blockSplitBloomFilter, bufferPool *sync.Pool) {
+	if bufferPool != nil {
+		bf.pooled = true
+	}
+	bf.cleanup = registerCleanup(bf, func(data *memory.Buffer) {
+		if bufferPool != nil {
+			data.ResizeNoShrink(0)
+			bufferPool.Put(data)
+		} else {
+			releaseBuffer(data)
+		}
+	}, bf.data)
+}
+
+func addTrackedCleanup(bf *blockSplitBloomFilter, state *bloomBufferPoolState) {
+	bf.pooled = true
+	bf.cleanup = registerCleanup(bf, func(data *memory.Buffer) {
+		state.put(data)
+	}, bf.data)
+}
+
 func (b *blockSplitBloomFilter) Release() {
-	stopCleanup(b)
+	stopCleanup(b, &b.cleanup)
 	if b.data != nil {
 		releaseBuffer(b.data)
 		b.data = nil
@@ -767,6 +788,16 @@ type bloomBufferPool struct {
 	state     *bloomBufferPoolState
 	closeOnce sync.Once
 	cleanup   bloomCleanup
+}
+
+func addPoolCleanup(p *bloomBufferPool) {
+	p.cleanup = registerCleanup(p, func(state *bloomBufferPoolState) {
+		state.close()
+	}, p.state)
+}
+
+func stopPoolCleanup(p *bloomBufferPool) {
+	stopCleanup(p, &p.cleanup)
 }
 
 func newBloomBufferPool(mem memory.Allocator) *bloomBufferPool {
@@ -1072,7 +1103,7 @@ func (r *RowGroupBloomFilterReader) recycle(bf BloomFilter) {
 	}
 
 	b.bitset32 = nil
-	stopCleanup(b)
+	stopCleanup(b, &b.cleanup)
 
 	if b.data != nil {
 		if b.pooled {

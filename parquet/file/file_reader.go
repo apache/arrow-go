@@ -147,7 +147,6 @@ func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, er
 	}
 
 	f.bloomFilterReader = metadata.NewBloomFilterReader(f.r, f.metadata, f.props, f.fileDecryptor)
-	f.bloomFilterReader.BufferPool = &f.bufferPool
 
 	return f, nil
 }

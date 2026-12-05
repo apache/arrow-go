@@ -18,55 +18,17 @@
 
 package metadata
 
-import (
-	"runtime"
-	"sync"
-)
+import "runtime"
 
-type bloomCleanup struct {
-	active bool
-}
+type bloomCleanup struct{}
 
-func addCleanup(bf *blockSplitBloomFilter, bufferPool *sync.Pool) {
-	if bufferPool != nil {
-		bf.pooled = true
-	}
-	runtime.SetFinalizer(bf, func(f *blockSplitBloomFilter) {
-		if bufferPool != nil {
-			f.data.ResizeNoShrink(0)
-			bufferPool.Put(f.data)
-		} else {
-			releaseBuffer(f.data)
-		}
+func registerCleanup[T, A any](ptr *T, fn func(A), arg A) bloomCleanup {
+	runtime.SetFinalizer(ptr, func(*T) {
+		fn(arg)
 	})
-	bf.cleanup.active = true
+	return bloomCleanup{}
 }
 
-func addTrackedCleanup(bf *blockSplitBloomFilter, state *bloomBufferPoolState) {
-	bf.pooled = true
-	runtime.SetFinalizer(bf, func(f *blockSplitBloomFilter) {
-		state.put(f.data)
-	})
-	bf.cleanup.active = true
-}
-
-func stopCleanup(bf *blockSplitBloomFilter) {
-	if bf.cleanup.active {
-		runtime.SetFinalizer(bf, nil)
-		bf.cleanup.active = false
-	}
-}
-
-func addPoolCleanup(p *bloomBufferPool) {
-	runtime.SetFinalizer(p, func(pool *bloomBufferPool) {
-		pool.state.close()
-	})
-	p.cleanup.active = true
-}
-
-func stopPoolCleanup(p *bloomBufferPool) {
-	if p.cleanup.active {
-		runtime.SetFinalizer(p, nil)
-		p.cleanup.active = false
-	}
+func stopCleanup[T any](ptr *T, _ *bloomCleanup) {
+	runtime.SetFinalizer(ptr, nil)
 }
