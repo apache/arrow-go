@@ -18,53 +18,19 @@
 
 package metadata
 
-import (
-	"runtime"
-	"sync"
-
-	"github.com/apache/arrow-go/v18/arrow/memory"
-)
+import "runtime"
 
 type bloomCleanup struct {
 	cleanup runtime.Cleanup
 }
 
-func (c *bloomCleanup) stop() {
+func registerCleanup[T, A any](ptr *T, fn func(A), arg A) bloomCleanup {
+	return bloomCleanup{
+		cleanup: runtime.AddCleanup(ptr, fn, arg),
+	}
+}
+
+func stopCleanup[T any](_ *T, c *bloomCleanup) {
 	c.cleanup.Stop()
 	c.cleanup = runtime.Cleanup{}
-}
-
-func addCleanup(bf *blockSplitBloomFilter, bufferPool *sync.Pool) {
-	if bufferPool != nil {
-		bf.pooled = true
-	}
-	bf.cleanup.cleanup = runtime.AddCleanup(bf, func(data *memory.Buffer) {
-		if bufferPool != nil {
-			data.ResizeNoShrink(0)
-			bufferPool.Put(data)
-		} else {
-			releaseBuffer(data)
-		}
-	}, bf.data)
-}
-
-func addTrackedCleanup(bf *blockSplitBloomFilter, state *bloomBufferPoolState) {
-	bf.pooled = true
-	bf.cleanup.cleanup = runtime.AddCleanup(bf, func(data *memory.Buffer) {
-		state.put(data)
-	}, bf.data)
-}
-
-func stopCleanup(bf *blockSplitBloomFilter) {
-	bf.cleanup.stop()
-}
-
-func addPoolCleanup(p *bloomBufferPool) {
-	p.cleanup.cleanup = runtime.AddCleanup(p, func(state *bloomBufferPoolState) {
-		state.close()
-	}, p.state)
-}
-
-func stopPoolCleanup(p *bloomBufferPool) {
-	p.cleanup.stop()
 }
