@@ -788,4 +788,30 @@ func TestViewBuilderReleasesOwnedBlocks(t *testing.T) {
 		b.Release()
 		assert.Equal(t, value, arr.Value(0))
 	})
+
+	t.Run("reserved data with empty NewArray", func(t *testing.T) {
+		t.Run("BinaryViewBuilder", func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			b := NewBinaryViewBuilder(mem)
+			b.ReserveData(64)
+			arr := b.NewBinaryViewArray()
+			assert.Zero(t, arr.Len())
+			arr.Release()
+			b.Release()
+		})
+
+		t.Run("StringViewBuilder", func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			b := NewStringViewBuilder(mem)
+			b.ReserveData(64)
+			arr := b.NewStringViewArray()
+			assert.Zero(t, arr.Len())
+			arr.Release()
+			b.Release()
+		})
+	})
 }

@@ -821,9 +821,9 @@ func (b *BinaryViewBuilder) newData() (data *Data) {
 		b.data.Release()
 		b.data = nil
 		b.rawData = nil
-		for _, buf := range dataBuffers {
-			buf.Release()
-		}
+	}
+	for _, buf := range dataBuffers {
+		buf.Release()
 	}
 	return
 }
