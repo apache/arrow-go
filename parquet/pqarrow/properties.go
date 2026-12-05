@@ -21,7 +21,6 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/memory"
-	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
 )
 
 // ArrowWriterProperties are used to determine how to manipulate the arrow data
@@ -126,10 +125,15 @@ func WithNoMapLogicalType() WriterOption {
 // }
 
 type arrowWriteContext struct {
-	props           ArrowWriterProperties
-	dataBuffer      *memory.Buffer
-	defLevelsBuffer encoding.Buffer
-	repLevelsBuffer encoding.Buffer
+	props      ArrowWriterProperties
+	dataBuffer *memory.Buffer
+}
+
+func (awc *arrowWriteContext) release() {
+	if awc != nil && awc.dataBuffer != nil {
+		awc.dataBuffer.Release()
+		awc.dataBuffer = nil
+	}
 }
 
 type arrowCtxKey struct{}

@@ -132,6 +132,7 @@ type FileWriter struct {
 	rgw        file.RowGroupWriter
 	arrowProps ArrowWriterProperties
 	ctx        context.Context
+	writeCtxs  []*arrowWriteContext
 	colIdx     int
 	closed     bool
 	closeErr   error
@@ -181,7 +182,22 @@ func NewFileWriter(arrschema *arrow.Schema, w io.Writer, props *parquet.WriterPr
 		return nil, err
 	}
 
-	return &FileWriter{wr: baseWriter, schema: arrschema, manifest: manifest, arrowProps: arrprops, ctx: NewArrowWriteContext(context.TODO(), &arrprops)}, nil
+	fw := &FileWriter{wr: baseWriter, schema: arrschema, manifest: manifest, arrowProps: arrprops}
+	fw.ctx = fw.newWorkerWriteContext()
+	return fw, nil
+}
+
+func (fw *FileWriter) newWorkerWriteContext() context.Context {
+	ctx := NewArrowWriteContext(context.TODO(), &fw.arrowProps)
+	fw.writeCtxs = append(fw.writeCtxs, arrowCtxFromContext(ctx))
+	return ctx
+}
+
+func (fw *FileWriter) releaseWriteContexts() {
+	for _, writeCtx := range fw.writeCtxs {
+		writeCtx.release()
+	}
+	fw.writeCtxs = nil
 }
 
 // NewRowGroup does what it says on the tin, creates a new row group in the underlying file.
@@ -533,11 +549,7 @@ func (fw *FileWriter) Close() error {
 			rgErr = fw.rgw.Close()
 		}
 
-		writeCtx := arrowCtxFromContext(fw.ctx)
-		if writeCtx.dataBuffer != nil {
-			writeCtx.dataBuffer.Release()
-			writeCtx.dataBuffer = nil
-		}
+		fw.releaseWriteContexts()
 
 		// close the file writer even after a row group failure so the
 		// sink is closed

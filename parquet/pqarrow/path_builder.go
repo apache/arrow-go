@@ -705,14 +705,6 @@ func writePath(rootRange elemRange, info *pathInfo, arrCtx *arrowWriteContext) (
 	}
 
 	stack[0] = rootRange
-	if arrCtx.defLevelsBuffer != nil {
-		arrCtx.defLevelsBuffer.Release()
-		arrCtx.defLevelsBuffer = nil
-	}
-	if arrCtx.repLevelsBuffer != nil {
-		arrCtx.repLevelsBuffer.Release()
-		arrCtx.repLevelsBuffer = nil
-	}
 
 	ctx := pathWriteCtx{arrCtx.props.mem,
 		&int16BufferBuilder{encoding.NewPooledBufferWriter(0)},
