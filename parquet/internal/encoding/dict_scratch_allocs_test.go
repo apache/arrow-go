@@ -28,6 +28,44 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/schema"
 )
 
+func assertDictDecoderScratchReuseNoAllocs(
+	t *testing.T,
+	label string,
+	count, runs, valueLen int,
+	mem memory.Allocator,
+	dec *DictByteArrayDecoder,
+	idxBuf []byte,
+	decode func(*array.BinaryBuilder) (int, error),
+) {
+	t.Helper()
+	bldr := array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary)
+	defer bldr.Release()
+	totalVals := (runs + 3) * count
+	bldr.Reserve(totalVals)
+	bldr.ReserveData(totalVals * valueLen)
+
+	if err := dec.SetData(count, idxBuf); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := decode(bldr); err != nil || n != count {
+		t.Fatalf("warmup %s = (%d, %v), want (%d, nil)", label, n, err, count)
+	}
+
+	run := func() {
+		if err := dec.SetData(count, idxBuf); err != nil {
+			t.Fatal(err)
+		}
+		n, err := decode(bldr)
+		if err != nil || n != count {
+			t.Fatalf("%s = (%d, %v), want (%d, nil)", label, n, err, count)
+		}
+	}
+	allocs := testing.AllocsPerRun(runs, run)
+	if allocs != 0 {
+		t.Fatalf("%s allocated %.1f times/run after warmup, want 0", label, allocs)
+	}
+}
+
 func TestDictByteArrayDecoderScratchReuseNoAllocs(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
@@ -52,29 +90,35 @@ func TestDictByteArrayDecoderScratchReuseNoAllocs(t *testing.T) {
 	dec := NewDictDecoder(parquet.Types.ByteArray, col, mem).(*DictByteArrayDecoder)
 	dec.SetDict(dictDec)
 
-	bldr := array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary)
-	defer bldr.Release()
-	totalVals := (runs + 3) * count
-	bldr.Reserve(totalVals)
-	bldr.ReserveData(totalVals * len(dictValues[0]))
+	decode := func(bldr *array.BinaryBuilder) (int, error) {
+		return dec.DecodeToBinaryBuilder(bldr, count)
+	}
+	assertDictDecoderScratchReuseNoAllocs(t, "DecodeToBinaryBuilder", count, runs, len(dictValues[0]), mem, dec, idxBuf, decode)
+}
 
-	if err := dec.SetData(count, idxBuf); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := dec.DecodeToBinaryBuilder(bldr, count); err != nil || n != count {
-		t.Fatalf("warmup DecodeToBinaryBuilder = (%d, %v), want (%d, nil)", n, err, count)
-	}
+func TestDictByteArrayDecoderSpacedScratchReuseNoAllocs(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
 
-	allocs := testing.AllocsPerRun(runs, func() {
-		if err := dec.SetData(count, idxBuf); err != nil {
-			t.Fatal(err)
-		}
-		n, err := dec.DecodeToBinaryBuilder(bldr, count)
-		if err != nil || n != count {
-			t.Fatalf("DecodeToBinaryBuilder = (%d, %v), want (%d, nil)", n, err, count)
-		}
-	})
-	if allocs != 0 {
-		t.Fatalf("DecodeToBinaryBuilder allocated %.1f times/run after warmup, want 0", allocs)
+	const (
+		runs     = 20
+		count    = 2048
+		bitWidth = 4
+	)
+	dictValues := make([]string, 1<<bitWidth)
+	for i := range dictValues {
+		dictValues[i] = "value-entry-0000"
 	}
+	idxBuf := encodeDictIndexData(t, count/2, bitWidth)
+	validBits := make([]byte, count/8)
+	for i := range validBits {
+		validBits[i] = 0xAA
+	}
+	nullCount := count / 2
+
+	dec := makeSpacedDictDecoder(t, mem, dictValues)
+	decode := func(bldr *array.BinaryBuilder) (int, error) {
+		return dec.DecodeSpacedToBinaryBuilder(bldr, count, nullCount, validBits, 0)
+	}
+	assertDictDecoderScratchReuseNoAllocs(t, "DecodeSpacedToBinaryBuilder", count, runs, len(dictValues[0]), mem, dec, idxBuf, decode)
 }

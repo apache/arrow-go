@@ -24,7 +24,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
-	"github.com/apache/arrow-go/v18/parquet/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 )
 
@@ -45,17 +44,12 @@ func buildPlainByteArrayDict(values []string) []byte {
 
 func encodeDictIndexData(t testing.TB, count, bitWidth int) []byte {
 	t.Helper()
-	buf := make([]byte, 1+utils.MaxRLEBufferSize(bitWidth, count)+utils.MinRLEBufferSize(bitWidth)+32)
-	buf[0] = byte(bitWidth)
-	enc := utils.NewRleEncoder(utils.NewWriterAtBuffer(buf[1:]), bitWidth)
+	indices := make([]uint64, count)
 	mask := uint64((1 << bitWidth) - 1)
-	for i := range count {
-		if err := enc.Put(uint64(i) & mask); err != nil {
-			t.Fatal(err)
-		}
+	for i := range indices {
+		indices[i] = uint64(i) & mask
 	}
-	n := enc.Flush()
-	return buf[:1+n]
+	return encodeCustomDictIndices(t, indices, bitWidth)
 }
 
 func TestDictByteArrayDecoderValScratchClearedAfterDecode(t *testing.T) {
