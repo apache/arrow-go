@@ -916,3 +916,262 @@ func TestGetStatValuePreservesByteArrays(t *testing.T) {
 	assert.Equal(t, []byte("ab"), metadata.GetStatValue(parquet.Types.ByteArray, []byte("ab")))
 	assert.Equal(t, []byte("xy"), metadata.GetStatValue(parquet.Types.FixedLenByteArray, []byte("xy")))
 }
+
+func TestNumericUpdateFromArrowNullsAndSlices(t *testing.T) {
+	mem := memory.DefaultAllocator
+
+	t.Run("Int32 signed nulls and slice", func(t *testing.T) {
+		n := schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1)
+		descr := schema.NewColumn(n, 1, 0)
+
+		data := array.NewData(arrow.PrimitiveTypes.Int32, 5, []*memory.Buffer{
+			memory.NewBufferBytes([]byte{0b11011}),
+			memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{-999, 10, -500, 20, 999})),
+		}, nil, 1, 0)
+		defer data.Release()
+		arr := array.MakeFromData(data)
+		defer arr.Release()
+
+		stats := metadata.NewStatistics(descr, mem).(*metadata.Int32Statistics)
+		require.NoError(t, stats.UpdateFromArrow(arr, true))
+		require.True(t, stats.HasMinMax())
+		assert.Equal(t, int32(-999), stats.Min())
+		assert.Equal(t, int32(999), stats.Max())
+
+		sliced := array.NewSlice(arr, 1, 4)
+		defer sliced.Release()
+		statsSliced := metadata.NewStatistics(descr, mem).(*metadata.Int32Statistics)
+		require.NoError(t, statsSliced.UpdateFromArrow(sliced, true))
+		require.True(t, statsSliced.HasMinMax())
+		assert.Equal(t, int32(10), statsSliced.Min())
+		assert.Equal(t, int32(20), statsSliced.Max())
+		assert.Equal(t, int64(1), statsSliced.NullCount())
+		assert.Equal(t, int64(2), statsSliced.NumValues())
+	})
+
+	t.Run("Int32 unsigned high-bit values nulls and slice", func(t *testing.T) {
+		n := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("u32", parquet.Repetitions.Optional,
+			schema.NewIntLogicalType(32, false), parquet.Types.Int32, -1, -1))
+		descr := schema.NewColumn(n, 1, 0)
+
+		data := array.NewData(arrow.PrimitiveTypes.Int32, 5, []*memory.Buffer{
+			memory.NewBufferBytes([]byte{0b11011}),
+			memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 10, 0, -1, 5})),
+		}, nil, 1, 0)
+		defer data.Release()
+		arr := array.MakeFromData(data)
+		defer arr.Release()
+
+		sliced := array.NewSlice(arr, 1, 4)
+		defer sliced.Release()
+		stats := metadata.NewStatistics(descr, mem).(*metadata.Int32Statistics)
+		require.NoError(t, stats.UpdateFromArrow(sliced, true))
+		require.True(t, stats.HasMinMax())
+		assert.Equal(t, int32(10), stats.Min())
+		assert.Equal(t, int32(-1), stats.Max())
+	})
+
+	t.Run("Int64 signed and unsigned high-bit values nulls and slice", func(t *testing.T) {
+		for _, tc := range []struct {
+			signed  bool
+			wantMin int64
+			wantMax int64
+		}{
+			{signed: true, wantMin: -1, wantMax: 10},
+			{signed: false, wantMin: 10, wantMax: -1},
+		} {
+			n := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("i64", parquet.Repetitions.Optional,
+				schema.NewIntLogicalType(64, tc.signed), parquet.Types.Int64, -1, -1))
+			descr := schema.NewColumn(n, 1, 0)
+
+			data := array.NewData(arrow.PrimitiveTypes.Int64, 5, []*memory.Buffer{
+				memory.NewBufferBytes([]byte{0b11011}),
+				memory.NewBufferBytes(arrow.Int64Traits.CastToBytes([]int64{-500, 10, 0, -1, 1000})),
+			}, nil, 1, 0)
+			defer data.Release()
+			arr := array.MakeFromData(data)
+			defer arr.Release()
+
+			sliced := array.NewSlice(arr, 1, 4)
+			defer sliced.Release()
+			stats := metadata.NewStatistics(descr, mem).(*metadata.Int64Statistics)
+			require.NoError(t, stats.UpdateFromArrow(sliced, true))
+			require.True(t, stats.HasMinMax())
+			assert.Equal(t, tc.wantMin, stats.Min())
+			assert.Equal(t, tc.wantMax, stats.Max())
+		}
+	})
+
+	t.Run("byte-crossing bitmap offset >= 8", func(t *testing.T) {
+		n := schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1)
+		descr := schema.NewColumn(n, 1, 0)
+
+		vals := []int32{-100, -99, -98, -97, -96, -95, -94, -93, -92, 10, -500, 20, 999}
+		// Valid bits: 0..8 valid, 9 valid (10), 10 null (-500), 11 valid (20), 12 valid (999)
+		valid := []byte{0xFF, 0b00011011}
+		data := array.NewData(arrow.PrimitiveTypes.Int32, len(vals), []*memory.Buffer{
+			memory.NewBufferBytes(valid),
+			memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(vals)),
+		}, nil, 1, 0)
+		defer data.Release()
+		arr := array.MakeFromData(data)
+		defer arr.Release()
+
+		sliced := array.NewSlice(arr, 9, 12)
+		defer sliced.Release()
+		stats := metadata.NewStatistics(descr, mem).(*metadata.Int32Statistics)
+		require.NoError(t, stats.UpdateFromArrow(sliced, true))
+		require.True(t, stats.HasMinMax())
+		assert.Equal(t, int32(10), stats.Min())
+		assert.Equal(t, int32(20), stats.Max())
+		assert.Equal(t, int64(1), stats.NullCount())
+		assert.Equal(t, int64(2), stats.NumValues())
+	})
+
+	t.Run("Float32 nulls slice and NaN/zero dispatch", func(t *testing.T) {
+		n := schema.NewFloat32Node("f32", parquet.Repetitions.Optional, -1)
+		descr := schema.NewColumn(n, 1, 0)
+
+		data := array.NewData(arrow.PrimitiveTypes.Float32, 5, []*memory.Buffer{
+			memory.NewBufferBytes([]byte{0b11011}),
+			memory.NewBufferBytes(arrow.Float32Traits.CastToBytes([]float32{-999, 1.5, -500, 2.5, 999})),
+		}, nil, 1, 0)
+		defer data.Release()
+		arr := array.MakeFromData(data)
+		defer arr.Release()
+
+		sliced := array.NewSlice(arr, 1, 4)
+		defer sliced.Release()
+		stats := metadata.NewStatistics(descr, mem).(*metadata.Float32Statistics)
+		require.NoError(t, stats.UpdateFromArrow(sliced, true))
+		require.True(t, stats.HasMinMax())
+		assert.Equal(t, float32(1.5), stats.Min())
+		assert.Equal(t, float32(2.5), stats.Max())
+
+		nanData := array.NewData(arrow.PrimitiveTypes.Float32, 3, []*memory.Buffer{
+			memory.NewBufferBytes([]byte{0b101}),
+			memory.NewBufferBytes(arrow.Float32Traits.CastToBytes([]float32{float32(math.NaN()), 42.0, float32(math.NaN())})),
+		}, nil, 1, 0)
+		defer nanData.Release()
+		nanArr := array.MakeFromData(nanData)
+		defer nanArr.Release()
+
+		nanStats := metadata.NewStatistics(descr, mem).(*metadata.Float32Statistics)
+		require.NoError(t, nanStats.UpdateFromArrow(nanArr, true))
+		assert.False(t, nanStats.HasMinMax())
+
+		zeroData := array.NewData(arrow.PrimitiveTypes.Float32, 3, []*memory.Buffer{
+			memory.NewBufferBytes([]byte{0b101}),
+			memory.NewBufferBytes(arrow.Float32Traits.CastToBytes([]float32{0.0, 99.0, float32(math.Copysign(0, -1))})),
+		}, nil, 1, 0)
+		defer zeroData.Release()
+		zeroArr := array.MakeFromData(zeroData)
+		defer zeroArr.Release()
+
+		zeroStats := metadata.NewStatistics(descr, mem).(*metadata.Float32Statistics)
+		require.NoError(t, zeroStats.UpdateFromArrow(zeroArr, true))
+		require.True(t, zeroStats.HasMinMax())
+		assert.True(t, math.Signbit(float64(zeroStats.Min())))
+		assert.False(t, math.Signbit(float64(zeroStats.Max())))
+	})
+
+	t.Run("Float64 nulls and slice", func(t *testing.T) {
+		n := schema.NewFloat64Node("f64", parquet.Repetitions.Optional, -1)
+		descr := schema.NewColumn(n, 1, 0)
+
+		data := array.NewData(arrow.PrimitiveTypes.Float64, 5, []*memory.Buffer{
+			memory.NewBufferBytes([]byte{0b11011}),
+			memory.NewBufferBytes(arrow.Float64Traits.CastToBytes([]float64{-999, 1.5, -500, 2.5, 999})),
+		}, nil, 1, 0)
+		defer data.Release()
+		arr := array.MakeFromData(data)
+		defer arr.Release()
+
+		sliced := array.NewSlice(arr, 1, 4)
+		defer sliced.Release()
+		stats := metadata.NewStatistics(descr, mem).(*metadata.Float64Statistics)
+		require.NoError(t, stats.UpdateFromArrow(sliced, true))
+		require.True(t, stats.HasMinMax())
+		assert.Equal(t, float64(1.5), stats.Min())
+		assert.Equal(t, float64(2.5), stats.Max())
+	})
+
+	t.Run("empty and all-null arrays", func(t *testing.T) {
+		n := schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1)
+		descr := schema.NewColumn(n, 1, 0)
+
+		bldr := array.NewInt32Builder(mem)
+		defer bldr.Release()
+		emptyArr := bldr.NewArray()
+		defer emptyArr.Release()
+
+		stats := metadata.NewStatistics(descr, mem).(*metadata.Int32Statistics)
+		require.NoError(t, stats.UpdateFromArrow(emptyArr, true))
+		assert.False(t, stats.HasMinMax())
+		assert.Equal(t, int64(0), stats.NullCount())
+		assert.Equal(t, int64(0), stats.NumValues())
+
+		bldr.AppendNulls(3)
+		allNullArr := bldr.NewArray()
+		defer allNullArr.Release()
+
+		require.NoError(t, stats.UpdateFromArrow(allNullArr, true))
+		assert.False(t, stats.HasMinMax())
+		assert.Equal(t, int64(3), stats.NullCount())
+		assert.Equal(t, int64(0), stats.NumValues())
+	})
+}
+
+func TestFixedLenByteArrayUpdateFromArrowNullsAndSlices(t *testing.T) {
+	mem := memory.DefaultAllocator
+
+	n, err := schema.NewPrimitiveNode("flba", parquet.Repetitions.Optional, parquet.Types.FixedLenByteArray, -1, 3)
+	require.NoError(t, err)
+	descr := schema.NewColumn(n, 1, 0)
+
+	data := array.NewData(&arrow.FixedSizeBinaryType{ByteWidth: 3}, 5, []*memory.Buffer{
+		memory.NewBufferBytes([]byte{0b11011}),
+		memory.NewBufferBytes([]byte("aaabbb000dddzzz")),
+	}, nil, 1, 0)
+	defer data.Release()
+	arr := array.MakeFromData(data)
+	defer arr.Release()
+
+	sliced := array.NewSlice(arr, 1, 4)
+	defer sliced.Release()
+
+	stats := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
+	require.NoError(t, stats.UpdateFromArrow(sliced, true))
+	require.True(t, stats.HasMinMax())
+	assert.Equal(t, "bbb", string(stats.Min()))
+	assert.Equal(t, "ddd", string(stats.Max()))
+	assert.Equal(t, int64(1), stats.NullCount())
+	assert.Equal(t, int64(2), stats.NumValues())
+}
+
+func TestByteArrayUpdateFromArrowSlicedWithNulls(t *testing.T) {
+	mem := memory.DefaultAllocator
+	n, err := schema.NewPrimitiveNode("s", parquet.Repetitions.Optional, parquet.Types.ByteArray, -1, -1)
+	require.NoError(t, err)
+	descr := schema.NewColumn(n, 1, 0)
+
+	data := array.NewData(arrow.BinaryTypes.String, 5, []*memory.Buffer{
+		memory.NewBufferBytes([]byte{0b11011}),
+		memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 3, 6, 9, 12, 15})),
+		memory.NewBufferBytes([]byte("aaabbb000dddzzz")),
+	}, nil, 1, 0)
+	defer data.Release()
+	arr := array.MakeFromData(data)
+	defer arr.Release()
+
+	sliced := array.NewSlice(arr, 1, 4)
+	defer sliced.Release()
+
+	stats := metadata.NewStatistics(descr, mem).(*metadata.ByteArrayStatistics)
+	require.NoError(t, stats.UpdateFromArrow(sliced, true))
+	require.True(t, stats.HasMinMax())
+	assert.Equal(t, "bbb", string(stats.Min()))
+	assert.Equal(t, "ddd", string(stats.Max()))
+	assert.Equal(t, int64(1), stats.NullCount())
+	assert.Equal(t, int64(2), stats.NumValues())
+}
