@@ -244,13 +244,17 @@ func makeMultiStructTable(mem memory.Allocator, numStructs, childrenPerStruct, n
 	return tbl
 }
 
-func makeNestedSingleOuterStructTable(mem memory.Allocator, innerChildren, numRows int) arrow.Table {
+func makeNestedSingleOuterStructTable(mem memory.Allocator, innerChildren, numRows int, withSkipped bool) arrow.Table {
 	innerFields := make([]arrow.Field, innerChildren)
 	for c := range innerChildren {
-		innerFields[c] = arrow.Field{Name: fmt.Sprintf("inner_%d", c), Type: arrow.PrimitiveTypes.Int32}
+		innerFields[c] = arrow.Field{Name: fmt.Sprintf("inner_%d", c), Type: arrow.PrimitiveTypes.Int64}
 	}
 	innerType := arrow.StructOf(innerFields...)
-	outerType := arrow.StructOf(arrow.Field{Name: "nested", Type: innerType})
+	outerFields := []arrow.Field{{Name: "nested", Type: innerType}}
+	if withSkipped {
+		outerFields = append(outerFields, arrow.Field{Name: "skipped", Type: arrow.PrimitiveTypes.Int32})
+	}
+	outerType := arrow.StructOf(outerFields...)
 	field := arrow.Field{Name: "root", Type: outerType}
 
 	outerBldr := array.NewStructBuilder(mem, outerType)
@@ -259,7 +263,10 @@ func makeNestedSingleOuterStructTable(mem memory.Allocator, innerChildren, numRo
 		outerBldr.Append(true)
 		innerBldr.Append(true)
 		for c := range innerChildren {
-			innerBldr.FieldBuilder(c).(*array.Int32Builder).Append(int32(c*1000 + r))
+			innerBldr.FieldBuilder(c).(*array.Int64Builder).Append(int64(c*1000 + r))
+		}
+		if withSkipped {
+			outerBldr.FieldBuilder(1).(*array.Int32Builder).Append(int32(r))
 		}
 	}
 	arr := outerBldr.NewArray()
@@ -481,23 +488,22 @@ func TestMaxConcurrencyNestedStructs(t *testing.T) {
 		maxConc      = 3
 	)
 
-	verifyAllPaths := func(t *testing.T, mem *memory.CheckedAllocator, expected arrow.Table, data []byte, wantConc int) {
+	verifyReadPaths := func(t *testing.T, mem *memory.CheckedAllocator, expected arrow.Table, data []byte, colIndices []int, wantConc int) {
 		props := pqarrow.ArrowReadProperties{
 			Parallel:       true,
 			MaxConcurrency: maxConc,
 			BatchSize:      rowGroupSize,
 		}
 
-		numLeaves := 0
-		{
+		if colIndices == nil {
 			pf, err := file.NewParquetReader(bytes.NewReader(data))
 			require.NoError(t, err)
-			numLeaves = pf.MetaData().Schema.NumColumns()
+			numLeaves := pf.MetaData().Schema.NumColumns()
 			require.NoError(t, pf.Close())
-		}
-		allCols := make([]int, numLeaves)
-		for i := range allCols {
-			allCols[i] = i
+			colIndices = make([]int, numLeaves)
+			for i := range colIndices {
+				colIndices[i] = i
+			}
 		}
 		allRGs := []int{0, 1}
 
@@ -510,7 +516,7 @@ func TestMaxConcurrencyNestedStructs(t *testing.T) {
 				require.NoError(t, err)
 
 				runWithGate(t, tr, wantConc, func() error {
-					rdrs, _, err := fr.GetFieldReaders(context.Background(), allCols, allRGs)
+					rdrs, _, err := fr.GetFieldReaders(context.Background(), colIndices, allRGs)
 					if err != nil {
 						return err
 					}
@@ -530,7 +536,7 @@ func TestMaxConcurrencyNestedStructs(t *testing.T) {
 				fr, err := pqarrow.NewFileReader(pf, props, mem)
 				require.NoError(t, err)
 
-				rr, err := fr.GetRecordReader(context.Background(), nil, nil)
+				rr, err := fr.GetRecordReader(context.Background(), colIndices, nil)
 				require.NoError(t, err)
 				defer rr.Release()
 
@@ -568,7 +574,7 @@ func TestMaxConcurrencyNestedStructs(t *testing.T) {
 				var got arrow.Table
 				runWithGate(t, tr, wantConc, func() error {
 					var err error
-					got, err = fr.ReadRowGroups(context.Background(), allCols, allRGs)
+					got, err = fr.ReadRowGroups(context.Background(), colIndices, allRGs)
 					return err
 				})
 				defer got.Release()
@@ -586,7 +592,7 @@ func TestMaxConcurrencyNestedStructs(t *testing.T) {
 		defer expected.Release()
 		data := writeTableToParquetBytes(t, expected, rowGroupSize)
 
-		verifyAllPaths(t, mem, expected, data, maxConc)
+		verifyReadPaths(t, mem, expected, data, nil, maxConc)
 	})
 
 	t.Run("8_top_level_structs_x_4_children", func(t *testing.T) {
@@ -597,18 +603,50 @@ func TestMaxConcurrencyNestedStructs(t *testing.T) {
 		defer expected.Release()
 		data := writeTableToParquetBytes(t, expected, rowGroupSize)
 
-		verifyAllPaths(t, mem, expected, data, maxConc)
+		verifyReadPaths(t, mem, expected, data, nil, maxConc)
 	})
 
 	t.Run("single_outer_struct_wrapping_wide_inner_struct", func(t *testing.T) {
 		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 		defer mem.AssertSize(t, 0)
 
-		expected := makeNestedSingleOuterStructTable(mem, 12, numRows)
+		expected := makeNestedSingleOuterStructTable(mem, 12, numRows, false)
 		defer expected.Release()
 		data := writeTableToParquetBytes(t, expected, rowGroupSize)
 
-		verifyAllPaths(t, mem, expected, data, maxConc)
+		verifyReadPaths(t, mem, expected, data, nil, maxConc)
+	})
+
+	t.Run("projected_single_child_struct_preserves_budget", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		full := makeNestedSingleOuterStructTable(mem, 12, numRows, true)
+		defer full.Release()
+		data := writeTableToParquetBytes(t, full, rowGroupSize)
+
+		expected := makeNestedSingleOuterStructTable(mem, 12, numRows, false)
+		defer expected.Release()
+
+		// Only root.nested's 12 leaves are requested, so the unselected sibling must
+		// not spend budget and nested still fans out to MaxConcurrency.
+		nestedCols := make([]int, 12)
+		for i := range nestedCols {
+			nestedCols[i] = i
+		}
+		verifyReadPaths(t, mem, expected, data, nestedCols, maxConc)
+	})
+
+	t.Run("both_outer_children_projected", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		expected := makeNestedSingleOuterStructTable(mem, 12, numRows, true)
+		defer expected.Release()
+		data := writeTableToParquetBytes(t, expected, rowGroupSize)
+
+		// root fans out across its 2 selected children, so nested reads serially.
+		verifyReadPaths(t, mem, expected, data, nil, 2)
 	})
 
 	t.Run("list_of_struct_12_children", func(t *testing.T) {
@@ -619,7 +657,7 @@ func TestMaxConcurrencyNestedStructs(t *testing.T) {
 		defer expected.Release()
 		data := writeTableToParquetBytes(t, expected, rowGroupSize)
 
-		verifyAllPaths(t, mem, expected, data, maxConc)
+		verifyReadPaths(t, mem, expected, data, nil, maxConc)
 	})
 
 	t.Run("map_string_to_struct_12_children", func(t *testing.T) {
@@ -632,7 +670,7 @@ func TestMaxConcurrencyNestedStructs(t *testing.T) {
 
 		// A map's entry struct fans out across its 2 children (key and value);
 		// the nested value struct then reads its 12 leaves serially.
-		verifyAllPaths(t, mem, expected, data, 2)
+		verifyReadPaths(t, mem, expected, data, nil, 2)
 	})
 }
 

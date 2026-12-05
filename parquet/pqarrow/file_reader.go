@@ -648,6 +648,36 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 	return rr, nil
 }
 
+// hasSelectedReader reports whether field holds a selected leaf. Maps are always
+// built once reached, matching getReader's disabled leaf filtering for them.
+func hasSelectedReader(field *SchemaField, rctx readerCtx) bool {
+	if !rctx.filterLeaves {
+		return true
+	}
+	if len(field.Children) == 0 {
+		return field.IsLeaf() && rctx.includesLeaf(field.ColIndex)
+	}
+	if field.Field != nil {
+		typ := field.Field.Type
+		for {
+			ext, ok := typ.(arrow.ExtensionType)
+			if !ok {
+				break
+			}
+			typ = ext.StorageType()
+		}
+		if _, ok := typ.(*arrow.MapType); ok {
+			return true
+		}
+	}
+	for i := range field.Children {
+		if hasSelectedReader(&field.Children[i], rctx) {
+			return true
+		}
+	}
+	return false
+}
+
 func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowField arrow.Field) (out *ColumnReader, err error) {
 	rctx := readerCtxFromContext(ctx)
 	if len(field.Children) == 0 {
@@ -678,8 +708,18 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 		childFields := make([]arrow.Field, len(field.Children))
 
 		conc := rctx.props.columnConcurrency(len(field.Children))
+		if conc > 1 && rctx.filterLeaves {
+			selectedChildren := 0
+			for i := range field.Children {
+				if hasSelectedReader(&field.Children[i], rctx) {
+					selectedChildren++
+				}
+			}
+			conc = rctx.props.columnConcurrency(selectedChildren)
+		}
 		if conc <= 1 {
 			// Serial reads build the child readers in order, without a goroutine per child.
+			// A single selected subtree keeps the full budget instead of being downgraded.
 			for n, child := range field.Children {
 				var reader *ColumnReader
 				reader, err = fr.getReader(ctx, &child, *child.Field)
