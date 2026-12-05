@@ -368,35 +368,8 @@ func TestPreBufferSeekToRowAndRowRanges(t *testing.T) {
 	raw := buildWideParquet(t, alloc, numCols, numRGs, rowsPerRG, compress.Codecs.Zstd)
 
 	// Compute byte ranges of RG 1 and RG 2 so we can verify zero ReadAt calls touch them.
-	metaPq, err := file.NewParquetReader(bytes.NewReader(raw))
-	require.NoError(t, err)
-	rgBounds := func(rgIdx int) (int64, int64) {
-		rgMeta := metaPq.MetaData().RowGroup(rgIdx)
-		var minOff, maxEnd int64 = -1, -1
-		for c := range numCols {
-			cc, err := rgMeta.ColumnChunk(c)
-			require.NoError(t, err)
-			start := cc.DataPageOffset()
-			if cc.HasDictionaryPage() && cc.DictionaryPageOffset() > 0 && start > cc.DictionaryPageOffset() {
-				start = cc.DictionaryPageOffset()
-			}
-			end := start + cc.TotalCompressedSize()
-			if minOff == -1 || start < minOff {
-				minOff = start
-			}
-			if end > maxEnd {
-				maxEnd = end
-			}
-		}
-		return minOff, maxEnd
-	}
-	rg1Start, rg1End := rgBounds(1)
-	rg2Start, rg2End := rgBounds(2)
-	require.NoError(t, metaPq.Close())
-
-	overlaps := func(sp readSpan, start, end int64) bool {
-		return sp.off < end && sp.off+sp.ln > start
-	}
+	bounds := computeRGBounds(t, raw)
+	rg1, rg2 := bounds[1], bounds[2]
 
 	t.Run("seek_skips_middle_row_groups", func(t *testing.T) {
 		t.Parallel()
@@ -430,8 +403,8 @@ func TestPreBufferSeekToRowAndRowRanges(t *testing.T) {
 		assert.Equal(t, int64(50), totalRows)
 
 		for _, sp := range src.snapshotSpans() {
-			assert.False(t, overlaps(sp, rg1Start, rg1End), "skipped RG 1 should not be read: %+v", sp)
-			assert.False(t, overlaps(sp, rg2Start, rg2End), "skipped RG 2 should not be read: %+v", sp)
+			assert.False(t, rg1.overlaps(sp), "skipped RG 1 should not be read: %+v", sp)
+			assert.False(t, rg2.overlaps(sp), "skipped RG 2 should not be read: %+v", sp)
 		}
 		// Only RG 0 (initial open) and RG 3 (seek target) should have been fetched: 2 ReadAt calls.
 		assert.Equal(t, int64(2), src.count.Load())
@@ -474,8 +447,8 @@ func TestPreBufferSeekToRowAndRowRanges(t *testing.T) {
 
 		assertBatchesEqual(t, want, got)
 		for _, sp := range src.snapshotSpans() {
-			assert.False(t, overlaps(sp, rg1Start, rg1End), "skipped RG 1 should not be read: %+v", sp)
-			assert.False(t, overlaps(sp, rg2Start, rg2End), "skipped RG 2 should not be read: %+v", sp)
+			assert.False(t, rg1.overlaps(sp), "skipped RG 1 should not be read: %+v", sp)
+			assert.False(t, rg2.overlaps(sp), "skipped RG 2 should not be read: %+v", sp)
 		}
 		assert.Equal(t, int64(2), src.count.Load())
 	})
@@ -563,6 +536,10 @@ type rgBounds struct {
 	start, end int64
 }
 
+func (b rgBounds) overlaps(sp readSpan) bool {
+	return sp.off < b.end && sp.off+sp.ln > b.start
+}
+
 func computeRGBounds(t *testing.T, raw []byte) []rgBounds {
 	t.Helper()
 	pq, err := file.NewParquetReader(bytes.NewReader(raw))
@@ -597,7 +574,7 @@ func computeRGBounds(t *testing.T, raw []byte) []rgBounds {
 
 func spanRowGroup(sp readSpan, bounds []rgBounds) int {
 	for rgIdx, b := range bounds {
-		if sp.off < b.end && sp.off+sp.ln > b.start {
+		if b.overlaps(sp) {
 			return rgIdx
 		}
 	}

@@ -731,6 +731,37 @@ func TestPreBufferConcurrentRangeError(t *testing.T) {
 	})
 }
 
+type weakCaptureReader struct {
+	*bytes.Reader
+	mu    sync.Mutex
+	armed bool
+	ptrs  []weak.Pointer[byte]
+}
+
+func (r *weakCaptureReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := r.Reader.ReadAt(p, off)
+	if len(p) > 0 {
+		r.mu.Lock()
+		if r.armed {
+			r.ptrs = append(r.ptrs, weak.Make(&p[0]))
+		}
+		r.mu.Unlock()
+	}
+	return n, err
+}
+
+func (r *weakCaptureReader) arm() {
+	r.mu.Lock()
+	r.armed = true
+	r.mu.Unlock()
+}
+
+func (r *weakCaptureReader) snapshot() []weak.Pointer[byte] {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]weak.Pointer[byte](nil), r.ptrs...)
+}
+
 func TestPreBufferGCRelease(t *testing.T) {
 	// Not parallel: triggers runtime.GC to assert weak.Pointer collection deterministically.
 	const (
@@ -740,21 +771,14 @@ func TestPreBufferGCRelease(t *testing.T) {
 	data := writeTestParquetFile(t, numRGs, numCols, 512)
 
 	t.Run("evicts_after_rg_consumed", func(t *testing.T) {
-		rdr, err := NewParquetReader(bytes.NewReader(data))
+		src := &weakCaptureReader{Reader: bytes.NewReader(data)}
+		rdr, err := NewParquetReader(src)
 		require.NoError(t, err)
 		defer rdr.Close()
 
 		cols := []int{0, 1, 2, 3}
 		require.NoError(t, rdr.PreBuffer([]int{0, 1}, cols, parquet.DefaultCacheOptions()))
-
-		var rg0Ptrs []weak.Pointer[byte]
-		rdr.chunkCache.rgs[0].onFetch = func(bufs [][]byte) {
-			for _, b := range bufs {
-				if len(b) > 0 {
-					rg0Ptrs = append(rg0Ptrs, weak.Make(&b[0]))
-				}
-			}
-		}
+		src.arm()
 
 		// Consume all columns of RG 0 and drop their page readers.
 		func() {
@@ -767,6 +791,7 @@ func TestPreBufferGCRelease(t *testing.T) {
 			}
 		}()
 
+		rg0Ptrs := src.snapshot()
 		require.NotEmpty(t, rg0Ptrs)
 
 		// RG 0 must already be evicted while RG 1 remains planned.
@@ -796,20 +821,13 @@ func TestPreBufferGCRelease(t *testing.T) {
 	})
 
 	t.Run("close_releases_unconsumed", func(t *testing.T) {
-		rdr, err := NewParquetReader(bytes.NewReader(data))
+		src := &weakCaptureReader{Reader: bytes.NewReader(data)}
+		rdr, err := NewParquetReader(src)
 		require.NoError(t, err)
 
 		cols := []int{0, 1, 2, 3}
 		require.NoError(t, rdr.PreBuffer([]int{0, 1}, cols, parquet.DefaultCacheOptions()))
-
-		var rg0Ptrs []weak.Pointer[byte]
-		rdr.chunkCache.rgs[0].onFetch = func(bufs [][]byte) {
-			for _, b := range bufs {
-				if len(b) > 0 {
-					rg0Ptrs = append(rg0Ptrs, weak.Make(&b[0]))
-				}
-			}
-		}
+		src.arm()
 
 		// Fetch RG 0 by reading only column 0, leaving columns 1..3 unconsumed.
 		func() {
@@ -818,6 +836,7 @@ func TestPreBufferGCRelease(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, pr.Close())
 		}()
+		rg0Ptrs := src.snapshot()
 		require.NotEmpty(t, rg0Ptrs)
 
 		cache := rdr.chunkCache

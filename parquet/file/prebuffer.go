@@ -49,9 +49,6 @@ type rgPreBufferPlan struct {
 	ranges         []readRange
 	chunks         map[int]chunkSlice
 
-	// onFetch is an optional test hook called with the fetched merged buffers.
-	onFetch func([][]byte)
-
 	once     sync.Once
 	fetchErr error
 
@@ -93,10 +90,6 @@ func (p *rgPreBufferPlan) fetch() {
 			p.fetchErr = err
 			return
 		}
-	}
-
-	if p.onFetch != nil {
-		p.onFetch(bufs)
 	}
 
 	ready := make(map[int][]byte, len(p.chunks))
