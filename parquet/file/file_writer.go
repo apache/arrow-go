@@ -396,6 +396,7 @@ func (fw *Writer) Close() (err error) {
 		fw.open = false
 
 		defer func() {
+			fw.bloomFilters.Release()
 			fw.closeEncryptor()
 			ierr := fw.sink.Close()
 			if err != nil {

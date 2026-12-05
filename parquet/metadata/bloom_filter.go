@@ -926,6 +926,23 @@ func (f *FileBloomFilterBuilder) AppendRowGroup(rgMeta *RowGroupMetaDataBuilder,
 	f.bloomFilters = append(f.bloomFilters, filters)
 }
 
+// Release frees all bloom filter builders retained by f and clears its
+// internal state. It is safe to call on a nil receiver or more than once.
+func (f *FileBloomFilterBuilder) Release() {
+	if f == nil {
+		return
+	}
+	for _, filters := range f.bloomFilters {
+		for _, bf := range filters {
+			if bf != nil {
+				bf.Release()
+			}
+		}
+	}
+	f.rgMetaBldrs = nil
+	f.bloomFilters = nil
+}
+
 func (f *FileBloomFilterBuilder) WriteTo(w utils.WriterTell) error {
 	if len(f.rgMetaBldrs) == 0 || len(f.bloomFilters) == 0 {
 		return nil

@@ -885,3 +885,28 @@ func TestRecycleUnencryptedPathPool(t *testing.T) {
 		t.Fatalf("Pool pollution detected! The same buffer instance was put into the pool twice.")
 	}
 }
+
+func TestFileBloomFilterBuilderRelease(t *testing.T) {
+	var nilBuilder *FileBloomFilterBuilder
+	nilBuilder.Release()
+
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	sc := schema.NewSchema(schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
+		schema.NewByteArrayNode("c1", parquet.Repetitions.Optional, -1),
+		schema.NewByteArrayNode("c2", parquet.Repetitions.Optional, -1),
+	}, -1)))
+
+	metaBldr := NewFileMetadataBuilder(sc, parquet.NewWriterProperties(), nil)
+	rgMeta := metaBldr.AppendRowGroup()
+
+	bldr := &FileBloomFilterBuilder{Schema: sc}
+	bldr.AppendRowGroup(rgMeta, map[string]BloomFilterBuilder{
+		"c1": NewBloomFilter(64, 1024, mem),
+		"c2": NewAdaptiveBlockSplitBloomFilter(1024, 4, 0.01, sc.Column(1), mem),
+	})
+
+	bldr.Release()
+	bldr.Release()
+}
