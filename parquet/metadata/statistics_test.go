@@ -17,6 +17,7 @@
 package metadata_test
 
 import (
+	"encoding/binary"
 	"math"
 	"reflect"
 	"testing"
@@ -1534,4 +1535,146 @@ func TestByteArrayUpdateFromArrowSlicedWithNulls(t *testing.T) {
 	assert.Equal(t, "ddd", string(stats.Max()))
 	assert.Equal(t, int64(1), stats.NullCount())
 	assert.Equal(t, int64(2), stats.NumValues())
+}
+
+func benchValidity(n, nullEvery int) []bool {
+	valid := make([]bool, n)
+	for i := range valid {
+		valid[i] = i%nullEvery != 0
+	}
+	return valid
+}
+
+func benchValues(n int) []int64 {
+	vals := make([]int64, n)
+	for i := range vals {
+		vals[i] = int64(i*7919%1009 - 504)
+	}
+	return vals
+}
+
+func benchInt64Array(b *testing.B, mem memory.Allocator, n int, valid []bool) *array.Int64 {
+	b.Helper()
+	bldr := array.NewInt64Builder(mem)
+	defer bldr.Release()
+	bldr.AppendValues(benchValues(n), valid)
+	return bldr.NewInt64Array()
+}
+
+func benchFloat64Array(b *testing.B, mem memory.Allocator, n int, valid []bool) *array.Float64 {
+	b.Helper()
+	bldr := array.NewFloat64Builder(mem)
+	defer bldr.Release()
+	vals := make([]float64, n)
+	for i, v := range benchValues(n) {
+		vals[i] = float64(v) / 7
+	}
+	bldr.AppendValues(vals, valid)
+	return bldr.NewFloat64Array()
+}
+
+func benchFixedSize16Array(b *testing.B, mem memory.Allocator, n int, valid []bool) *array.FixedSizeBinary {
+	b.Helper()
+	bldr := array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: 16})
+	defer bldr.Release()
+	var value [16]byte
+	for i, v := range benchValues(n) {
+		if valid != nil && !valid[i] {
+			bldr.AppendNull()
+			continue
+		}
+		binary.BigEndian.PutUint64(value[:8], uint64(v))
+		bldr.Append(value[:])
+	}
+	return bldr.NewFixedSizeBinaryArray()
+}
+
+func benchDecimal128Array(b *testing.B, mem memory.Allocator, n int, valid []bool) *array.Decimal128 {
+	b.Helper()
+	bldr := array.NewDecimal128Builder(mem, &arrow.Decimal128Type{Precision: 18, Scale: 0})
+	defer bldr.Release()
+	values := benchValues(n)
+	nums := make([]decimal128.Num, len(values))
+	for i, v := range values {
+		nums[i] = decimal128.FromI64(v)
+	}
+	bldr.AppendValues(nums, valid)
+	return bldr.NewDecimal128Array()
+}
+
+func benchDecimal256Array(b *testing.B, mem memory.Allocator, n int, valid []bool) *array.Decimal256 {
+	b.Helper()
+	bldr := array.NewDecimal256Builder(mem, &arrow.Decimal256Type{Precision: 38, Scale: 0})
+	defer bldr.Release()
+	values := benchValues(n)
+	nums := make([]decimal256.Num, len(values))
+	for i, v := range values {
+		nums[i] = decimal256.FromI64(v)
+	}
+	bldr.AppendValues(nums, valid)
+	return bldr.NewDecimal256Array()
+}
+
+func benchUpdateFromArrow(b *testing.B, descr *schema.Column, arr arrow.Array) {
+	b.Helper()
+	stats := metadata.NewStatistics(descr, memory.DefaultAllocator)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		stats.Reset()
+		if err := stats.UpdateFromArrow(arr, true); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkUpdateFromArrow(b *testing.B) {
+	const n = 65536
+	mem := memory.DefaultAllocator
+
+	int64Descr := schema.NewColumn(schema.NewInt64Node("i64", parquet.Repetitions.Optional, -1), 1, 0)
+	float64Descr := schema.NewColumn(schema.NewFloat64Node("f64", parquet.Repetitions.Optional, -1), 1, 0)
+	fsb16Descr := schema.NewColumn(schema.NewFixedLenByteArrayNode("fsb16", parquet.Repetitions.Optional, 16, -1), 1, 0)
+	dec128Descr := schema.NewColumn(schema.MustPrimitive(schema.NewPrimitiveNodeLogical("dec128",
+		parquet.Repetitions.Optional, schema.NewDecimalLogicalType(18, 0), parquet.Types.FixedLenByteArray, 8, -1)), 1, 0)
+	dec256Descr := schema.NewColumn(schema.MustPrimitive(schema.NewPrimitiveNodeLogical("dec256",
+		parquet.Repetitions.Optional, schema.NewDecimalLogicalType(38, 0), parquet.Types.FixedLenByteArray, 16, -1)), 1, 0)
+
+	valid10 := benchValidity(n, 10)
+	valid50 := benchValidity(n, 2)
+
+	i64Dense := benchInt64Array(b, mem, n, nil)
+	defer i64Dense.Release()
+	i64Nulls10 := benchInt64Array(b, mem, n, valid10)
+	defer i64Nulls10.Release()
+	i64Nulls50 := benchInt64Array(b, mem, n, valid50)
+	defer i64Nulls50.Release()
+	i64Sliced := array.NewSlice(i64Dense, n/4, 3*n/4)
+	defer i64Sliced.Release()
+	f64Dense := benchFloat64Array(b, mem, n, nil)
+	defer f64Dense.Release()
+	f64Nulls10 := benchFloat64Array(b, mem, n, valid10)
+	defer f64Nulls10.Release()
+	fsb16Dense := benchFixedSize16Array(b, mem, n, nil)
+	defer fsb16Dense.Release()
+	fsb16Nulls10 := benchFixedSize16Array(b, mem, n, valid10)
+	defer fsb16Nulls10.Release()
+	dec128Dense := benchDecimal128Array(b, mem, n, nil)
+	defer dec128Dense.Release()
+	dec128Nulls10 := benchDecimal128Array(b, mem, n, valid10)
+	defer dec128Nulls10.Release()
+	dec256Dense := benchDecimal256Array(b, mem, n, nil)
+	defer dec256Dense.Release()
+
+	b.Run("Int64/dense", func(b *testing.B) { benchUpdateFromArrow(b, int64Descr, i64Dense) })
+	b.Run("Int64/nulls_10pct", func(b *testing.B) { benchUpdateFromArrow(b, int64Descr, i64Nulls10) })
+	b.Run("Int64/nulls_50pct", func(b *testing.B) { benchUpdateFromArrow(b, int64Descr, i64Nulls50) })
+	b.Run("Int64/sliced_half", func(b *testing.B) { benchUpdateFromArrow(b, int64Descr, i64Sliced) })
+	b.Run("Float64/dense", func(b *testing.B) { benchUpdateFromArrow(b, float64Descr, f64Dense) })
+	b.Run("Float64/nulls_10pct", func(b *testing.B) { benchUpdateFromArrow(b, float64Descr, f64Nulls10) })
+	b.Run("FixedLenByteArray/fsb16_dense", func(b *testing.B) { benchUpdateFromArrow(b, fsb16Descr, fsb16Dense) })
+	b.Run("FixedLenByteArray/fsb16_nulls_10pct", func(b *testing.B) { benchUpdateFromArrow(b, fsb16Descr, fsb16Nulls10) })
+	b.Run("FixedLenByteArray/dec128_len8_dense", func(b *testing.B) { benchUpdateFromArrow(b, dec128Descr, dec128Dense) })
+	b.Run("FixedLenByteArray/dec128_len8_nulls_10pct", func(b *testing.B) { benchUpdateFromArrow(b, dec128Descr, dec128Nulls10) })
+	b.Run("FixedLenByteArray/dec256_len16_dense", func(b *testing.B) { benchUpdateFromArrow(b, dec256Descr, dec256Dense) })
 }
