@@ -892,10 +892,6 @@ func (w *columnWriter) discard() {
 		return
 	}
 	w.closed = true
-	if w.bloomFilter != nil {
-		w.bloomFilter.Release()
-		w.bloomFilter = nil
-	}
 	w.release()
 }
 
