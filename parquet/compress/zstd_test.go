@@ -219,9 +219,6 @@ func TestZstdAdaptiveWindowGolden(t *testing.T) {
 	wlog := zstdWindowLog(len(srcA), zstd.SpeedDefault)
 	p, enc := encPool.get(zstd.SpeedDefault, wlog)
 	gotA := enc.EncodeAll(srcA, nil)
-	p.Put(enc)
-
-	p, enc = encPool.get(zstd.SpeedDefault, wlog)
 	gotB := enc.EncodeAll(srcB, nil)
 	p.Put(enc)
 
