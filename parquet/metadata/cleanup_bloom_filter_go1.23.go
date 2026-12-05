@@ -18,17 +18,19 @@
 
 package metadata
 
-import "runtime"
+import (
+	"runtime"
+	"sync"
+)
 
-type bloomCleanup struct{}
-
-func registerCleanup[T, A any](ptr *T, fn func(A), arg A) bloomCleanup {
-	runtime.SetFinalizer(ptr, func(*T) {
-		fn(arg)
+func addCleanup(bf *blockSplitBloomFilter, bufferPool *sync.Pool) {
+	runtime.SetFinalizer(bf, func(f *blockSplitBloomFilter) {
+		if bufferPool != nil {
+			f.data.ResizeNoShrink(0)
+			bufferPool.Put(f.data)
+		} else {
+			f.data.Release()
+		}
 	})
-	return bloomCleanup{}
-}
-
-func stopCleanup[T any](ptr *T, _ *bloomCleanup) {
-	runtime.SetFinalizer(ptr, nil)
+	bf.cancelCleanup = func() { runtime.SetFinalizer(bf, nil) }
 }

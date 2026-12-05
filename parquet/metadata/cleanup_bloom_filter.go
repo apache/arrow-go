@@ -18,19 +18,21 @@
 
 package metadata
 
-import "runtime"
+import (
+	"runtime"
+	"sync"
 
-type bloomCleanup struct {
-	cleanup runtime.Cleanup
-}
+	"github.com/apache/arrow-go/v18/arrow/memory"
+)
 
-func registerCleanup[T, A any](ptr *T, fn func(A), arg A) bloomCleanup {
-	return bloomCleanup{
-		cleanup: runtime.AddCleanup(ptr, fn, arg),
-	}
-}
-
-func stopCleanup[T any](_ *T, c *bloomCleanup) {
-	c.cleanup.Stop()
-	c.cleanup = runtime.Cleanup{}
+func addCleanup(bf *blockSplitBloomFilter, bufferPool *sync.Pool) {
+	c := runtime.AddCleanup(bf, func(data *memory.Buffer) {
+		if bufferPool != nil {
+			data.ResizeNoShrink(0)
+			bufferPool.Put(data)
+		} else {
+			data.Release()
+		}
+	}, bf.data)
+	bf.cancelCleanup = c.Stop
 }
