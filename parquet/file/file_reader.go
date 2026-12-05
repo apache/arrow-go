@@ -57,6 +57,9 @@ type Reader struct {
 	bloomFilterReader *metadata.BloomFilterReader
 
 	bufferPool sync.Pool
+
+	cacheMu    sync.Mutex
+	chunkCache *chunkCache
 }
 
 type ReadOption func(*Reader)
@@ -160,6 +163,12 @@ func (f *Reader) BufferPool() *sync.Pool {
 // Close will close the current reader, and if the underlying reader being used
 // is an `io.Closer` then Close will be called on it too.
 func (f *Reader) Close() error {
+	f.cacheMu.Lock()
+	cache := f.chunkCache
+	f.chunkCache = nil
+	f.cacheMu.Unlock()
+	cache.clear()
+
 	if r, ok := f.r.(io.Closer); ok {
 		return r.Close()
 	}
@@ -327,12 +336,18 @@ func (f *Reader) NumRowGroups() int {
 func (f *Reader) RowGroup(i int) *RowGroupReader {
 	rg := f.metadata.RowGroups[i]
 
+	f.cacheMu.Lock()
+	cache := f.chunkCache
+	f.cacheMu.Unlock()
+
 	return &RowGroupReader{
 		fileMetadata:    f.metadata,
 		rgMetadata:      metadata.NewRowGroupMetaData(rg, f.metadata.Schema, f.WriterVersion(), f.fileDecryptor),
+		rgIdx:           i,
 		props:           f.props,
 		r:               f.r,
 		fileDecryptor:   f.fileDecryptor,
+		chunkCache:      cache,
 		bufferPool:      &f.bufferPool,
 		pageIndexReader: f.pageIndexReader,
 		// don't pre-emptively initialize the row group page index reader

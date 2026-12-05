@@ -21,6 +21,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
 )
 
@@ -170,6 +171,12 @@ type ArrowReadProperties struct {
 	// column chunk metadata. This reduces O(log n) realloc cycles per row group
 	// for large binary/string columns. Disabled by default.
 	PreAllocBinaryData bool
+	// PreBuffer, when true, enables lazy per-row-group coalesced column-chunk
+	// reads in GetRecordReader and GetRecordReaderWithRowRanges. Disabled by default.
+	PreBuffer bool
+	// CacheOptions controls coalescing and concurrency when PreBuffer is true.
+	// Zero-valued fields use parquet.DefaultCacheOptions defaults.
+	CacheOptions parquet.CacheOptions
 
 	readDictIndices   map[int]struct{}
 	forceLargeIndices map[int]struct{}

@@ -616,15 +616,22 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 		}
 	}
 
-	// TODO(mtopol): add optimizations to pre-buffer data from the file
-
-	readers, sc, err := fr.GetFieldReaders(ctx, colIndices, rowGroups)
-	if err != nil {
-		return nil, err
+	if fr.Props.PreBuffer {
+		if err := fr.rdr.PreBuffer(rowGroups, colIndices, fr.Props.CacheOptions); err != nil {
+			return nil, err
+		}
 	}
 
-	if len(readers) == 0 {
-		return nil, errors.New("no leaf column readers matched col indices")
+	readers, sc, err := fr.GetFieldReaders(ctx, colIndices, rowGroups)
+	if err == nil && len(readers) == 0 {
+		err = errors.New("no leaf column readers matched col indices")
+	}
+	if err != nil {
+		if fr.Props.PreBuffer {
+			// Drop slices buffered for row groups whose column readers were not built.
+			_ = fr.rdr.PreBuffer(nil, nil, parquet.CacheOptions{})
+		}
+		return nil, err
 	}
 
 	var batchSize int64
