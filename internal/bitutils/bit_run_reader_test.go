@@ -156,3 +156,47 @@ func TestBitRunReaderAllFirstByteCombos(t *testing.T) {
 		}
 	}
 }
+
+func TestBitRunReaderAllocs(t *testing.T) {
+	bitmap := make([]byte, 64)
+	for i := range bitmap {
+		bitmap[i] = 0b10110100
+	}
+
+	var sink int64
+	allocs := testing.AllocsPerRun(1000, func() {
+		rdr := bitutils.NewBitRunReader(bitmap, 3, int64(len(bitmap)*8-3))
+		for {
+			run := rdr.NextRun()
+			if run.Len == 0 {
+				break
+			}
+			sink += run.Len
+		}
+	})
+	assert.Zero(t, allocs)
+	assert.Positive(t, sink)
+}
+
+func BenchmarkBitRunReader(b *testing.B) {
+	bitmap := make([]byte, 512)
+	for i := range bitmap {
+		bitmap[i] = 0b10110100
+	}
+	const numBits = int64(512 * 8)
+
+	b.ReportAllocs()
+	b.SetBytes(512)
+	var sink int64
+	for b.Loop() {
+		rdr := bitutils.NewBitRunReader(bitmap, 0, numBits)
+		for {
+			run := rdr.NextRun()
+			if run.Len == 0 {
+				break
+			}
+			sink += run.Len
+		}
+	}
+	_ = sink
+}

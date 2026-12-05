@@ -61,7 +61,7 @@ func randomBitsBuffer(nbits, setPct int64) []byte {
 	return buf
 }
 
-func testBitRunReader(rdr bitutils.BitRunReader) (setTotal int64) {
+func testBitRunReader(rdr linearBitRunReader) (setTotal int64) {
 	for {
 		br := rdr.NextRun()
 		if br.Len == 0 {
@@ -90,7 +90,17 @@ func BenchmarkBitRunReader(b *testing.B) {
 				b.SetBytes(numBits / 8)
 				for i := 0; i < b.N; i++ {
 					rdr := bitutils.NewBitRunReader(buf, 0, numBits)
-					testBitRunReader(rdr)
+					var setTotal int64
+					for {
+						br := rdr.NextRun()
+						if br.Len == 0 {
+							break
+						}
+						if br.Set {
+							setTotal += br.Len
+						}
+					}
+					_ = setTotal
 				}
 			})
 		})
