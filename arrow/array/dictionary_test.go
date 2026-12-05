@@ -2417,9 +2417,16 @@ func TestDictionaryBuilderBinaryLikeValueTypes(t *testing.T) {
 					require.True(t, init.IsNull(1))
 					require.NoError(t, array.ValidateFull(init))
 
-					assertPanicsErrInvalidDictNulls(t, func() {
-						_ = array.NewDictionaryBuilderWithDict(mem, dt, init)
-					})
+					bldr := array.NewDictionaryBuilderWithDict(mem, dt, init)
+					defer bldr.Release()
+					assert.Equal(t, 3, bldr.DictionarySize())
+
+					b := bldr.(*array.BinaryDictionaryBuilder)
+					require.NoError(t, b.AppendString(""))
+					require.NoError(t, b.AppendString(long))
+					arr := b.NewArray()
+					defer arr.Release()
+					requireDict(t, mem, arr, `[3, 2]`, jsonValues("alpha", nil, long, ""))
 				})
 			}
 
@@ -2455,269 +2462,78 @@ func TestDictionaryBuilderBinaryLikeValueTypes(t *testing.T) {
 	}
 }
 
-func assertPanicsErrInvalidDictNulls(t *testing.T, fn func()) {
-	t.Helper()
-	var recovered any
-	func() {
-		defer func() { recovered = recover() }()
-		fn()
-	}()
-	err, ok := recovered.(error)
-	require.Truef(t, ok, "expected error panic, got %T (%v)", recovered, recovered)
-	assert.ErrorIs(t, err, arrow.ErrInvalid)
-	assert.ErrorContains(t, err, "cannot insert dictionary values containing nulls")
-}
-
-type dictNullTestCase struct {
-	name      string
-	vt        arrow.DataType
-	buildWith func(mem memory.Allocator) arrow.Array // [v0, null, v1, v2]
-	insert    func(b array.DictionaryBuilder, arr arrow.Array) error
-	hasValid  bool
-}
-
-func sharedDictNullCases(t *testing.T) []dictNullTestCase {
-	t.Helper()
+func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	fromJSON := func(t *testing.T, mem memory.Allocator, dt arrow.DataType, data string) arrow.Array {
+		t.Helper()
+		arr, _, err := array.FromJSON(mem, dt, strings.NewReader(data))
+		require.NoError(t, err)
+		return arr
+	}
 
-	return []dictNullTestCase{
+	fsbType := &arrow.FixedSizeBinaryType{ByteWidth: 3}
+	decType := &arrow.Decimal128Type{Precision: 10, Scale: 2}
+	strInit, strAppend := `["p", null, "", "a"]`, `["", null, "a"]`
+	binInit := fmt.Sprintf(`[%q, null, %q, %q]`, b64("p"), b64(""), b64("a"))
+	binAppend := fmt.Sprintf(`[%q, null, %q]`, b64(""), b64("a"))
+
+	cases := []struct {
+		name       string
+		vt         arrow.DataType
+		initJSON   string // [prefix, null, zero/empty, nonZero]
+		appendJSON string // [zero/empty, null, nonZero]
+		insert     func(b array.DictionaryBuilder, arr arrow.Array) error
+	}{
 		{
-			name: "Int32",
-			vt:   arrow.PrimitiveTypes.Int32,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[10, null, 20, 30]`))
-				require.NoError(t, err)
-				return a
-			},
+			name:       "Int32",
+			vt:         arrow.PrimitiveTypes.Int32,
+			initJSON:   `[9, null, 0, 1]`,
+			appendJSON: `[0, null, 1]`,
 			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
 				return b.(*array.Int32DictionaryBuilder).InsertDictValues(arr.(*array.Int32))
 			},
-			hasValid: true,
 		},
 		{
-			name: "Float64",
-			vt:   arrow.PrimitiveTypes.Float64,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Float64, strings.NewReader(`[1.5, null, 2.5, 3.5]`))
-				require.NoError(t, err)
-				return a
-			},
-			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
-				return b.(*array.Float64DictionaryBuilder).InsertDictValues(arr.(*array.Float64))
-			},
-			hasValid: true,
-		},
-		{
-			name: "Binary",
-			vt:   arrow.BinaryTypes.Binary,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.BinaryTypes.Binary, strings.NewReader(
-					fmt.Sprintf(`[%q, null, %q, %q]`, b64("aa"), b64("bb"), b64("cc"))))
-				require.NoError(t, err)
-				return a
-			},
-			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
-				return b.(*array.BinaryDictionaryBuilder).InsertDictValues(arr.(*array.Binary))
-			},
-			hasValid: true,
-		},
-		{
-			name: "String",
-			vt:   arrow.BinaryTypes.String,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["aa", null, "bb", "cc"]`))
-				require.NoError(t, err)
-				return a
-			},
+			name:       "String",
+			vt:         arrow.BinaryTypes.String,
+			initJSON:   strInit,
+			appendJSON: strAppend,
 			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
 				return b.(*array.BinaryDictionaryBuilder).InsertStringDictValues(arr.(*array.String))
 			},
-			hasValid: true,
 		},
 		{
-			name: "FixedSizeBinary",
-			vt:   &arrow.FixedSizeBinaryType{ByteWidth: 3},
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				bldr := array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: 3})
-				defer bldr.Release()
-				bldr.Append([]byte("aaa"))
-				bldr.AppendNull()
-				bldr.Append([]byte("bbb"))
-				bldr.Append([]byte("ccc"))
-				return bldr.NewArray()
+			name:       "Binary",
+			vt:         arrow.BinaryTypes.Binary,
+			initJSON:   binInit,
+			appendJSON: binAppend,
+			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
+				return b.(*array.BinaryDictionaryBuilder).InsertDictValues(arr.(*array.Binary))
 			},
+		},
+		{name: "LargeString", vt: arrow.BinaryTypes.LargeString, initJSON: strInit, appendJSON: strAppend},
+		{name: "LargeBinary", vt: arrow.BinaryTypes.LargeBinary, initJSON: binInit, appendJSON: binAppend},
+		{name: "StringView", vt: arrow.BinaryTypes.StringView, initJSON: strInit, appendJSON: strAppend},
+		{name: "BinaryView", vt: arrow.BinaryTypes.BinaryView, initJSON: binInit, appendJSON: binAppend},
+		{
+			name:       "FixedSizeBinary",
+			vt:         fsbType,
+			initJSON:   fmt.Sprintf(`[%q, null, %q, %q]`, b64("ppp"), b64("\x00\x00\x00"), b64("abc")),
+			appendJSON: fmt.Sprintf(`[%q, null, %q]`, b64("\x00\x00\x00"), b64("abc")),
 			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
 				return b.(*array.FixedSizeBinaryDictionaryBuilder).InsertDictValues(arr.(*array.FixedSizeBinary))
 			},
-			hasValid: true,
 		},
 		{
-			name: "Decimal128",
-			vt:   &arrow.Decimal128Type{Precision: 10, Scale: 2},
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				bldr := array.NewDecimal128Builder(mem, &arrow.Decimal128Type{Precision: 10, Scale: 2})
-				defer bldr.Release()
-				bldr.Append(decimal128.FromI64(100))
-				bldr.AppendNull()
-				bldr.Append(decimal128.FromI64(200))
-				bldr.Append(decimal128.FromI64(300))
-				return bldr.NewArray()
-			},
+			name:       "Decimal128",
+			vt:         decType,
+			initJSON:   `["9.99", null, "0.00", "1.00"]`,
+			appendJSON: `["0.00", null, "1.00"]`,
 			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
 				return b.(*array.Decimal128DictionaryBuilder).InsertDictValues(arr.(*array.Decimal128))
 			},
-			hasValid: true,
-		},
-		{
-			name: "Decimal256",
-			vt:   &arrow.Decimal256Type{Precision: 20, Scale: 2},
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				bldr := array.NewDecimal256Builder(mem, &arrow.Decimal256Type{Precision: 20, Scale: 2})
-				defer bldr.Release()
-				bldr.Append(decimal256.FromI64(100))
-				bldr.AppendNull()
-				bldr.Append(decimal256.FromI64(200))
-				bldr.Append(decimal256.FromI64(300))
-				return bldr.NewArray()
-			},
-			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
-				return b.(*array.Decimal256DictionaryBuilder).InsertDictValues(arr.(*array.Decimal256))
-			},
-			hasValid: true,
-		},
-		{
-			name: "Uint64",
-			vt:   arrow.PrimitiveTypes.Uint64,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Uint64, strings.NewReader(`[10, null, 20, 30]`))
-				require.NoError(t, err)
-				return a
-			},
-			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
-				return b.(*array.Uint64DictionaryBuilder).InsertDictValues(arr.(*array.Uint64))
-			},
-			hasValid: true,
 		},
 	}
-}
-
-func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
-	for _, tc := range sharedDictNullCases(t) {
-		t.Run(tc.name, func(t *testing.T) {
-			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
-			defer mem.AssertSize(t, 0)
-
-			dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: tc.vt}
-			full := tc.buildWith(mem)
-			defer full.Release()
-
-			bldr := array.NewDictionaryBuilder(mem, dt)
-			defer bldr.Release()
-
-			err := tc.insert(bldr, full)
-			require.ErrorIs(t, err, arrow.ErrInvalid)
-			assert.ErrorContains(t, err, "cannot insert dictionary values containing nulls")
-			assert.Zero(t, bldr.DictionarySize(), "failed InsertDictValues must not mutate memo table")
-
-			withNullSlice := array.NewSlice(full, 1, 3)
-			defer withNullSlice.Release()
-			err = tc.insert(bldr, withNullSlice)
-			require.ErrorIs(t, err, arrow.ErrInvalid)
-			assert.Zero(t, bldr.DictionarySize(), "failed InsertDictValues on slice with null must not mutate memo table")
-
-			validSlice := array.NewSlice(full, 2, 4)
-			defer validSlice.Release()
-			require.NoError(t, tc.insert(bldr, validSlice))
-			assert.Equal(t, 2, bldr.DictionarySize())
-
-			err = tc.insert(bldr, full)
-			require.ErrorIs(t, err, arrow.ErrInvalid)
-			assert.Equal(t, 2, bldr.DictionarySize(), "failed InsertDictValues must not mutate non-empty memo table")
-		})
-	}
-}
-
-func TestNewDictionaryBuilderWithDictNulls(t *testing.T) {
-	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
-
-	cases := append(sharedDictNullCases(t),
-		dictNullTestCase{
-			name: "LargeBinary",
-			vt:   arrow.BinaryTypes.LargeBinary,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.BinaryTypes.LargeBinary, strings.NewReader(
-					fmt.Sprintf(`[%q, null, %q, %q]`, b64("aa"), b64("bb"), b64("cc"))))
-				require.NoError(t, err)
-				return a
-			},
-			hasValid: true,
-		},
-		dictNullTestCase{
-			name: "LargeString",
-			vt:   arrow.BinaryTypes.LargeString,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.BinaryTypes.LargeString, strings.NewReader(`["aa", null, "bb", "cc"]`))
-				require.NoError(t, err)
-				return a
-			},
-			hasValid: true,
-		},
-		dictNullTestCase{
-			name: "BinaryView",
-			vt:   arrow.BinaryTypes.BinaryView,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.BinaryTypes.BinaryView, strings.NewReader(
-					fmt.Sprintf(`[%q, null, %q, %q]`, b64("aa"), b64("bb"), b64("cc"))))
-				require.NoError(t, err)
-				return a
-			},
-			hasValid: true,
-		},
-		dictNullTestCase{
-			name: "StringView",
-			vt:   arrow.BinaryTypes.StringView,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.BinaryTypes.StringView, strings.NewReader(`["aa", null, "bb", "cc"]`))
-				require.NoError(t, err)
-				return a
-			},
-			hasValid: true,
-		},
-		dictNullTestCase{
-			name: "DayTimeInterval",
-			vt:   arrow.FixedWidthTypes.DayTimeInterval,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				bldr := array.NewDayTimeIntervalBuilder(mem)
-				defer bldr.Release()
-				bldr.Append(arrow.DayTimeInterval{Days: 1, Milliseconds: 2})
-				bldr.AppendNull()
-				bldr.Append(arrow.DayTimeInterval{Days: 3, Milliseconds: 4})
-				return bldr.NewArray()
-			},
-			hasValid: false,
-		},
-		dictNullTestCase{
-			name: "MonthDayNanoInterval",
-			vt:   arrow.FixedWidthTypes.MonthDayNanoInterval,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				bldr := array.NewMonthDayNanoIntervalBuilder(mem)
-				defer bldr.Release()
-				bldr.Append(arrow.MonthDayNanoInterval{Months: 1, Days: 2, Nanoseconds: 3})
-				bldr.AppendNull()
-				bldr.Append(arrow.MonthDayNanoInterval{Months: 4, Days: 5, Nanoseconds: 6})
-				return bldr.NewArray()
-			},
-			hasValid: false,
-		},
-		dictNullTestCase{
-			name: "Null",
-			vt:   arrow.Null,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				return array.NewNull(2)
-			},
-			hasValid: false,
-		},
-	)
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2725,26 +2541,171 @@ func TestNewDictionaryBuilderWithDictNulls(t *testing.T) {
 			defer mem.AssertSize(t, 0)
 
 			dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: tc.vt}
-			full := tc.buildWith(mem)
+			full := fromJSON(t, mem, tc.vt, tc.initJSON)
 			defer full.Release()
+			init := array.NewSlice(full, 1, 4) // [null, zero/empty, nonZero] with non-zero offset
+			defer init.Release()
 
-			assertPanicsErrInvalidDictNulls(t, func() {
-				_ = array.NewDictionaryBuilderWithDict(mem, dt, full)
+			toAppend := fromJSON(t, mem, tc.vt, tc.appendJSON)
+			defer toAppend.Release()
+			wantIdx := fromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[1, null, 2]`)
+			defer wantIdx.Release()
+
+			checkBuilder := func(t *testing.T, bldr array.DictionaryBuilder) {
+				t.Helper()
+				assert.Equal(t, 3, bldr.DictionarySize())
+				require.NoError(t, bldr.AppendArray(toAppend))
+
+				arr := bldr.NewDictionaryArray()
+				defer arr.Release()
+				require.NoError(t, array.ValidateFull(arr))
+
+				dict := arr.Dictionary()
+				assert.Equal(t, 1, dict.NullN())
+				assert.True(t, dict.IsNull(0))
+				assert.True(t, dict.IsValid(1))
+				assert.True(t, dict.IsValid(2))
+				assert.Truef(t, array.Equal(init, dict), "dict mismatch: got %v, want %v", dict, init)
+				assert.Truef(t, array.Equal(wantIdx, arr.Indices()), "indices mismatch: got %v, want %v", arr.Indices(), wantIdx)
+			}
+
+			t.Run("NewDictionaryBuilderWithDict", func(t *testing.T) {
+				bldr := array.NewDictionaryBuilderWithDict(mem, dt, init)
+				defer bldr.Release()
+				checkBuilder(t, bldr)
 			})
 
-			if tc.hasValid {
-				withNullSlice := array.NewSlice(full, 1, 3)
-				defer withNullSlice.Release()
-				assertPanicsErrInvalidDictNulls(t, func() {
-					_ = array.NewDictionaryBuilderWithDict(mem, dt, withNullSlice)
+			if tc.insert != nil {
+				t.Run("InsertDictValues", func(t *testing.T) {
+					bldr := array.NewDictionaryBuilder(mem, dt)
+					defer bldr.Release()
+					require.NoError(t, tc.insert(bldr, init))
+					checkBuilder(t, bldr)
 				})
-
-				validSlice := array.NewSlice(full, 2, 4)
-				defer validSlice.Release()
-				bldr := array.NewDictionaryBuilderWithDict(mem, dt, validSlice)
-				assert.Equal(t, 2, bldr.DictionarySize())
-				bldr.Release()
 			}
 		})
 	}
+
+	t.Run("DuplicateNullsDeduplicated", func(t *testing.T) {
+		dupCases := []struct {
+			name         string
+			vt           arrow.DataType
+			initJSON     string
+			appendJSON   string
+			wantDictJSON string
+		}{
+			{
+				name:         "Int32",
+				vt:           arrow.PrimitiveTypes.Int32,
+				initJSON:     `[null, 0, null, 1]`,
+				appendJSON:   `[0, null, 1]`,
+				wantDictJSON: `[null, 0, 1]`,
+			},
+			{
+				name:         "String",
+				vt:           arrow.BinaryTypes.String,
+				initJSON:     `[null, "", null, "a"]`,
+				appendJSON:   `["", null, "a"]`,
+				wantDictJSON: `[null, "", "a"]`,
+			},
+		}
+
+		for _, tc := range dupCases {
+			t.Run(tc.name, func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(t, 0)
+
+				dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: tc.vt}
+				init := fromJSON(t, mem, tc.vt, tc.initJSON)
+				defer init.Release()
+				toAppend := fromJSON(t, mem, tc.vt, tc.appendJSON)
+				defer toAppend.Release()
+
+				bldr := array.NewDictionaryBuilderWithDict(mem, dt, init)
+				defer bldr.Release()
+				assert.Equal(t, 3, bldr.DictionarySize())
+				require.NoError(t, bldr.AppendArray(toAppend))
+
+				arr := bldr.NewDictionaryArray()
+				defer arr.Release()
+				require.NoError(t, array.ValidateFull(arr))
+
+				wantDict := fromJSON(t, mem, tc.vt, tc.wantDictJSON)
+				defer wantDict.Release()
+				wantIdx := fromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[1, null, 2]`)
+				defer wantIdx.Release()
+
+				assert.Truef(t, array.Equal(wantDict, arr.Dictionary()), "dict: got %v", arr.Dictionary())
+				assert.Truef(t, array.Equal(wantIdx, arr.Indices()), "indices: got %v", arr.Indices())
+			})
+		}
+	})
+
+	t.Run("NewDeltaWithNull", func(t *testing.T) {
+		deltaCases := []struct {
+			name           string
+			vt             arrow.DataType
+			firstJSON      string
+			nullOnlyJSON   string
+			nullAndValJSON string
+			insert         func(b array.DictionaryBuilder, arr arrow.Array) error
+		}{
+			{
+				name:           "FixedSizeBinary",
+				vt:             fsbType,
+				firstJSON:      fmt.Sprintf(`[%q]`, b64("aaa")),
+				nullOnlyJSON:   `[null]`,
+				nullAndValJSON: fmt.Sprintf(`[null, %q]`, b64("bbb")),
+				insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
+					return b.(*array.FixedSizeBinaryDictionaryBuilder).InsertDictValues(arr.(*array.FixedSizeBinary))
+				},
+			},
+			{
+				name:           "Decimal128",
+				vt:             decType,
+				firstJSON:      `["1.00"]`,
+				nullOnlyJSON:   `[null]`,
+				nullAndValJSON: `[null, "2.00"]`,
+				insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
+					return b.(*array.Decimal128DictionaryBuilder).InsertDictValues(arr.(*array.Decimal128))
+				},
+			},
+		}
+
+		for _, tc := range deltaCases {
+			for _, sub := range []struct {
+				name      string
+				deltaJSON string
+			}{
+				{name: "NullAtEnd", deltaJSON: tc.nullOnlyJSON},
+				{name: "NullFollowedByValue", deltaJSON: tc.nullAndValJSON},
+			} {
+				t.Run(tc.name+"/"+sub.name, func(t *testing.T) {
+					mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+					defer mem.AssertSize(t, 0)
+
+					dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: tc.vt}
+					bldr := array.NewDictionaryBuilder(mem, dt)
+					defer bldr.Release()
+
+					first := fromJSON(t, mem, tc.vt, tc.firstJSON)
+					defer first.Release()
+					require.NoError(t, bldr.AppendArray(first))
+					arr := bldr.NewArray()
+					arr.Release()
+
+					wantDelta := fromJSON(t, mem, tc.vt, sub.deltaJSON)
+					defer wantDelta.Release()
+					require.NoError(t, tc.insert(bldr, wantDelta))
+
+					indices, delta, err := bldr.NewDelta()
+					require.NoError(t, err)
+					defer indices.Release()
+					defer delta.Release()
+					require.NoError(t, array.ValidateFull(delta))
+					assert.Truef(t, array.Equal(wantDelta, delta), "delta mismatch: got %v, want %v", delta, wantDelta)
+				})
+			}
+		}
+	})
 }

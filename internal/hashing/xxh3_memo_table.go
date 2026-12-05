@@ -457,7 +457,7 @@ func (b *BinaryMemoTable) CopyFixedWidthValues(start, width int, out []byte) {
 		leftOffset  = b.findOffset(start)
 		nullOffset  = b.findOffset(null)
 		leftSize    = nullOffset - leftOffset
-		rightOffset = leftOffset + uintptr(b.ValuesSize())
+		rightOffset = b.findOffset(0) + uintptr(b.ValuesSize())
 	)
 
 	if leftSize > 0 {
