@@ -716,10 +716,6 @@ func createBinaryDictBuilder(mem memory.Allocator, idxbldr IndexBuilder, memo ha
 				panic(err)
 			}
 		case *LargeString, *LargeBinary, *StringView, *BinaryView:
-			if v.NullN() > 0 {
-				ret.Release()
-				panic(errInsertDictNulls)
-			}
 			valfn := getvalFn(v)
 			for i := 0; i < v.Len(); i++ {
 				if err := ret.insertDictValue(valfn(i)); err != nil {
@@ -746,10 +742,6 @@ func createFixedSizeDictBuilder[T fsbType](mem memory.Allocator, idxbldr IndexBu
 	ret.refCount.Add(1)
 
 	if init != nil {
-		if init.NullN() > 0 {
-			ret.Release()
-			panic(errInsertDictNulls)
-		}
 		if err := ret.InsertDictValues(init.(arrValues[T])); err != nil {
 			ret.Release()
 			panic(err)
@@ -764,6 +756,9 @@ func createFixedSizeDictBuilder[T fsbType](mem memory.Allocator, idxbldr IndexBu
 func NewDictionaryBuilderWithDict(mem memory.Allocator, dt *arrow.DictionaryType, init arrow.Array) DictionaryBuilder {
 	if init != nil && !arrow.TypeEqual(dt.ValueType, init.DataType()) {
 		panic(fmt.Errorf("arrow/array: cannot initialize dictionary type %T with array of type %T", dt.ValueType, init.DataType()))
+	}
+	if init != nil && init.NullN() > 0 {
+		panic(errInsertDictNulls)
 	}
 
 	idxbldr, err := createIndexBuilder(mem, dt.IndexType.(arrow.FixedWidthDataType))
@@ -787,10 +782,6 @@ func NewDictionaryBuilderWithDict(mem memory.Allocator, dt *arrow.DictionaryType
 			},
 		}
 		ret.refCount.Add(1)
-		if init != nil && init.NullN() > 0 {
-			ret.Release()
-			panic(errInsertDictNulls)
-		}
 		debug.Assert(init == nil, "arrow/array: doesn't make sense to init a null dictionary")
 		return ret
 	case arrow.UINT8:

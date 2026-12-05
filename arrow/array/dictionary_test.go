@@ -2468,17 +2468,19 @@ func assertPanicsErrInvalidDictNulls(t *testing.T, fn func()) {
 	assert.ErrorContains(t, err, "cannot insert dictionary values containing nulls")
 }
 
-func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
-	type testCase struct {
-		name      string
-		vt        arrow.DataType
-		buildWith func(mem memory.Allocator) arrow.Array // [v0, null, v1, v2]
-		insert    func(b array.DictionaryBuilder, arr arrow.Array) error
-	}
+type dictNullTestCase struct {
+	name      string
+	vt        arrow.DataType
+	buildWith func(mem memory.Allocator) arrow.Array // [v0, null, v1, v2]
+	insert    func(b array.DictionaryBuilder, arr arrow.Array) error
+	hasValid  bool
+}
 
+func sharedDictNullCases(t *testing.T) []dictNullTestCase {
+	t.Helper()
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 
-	cases := []testCase{
+	return []dictNullTestCase{
 		{
 			name: "Int32",
 			vt:   arrow.PrimitiveTypes.Int32,
@@ -2490,6 +2492,7 @@ func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
 			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
 				return b.(*array.Int32DictionaryBuilder).InsertDictValues(arr.(*array.Int32))
 			},
+			hasValid: true,
 		},
 		{
 			name: "Float64",
@@ -2502,6 +2505,7 @@ func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
 			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
 				return b.(*array.Float64DictionaryBuilder).InsertDictValues(arr.(*array.Float64))
 			},
+			hasValid: true,
 		},
 		{
 			name: "Binary",
@@ -2515,6 +2519,7 @@ func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
 			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
 				return b.(*array.BinaryDictionaryBuilder).InsertDictValues(arr.(*array.Binary))
 			},
+			hasValid: true,
 		},
 		{
 			name: "String",
@@ -2527,6 +2532,7 @@ func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
 			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
 				return b.(*array.BinaryDictionaryBuilder).InsertStringDictValues(arr.(*array.String))
 			},
+			hasValid: true,
 		},
 		{
 			name: "FixedSizeBinary",
@@ -2543,6 +2549,7 @@ func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
 			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
 				return b.(*array.FixedSizeBinaryDictionaryBuilder).InsertDictValues(arr.(*array.FixedSizeBinary))
 			},
+			hasValid: true,
 		},
 		{
 			name: "Decimal128",
@@ -2559,6 +2566,7 @@ func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
 			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
 				return b.(*array.Decimal128DictionaryBuilder).InsertDictValues(arr.(*array.Decimal128))
 			},
+			hasValid: true,
 		},
 		{
 			name: "Decimal256",
@@ -2575,6 +2583,7 @@ func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
 			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
 				return b.(*array.Decimal256DictionaryBuilder).InsertDictValues(arr.(*array.Decimal256))
 			},
+			hasValid: true,
 		},
 		{
 			name: "Uint64",
@@ -2587,10 +2596,13 @@ func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
 			insert: func(b array.DictionaryBuilder, arr arrow.Array) error {
 				return b.(*array.Uint64DictionaryBuilder).InsertDictValues(arr.(*array.Uint64))
 			},
+			hasValid: true,
 		},
 	}
+}
 
-	for _, tc := range cases {
+func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
+	for _, tc := range sharedDictNullCases(t) {
 		t.Run(tc.name, func(t *testing.T) {
 			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 			defer mem.AssertSize(t, 0)
@@ -2628,54 +2640,8 @@ func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
 func TestNewDictionaryBuilderWithDictNulls(t *testing.T) {
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 
-	cases := []struct {
-		name      string
-		vt        arrow.DataType
-		buildWith func(mem memory.Allocator) arrow.Array
-		hasValid  bool
-	}{
-		{
-			name: "Int32",
-			vt:   arrow.PrimitiveTypes.Int32,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[10, null, 20, 30]`))
-				require.NoError(t, err)
-				return a
-			},
-			hasValid: true,
-		},
-		{
-			name: "Float64",
-			vt:   arrow.PrimitiveTypes.Float64,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Float64, strings.NewReader(`[1.5, null, 2.5, 3.5]`))
-				require.NoError(t, err)
-				return a
-			},
-			hasValid: true,
-		},
-		{
-			name: "Binary",
-			vt:   arrow.BinaryTypes.Binary,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.BinaryTypes.Binary, strings.NewReader(
-					fmt.Sprintf(`[%q, null, %q, %q]`, b64("aa"), b64("bb"), b64("cc"))))
-				require.NoError(t, err)
-				return a
-			},
-			hasValid: true,
-		},
-		{
-			name: "String",
-			vt:   arrow.BinaryTypes.String,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["aa", null, "bb", "cc"]`))
-				require.NoError(t, err)
-				return a
-			},
-			hasValid: true,
-		},
-		{
+	cases := append(sharedDictNullCases(t),
+		dictNullTestCase{
 			name: "LargeBinary",
 			vt:   arrow.BinaryTypes.LargeBinary,
 			buildWith: func(mem memory.Allocator) arrow.Array {
@@ -2686,7 +2652,7 @@ func TestNewDictionaryBuilderWithDictNulls(t *testing.T) {
 			},
 			hasValid: true,
 		},
-		{
+		dictNullTestCase{
 			name: "LargeString",
 			vt:   arrow.BinaryTypes.LargeString,
 			buildWith: func(mem memory.Allocator) arrow.Array {
@@ -2696,7 +2662,7 @@ func TestNewDictionaryBuilderWithDictNulls(t *testing.T) {
 			},
 			hasValid: true,
 		},
-		{
+		dictNullTestCase{
 			name: "BinaryView",
 			vt:   arrow.BinaryTypes.BinaryView,
 			buildWith: func(mem memory.Allocator) arrow.Array {
@@ -2707,7 +2673,7 @@ func TestNewDictionaryBuilderWithDictNulls(t *testing.T) {
 			},
 			hasValid: true,
 		},
-		{
+		dictNullTestCase{
 			name: "StringView",
 			vt:   arrow.BinaryTypes.StringView,
 			buildWith: func(mem memory.Allocator) arrow.Array {
@@ -2717,59 +2683,7 @@ func TestNewDictionaryBuilderWithDictNulls(t *testing.T) {
 			},
 			hasValid: true,
 		},
-		{
-			name: "FixedSizeBinary",
-			vt:   &arrow.FixedSizeBinaryType{ByteWidth: 3},
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				bldr := array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: 3})
-				defer bldr.Release()
-				bldr.Append([]byte("aaa"))
-				bldr.AppendNull()
-				bldr.Append([]byte("bbb"))
-				bldr.Append([]byte("ccc"))
-				return bldr.NewArray()
-			},
-			hasValid: true,
-		},
-		{
-			name: "Decimal128",
-			vt:   &arrow.Decimal128Type{Precision: 10, Scale: 2},
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				bldr := array.NewDecimal128Builder(mem, &arrow.Decimal128Type{Precision: 10, Scale: 2})
-				defer bldr.Release()
-				bldr.Append(decimal128.FromI64(100))
-				bldr.AppendNull()
-				bldr.Append(decimal128.FromI64(200))
-				bldr.Append(decimal128.FromI64(300))
-				return bldr.NewArray()
-			},
-			hasValid: true,
-		},
-		{
-			name: "Decimal256",
-			vt:   &arrow.Decimal256Type{Precision: 20, Scale: 2},
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				bldr := array.NewDecimal256Builder(mem, &arrow.Decimal256Type{Precision: 20, Scale: 2})
-				defer bldr.Release()
-				bldr.Append(decimal256.FromI64(100))
-				bldr.AppendNull()
-				bldr.Append(decimal256.FromI64(200))
-				bldr.Append(decimal256.FromI64(300))
-				return bldr.NewArray()
-			},
-			hasValid: true,
-		},
-		{
-			name: "Uint64",
-			vt:   arrow.PrimitiveTypes.Uint64,
-			buildWith: func(mem memory.Allocator) arrow.Array {
-				a, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Uint64, strings.NewReader(`[10, null, 20, 30]`))
-				require.NoError(t, err)
-				return a
-			},
-			hasValid: true,
-		},
-		{
+		dictNullTestCase{
 			name: "DayTimeInterval",
 			vt:   arrow.FixedWidthTypes.DayTimeInterval,
 			buildWith: func(mem memory.Allocator) arrow.Array {
@@ -2782,7 +2696,7 @@ func TestNewDictionaryBuilderWithDictNulls(t *testing.T) {
 			},
 			hasValid: false,
 		},
-		{
+		dictNullTestCase{
 			name: "MonthDayNanoInterval",
 			vt:   arrow.FixedWidthTypes.MonthDayNanoInterval,
 			buildWith: func(mem memory.Allocator) arrow.Array {
@@ -2795,7 +2709,7 @@ func TestNewDictionaryBuilderWithDictNulls(t *testing.T) {
 			},
 			hasValid: false,
 		},
-		{
+		dictNullTestCase{
 			name: "Null",
 			vt:   arrow.Null,
 			buildWith: func(mem memory.Allocator) arrow.Array {
@@ -2803,7 +2717,7 @@ func TestNewDictionaryBuilderWithDictNulls(t *testing.T) {
 			},
 			hasValid: false,
 		},
-	}
+	)
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
