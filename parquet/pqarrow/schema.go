@@ -1225,10 +1225,15 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 		tsOtype := origin.Type.(*arrow.TimestampType)
 		tsInfType := inferred.Field.Type.(*arrow.TimestampType)
 
-		// if the unit is the same and the data is tz-aware, then set the original time zone
+		// if the data is tz-aware, then set the original time zone
 		// since parquet has no native storage of timezones
-		if tsOtype.Unit == tsInfType.Unit && tsInfType.TimeZone == "UTC" && tsOtype.TimeZone != "" {
-			inferred.Field.Type = origin.Type
+		if tsInfType.TimeZone == "UTC" && tsOtype.TimeZone != "" {
+			if tsOtype.Unit == tsInfType.Unit {
+				inferred.Field.Type = origin.Type
+			} else {
+				// the unit was coerced on write, so keep the stored unit
+				inferred.Field.Type = &arrow.TimestampType{Unit: tsInfType.Unit, TimeZone: tsOtype.TimeZone}
+			}
 		}
 		modified = true
 	case arrow.DURATION:
