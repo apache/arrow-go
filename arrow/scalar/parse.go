@@ -459,10 +459,7 @@ func fromListScalar(s ListScalar, v reflect.Value) error {
 			return fmt.Errorf("unimplemented fromListScalar type %s to %s", arr.DataType(), v.Type().String())
 		}
 
-		entries, ok := arr.ListValues().(*array.Struct)
-		if !ok || entries.NumField() < 2 {
-			return fmt.Errorf("%w: unsupported map entries type %s", arrow.ErrInvalid, arr.ListValues().DataType())
-		}
+		entries := arr.ListValues().(*array.Struct)
 		keys, ok := entries.Field(0).(*array.Binary)
 		if !ok {
 			return fmt.Errorf("%w: unsupported map key type %s", arrow.ErrInvalid, entries.Field(0).DataType())

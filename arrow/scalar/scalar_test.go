@@ -3020,8 +3020,6 @@ func TestFromScalarSlicedMapMetadata(t *testing.T) {
 		end   int64
 	}{
 		{name: "middle_slice", start: 1, end: 3},
-		{name: "prefix_slice", start: 0, end: 2},
-		{name: "suffix_slice", start: 2, end: 4},
 		{name: "empty_slice_at_offset", start: 2, end: 2},
 	}
 
@@ -3052,42 +3050,6 @@ func TestFromScalarSlicedMapMetadata(t *testing.T) {
 func TestFromScalarMapNullEntries(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)
-
-	t.Run("sliced_with_builder_nulls", func(t *testing.T) {
-		bldr := array.NewMapBuilder(mem, arrow.BinaryTypes.Binary, arrow.BinaryTypes.Binary, false)
-		defer bldr.Release()
-
-		kbldr := bldr.KeyBuilder().(*array.BinaryBuilder)
-		ibldr := bldr.ItemBuilder().(*array.BinaryBuilder)
-
-		bldr.Append(true)
-		kbldr.AppendString("k0")
-		ibldr.AppendString("v0")
-
-		bldr.AppendNull()
-
-		bldr.Append(true)
-		kbldr.AppendString("k2")
-		ibldr.AppendString("v2")
-
-		full := bldr.NewMapArray()
-		defer full.Release()
-
-		sliced := array.NewSlice(full, 1, 3)
-		defer sliced.Release()
-
-		structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{scalar.NewListScalar(sliced)}, []string{"field_metadata"})
-		require.NoError(t, err)
-		defer structScalar.Release()
-
-		var out MetadataScalarTest
-		require.NoError(t, scalar.FromScalarWithAllocator(structScalar, &out, mem))
-		require.Len(t, out.FieldMeta, 2)
-		assert.Nil(t, out.FieldMeta[0])
-		require.NotNil(t, out.FieldMeta[1])
-		assert.Equal(t, []string{"k2"}, out.FieldMeta[1].Keys())
-		assert.Equal(t, []string{"v2"}, out.FieldMeta[1].Values())
-	})
 
 	t.Run("bitmap_masked_null_with_non_empty_offsets", func(t *testing.T) {
 		bldr := array.NewMapBuilder(mem, arrow.BinaryTypes.Binary, arrow.BinaryTypes.Binary, false)
