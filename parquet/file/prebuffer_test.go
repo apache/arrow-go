@@ -449,13 +449,102 @@ func TestPreBufferValidation(t *testing.T) {
 	require.Error(t, rdr.PreBuffer([]int{0}, []int{4}, parquet.DefaultCacheOptions()))
 
 	require.NoError(t, rdr.PreBuffer([]int{0}, []int{0, 1}, parquet.CacheOptions{}))
-	require.NotNil(t, rdr.chunkCache)
+	require.NotEmpty(t, rdr.chunkCache.rgs)
 
 	// Empty rowGroups or columns clears any prior plan cleanly.
 	require.NoError(t, rdr.PreBuffer(nil, []int{0}, parquet.CacheOptions{}))
-	require.Nil(t, rdr.chunkCache)
+	require.Nil(t, rdr.chunkCache.rgs)
 	require.NoError(t, rdr.PreBuffer([]int{0}, nil, parquet.CacheOptions{}))
-	require.Nil(t, rdr.chunkCache)
+	require.Nil(t, rdr.chunkCache.rgs)
+}
+
+func readRowGroupInt64Cols(t *testing.T, rg *RowGroupReader, cols []int) map[int][]int64 {
+	t.Helper()
+	n := int(rg.NumRows())
+	out := make(map[int][]int64, len(cols))
+	for _, colIdx := range cols {
+		col, err := rg.Column(colIdx)
+		require.NoError(t, err)
+		ic := col.(*Int64ColumnChunkReader)
+		vals := make([]int64, n)
+		total, valuesRead, err := ic.ReadBatch(int64(n), vals, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, int64(n), total)
+		require.Equal(t, n, valuesRead)
+		out[colIdx] = vals
+	}
+	return out
+}
+
+func TestPreBufferAfterRowGroupCreated(t *testing.T) {
+	t.Parallel()
+
+	const numCols = 8
+	data := writeTestParquetFile(t, 1, numCols, 64, parquet.WithCompression(compress.Codecs.Zstd))
+	cols := make([]int, numCols)
+	for i := range cols {
+		cols[i] = i
+	}
+
+	baseRdr, err := NewParquetReader(bytes.NewReader(data))
+	require.NoError(t, err)
+	defer baseRdr.Close()
+	want := readRowGroupInt64Cols(t, baseRdr.RowGroup(0), cols)
+
+	src := newCountingReader(data)
+	rdr, err := NewParquetReader(src)
+	require.NoError(t, err)
+	defer rdr.Close()
+
+	// Create the RowGroupReader before registering PreBuffer.
+	rg := rdr.RowGroup(0)
+	src.resetCount()
+	require.NoError(t, rdr.PreBuffer([]int{0}, cols, parquet.DefaultCacheOptions()))
+	require.Equal(t, int64(0), src.count())
+
+	got := readRowGroupInt64Cols(t, rg, cols)
+	assert.Equal(t, want, got)
+	assert.Equal(t, int64(1), src.count())
+}
+
+func TestPreBufferReplacedAfterRowGroupCreated(t *testing.T) {
+	t.Parallel()
+
+	const numCols = 8
+	data := writeTestParquetFile(t, 2, numCols, 64, parquet.WithCompression(compress.Codecs.Zstd))
+	cols := make([]int, numCols)
+	for i := range cols {
+		cols[i] = i
+	}
+
+	baseRdr, err := NewParquetReader(bytes.NewReader(data))
+	require.NoError(t, err)
+	defer baseRdr.Close()
+	wantRG0 := readRowGroupInt64Cols(t, baseRdr.RowGroup(0), cols)
+	wantRG1 := readRowGroupInt64Cols(t, baseRdr.RowGroup(1), cols)
+
+	src := newCountingReader(data)
+	rdr, err := NewParquetReader(src)
+	require.NoError(t, err)
+	defer rdr.Close()
+
+	rg0 := rdr.RowGroup(0)
+	rg1 := rdr.RowGroup(1)
+
+	require.NoError(t, rdr.PreBuffer([]int{0}, cols, parquet.DefaultCacheOptions()))
+	require.NoError(t, rdr.PreBuffer([]int{1}, cols, parquet.DefaultCacheOptions()))
+
+	// RG 0's plan was replaced, so reading rg0 must fall back to GetStream.
+	src.resetCount()
+	gotRG0 := readRowGroupInt64Cols(t, rg0, cols)
+	assert.Equal(t, wantRG0, gotRG0)
+	assert.Equal(t, int64(numCols), src.count())
+
+	// RG 1's new plan must be visible to the already-created rg1 reader.
+	src.resetCount()
+	gotRG1 := readRowGroupInt64Cols(t, rg1, cols)
+	assert.Equal(t, wantRG1, gotRG1)
+	assert.Equal(t, int64(1), src.count())
 }
 
 func TestPreBufferRequestCountAndDataEquivalence(t *testing.T) {

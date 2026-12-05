@@ -154,19 +154,23 @@ func (c *chunkCache) take(rgIdx, colIdx int) ([]byte, bool, error) {
 	return data, true, nil
 }
 
-func (c *chunkCache) clear() {
+func (c *chunkCache) replace(rgs map[int]*rgPreBufferPlan) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	plans := c.rgs
-	c.rgs = nil
+	c.rgs = rgs
 	c.mu.Unlock()
 	for _, p := range plans {
 		p.mu.Lock()
 		p.ready = nil
 		p.mu.Unlock()
 	}
+}
+
+func (c *chunkCache) clear() {
+	c.replace(nil)
 }
 
 func normalizeCacheOptions(opts parquet.CacheOptions) (parquet.CacheOptions, error) {
@@ -273,11 +277,7 @@ func (f *Reader) PreBuffer(rowGroups, columns []int, opts parquet.CacheOptions) 
 	}
 
 	if len(rowGroups) == 0 || len(columns) == 0 {
-		f.cacheMu.Lock()
-		old := f.chunkCache
-		f.chunkCache = nil
-		f.cacheMu.Unlock()
-		old.clear()
+		f.chunkCache.clear()
 		return nil
 	}
 
@@ -340,10 +340,6 @@ func (f *Reader) PreBuffer(rowGroups, columns []int, opts parquet.CacheOptions) 
 		}
 	}
 
-	f.cacheMu.Lock()
-	old := f.chunkCache
-	f.chunkCache = &chunkCache{rgs: plans}
-	f.cacheMu.Unlock()
-	old.clear()
+	f.chunkCache.replace(plans)
 	return nil
 }

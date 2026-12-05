@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -634,6 +635,21 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 		return nil, err
 	}
 
+	var rgEnds []int64
+	if fr.Props.PreBuffer && len(rowGroups) > 1 {
+		rgEnds = make([]int64, 0, len(rowGroups))
+		var end int64
+		for _, rg := range rowGroups {
+			if n := fr.rdr.MetaData().RowGroup(rg).NumRows(); n > 0 {
+				end += n
+				rgEnds = append(rgEnds, end)
+			}
+		}
+		if len(rgEnds) <= 1 {
+			rgEnds = nil
+		}
+	}
+
 	var batchSize int64
 	if fr.Props.BatchSize <= 0 {
 		batchSize = nrows
@@ -648,6 +664,7 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 		fieldReaders: readers,
 		mem:          fr.mem,
 		selection:    selection,
+		rgEnds:       rgEnds,
 	}
 	rr.refCount.Add(1)
 	return rr, nil
@@ -899,6 +916,8 @@ type recordReader struct {
 	err          error
 	mem          memory.Allocator
 	selection    *rowRangeSelection
+	rgEnds       []int64
+	curRow       int64
 
 	refCount atomic.Int64
 }
@@ -939,7 +958,11 @@ func (r *recordReader) seekToInputRow(row int64) error {
 		g.Go(func() error { return fr.SeekToRow(row) })
 	}
 
-	return g.Wait()
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	r.curRow = row
+	return nil
 }
 
 func (r *recordReader) Retain() {
@@ -964,9 +987,21 @@ func (r *recordReader) Release() {
 
 func (r *recordReader) Schema() *arrow.Schema { return r.sc }
 
-func (r *recordReader) readBatch(batchSize int64) bool {
+func (r *recordReader) remainingInCurrentRG() int64 {
+	if len(r.rgEnds) == 0 || r.curRow >= r.numRows {
+		return 0
+	}
+	idx := sort.Search(len(r.rgEnds), func(i int) bool {
+		return r.rgEnds[i] > r.curRow
+	})
+	if idx >= len(r.rgEnds) {
+		return 0
+	}
+	return r.rgEnds[idx] - r.curRow
+}
+
+func (r *recordReader) readBatchCols(batchSize int64) ([]arrow.Array, error) {
 	cols := make([]arrow.Array, len(r.sc.Fields()))
-	defer releaseArrays(cols)
 	readField := func(idx int, rdr *ColumnReader) error {
 		data, err := rdr.NextBatch(batchSize)
 		if err != nil {
@@ -991,13 +1026,12 @@ func (r *recordReader) readBatch(batchSize int64) bool {
 	if !r.parallel {
 		for idx, rdr := range r.fieldReaders {
 			if err := readField(idx, rdr); err != nil {
-				r.err = err
-				return false
+				releaseArrays(cols)
+				return nil, err
 			}
 		}
 
-		r.cur = array.NewRecordBatch(r.sc, cols, -1)
-		return true
+		return cols, nil
 	}
 
 	var (
@@ -1041,17 +1075,92 @@ func (r *recordReader) readBatch(batchSize int64) bool {
 	wg.Wait()
 	close(errch)
 
-	var ok bool
-	// check for any errors
-	if r.err, ok = <-errch; ok {
-		// return the first error that was reported and drain
-		// any remaining errors from the channel before returning.
+	if err, ok := <-errch; ok {
 		for range errch {
 		}
+		releaseArrays(cols)
+		return nil, err
+	}
+
+	return cols, nil
+}
+
+func (r *recordReader) readBatch(batchSize int64) bool {
+	if rem := r.remainingInCurrentRG(); rem == 0 || batchSize <= rem {
+		cols, err := r.readBatchCols(batchSize)
+		if err != nil {
+			r.err = err
+			return false
+		}
+		r.cur = array.NewRecordBatch(r.sc, cols, -1)
+		releaseArrays(cols)
+		r.curRow += r.cur.NumRows()
+		return true
+	}
+
+	// Step one row group at a time so every column consumes and evicts the
+	// active row group from the pre-buffer cache before the next group is fetched.
+	numCols := len(r.sc.Fields())
+	colChunks := make([][]arrow.Array, numCols)
+	releaseColChunks := func() {
+		for i := range colChunks {
+			releaseArrays(colChunks[i])
+			colChunks[i] = nil
+		}
+	}
+
+	remaining := batchSize
+	for remaining > 0 {
+		step := min(remaining, r.remainingInCurrentRG())
+		if step <= 0 {
+			break
+		}
+		stepCols, err := r.readBatchCols(step)
+		if err != nil {
+			if err == io.EOF && len(colChunks[0]) > 0 {
+				break
+			}
+			releaseColChunks()
+			r.err = err
+			return false
+		}
+		for i, c := range stepCols {
+			colChunks[i] = append(colChunks[i], c)
+		}
+		stepRows := int64(stepCols[0].Len())
+		r.curRow += stepRows
+		remaining -= stepRows
+		if stepRows < step {
+			break
+		}
+	}
+
+	if len(colChunks[0]) == 0 {
+		r.err = io.EOF
 		return false
 	}
 
-	r.cur = array.NewRecordBatch(r.sc, cols, -1)
+	finalCols := make([]arrow.Array, numCols)
+	for i := range numCols {
+		if len(colChunks[i]) == 1 {
+			finalCols[i] = colChunks[i][0]
+			colChunks[i][0] = nil
+			continue
+		}
+		concat, err := array.Concatenate(colChunks[i], r.mem)
+		releaseArrays(colChunks[i])
+		colChunks[i] = nil
+		if err != nil {
+			releaseArrays(finalCols)
+			releaseColChunks()
+			r.err = err
+			return false
+		}
+		finalCols[i] = concat
+	}
+
+	r.cur = array.NewRecordBatch(r.sc, finalCols, -1)
+	releaseArrays(finalCols)
 	return true
 }
 
