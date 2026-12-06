@@ -450,6 +450,7 @@ func (b *boolFilterWriter) OutPos() int { return b.outPosition }
 func (b *boolFilterWriter) WriteValue(inPos int64) {
 	bitutil.SetBitTo(b.outData, b.outOffset+b.outPosition,
 		bitutil.BitIsSet(b.valuesData, b.valuesOffset+int(inPos)))
+	b.outPosition++
 }
 
 func (b *boolFilterWriter) WriteValueSegment(inStart, length int64) {

@@ -377,6 +377,101 @@ func (f *FilterKernelWithBoolean) TestFilterBoolean() {
 		`[true, false, true]`, `[null, true, false]`, `[null, false]`)
 }
 
+// assertFilterByRow filters values under both null selection behaviors and compares each
+// result, values and validity, with one built by visiting the rows one at a time.
+func (f *FilterKernelWithBoolean) assertFilterByRow(values, filter *array.Boolean) {
+	ctx := compute.WithAllocator(context.TODO(), f.mem)
+	for _, tc := range []struct {
+		name string
+		opts compute.FilterOptions
+	}{{"drop", f.dropOpts}, {"emit_null", f.emitNulls}} {
+		f.Run(tc.name, func() {
+			bldr := array.NewBooleanBuilder(f.mem)
+			defer bldr.Release()
+			for i := 0; i < values.Len(); i++ {
+				switch {
+				case filter.IsNull(i):
+					if tc.opts.NullSelection == compute.SelectionEmitNulls {
+						bldr.AppendNull()
+					}
+				case !filter.Value(i):
+				case values.IsNull(i):
+					bldr.AppendNull()
+				default:
+					bldr.Append(values.Value(i))
+				}
+			}
+			expected := bldr.NewArray()
+			defer expected.Release()
+
+			actual, err := compute.FilterArray(ctx, values, filter, tc.opts)
+			f.Require().NoError(err)
+			defer actual.Release()
+			assertArraysEqual(f.T(), expected, actual)
+		})
+	}
+}
+
+func (f *FilterKernelWithBoolean) TestFilterBooleanWithNulls() {
+	dt := arrow.FixedWidthTypes.Boolean
+	// several rows are kept from a 64-row word of the filter that is only partly selected
+	f.assertFilterJSON(dt, `[true, null, false, true, null, false]`,
+		`[true, true, false, true, true, true]`, `[true, null, true, null, false]`)
+	f.assertFilterJSON(dt, `[true, false, true, false, true]`,
+		`[true, null, true, false, true]`, `[true, null, true, true]`)
+	f.assertFilterJSON(dt, `[true, null, false, true, null, false]`,
+		`[true, true, null, false, true, true]`, `[true, null, null, null, false]`)
+
+	const length = 400
+	valueAt := func(i int) bool { return i%3 == 0 }
+	// these rows leave words that are fully selected, unselected and partly selected
+	keep := func(i int) bool { return (i >= 10 && i < 150) || (i >= 300 && i < 395) }
+
+	type nullRows struct {
+		name   string
+		isNull func(i int) bool
+	}
+	noNulls := nullRows{"no nulls", func(int) bool { return false }}
+	// one null leaves most words free of nulls, a null every few rows leaves none
+	valueNulls := []nullRows{
+		noNulls,
+		{"one null", func(i int) bool { return i == 100 }},
+		{"nulls", func(i int) bool { return i%5 == 0 }},
+	}
+	filterNulls := []nullRows{noNulls, {"nulls", func(i int) bool { return i%7 == 0 }}}
+
+	// build returns the rows as a slice that starts offset rows into a longer array
+	build := func(offset int, value, isNull func(i int) bool) *array.Boolean {
+		data, valid := make([]bool, length+2*offset), make([]bool, length+2*offset)
+		for i := range data {
+			data[i], valid[i] = true, true
+			if row := i - offset; row >= 0 && row < length {
+				data[i], valid[i] = value(row), !isNull(row)
+			}
+		}
+		whole := exec.ArrayFromSliceWithValid(f.mem, data, valid)
+		defer whole.Release()
+		return array.NewSlice(whole, int64(offset), int64(offset+length)).(*array.Boolean)
+	}
+
+	for _, vn := range valueNulls {
+		for _, fn := range filterNulls {
+			for _, offsets := range [][2]int{{0, 0}, {3, 2}} {
+				name := fmt.Sprintf("values with %s at offset %d, filter with %s at offset %d",
+					vn.name, offsets[0], fn.name, offsets[1])
+				f.Run(name, func() {
+					values := build(offsets[0], valueAt, vn.isNull)
+					defer values.Release()
+					filter := build(offsets[1], keep, fn.isNull)
+					defer filter.Release()
+
+					f.assertFilterByRow(values, filter)
+				})
+			}
+		}
+	}
+}
+
 func (f *FilterKernelWithBoolean) TestDefaultOptions() {
 	values := f.getArr(arrow.PrimitiveTypes.Int8, `[7, 8, null, 9]`)
 	valDatum := compute.NewDatum(values)
