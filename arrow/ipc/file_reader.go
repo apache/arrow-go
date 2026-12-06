@@ -950,6 +950,10 @@ func (d *ipcDecoder) readDictionary(meta, body *memory.Buffer) (kind dictutils.K
 		return 0, fmt.Errorf("arrow/ipc: no dictionary type found with id: %d", id)
 	}
 
+	// Propagate Message.Version() so MetadataV5 dictionaries containing types
+	// without top-level validity bitmaps (dense/sparse union, run-end encoded;
+	// see loadCommon and internal.HasValidityBitmap) do not consume a pre-V5
+	// validity buffer slot, while pre-V5 messages retain legacy layout handling.
 	ctx := &arrayLoaderContext{
 		src: ipcSource{
 			meta:     &data,
@@ -957,8 +961,9 @@ func (d *ipcDecoder) readDictionary(meta, body *memory.Buffer) (kind dictutils.K
 			rawBytes: body,
 			mem:      d.mem,
 		},
-		memo: &d.memo,
-		max:  kMaxNestingDepth,
+		memo:    &d.memo,
+		max:     kMaxNestingDepth,
+		version: MetadataVersion(msg.Version()),
 	}
 
 	dict := ctx.loadArray(valueType)
