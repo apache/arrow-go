@@ -20,6 +20,7 @@ package compute_test
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"math/rand/v2"
 	"strings"
@@ -2415,6 +2416,184 @@ func testFilterMixedMaskOffsets(
 			defer actual.Release()
 			assertArraysEqual(t, expected, actual)
 		})
+	}
+}
+
+// withoutValidityBitmap returns arr, which must not have nulls, as an array that
+// has no validity bitmap. An array without nulls need not carry one, and
+// array.Concatenate for one returns such arrays.
+func withoutValidityBitmap(t *testing.T, arr arrow.Array) arrow.Array {
+	t.Helper()
+	require.Zero(t, arr.NullN())
+	data := arr.Data()
+	buffers := append([]*memory.Buffer{nil}, data.Buffers()[1:]...)
+	bare := array.NewData(data.DataType(), data.Len(), buffers, data.Children(), 0, data.Offset())
+	defer bare.Release()
+	return array.MakeFromData(bare)
+}
+
+func TestFilterWithoutValidityBitmap(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	fromJSON := func(t *testing.T, dt arrow.DataType, json string) arrow.Array {
+		arr, _, err := array.FromJSON(mem, dt, strings.NewReader(json))
+		require.NoError(t, err)
+		return arr
+	}
+	assertFilter := func(t *testing.T, values, filter arrow.Array, selection compute.NullSelectionBehavior, expectedJSON string) {
+		expected := fromJSON(t, values.DataType(), expectedJSON)
+		defer expected.Release()
+		actual, err := compute.FilterArray(ctx, values, filter, compute.FilterOptions{NullSelection: selection})
+		require.NoError(t, err)
+		defer actual.Release()
+		assertArraysEqual(t, expected, actual)
+	}
+
+	// a filter that starts a byte or more into its buffer and has no validity
+	// bitmap, over values that have nulls
+	for _, offset := range []int64{8, 13, 64} {
+		t.Run(fmt.Sprintf("values with nulls, filter at offset %d", offset), func(t *testing.T) {
+			values := fromJSON(t, arrow.PrimitiveTypes.Int32, `[1, null, 3, 4]`)
+			defer values.Release()
+
+			bldr := array.NewBooleanBuilder(mem)
+			defer bldr.Release()
+			for i := int64(0); i < offset; i++ {
+				bldr.Append(false)
+			}
+			bldr.AppendValues([]bool{true, true, false, true}, nil)
+			withBitmap := bldr.NewArray()
+			defer withBitmap.Release()
+			whole := withoutValidityBitmap(t, withBitmap)
+			defer whole.Release()
+			filter := array.NewSlice(whole, offset, offset+4)
+			defer filter.Release()
+
+			assertFilter(t, values, filter, compute.SelectionDropNulls, `[1, null, 4]`)
+			assertFilter(t, values, filter, compute.SelectionEmitNulls, `[1, null, 4]`)
+		})
+	}
+
+	// values that have no validity bitmap, under a filter that has nulls
+	for _, dt := range baseBinaryTypes {
+		t.Run(fmt.Sprintf("%s values, filter with nulls", dt), func(t *testing.T) {
+			withBitmap := fromJSON(t, dt, `["YQ==", "Yg==", "Yw==", "ZA=="]`)
+			defer withBitmap.Release()
+			values := withoutValidityBitmap(t, withBitmap)
+			defer values.Release()
+			filter := fromJSON(t, arrow.FixedWidthTypes.Boolean, `[true, null, false, true]`)
+			defer filter.Release()
+
+			assertFilter(t, values, filter, compute.SelectionDropNulls, `["YQ==", "ZA=="]`)
+			assertFilter(t, values, filter, compute.SelectionEmitNulls, `["YQ==", null, "ZA=="]`)
+		})
+	}
+}
+
+// TestFilterValidityBitmapsAtOffsets filters values and filters that have no
+// validity bitmap, a bitmap without nulls or nulls, at offsets within and
+// past the first byte and the first word of their buffers, and expects what
+// taking the selected rows gives.
+func TestFilterValidityBitmapsAtOffsets(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	const length, maxOffset = 150, 70
+	binaryValue := func(i int) string {
+		return `"` + base64.StdEncoding.EncodeToString(fmt.Appendf(nil, "%04d", i)) + `"`
+	}
+	kinds := []struct {
+		dt    arrow.DataType
+		value func(i int) string
+	}{
+		{arrow.FixedWidthTypes.Boolean, func(i int) string { return fmt.Sprint(i%3 == 1 || i%8 == 0) }},
+		{arrow.PrimitiveTypes.Int32, func(i int) string { return fmt.Sprint(i) }},
+		{arrow.BinaryTypes.String, func(i int) string { return fmt.Sprintf(`"v%d"`, i) }},
+		{arrow.BinaryTypes.LargeBinary, binaryValue},
+		{&arrow.FixedSizeBinaryType{ByteWidth: 4}, binaryValue},
+		{arrow.ListOf(arrow.PrimitiveTypes.Int32), func(i int) string { return fmt.Sprintf(`[%d, %d]`, i, i+1) }},
+		{arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true}),
+			func(i int) string { return fmt.Sprintf(`{"a": %d}`, i) }},
+	}
+	// the filter keeps whole words, a third of the rows and a fifth of the rows in turn
+	filterValue := func(i int) string {
+		switch (i / 40) % 3 {
+		case 0:
+			return "true"
+		case 1:
+			return fmt.Sprint(i%3 == 0)
+		default:
+			return fmt.Sprint(i%5 == 0)
+		}
+	}
+	validities := []string{"no bitmap", "a bitmap without nulls", "nulls"}
+	build := func(t *testing.T, dt arrow.DataType, validity string, value func(i int) string) arrow.Array {
+		elems := make([]string, length+maxOffset)
+		for i := range elems {
+			if validity == "nulls" && (i%7 == 2 || i%11 == 5) {
+				elems[i] = "null"
+			} else {
+				elems[i] = value(i)
+			}
+		}
+		arr, _, err := array.FromJSON(mem, dt, strings.NewReader("["+strings.Join(elems, ",")+"]"))
+		require.NoError(t, err)
+		if validity != "no bitmap" {
+			return arr
+		}
+		defer arr.Release()
+		return withoutValidityBitmap(t, arr)
+	}
+
+	for _, kind := range kinds {
+		for _, valuesValidity := range validities {
+			for _, filterValidity := range validities {
+				t.Run(fmt.Sprintf("%s values with %s, filter with %s", kind.dt, valuesValidity, filterValidity), func(t *testing.T) {
+					allValues := build(t, kind.dt, valuesValidity, kind.value)
+					defer allValues.Release()
+					allFilter := build(t, arrow.FixedWidthTypes.Boolean, filterValidity, filterValue)
+					defer allFilter.Release()
+
+					for _, valuesOffset := range []int64{0, 9} {
+						for _, filterOffset := range []int64{0, 3, 8, 13, maxOffset} {
+							values := array.NewSlice(allValues, valuesOffset, valuesOffset+length)
+							filter := array.NewSlice(allFilter, filterOffset, filterOffset+length).(*array.Boolean)
+							for _, selection := range []compute.NullSelectionBehavior{compute.SelectionDropNulls, compute.SelectionEmitNulls} {
+								selected := array.NewInt64Builder(mem)
+								for i := 0; i < length; i++ {
+									switch {
+									case filter.IsNull(i):
+										if selection == compute.SelectionEmitNulls {
+											selected.AppendNull()
+										}
+									case filter.Value(i):
+										selected.Append(int64(i))
+									}
+								}
+								indices := selected.NewArray()
+								selected.Release()
+								expected, err := compute.TakeArray(ctx, values, indices)
+								indices.Release()
+								require.NoError(t, err)
+
+								actual, err := compute.FilterArray(ctx, values, filter, compute.FilterOptions{NullSelection: selection})
+								require.NoError(t, err)
+								assert.Truef(t, array.Equal(expected, actual),
+									"values at offset %d, filter at offset %d, null selection %d\nexpected: %s\ngot: %s",
+									valuesOffset, filterOffset, selection, expected, actual)
+								expected.Release()
+								actual.Release()
+							}
+							values.Release()
+							filter.Release()
+						}
+					}
+				})
+			}
+		}
 	}
 }
 
