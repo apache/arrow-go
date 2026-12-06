@@ -145,19 +145,6 @@ func SimpleTemporalCast[I, O arrow.Duration | arrow.Time32 | arrow.Time64 | arro
 		outType = out.Type.(arrow.TemporalWithUnit)
 	)
 
-	if inType.TimeUnit() == outType.TimeUnit() && inType.BitWidth() == outType.BitWidth() {
-		dt := out.Type
-		for i := range out.Buffers {
-			if out.Buffers[i].SelfAlloc && out.Buffers[i].Owner != nil {
-				out.Buffers[i].Owner.Release()
-			}
-		}
-
-		*out = *input
-		out.Type = dt
-		return nil
-	}
-
 	op, factor := arrow.GetTimestampConvert(inType.TimeUnit(), outType.TimeUnit())
 	inSz := unsafe.Sizeof(I(0))
 	outSz := unsafe.Sizeof(O(0))
