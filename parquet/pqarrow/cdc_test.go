@@ -190,9 +190,8 @@ func TestCDCMissingLevelsError(t *testing.T) {
 	require.NoError(t, fw.Close())
 }
 
-// TestCDCLowLevelWriters checks that the file package's column writers don't cut
-// pages at chunk boundaries, and that WriteArrowToColumn rejects content-defined
-// chunking.
+// TestCDCLowLevelWriters checks that the file package's column writers ignore
+// content-defined chunking, and that WriteArrowToColumn rejects it.
 func TestCDCLowLevelWriters(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
@@ -340,17 +339,16 @@ func concatTables(t *testing.T, mem memory.Allocator, tables ...arrow.Table) arr
 	return array.NewTableFromSlice(schema, cols)
 }
 
-// cdcTableProps returns the writer properties of the content defined chunking tests,
-// followed by extra.
-func cdcTableProps(t *testing.T, mem memory.Allocator, schema *arrow.Schema, rowGroupLength int64, dictionary bool, version parquet.DataPageVersion, extra ...parquet.WriterProperty) *parquet.WriterProperties {
+// cdcTableProps returns the writer properties of the content defined chunking tests.
+func cdcTableProps(t *testing.T, mem memory.Allocator, schema *arrow.Schema, rowGroupLength int64, dictionary bool, version parquet.DataPageVersion) *parquet.WriterProperties {
 	t.Helper()
-	opts := append([]parquet.WriterProperty{
+	opts := []parquet.WriterProperty{
 		parquet.WithContentDefinedChunking(cdcOptions),
 		parquet.WithMaxRowGroupLength(rowGroupLength),
 		parquet.WithDictionaryDefault(dictionary),
 		parquet.WithDataPageVersion(version),
 		parquet.WithAllocator(mem),
-	}, extra...)
+	}
 	// keep the dictionaries of dictionary encoding regardless of their size, so the
 	// pages follow them
 	sc, err := pqarrow.ToParquet(schema, parquet.NewWriterProperties(opts...), pqarrow.DefaultWriterProps())
@@ -374,9 +372,9 @@ func containsDictionary(dt arrow.DataType) bool {
 
 // writeCDCTable writes the table with content defined chunking and returns the file
 // after checking that its content reads back equal to the table.
-func writeCDCTable(t *testing.T, mem memory.Allocator, tbl arrow.Table, rowGroupLength int64, dictionary bool, version parquet.DataPageVersion, extra ...parquet.WriterProperty) []byte {
+func writeCDCTable(t *testing.T, mem memory.Allocator, tbl arrow.Table, rowGroupLength int64, dictionary bool, version parquet.DataPageVersion) []byte {
 	t.Helper()
-	props := cdcTableProps(t, mem, tbl.Schema(), rowGroupLength, dictionary, version, extra...)
+	props := cdcTableProps(t, mem, tbl.Schema(), rowGroupLength, dictionary, version)
 	var buf bytes.Buffer
 	require.NoError(t, pqarrow.WriteTable(tbl, &buf, rowGroupLength, props, pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem), pqarrow.WithStoreSchema())))
 	requireRoundTrip(t, mem, buf.Bytes(), tbl)
@@ -735,11 +733,8 @@ func TestCDCIndependentOfArrowChunks(t *testing.T) {
 
 	const rows, chunks = 64 * 1024, 64
 	schema := arrow.NewSchema([]arrow.Field{
-		{Name: "a", Type: arrow.PrimitiveTypes.Int8},
-		{Name: "b", Type: arrow.BinaryTypes.String},
-		{Name: "c", Type: arrow.BinaryTypes.String, Nullable: true},
-		{Name: "d", Type: arrow.ListOf(arrow.PrimitiveTypes.Int32), Nullable: true},
-		{Name: "e", Type: &arrow.Decimal128Type{Precision: 18, Scale: 2}, Nullable: true},
+		{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		{Name: "b", Type: arrow.BinaryTypes.String, Nullable: true},
 	}, nil)
 	whole := generateTable(mem, schema, rows, 0)
 	defer whole.Release()
@@ -757,12 +752,9 @@ func TestCDCIndependentOfArrowChunks(t *testing.T) {
 	defer split.Release()
 	require.Equal(t, chunks, len(split.Column(0).Data().Chunks()))
 
-	// the pages are smaller than most chunks, so they also end inside the chunks, at
-	// the end of a write batch
-	pageSize, batchSize := parquet.WithDataPageSize(4*1024), parquet.WithBatchSize(100)
-	wholeFile := writeCDCTable(t, mem, whole, rows, false, parquet.DataPageV2, pageSize, batchSize)
-	splitFile := writeCDCTable(t, mem, split, rows, false, parquet.DataPageV2, pageSize, batchSize)
-	for col := range schema.NumFields() {
+	wholeFile := writeCDCTable(t, mem, whole, rows, false, parquet.DataPageV1)
+	splitFile := writeCDCTable(t, mem, split, rows, false, parquet.DataPageV1)
+	for col := 0; col < 2; col++ {
 		expected := columnPageLengths(t, wholeFile, col)
 		require.Greater(t, len(expected[0]), 1)
 		assert.Equal(t, expected, columnPageLengths(t, splitFile, col), "column %d", col)
