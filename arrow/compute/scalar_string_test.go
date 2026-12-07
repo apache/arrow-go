@@ -659,6 +659,31 @@ func TestEndsWith(t *testing.T) {
 		})
 	}
 
+	t.Run("ignore case with Unicode and invalid UTF-8", func(t *testing.T) {
+		for _, dt := range []arrow.DataType{
+			arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView,
+		} {
+			t.Run(dt.String(), func(t *testing.T) {
+				b := array.NewBuilder(mem, dt).(array.StringLikeBuilder)
+				defer b.Release()
+				b.Append("x\u212a")
+				b.Append("xK")
+				b.Append("xk\xff")
+				b.AppendNull()
+				in := b.NewArray()
+				defer in.Release()
+
+				want := fromJSON(t, arrow.FixedWidthTypes.Boolean, `[true, true, false, null]`)
+				defer want.Release()
+				got, err := compute.EndsWith(ctx, compute.MatchSubstringOptions{Pattern: "k", IgnoreCase: true},
+					compute.NewDatumWithoutOwning(in))
+				require.NoError(t, err)
+				defer got.Release()
+				assertDatumsEqual(t, compute.NewDatumWithoutOwning(want), got, nil, nil)
+			})
+		}
+	})
+
 	t.Run("sliced multi-buffer view", func(t *testing.T) {
 		b := array.NewBinaryViewBuilder(mem)
 		defer b.Release()
