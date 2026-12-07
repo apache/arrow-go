@@ -24,10 +24,12 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/arrow/util"
 	"github.com/apache/arrow-go/v18/internal/testing/gen"
@@ -1008,6 +1010,179 @@ func hasPlainDataPage(t *testing.T, data []byte) bool {
 	require.NoError(t, err)
 	return slices.ContainsFunc(chunk.EncodingStats(), func(stats metadata.PageEncodingStats) bool {
 		return stats.Encoding == parquet.Encodings.Plain && stats.PageType != file.PageTypeDictionaryPage
+	})
+}
+
+// cppTestHash is the hash of the Arrow C++ CDC tests: the tables generated from it
+// match theirs, and so do the pages written from them.
+func cppTestHash(seed, index uint64) uint64 {
+	h := (index + seed) * 0xc4ceb9fe1a85ec53
+	h ^= h >> 33
+	h *= 0xff51afd7ed558ccd
+	h ^= h >> 33
+	h *= 0xc4ceb9fe1a85ec53
+	h ^= h >> 33
+	return h
+}
+
+// generateCppTestArray generates the values of the Arrow C++ CDC tests for the
+// types of TestCDCPageLengthsMatchArrowCpp, about a tenth of them null if the field
+// is nullable. A list repeats null, empty, 1 element and 3 elements.
+func generateCppTestArray(t *testing.T, mem memory.Allocator, field arrow.Field, length int64, seed uint64) arrow.Array {
+	t.Helper()
+	if typ, ok := field.Type.(*arrow.ListType); ok {
+		require.Zero(t, length%4)
+		values := generateCppTestArray(t, mem, arrow.Field{Name: "item", Type: typ.Elem(), Nullable: true}, length*4, seed)
+		defer values.Release()
+		offsets := make([]int32, 1, length+1)
+		validity := make([]byte, bitutil.BytesForBits(length))
+		nulls := 0
+		for offset := int32(0); offset < int32(length); offset += 4 {
+			if field.Nullable {
+				nulls++
+			} else {
+				bitutil.SetBit(validity, len(offsets)-1)
+			}
+			offsets = append(offsets, offset)
+			bitutil.SetBit(validity, len(offsets)-1)
+			offsets = append(offsets, offset)
+			bitutil.SetBit(validity, len(offsets)-1)
+			offsets = append(offsets, offset+1)
+			bitutil.SetBit(validity, len(offsets)-1)
+			offsets = append(offsets, offset+4)
+		}
+		data := array.NewData(typ, int(length),
+			[]*memory.Buffer{memory.NewBufferBytes(validity), memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(offsets))},
+			[]arrow.ArrayData{values.Data()}, nulls, 0)
+		defer data.Release()
+		return array.MakeFromData(data)
+	}
+
+	bldr := array.NewBuilder(mem, field.Type)
+	defer bldr.Release()
+	for i := range uint64(length) {
+		val := cppTestHash(seed, i)
+		if field.Nullable && val%10 == 0 {
+			bldr.AppendNull()
+			continue
+		}
+		switch b := bldr.(type) {
+		case *array.BooleanBuilder:
+			b.Append(val%2 == 0)
+		case *array.Int32Builder:
+			b.Append(int32(val))
+		case *array.Float64Builder:
+			b.Append(float64(val%100000) / 1000.0)
+		case *array.StringBuilder:
+			b.Append("str_" + strconv.FormatUint(val, 10))
+		case *array.FixedSizeBinaryBuilder:
+			width := field.Type.(*arrow.FixedSizeBinaryType).ByteWidth
+			b.Append([]byte("bin_" + strconv.FormatUint(val, 10)[:width-4]))
+		default:
+			t.Fatalf("unsupported type %s", field.Type)
+		}
+	}
+	return bldr.NewArray()
+}
+
+// generateCppTestTable generates a column per field of the schema like the Arrow
+// C++ CDC tests, each from its own seed.
+func generateCppTestTable(t *testing.T, mem memory.Allocator, schema *arrow.Schema, length int64, seed uint64) arrow.Table {
+	t.Helper()
+	cols := make([][]arrow.Array, schema.NumFields())
+	for i, field := range schema.Fields() {
+		seed++
+		arr := generateCppTestArray(t, mem, field, length, seed)
+		defer arr.Release()
+		cols[i] = []arrow.Array{arr}
+	}
+	return array.NewTableFromSlice(schema, cols)
+}
+
+// TestCDCPageLengthsMatchArrowCpp pins the exact page lengths, in levels, that
+// Arrow C++ writes for the tables of its test data generator, which parquet-java
+// pins as well: WriteTable without dictionary encoding, V1 pages and no page size
+// limit, so pages end only at chunk and row group ends.
+func TestCDCPageLengthsMatchArrowCpp(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	write := func(tbl arrow.Table, opts parquet.CDCOptions, rowGroupLength int64) []byte {
+		props := parquet.NewWriterProperties(
+			parquet.WithContentDefinedChunking(opts),
+			parquet.WithMaxRowGroupLength(rowGroupLength),
+			parquet.WithDictionaryDefault(false),
+			parquet.WithDataPageVersion(parquet.DataPageV1),
+			parquet.WithDataPageSize(math.MaxInt32),
+			parquet.WithAllocator(mem),
+		)
+		var buf bytes.Buffer
+		require.NoError(t, pqarrow.WriteTable(tbl, &buf, rowGroupLength, props, pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem))))
+		return buf.Bytes()
+	}
+
+	t.Run("MultipleRowGroups", func(t *testing.T) {
+		schema := arrow.NewSchema([]arrow.Field{
+			{Name: "int32", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+			{Name: "float64", Type: arrow.PrimitiveTypes.Float64, Nullable: true},
+			{Name: "bool", Type: arrow.FixedWidthTypes.Boolean},
+		}, nil)
+		var parts []arrow.Table
+		for _, spec := range []struct{ length, seed int64 }{{128 * 1024, 0}, {128, 1}, {128 * 1024, 2}, {128 * 1024, 4}} {
+			part := generateCppTestTable(t, mem, schema, spec.length, uint64(spec.seed))
+			defer part.Release()
+			parts = append(parts, part)
+		}
+		tbl := concatTables(t, mem, parts...)
+		defer tbl.Release()
+
+		data := write(tbl, parquet.CDCOptions{MinChunkSize: 64 * 1024, MaxChunkSize: 256 * 1024}, 64*1024)
+		assert.Equal(t, [][]int64{
+			{28446, 22751, 14339},
+			{8214, 23968, 20647, 12707},
+			{14647, 33235, 17654},
+			{2454, 29854, 20647, 12581},
+			{14645, 33235, 17656},
+			{2452, 29854, 20647, 12583},
+			{128},
+		}, columnPageLengths(t, data, 0), "int32")
+		assert.Equal(t, [][]int64{
+			{13867, 13300, 9396, 10801, 15077, 3095},
+			{14371, 15918, 20443, 14285, 519},
+			{10507, 13212, 12970, 10801, 15077, 2969},
+			{14497, 15918, 20443, 14285, 393},
+			{13991, 13300, 9396, 10801, 15077, 2971},
+			{14495, 15918, 20443, 14285, 395},
+			{128},
+		}, columnPageLengths(t, data, 1), "float64")
+		assert.Equal(t, [][]int64{
+			{65536}, {65536}, {16580, 48956}, {65536}, {16578, 48958}, {65536}, {128},
+		}, columnPageLengths(t, data, 2), "bool")
+	})
+
+	t.Run("ListOfStrings", func(t *testing.T) {
+		schema := arrow.NewSchema([]arrow.Field{
+			{Name: "strings", Type: arrow.ListOf(arrow.BinaryTypes.String), Nullable: true},
+		}, nil)
+		tbl := generateCppTestTable(t, mem, schema, 2048, 0)
+		defer tbl.Release()
+
+		data := write(tbl, parquet.CDCOptions{MinChunkSize: 1024, MaxChunkSize: 2048, NormLevel: -1}, 2048)
+		assert.Equal(t, [][]int64{{
+			116, 60, 115, 87, 114, 63, 114, 63, 108, 120, 84, 116, 60, 115, 57, 120, 66, 108, 72, 86, 106,
+			116, 88, 116, 70, 116, 79, 117, 84, 111, 81, 111, 33,
+		}}, columnPageLengths(t, data, 0))
+	})
+
+	t.Run("ChunkEndingBeforeAPageStarts", func(t *testing.T) {
+		// 16-byte values end a chunk of at most 16 bytes before each value, so row
+		// groups of 5 values make 5 pages of 1 value and no empty page.
+		schema := arrow.NewSchema([]arrow.Field{{Name: "f0", Type: &arrow.FixedSizeBinaryType{ByteWidth: 16}}}, nil)
+		tbl := generateCppTestTable(t, mem, schema, 10, 0)
+		defer tbl.Release()
+
+		data := write(tbl, parquet.CDCOptions{MinChunkSize: 0, MaxChunkSize: 16, NormLevel: -1}, 5)
+		assert.Equal(t, [][]int64{{1, 1, 1, 1, 1}, {1, 1, 1, 1, 1}}, columnPageLengths(t, data, 0))
 	})
 }
 
