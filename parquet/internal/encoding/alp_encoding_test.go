@@ -783,9 +783,10 @@ func TestALPFloat64WidestPacking(t *testing.T) {
 	alpRoundTrip(t, values)
 }
 
-// Values no scaling fits pack wide and still leave most of themselves behind as
-// exceptions. Such a vector is written as exceptions alone, which bounds every
-// vector at an exception's size per value.
+// A scaling fits most random doubles only at nearly the full integer width, and
+// the rest, about two in five, are stored as exceptions on top. Such a vector is
+// written as exceptions alone, which bounds every vector at an exception's size
+// per value.
 func TestALPVectorNoLargerThanItsExceptions(t *testing.T) {
 	rng := rand.New(rand.NewPCG(15, 16))
 	const count = 3*alpDefaultVectorSize + 100

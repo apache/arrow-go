@@ -384,14 +384,12 @@ func (enc *alpEncoder[T]) encodeVector(values []T) {
 	// bytes, and the final reslice drops the rest.
 	valueBytes := alpEncodedBytes[T]()
 	packedSize := alpPackedSize(n, bitWidth)
-	if packedSize+numExc*(2+valueBytes) > n*(2+valueBytes) {
-		// A few integers far apart among many exceptions make the vector
-		// larger packed than it is with every value stored verbatim. Stored
+	allExceptions := packedSize+numExc*(2+valueBytes) > n*(2+valueBytes)
+	if allExceptions {
+		// The values the scaling fits can still need most of the integer
+		// width, and with the values it misses stored as exceptions on top,
+		// the vector is larger than with every value stored verbatim. Stored
 		// that way, no vector takes more than an exception's size per value.
-		excPositions = enc.excPositions[:n]
-		for i := range excPositions {
-			excPositions[i] = uint16(i)
-		}
 		numExc, minValue, bitWidth, packedSize = n, 0, 0, 0
 	}
 	size := alpVectorHeaderSize[T]() + packedSize + numExc*(2+valueBytes)
@@ -409,21 +407,43 @@ func (enc *alpEncoder[T]) encodeVector(values []T) {
 	out[4+valueBytes] = byte(bitWidth)
 	out = out[alpVectorHeaderSize[T]():]
 
-	alpPack(out, encoded, minValue, uint(bitWidth))
-	out = out[packedSize:]
+	if !allExceptions {
+		alpPack(out, encoded, minValue, uint(bitWidth))
+		out = out[packedSize:]
+	}
 
-	for i, pos := range excPositions {
-		binary.LittleEndian.PutUint16(out[2*i:], pos)
+	if allExceptions {
+		// Every value is an exception, in order, so the positions count up
+		// and the values are copied straight from the vector.
+		for i := range n {
+			binary.LittleEndian.PutUint16(out[2*i:], uint16(i))
+		}
+	} else {
+		for i, pos := range excPositions {
+			binary.LittleEndian.PutUint16(out[2*i:], pos)
+		}
 	}
 	out = out[2*numExc:]
 	switch values := any(values).(type) {
 	case []float64:
-		for i, pos := range excPositions {
-			binary.LittleEndian.PutUint64(out[8*i:], math.Float64bits(values[pos]))
+		if allExceptions {
+			for i, v := range values {
+				binary.LittleEndian.PutUint64(out[8*i:], math.Float64bits(v))
+			}
+		} else {
+			for i, pos := range excPositions {
+				binary.LittleEndian.PutUint64(out[8*i:], math.Float64bits(values[pos]))
+			}
 		}
 	case []float32:
-		for i, pos := range excPositions {
-			binary.LittleEndian.PutUint32(out[4*i:], math.Float32bits(values[pos]))
+		if allExceptions {
+			for i, v := range values {
+				binary.LittleEndian.PutUint32(out[4*i:], math.Float32bits(v))
+			}
+		} else {
+			for i, pos := range excPositions {
+				binary.LittleEndian.PutUint32(out[4*i:], math.Float32bits(values[pos]))
+			}
 		}
 	}
 
