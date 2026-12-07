@@ -4152,6 +4152,56 @@ func TestCastToStringReleasesBuilderArray(t *testing.T) {
 	}
 }
 
+func TestCastFixedSizeBinaryToBinaryNoLeak(t *testing.T) {
+	fsbt := &arrow.FixedSizeBinaryType{ByteWidth: 3}
+	tests := []struct {
+		outType      arrow.DataType
+		unslicedJSON string
+		slicedJSON   string
+	}{
+		{arrow.BinaryTypes.Binary, `["YWJj", "ZGVm", null, "eHl6"]`, `["ZGVm", null, "eHl6"]`},
+		{arrow.BinaryTypes.LargeBinary, `["YWJj", "ZGVm", null, "eHl6"]`, `["ZGVm", null, "eHl6"]`},
+		{arrow.BinaryTypes.String, `["abc", "def", null, "xyz"]`, `["def", null, "xyz"]`},
+		{arrow.BinaryTypes.LargeString, `["abc", "def", null, "xyz"]`, `["def", null, "xyz"]`},
+	}
+
+	for _, tt := range tests {
+		for _, sliced := range []bool{false, true} {
+			name := fmt.Sprintf("%s->%s", fsbt, tt.outType)
+			if sliced {
+				name += "/sliced"
+			}
+			t.Run(name, func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(t, 0)
+				ctx := compute.WithAllocator(context.Background(), mem)
+
+				in, _, err := array.FromJSON(mem, fsbt, strings.NewReader(`["YWJj", "ZGVm", null, "eHl6"]`))
+				require.NoError(t, err)
+				defer in.Release()
+
+				expJSON := tt.unslicedJSON
+				if sliced {
+					s := array.NewSlice(in, 1, 4)
+					defer s.Release()
+					in = s
+					expJSON = tt.slicedJSON
+				}
+
+				expected, _, err := array.FromJSON(mem, tt.outType, strings.NewReader(expJSON))
+				require.NoError(t, err)
+				defer expected.Release()
+
+				out, err := compute.CastArray(ctx, in, compute.SafeCastOptions(tt.outType))
+				require.NoError(t, err)
+				defer out.Release()
+				require.Equal(t, 1, out.NullN())
+				assertArraysEqual(t, expected, out)
+			})
+		}
+	}
+}
+
 const rngseed = 0x94378165
 
 func benchmarkNumericCast(b *testing.B, fromType, toType arrow.DataType, opts compute.CastOptions, size, min, max int64, nullprob float64) {
