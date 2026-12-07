@@ -64,8 +64,8 @@ type ColumnChunkWriter interface {
 	// and then changing the encoder to use plain encoding from
 	// here on out.
 	//
-	// This is automatically called if the dictionary reaches the
-	// limit in the write properties or under specific conditions.
+	// Automatic size-limit fallback can select another encoding through
+	// [parquet.WithDictionarySizeFallbackFor].
 	//
 	// Has no effect if the column is not currently dictionary encoded.
 	FallbackToPlain()
