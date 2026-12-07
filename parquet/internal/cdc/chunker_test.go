@@ -253,6 +253,9 @@ func TestChunksMissingLevels(t *testing.T) {
 	assert.ErrorIs(t, err, arrow.ErrInvalid)
 	_, err = c.GetChunks(list.levels, list.def, nil, list.values)
 	assert.ErrorIs(t, err, arrow.ErrInvalid)
+	// fewer levels than the values of a nested column
+	_, err = c.GetChunks(list.levels, list.def[:1], list.rep[:1], list.values)
+	assert.ErrorIs(t, err, arrow.ErrInvalid)
 
 	// fewer values than the levels of a flat column
 	sb := array.NewStringBuilder(memory.DefaultAllocator)

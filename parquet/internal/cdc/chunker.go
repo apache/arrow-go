@@ -361,10 +361,10 @@ func calculateFixedSizeBinary(c *Chunker, levels file.LevelInfo, defLevels, repL
 // levels.RepeatedAncestorDefLevel for nested ones. A boundary at the first level
 // yields an empty first chunk, which ends the page of the previous call.
 func (c *Chunker) GetChunks(levels file.LevelInfo, defLevels, repLevels []int16, values arrow.Array) ([]Chunk, error) {
-	numValues := int64(values.Len())
-	numLevels := numValues
-	if levels.DefLevel > 0 {
-		numLevels = int64(len(defLevels))
+	numValues, numLevels := int64(values.Len()), int64(len(defLevels))
+	if levels.DefLevel == 0 {
+		// A required column has no levels: there is one per value.
+		numLevels = numValues
 	}
 	// A flat column has a value slot per level, a nested one at most as many.
 	if levels.RepLevel == 0 && numLevels != numValues ||
