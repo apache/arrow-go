@@ -266,11 +266,16 @@ type dropNullCounter struct {
 }
 
 func newDropNullCounter(validity []byte, data []byte, offset int64, length int64) *dropNullCounter {
-	return &dropNullCounter{
-		dataCounter:         *bitutils.NewBitBlockCounter(data, offset, length),
-		dataValidityCounter: *bitutils.NewBinaryBitBlockCounter(data, validity, offset, offset, length),
-		hasValidity:         len(validity) > 0,
+	counter := &dropNullCounter{
+		dataCounter: *bitutils.NewBitBlockCounter(data, offset, length),
+		hasValidity: len(validity) > 0,
 	}
+	// the validity bitmap may be nil, and the binary counter slices both
+	// of its bitmaps at the offset, so it is only built over one that exists
+	if counter.hasValidity {
+		counter.dataValidityCounter = *bitutils.NewBinaryBitBlockCounter(data, validity, offset, offset, length)
+	}
+	return counter
 }
 
 func (n *dropNullCounter) NextBlock() bitutils.BitBlockCount {
@@ -450,6 +455,7 @@ func (b *boolFilterWriter) OutPos() int { return b.outPosition }
 func (b *boolFilterWriter) WriteValue(inPos int64) {
 	bitutil.SetBitTo(b.outData, b.outOffset+b.outPosition,
 		bitutil.BitIsSet(b.valuesData, b.valuesOffset+int(inPos)))
+	b.outPosition++
 }
 
 func (b *boolFilterWriter) WriteValueSegment(inStart, length int64) {
@@ -1848,18 +1854,35 @@ func binaryFilterImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, values, filter
 					}
 				}
 			} else {
-				for i := 0; i < int(filterBlock.Len); i, inPos = i+1, inPos+1 {
-					filterNotNull := bitutil.BitIsSet(filterIsValid, int(filterOffset+inPos))
-					if filterNotNull && bitutil.BitIsSet(filterData, int(filterOffset+inPos)) {
-						offsetBuilder.unsafeAppend(offset)
-						if bitutil.BitIsSet(valuesIsValid, int(valuesOffset+inPos)) {
+				// filter null values are appended to the output as null whether
+				// the value in the corresponding slot is valid or not
+				if valuesValidBlock.AllSet() {
+					for i := 0; i < int(filterBlock.Len); i, inPos = i+1, inPos+1 {
+						filterNotNull := bitutil.BitIsSet(filterIsValid, int(filterOffset+inPos))
+						if filterNotNull && bitutil.BitIsSet(filterData, int(filterOffset+inPos)) {
+							offsetBuilder.unsafeAppend(offset)
 							bitutil.SetBit(outIsValid, int(outPos))
+							outPos++
 							appendSingle()
+						} else if !filterNotNull {
+							offsetBuilder.unsafeAppend(offset)
+							outPos++
 						}
-						outPos++
-					} else if !filterNotNull {
-						offsetBuilder.unsafeAppend(offset)
-						outPos++
+					}
+				} else {
+					for i := 0; i < int(filterBlock.Len); i, inPos = i+1, inPos+1 {
+						filterNotNull := bitutil.BitIsSet(filterIsValid, int(filterOffset+inPos))
+						if filterNotNull && bitutil.BitIsSet(filterData, int(filterOffset+inPos)) {
+							offsetBuilder.unsafeAppend(offset)
+							if bitutil.BitIsSet(valuesIsValid, int(valuesOffset+inPos)) {
+								bitutil.SetBit(outIsValid, int(outPos))
+								appendSingle()
+							}
+							outPos++
+						} else if !filterNotNull {
+							offsetBuilder.unsafeAppend(offset)
+							outPos++
+						}
 					}
 				}
 			}
