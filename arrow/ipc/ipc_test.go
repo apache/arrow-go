@@ -1177,3 +1177,209 @@ func TestListOfUnionSliceRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestDictionaryMetadataV5NoValidityTypesRoundTrip(t *testing.T) {
+	unionFields := []arrow.Field{
+		{Name: "i", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		{Name: "s", Type: arrow.BinaryTypes.String, Nullable: true},
+	}
+	unionCodes := []arrow.UnionTypeCode{2, 5}
+	denseUnionType := arrow.DenseUnionOf(unionFields, unionCodes)
+	sparseUnionType := arrow.SparseUnionOf(unionFields, unionCodes)
+	reeType := arrow.RunEndEncodedOf(arrow.PrimitiveTypes.Int32, arrow.BinaryTypes.String)
+	nestedStructType := arrow.StructOf(
+		arrow.Field{Name: "u", Type: denseUnionType, Nullable: true},
+		arrow.Field{Name: "ree", Type: reeType, Nullable: true},
+	)
+
+	makeIndices := func(mem memory.Allocator, vals []int32, valid []bool) arrow.Array {
+		b := array.NewInt32Builder(mem)
+		defer b.Release()
+		b.AppendValues(vals, valid)
+		return b.NewArray()
+	}
+
+	makeREE := func(mem memory.Allocator, runEnds []int32, values []string) arrow.Array {
+		b := array.NewRunEndEncodedBuilder(mem, arrow.PrimitiveTypes.Int32, arrow.BinaryTypes.String)
+		defer b.Release()
+		vb := b.ValueBuilder().(*array.StringBuilder)
+		prev := int64(0)
+		for i, end := range runEnds {
+			b.Append(uint64(int64(end) - prev))
+			vb.Append(values[i])
+			prev = int64(end)
+		}
+		return b.NewArray()
+	}
+
+	cases := []struct {
+		name      string
+		valueType arrow.DataType
+		buildDict func(t *testing.T, mem memory.Allocator) arrow.Array
+	}{
+		{
+			name:      "dense_union",
+			valueType: denseUnionType,
+			buildDict: func(t *testing.T, mem memory.Allocator) arrow.Array {
+				arr, _, err := array.FromJSON(mem, denseUnionType, strings.NewReader(`[[2, 10], [5, "alpha"], [2, null]]`))
+				require.NoError(t, err)
+				return arr
+			},
+		},
+		{
+			name:      "sparse_union",
+			valueType: sparseUnionType,
+			buildDict: func(t *testing.T, mem memory.Allocator) arrow.Array {
+				arr, _, err := array.FromJSON(mem, sparseUnionType, strings.NewReader(`[[2, 10], [5, "beta"], [5, null]]`))
+				require.NoError(t, err)
+				return arr
+			},
+		},
+		{
+			name:      "run_end_encoded",
+			valueType: reeType,
+			buildDict: func(t *testing.T, mem memory.Allocator) arrow.Array {
+				return makeREE(mem, []int32{2, 5}, []string{"x", "y"})
+			},
+		},
+		{
+			name:      "struct_of_union_and_ree",
+			valueType: nestedStructType,
+			buildDict: func(t *testing.T, mem memory.Allocator) arrow.Array {
+				uArr, _, err := array.FromJSON(mem, denseUnionType, strings.NewReader(`[[2, 42], [5, "gamma"]]`))
+				require.NoError(t, err)
+				defer uArr.Release()
+				rArr := makeREE(mem, []int32{1, 2}, []string{"p", "q"})
+				defer rArr.Release()
+				stArr, err := array.NewStructArray([]arrow.Array{uArr, rArr}, []string{"u", "ree"})
+				require.NoError(t, err)
+				return stArr
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+
+			dictVals := tc.buildDict(t, mem)
+			defer dictVals.Release()
+			require.NotZero(t, dictVals.Len())
+			require.NoError(t, array.ValidateFull(dictVals))
+
+			indices := makeIndices(mem, []int32{0, 1, 0, int32(dictVals.Len() - 1)}, []bool{true, true, false, true})
+			defer indices.Release()
+
+			dictType := &arrow.DictionaryType{
+				IndexType: arrow.PrimitiveTypes.Int32,
+				ValueType: tc.valueType,
+			}
+			dictCol := array.NewDictionaryArray(dictType, indices, dictVals)
+			defer dictCol.Release()
+			require.NoError(t, array.ValidateFull(dictCol))
+
+			schema := arrow.NewSchema([]arrow.Field{{Name: "dict_col", Type: dictType, Nullable: true}}, nil)
+			rec := array.NewRecordBatch(schema, []arrow.Array{dictCol}, int64(dictCol.Len()))
+			defer rec.Release()
+
+			t.Run("stream", func(t *testing.T) {
+				var buf bytes.Buffer
+				w := ipc.NewWriter(&buf, ipc.WithSchema(schema), ipc.WithAllocator(mem))
+				require.NoError(t, w.Write(rec))
+				require.NoError(t, w.Close())
+
+				r, err := ipc.NewReader(bytes.NewReader(buf.Bytes()), ipc.WithAllocator(mem))
+				require.NoError(t, err)
+				defer r.Release()
+
+				if !r.Next() {
+					require.NoError(t, r.Err())
+					t.Fatal("expected a record batch")
+				}
+				require.NoError(t, array.ValidateFull(r.RecordBatch().Column(0)))
+				assert.True(t, array.RecordEqual(rec, r.RecordBatch()))
+				assert.False(t, r.Next())
+				assert.NoError(t, r.Err())
+			})
+
+			t.Run("stream_replacement", func(t *testing.T) {
+				replacedDict := array.NewSlice(dictVals, 1, int64(dictVals.Len()))
+				defer replacedDict.Release()
+
+				idx2 := makeIndices(mem, []int32{0, int32(replacedDict.Len() - 1)}, []bool{true, true})
+				defer idx2.Release()
+				dictCol2 := array.NewDictionaryArray(dictType, idx2, replacedDict)
+				defer dictCol2.Release()
+				rec2 := array.NewRecordBatch(schema, []arrow.Array{dictCol2}, int64(dictCol2.Len()))
+				defer rec2.Release()
+
+				var buf bytes.Buffer
+				w := ipc.NewWriter(&buf, ipc.WithSchema(schema), ipc.WithAllocator(mem), ipc.WithDictionaryDeltas(false))
+				require.NoError(t, w.Write(rec))
+				require.NoError(t, w.Write(rec2))
+				require.NoError(t, w.Close())
+
+				// Count DictionaryBatch messages to verify replacement was emitted.
+				mr := ipc.NewMessageReader(bytes.NewReader(buf.Bytes()), ipc.WithAllocator(mem))
+				defer mr.Release()
+				dictBatchCount := 0
+				for {
+					m, err := mr.Message()
+					if err != nil {
+						break
+					}
+					if m.Type() == ipc.MessageDictionaryBatch {
+						dictBatchCount++
+					}
+				}
+				assert.Equal(t, 2, dictBatchCount)
+
+				r, err := ipc.NewReader(bytes.NewReader(buf.Bytes()), ipc.WithAllocator(mem))
+				require.NoError(t, err)
+				defer r.Release()
+
+				if !r.Next() {
+					require.NoError(t, r.Err())
+					t.Fatal("expected first record batch")
+				}
+				assert.True(t, array.RecordEqual(rec, r.RecordBatch()))
+				if !r.Next() {
+					require.NoError(t, r.Err())
+					t.Fatal("expected second record batch")
+				}
+				assert.Equal(t, replacedDict.Len(), r.RecordBatch().Column(0).(*array.Dictionary).Dictionary().Len())
+				assert.True(t, array.RecordEqual(rec2, r.RecordBatch()))
+				assert.False(t, r.Next())
+				assert.NoError(t, r.Err())
+			})
+
+			t.Run("file", func(t *testing.T) {
+				var buf bytes.Buffer
+				w, err := ipc.NewFileWriter(&buf, ipc.WithSchema(schema), ipc.WithAllocator(mem))
+				require.NoError(t, err)
+				require.NoError(t, w.Write(rec))
+				require.NoError(t, w.Close())
+
+				r, err := ipc.NewFileReader(bytes.NewReader(buf.Bytes()), ipc.WithAllocator(mem))
+				require.NoError(t, err)
+				defer r.Close()
+
+				require.Equal(t, 1, r.NumRecords())
+				out, err := r.RecordBatch(0)
+				require.NoError(t, err)
+				require.NoError(t, array.ValidateFull(out.Column(0)))
+				assert.True(t, array.RecordEqual(rec, out))
+
+				mr, err := ipc.NewMappedFileReader(buf.Bytes(), ipc.WithAllocator(mem))
+				require.NoError(t, err)
+				defer mr.Close()
+
+				mout, err := mr.RecordBatch(0)
+				require.NoError(t, err)
+				require.NoError(t, array.ValidateFull(mout.Column(0)))
+				assert.True(t, array.RecordEqual(rec, mout))
+			})
+		})
+	}
+}
