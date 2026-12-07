@@ -613,3 +613,97 @@ func TestUtf8StringFuncs(t *testing.T) {
 	defer expLower.Release()
 	assertDatumsEqual(t, compute.NewDatumWithoutOwning(expLower), lower, nil, nil)
 }
+
+func TestEndsWith(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	t.Cleanup(func() { mem.AssertSize(t, 0) })
+	ctx := compute.WithAllocator(context.Background(), mem)
+	fromJSON := func(t *testing.T, dt arrow.DataType, values string) arrow.Array {
+		t.Helper()
+		a, _, err := array.FromJSON(mem, dt, strings.NewReader(values))
+		require.NoError(t, err)
+		return a
+	}
+	for _, dt := range []arrow.DataType{
+		arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary, arrow.BinaryTypes.BinaryView,
+		arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView,
+	} {
+		t.Run(dt.String(), func(t *testing.T) {
+			type testCase struct {
+				pattern, values, want string
+				ignoreCase            bool
+			}
+			cases := []testCase{
+				{"ab", `["", "ab", "ba", "xab", "abx", "long-out-of-line-ab", "ab-long-out-of-line", null]`, `[false, true, false, true, false, true, false, null]`, false},
+				{"", `["", "abc", null]`, `[true, true, null]`, false},
+				{"aB", `["zzAB", "ABzz", "Ab", "B", null]`, `[true, false, true, false, null]`, true},
+			}
+			if dt.(arrow.BinaryDataType).IsUtf8() {
+				cases = append(cases, testCase{"kΣ", `["xKς", "kσ", "Kςx", "xK", null]`, `[true, true, false, false, null]`, true})
+			}
+			for _, c := range cases {
+				src := fromJSON(t, arrow.BinaryTypes.String, c.values)
+				defer src.Release()
+				in, err := compute.CastArray(ctx, src, compute.SafeCastOptions(dt))
+				require.NoError(t, err)
+				defer in.Release()
+				want := fromJSON(t, arrow.FixedWidthTypes.Boolean, c.want)
+				defer want.Release()
+				got, err := compute.CallFunction(ctx, "ends_with",
+					&compute.MatchSubstringOptions{Pattern: c.pattern, IgnoreCase: c.ignoreCase},
+					compute.NewDatumWithoutOwning(in))
+				require.NoError(t, err)
+				defer got.Release()
+				assertDatumsEqual(t, compute.NewDatumWithoutOwning(want), got, nil, nil)
+			}
+		})
+	}
+
+	t.Run("ignore case with Unicode and invalid UTF-8", func(t *testing.T) {
+		for _, dt := range []arrow.DataType{
+			arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView,
+		} {
+			t.Run(dt.String(), func(t *testing.T) {
+				b := array.NewBuilder(mem, dt).(array.StringLikeBuilder)
+				defer b.Release()
+				b.Append("x\u212a")
+				b.Append("xK")
+				b.Append("xk\xff")
+				b.AppendNull()
+				in := b.NewArray()
+				defer in.Release()
+
+				want := fromJSON(t, arrow.FixedWidthTypes.Boolean, `[true, true, false, null]`)
+				defer want.Release()
+				got, err := compute.EndsWith(ctx, compute.MatchSubstringOptions{Pattern: "k", IgnoreCase: true},
+					compute.NewDatumWithoutOwning(in))
+				require.NoError(t, err)
+				defer got.Release()
+				assertDatumsEqual(t, compute.NewDatumWithoutOwning(want), got, nil, nil)
+			})
+		}
+	})
+
+	t.Run("sliced multi-buffer view", func(t *testing.T) {
+		b := array.NewBinaryViewBuilder(mem)
+		defer b.Release()
+		long := strings.Repeat("x", 20000)
+		for _, value := range []string{long + "ab", long + "AB", "ab" + long, "Ab", long + "aB"} {
+			b.Append([]byte(value))
+		}
+		b.AppendNull()
+		full := b.NewArray()
+		defer full.Release()
+		require.Greater(t, len(full.Data().Buffers()), 3)
+		in := array.NewSlice(full, 1, 6)
+		defer in.Release()
+		want := fromJSON(t, arrow.FixedWidthTypes.Boolean, `[true, false, true, true, null]`)
+		defer want.Release()
+		got, err := compute.EndsWith(ctx, compute.MatchSubstringOptions{Pattern: "ab", IgnoreCase: true},
+			compute.NewDatumWithoutOwning(in))
+		require.NoError(t, err)
+		defer got.Release()
+		assertDatumsEqual(t, compute.NewDatumWithoutOwning(want), got, nil, nil)
+	})
+
+}
