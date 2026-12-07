@@ -221,6 +221,16 @@ func addViewToViewCast(inType arrow.Type, outType exec.OutputType) exec.ScalarKe
 	return k
 }
 
+func addFsbToBinaryCast[OffsetsT int32 | int64](outType exec.OutputType) exec.ScalarKernel {
+	k := exec.NewScalarKernel([]exec.InputType{exec.NewIDInput(arrow.FIXED_SIZE_BINARY)},
+		outType, CastFsbToBinary[OffsetsT], nil)
+	// CastFsbToBinary sets the output validity buffer itself, from the input's
+	// bitmap or a fresh copy for a sliced input, so the executor must not
+	// preallocate one. The offsets buffer is still preallocated for it.
+	k.NullHandling = exec.NullComputedNoPrealloc
+	return k
+}
+
 func addToBinaryKernels[OffsetsT int32 | int64](outType exec.OutputType, kernels []exec.ScalarKernel) []exec.ScalarKernel {
 	return append(kernels,
 		addBinaryToBinaryCast[int32, OffsetsT](arrow.STRING, outType),
@@ -229,8 +239,7 @@ func addToBinaryKernels[OffsetsT int32 | int64](outType exec.OutputType, kernels
 		addBinaryToBinaryCast[int64, OffsetsT](arrow.LARGE_BINARY, outType),
 		addViewToBinaryCast[OffsetsT](arrow.BINARY_VIEW, outType),
 		addViewToBinaryCast[OffsetsT](arrow.STRING_VIEW, outType),
-		exec.NewScalarKernel([]exec.InputType{exec.NewIDInput(arrow.FIXED_SIZE_BINARY)},
-			outType, CastFsbToBinary[OffsetsT], nil),
+		addFsbToBinaryCast[OffsetsT](outType),
 	)
 }
 
