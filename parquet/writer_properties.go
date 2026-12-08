@@ -138,16 +138,17 @@ func DefaultColumnProperties() ColumnProperties {
 
 // CDCOptions configures content-defined chunking of data pages.
 type CDCOptions struct {
-	// MinChunkSize is the minimum chunk size in bytes, 256 KiB by default. The
-	// rolling hash is not updated until this size is reached for each chunk. All
-	// data sent through the hash function counts towards the chunk size, including
-	// the definition and repetition levels, as 2 bytes each.
+	// MinChunkSize is the minimum chunk size in bytes, 256 KiB in
+	// DefaultCDCOptions. The rolling hash is not updated until this size is
+	// reached for each chunk. All data sent through the hash function counts
+	// towards the chunk size, including the definition and repetition levels, as
+	// 2 bytes each.
 	MinChunkSize int64
-	// MaxChunkSize is the maximum chunk size in bytes, 1 MiB by default. A new
-	// chunk is created whenever the chunk size reaches this value, but a nested
-	// record is never split, so a chunk of a nested column can exceed it by up to
-	// one record. The writer's DataPageSize limits the size of an encoded data page
-	// as well: setting it below MaxChunkSize doesn't affect the chunking
+	// MaxChunkSize is the maximum chunk size in bytes, 1 MiB in DefaultCDCOptions.
+	// A new chunk is created whenever the chunk size reaches this value, but a
+	// nested record is never split, so a chunk of a nested column can exceed it by
+	// up to one record. The writer's DataPageSize limits the size of an encoded
+	// data page as well: setting it below MaxChunkSize doesn't affect the chunking
 	// effectiveness, but results in more small data pages.
 	MaxChunkSize int64
 	// NormLevel is the number of bits the gear hash mask is adjusted by, to center

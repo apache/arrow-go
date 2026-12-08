@@ -135,7 +135,9 @@ func (c *Chunker) rollLevel(gh gearHash, level int16) gearHash {
 }
 
 // rollFixed feeds a value of 1, 2, 4 or 8 bytes least significant byte first,
-// C++'s Roll<kByteWidth>. It is small enough to be inlined.
+// C++'s Roll<kByteWidth>. It is small enough to be inlined. An 8-byte type of
+// several fields, such as a DAY_TIME interval, is read as one native word, so it
+// hashes different bytes on big-endian hosts.
 func rollFixed[T uint8 | uint16 | uint32 | uint64](c *Chunker, gh gearHash, x T) gearHash {
 	if gh.chunkSize += int64(unsafe.Sizeof(x)); gh.chunkSize < c.minChunkSize {
 		return gh
