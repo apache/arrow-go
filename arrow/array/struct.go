@@ -145,7 +145,7 @@ func (a *Struct) NumField() int           { return len(a.fields) }
 func (a *Struct) Field(i int) arrow.Array { return a.fields[i] }
 
 func (a *Struct) Validate() error {
-	if a.data.offset < 0 || a.data.length < 0 || int64(a.data.offset) > math.MaxInt64-int64(a.data.length) {
+	if a.data.offset < 0 || a.data.length < 0 || a.data.offset > math.MaxInt-a.data.length {
 		return fmt.Errorf("%w: arrow/array: struct offset and length overflow", arrow.ErrInvalid)
 	}
 	expectedLength := int64(a.data.offset) + int64(a.data.length)
