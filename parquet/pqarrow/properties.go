@@ -160,9 +160,14 @@ func arrowCtxFromContext(ctx context.Context) *arrowWriteContext {
 // into arrow arrays.
 type ArrowReadProperties struct {
 	// If Parallel is true, then functions which read multiple columns will read
-	// those columns in parallel from the file with a number of readers equal
-	// to the number of columns. Otherwise columns are read serially.
+	// those columns in parallel from the file. Otherwise columns are read serially.
 	Parallel bool
+	// MaxConcurrency caps the number of concurrent column reads or decodes per
+	// read operation (such as GetFieldReaders, ReadRowGroups, or a RecordReader)
+	// when Parallel is true. Ignored when Parallel is false.
+	// When <= 0, concurrency is uncapped (one goroutine per column/field).
+	// When == 1, reads take the serial path without spawning goroutines.
+	MaxConcurrency int
 	// BatchSize is the size used for calls to NextBatch when reading whole columns
 	BatchSize int64
 	// PreAllocBinaryData, if true, pre-allocates the BinaryBuilder data buffer at
@@ -225,4 +230,22 @@ func (props *ArrowReadProperties) ReadDict(colIdx int) bool {
 
 	_, ok := props.readDictIndices[colIdx]
 	return ok
+}
+
+func (props ArrowReadProperties) columnConcurrency(n int) int {
+	if !props.Parallel || props.MaxConcurrency == 1 || n <= 1 {
+		return 1
+	}
+	if props.MaxConcurrency <= 0 {
+		return n
+	}
+	return min(n, props.MaxConcurrency)
+}
+
+func (props ArrowReadProperties) childProps() ArrowReadProperties {
+	if props.MaxConcurrency <= 0 {
+		return props
+	}
+	props.MaxConcurrency = 1
+	return props
 }
