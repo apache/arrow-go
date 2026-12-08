@@ -61,7 +61,7 @@ func getspaced[T parquet.ColumnTypes | uint64](r *RleDecoder, dc DictionaryConve
 		var batch int
 		switch {
 		case r.repCount > 0:
-			batch, remain, validRun = r.consumeRepeatCounts(read, batchSize, remain, validRun, bitReader)
+			batch, remain, validRun = r.consumeRepeatCounts(read, batchSize, remain, validRun, &bitReader)
 			current := IndexType(r.curVal)
 			if !dc.IsValidSingle(current) {
 				return read, nil
@@ -73,7 +73,7 @@ func getspaced[T parquet.ColumnTypes | uint64](r *RleDecoder, dc DictionaryConve
 				skipped int
 				err     error
 			)
-			litread, skipped, validRun, err = consumeLiterals(r, dc, vals, remain, indexbuffer[:], validRun, bitReader)
+			litread, skipped, validRun, err = consumeLiterals(r, dc, vals, remain, indexbuffer[:], validRun, &bitReader)
 			if err != nil {
 				return read, err
 			}
@@ -87,7 +87,7 @@ func getspaced[T parquet.ColumnTypes | uint64](r *RleDecoder, dc DictionaryConve
 	return read, nil
 }
 
-func consumeLiterals[T parquet.ColumnTypes | uint64](r *RleDecoder, dc DictionaryConverter[T], vals []T, remain int, buf []IndexType, run bitutils.BitRun, bitRdr bitutils.BitRunReader) (int, int, bitutils.BitRun, error) {
+func consumeLiterals[T parquet.ColumnTypes | uint64](r *RleDecoder, dc DictionaryConverter[T], vals []T, remain int, buf []IndexType, run bitutils.BitRun, bitRdr *bitutils.BitRunReader) (int, int, bitutils.BitRun, error) {
 	batch := min(remain, int(r.litCount), len(buf))
 	buf = buf[:batch]
 
