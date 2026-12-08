@@ -34,6 +34,7 @@ type ArrowWriterProperties struct {
 	allowTruncatedTimestamps bool
 	storeSchema              bool
 	noMapLogicalType         bool
+	writeFiniteVector        bool
 	// compliantNestedTypes     bool
 }
 
@@ -110,6 +111,20 @@ func WithTruncatedTimestamps(allow bool) WriterOption {
 func WithStoreSchema() WriterOption {
 	return func(c *config) {
 		c.props.storeSchema = true
+	}
+}
+
+// WithFiniteVectorLogicalType enables experimental FINITE_VECTOR writes. The
+// option is off by default. A fixed-size list is eligible when its size is
+// positive and its elements are booleans, integers, floats, or decimals. Other
+// fixed-size lists are written as plain LIST. A present vector cannot contain
+// null elements, NaN, or infinity.
+//
+// Older Arrow Go versions that lack FINITE_VECTOR support cannot open files
+// containing this annotation and may panic when reading the schema.
+func WithFiniteVectorLogicalType() WriterOption {
+	return func(c *config) {
+		c.props.writeFiniteVector = true
 	}
 }
 
