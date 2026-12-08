@@ -538,7 +538,7 @@ func WithStoreDecimalAsInteger(enabled bool) WriterProperty {
 // Only pqarrow.FileWriter honors it: pqarrow.WriteArrowToColumn returns an error
 // when it is enabled, and the column writers of the file package ignore it. The
 // chunking state of each leaf column carries over across row groups and write
-// calls for the life of the file, as in Arrow C++ 27.0.0 and later; earlier C++
+// calls for the life of the file, as in Arrow C++ 26.0.1 and later; earlier C++
 // versions restart it at every row group.
 //
 // Unlike the C++ implementation, a dictionary fallback does not end the current page,
