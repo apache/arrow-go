@@ -713,13 +713,11 @@ func createBinaryDictBuilder(mem memory.Allocator, idxbldr IndexBuilder, memo ha
 		case *LargeString, *LargeBinary, *StringView, *BinaryView:
 			valfn := getvalFn(v)
 			for i := 0; i < v.Len(); i++ {
-				var err error
 				if v.IsNull(i) {
-					err = ret.insertDictBytes(nil)
-				} else {
-					err = ret.insertDictValue(valfn(i))
+					ret.memoTable.GetOrInsertNull()
+					continue
 				}
-				if err != nil {
+				if err := ret.insertDictValue(valfn(i)); err != nil {
 					panic(err)
 				}
 			}
@@ -1378,10 +1376,15 @@ func (b *dictBuilder[T]) Append(v T) error {
 
 type arrValues[T arrow.ValueType] interface {
 	Values() []T
+	IsNull(int) bool
 }
 
 func (b *dictBuilder[T]) InsertDictValues(arr arrValues[T]) (err error) {
-	for _, v := range arr.Values() {
+	for i, v := range arr.Values() {
+		if arr.IsNull(i) {
+			b.memoTable.GetOrInsertNull()
+			continue
+		}
 		if err = b.insertDictValue(v); err != nil {
 			break
 		}
@@ -1440,6 +1443,10 @@ func (b *BinaryDictionaryBuilder) InsertDictValues(arr *Binary) (err error) {
 	}
 
 	for i := 0; i < arr.Len(); i++ {
+		if arr.IsNull(i) {
+			b.memoTable.GetOrInsertNull()
+			continue
+		}
 		if err = b.insertDictBytes(arr.Value(i)); err != nil {
 			break
 		}
@@ -1453,6 +1460,10 @@ func (b *BinaryDictionaryBuilder) InsertStringDictValues(arr *String) (err error
 	}
 
 	for i := 0; i < arr.Len(); i++ {
+		if arr.IsNull(i) {
+			b.memoTable.GetOrInsertNull()
+			continue
+		}
 		if err = b.insertDictValue(arr.Value(i)); err != nil {
 			break
 		}
@@ -1528,8 +1539,10 @@ func (b *fixedSizeDictionaryBuilder[T]) Append(v T) error {
 
 func (b *fixedSizeDictionaryBuilder[T]) InsertDictValues(arr arrValues[T]) (err error) {
 	data := arrow.GetBytes(arr.Values())
-	for len(data) > 0 {
-		if err = b.insertDictBytes(data[:b.byteWidth]); err != nil {
+	for i := 0; len(data) > 0; i++ {
+		if arr.IsNull(i) {
+			b.memoTable.GetOrInsertNull()
+		} else if err = b.insertDictBytes(data[:b.byteWidth]); err != nil {
 			break
 		}
 		data = data[b.byteWidth:]
@@ -1558,8 +1571,10 @@ func (b *FixedSizeBinaryDictionaryBuilder) InsertDictValues(arr *FixedSizeBinary
 		end = (arr.data.offset + arr.data.length) * b.byteWidth
 	)
 	data := arr.valueBytes[beg:end]
-	for len(data) > 0 {
-		if err = b.insertDictValue(data[:b.byteWidth]); err != nil {
+	for i := 0; i < arr.Len(); i++ {
+		if arr.IsNull(i) {
+			b.memoTable.GetOrInsertNull()
+		} else if err = b.insertDictValue(data[:b.byteWidth]); err != nil {
 			break
 		}
 		data = data[b.byteWidth:]
