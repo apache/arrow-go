@@ -243,11 +243,11 @@ func calculateNull(c *Chunker, levels file.LevelInfo, defLevels, repLevels []int
 // calculateBoolean chunks booleans, rolled as a single 0 or 1 byte.
 func calculateBoolean(c *Chunker, levels file.LevelInfo, defLevels, repLevels []int16, numLevels int64, arr *array.Boolean) []Chunk {
 	return c.calculate(levels, defLevels, repLevels, numLevels, func(gh gearHash, i int64) gearHash {
-		var b byte
+		var b uint8
 		if arr.Value(int(i)) {
 			b = 1
 		}
-		return c.roll(gh, []byte{b})
+		return rollFixed(c, gh, b)
 	})
 }
 
