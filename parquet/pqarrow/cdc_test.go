@@ -1092,22 +1092,22 @@ func generateCppTestTable(t *testing.T, mem memory.Allocator, schema *arrow.Sche
 }
 
 // TestCDCPageLengthsMatchArrowCpp pins the exact page lengths, in levels, that
-// Arrow C++ writes for the tables of its test data generator, which parquet-java
-// pins as well: WriteTable without dictionary encoding, V1 pages and no page size
-// limit, so pages end only at chunk and row group ends.
+// Arrow C++ writes for the tables of its test data generator: WriteTable without
+// dictionary encoding and with V1 pages. Without a page size limit, pages end only
+// at chunk and row group ends, as parquet-java pins as well.
 func TestCDCPageLengthsMatchArrowCpp(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
 
-	write := func(tbl arrow.Table, opts parquet.CDCOptions, rowGroupLength int64) []byte {
-		props := parquet.NewWriterProperties(
+	write := func(tbl arrow.Table, opts parquet.CDCOptions, rowGroupLength int64, extra ...parquet.WriterProperty) []byte {
+		props := parquet.NewWriterProperties(append([]parquet.WriterProperty{
 			parquet.WithContentDefinedChunking(opts),
 			parquet.WithMaxRowGroupLength(rowGroupLength),
 			parquet.WithDictionaryDefault(false),
 			parquet.WithDataPageVersion(parquet.DataPageV1),
 			parquet.WithDataPageSize(math.MaxInt32),
 			parquet.WithAllocator(mem),
-		)
+		}, extra...)...)
 		var buf bytes.Buffer
 		require.NoError(t, pqarrow.WriteTable(tbl, &buf, rowGroupLength, props, pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem))))
 		return buf.Bytes()
@@ -1175,6 +1175,50 @@ func TestCDCPageLengthsMatchArrowCpp(t *testing.T) {
 
 		data := write(tbl, parquet.CDCOptions{MinChunkSize: 0, MaxChunkSize: 16, NormLevel: -1}, 5)
 		assert.Equal(t, [][]int64{{1, 1, 1, 1, 1}, {1, 1, 1, 1, 1}}, columnPageLengths(t, data, 0))
+	})
+
+	t.Run("PageSizeInsideChunks", func(t *testing.T) {
+		// Pages also end inside the chunks, after the first batch of 50 levels that
+		// fills 1 KiB. Every chunk and every Arrow chunk is a write call of its own,
+		// which starts the batches over.
+		schema := arrow.NewSchema([]arrow.Field{
+			{Name: "int32", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+			{Name: "string", Type: arrow.BinaryTypes.String, Nullable: true},
+		}, nil)
+		whole := generateCppTestTable(t, mem, schema, 700, 0)
+		defer whole.Release()
+		cols := make([][]arrow.Array, schema.NumFields())
+		for i := range cols {
+			arr := whole.Column(i).Data().Chunk(0)
+			head, tail := array.NewSlice(arr, 0, 333), array.NewSlice(arr, 333, 700)
+			defer head.Release()
+			defer tail.Release()
+			cols[i] = []arrow.Array{head, tail}
+		}
+		tbl := array.NewTableFromSlice(schema, cols)
+		defer tbl.Release()
+
+		opts := parquet.CDCOptions{MinChunkSize: 2 * 1024, MaxChunkSize: 8 * 1024}
+		data := write(tbl, opts, 700, parquet.WithDataPageSize(1024), parquet.WithBatchSize(50))
+		assert.Equal(t, [][]int64{{300, 283, 15, 102}}, columnPageLengths(t, data, 0), "int32")
+		assert.Equal(t, [][]int64{{50, 50, 50, 36, 50, 50, 47, 50, 50, 32, 50, 50, 50, 50, 35}}, columnPageLengths(t, data, 1), "string")
+
+		// The page size limit only adds page ends: every chunk still ends a page.
+		pageEnds := func(data []byte, col int) []int64 {
+			var ends []int64
+			var end int64
+			for _, length := range columnPageLengths(t, data, col)[0] {
+				end += length
+				ends = append(ends, end)
+			}
+			return ends
+		}
+		chunked := write(tbl, opts, 700)
+		for col := range schema.NumFields() {
+			chunkEnds := pageEnds(chunked, col)
+			require.Greater(t, len(chunkEnds), 1)
+			assert.Subset(t, pageEnds(data, col), chunkEnds, "column %d", col)
+		}
 	})
 }
 
