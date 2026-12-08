@@ -1186,3 +1186,61 @@ func TestWriteDictionaryConvertsValues(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteDictionarySlicedDictStatistics(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		indices   string
+		wantNulls int64
+		wantVals  int64
+	}{
+		{name: "no-null indices reuse sliced dict", indices: `[0, 1, 0]`, wantNulls: 0, wantVals: 3},
+		{name: "nullable indices", indices: `[0, 1, null, 0]`, wantNulls: 1, wantVals: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			fullDict, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[-999, 10, 20, 999]`))
+			require.NoError(t, err)
+			defer fullDict.Release()
+			slicedDict := array.NewSlice(fullDict, 1, 3)
+			defer slicedDict.Release()
+
+			indices, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int8, strings.NewReader(tc.indices))
+			require.NoError(t, err)
+			defer indices.Release()
+
+			dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.PrimitiveTypes.Int32}
+			dictArr := array.NewDictionaryArray(dictType, indices, slicedDict)
+			defer dictArr.Release()
+
+			sc := arrow.NewSchema([]arrow.Field{{Name: "v", Type: dictType, Nullable: true}}, nil)
+			rec := array.NewRecordBatch(sc, []arrow.Array{dictArr}, int64(dictArr.Len()))
+			defer rec.Release()
+
+			var output bytes.Buffer
+			writer, err := pqarrow.NewFileWriter(sc, &output,
+				parquet.NewWriterProperties(parquet.WithAllocator(mem), parquet.WithDictionaryDefault(true)),
+				pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem)))
+			require.NoError(t, err)
+			require.NoError(t, writer.Write(rec))
+			require.NoError(t, writer.Close())
+
+			rdr, err := file.NewParquetReader(bytes.NewReader(output.Bytes()))
+			require.NoError(t, err)
+			defer rdr.Close()
+
+			colMeta, err := rdr.MetaData().RowGroup(0).ColumnChunk(0)
+			require.NoError(t, err)
+			stats, err := colMeta.Statistics()
+			require.NoError(t, err)
+			require.True(t, stats.HasMinMax())
+			i32Stats := stats.(*metadata.Int32Statistics)
+			assert.Equal(t, int32(10), i32Stats.Min())
+			assert.Equal(t, int32(20), i32Stats.Max())
+			assert.Equal(t, tc.wantNulls, i32Stats.NullCount())
+			assert.Equal(t, tc.wantVals, i32Stats.NumValues())
+		})
+	}
+}

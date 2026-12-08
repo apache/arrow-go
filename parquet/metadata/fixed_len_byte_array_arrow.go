@@ -28,16 +28,7 @@ func arrowFixedLenValueCount(values []byte, byteWidth int) int64 {
 	return int64(len(values) / byteWidth)
 }
 
-// UpdateFromArrowFixedWidth updates fixed-length byte-array statistics from
-// values laid out in an Arrow value buffer.
-func (s *FixedLenByteArrayStatistics) UpdateFromArrowFixedWidth(values []byte, byteWidth int, numNull int64) {
-	nvalues := arrowFixedLenValueCount(values, byteWidth)
-	s.IncNulls(numNull)
-	s.nvalues += nvalues
-	if nvalues == 0 {
-		return
-	}
-
+func (s *FixedLenByteArrayStatistics) setMinMaxFromArrowFixedWidth(values []byte, byteWidth int) {
 	min, max := s.defaultMin(), s.defaultMax()
 	for offset := 0; offset < len(values); offset += byteWidth {
 		value := parquet.FixedLenByteArray(values[offset : offset+byteWidth])
@@ -47,21 +38,8 @@ func (s *FixedLenByteArrayStatistics) UpdateFromArrowFixedWidth(values []byte, b
 	s.SetMinMax(min, max)
 }
 
-// UpdateFromArrowFixedWidthSpaced updates fixed-length byte-array statistics
-// from an Arrow value buffer whose null positions are described by validBits.
-func (s *FixedLenByteArrayStatistics) UpdateFromArrowFixedWidthSpaced(values []byte, byteWidth int, validBits []byte, validBitsOffset, numNull int64) {
-	nvalues := arrowFixedLenValueCount(values, byteWidth)
-	if validBits == nil {
-		s.UpdateFromArrowFixedWidth(values, byteWidth, numNull)
-		return
-	}
-
-	s.IncNulls(numNull)
-	s.nvalues += nvalues - numNull
-	if nvalues == 0 || nvalues == numNull {
-		return
-	}
-
+func (s *FixedLenByteArrayStatistics) setMinMaxFromArrowFixedWidthSpaced(values []byte, byteWidth int, validBits []byte, validBitsOffset int64) {
+	nvalues := int64(len(values) / byteWidth)
 	if s.bitSetReader == nil {
 		s.bitSetReader = bitutils.NewSetBitRunReader(validBits, validBitsOffset, nvalues)
 	} else {
@@ -82,6 +60,37 @@ func (s *FixedLenByteArrayStatistics) UpdateFromArrowFixedWidthSpaced(values []b
 		}
 	}
 	s.SetMinMax(min, max)
+}
+
+// UpdateFromArrowFixedWidth updates fixed-length byte-array statistics from
+// values laid out in an Arrow value buffer.
+func (s *FixedLenByteArrayStatistics) UpdateFromArrowFixedWidth(values []byte, byteWidth int, numNull int64) {
+	nvalues := arrowFixedLenValueCount(values, byteWidth)
+	s.IncNulls(numNull)
+	s.nvalues += nvalues
+	if nvalues == 0 {
+		return
+	}
+
+	s.setMinMaxFromArrowFixedWidth(values, byteWidth)
+}
+
+// UpdateFromArrowFixedWidthSpaced updates fixed-length byte-array statistics
+// from an Arrow value buffer whose null positions are described by validBits.
+func (s *FixedLenByteArrayStatistics) UpdateFromArrowFixedWidthSpaced(values []byte, byteWidth int, validBits []byte, validBitsOffset, numNull int64) {
+	nvalues := arrowFixedLenValueCount(values, byteWidth)
+	if validBits == nil {
+		s.UpdateFromArrowFixedWidth(values, byteWidth, numNull)
+		return
+	}
+
+	s.IncNulls(numNull)
+	s.nvalues += nvalues - numNull
+	if nvalues == 0 || nvalues == numNull {
+		return
+	}
+
+	s.setMinMaxFromArrowFixedWidthSpaced(values, byteWidth, validBits, validBitsOffset)
 }
 
 // InsertArrowFixedLenHashes inserts hashes for fixed-length values laid out in
