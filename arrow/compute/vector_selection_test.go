@@ -937,6 +937,52 @@ func (f *FilterKernelWithStruct) TestStruct() {
 	f.assertFilterJSON(dt, structJSON, `[true, false, true, false]`, `[null, {"a": 2, "b": "hello"}]`)
 }
 
+type FilterKernelWithMap struct {
+	FilterKernelTestSuite
+}
+
+func (f *FilterKernelWithMap) TestMapStringInt32() {
+	dt := arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32)
+	mapJSON := `[
+		[],
+		[{"key": "a", "value": 1}],
+		null,
+		[{"key": "b", "value": 2}, {"key": "c", "value": null}]
+	]`
+
+	f.assertFilterJSON(dt, mapJSON, `[false, false, false, false]`, `[]`)
+	f.assertFilterJSON(dt, mapJSON, `[false, true, true, null]`, `[
+		[{"key": "a", "value": 1}],
+		null,
+		null
+	]`)
+	f.assertFilterJSON(dt, mapJSON, `[true, false, false, true]`, `[
+		[],
+		[{"key": "b", "value": 2}, {"key": "c", "value": null}]
+	]`)
+	f.assertFilterJSON(dt, mapJSON, `[true, true, true, true]`, mapJSON)
+}
+
+func (f *FilterKernelWithMap) TestMapIntListString() {
+	dt := arrow.MapOf(arrow.PrimitiveTypes.Int32, arrow.ListOf(arrow.BinaryTypes.String))
+	mapJSON := `[
+		[{"key": 1, "value": ["a"]}],
+		[{"key": 2, "value": ["b", null]}, {"key": 3, "value": null}],
+		[],
+		[{"key": 4, "value": []}]
+	]`
+
+	f.assertFilterJSON(dt, mapJSON, `[false, true, false, true]`, `[
+		[{"key": 2, "value": ["b", null]}, {"key": 3, "value": null}],
+		[{"key": 4, "value": []}]
+	]`)
+	f.assertFilterJSON(dt, mapJSON, `[true, null, true, false]`, `[
+		[{"key": 1, "value": ["a"]}],
+		null,
+		[]
+	]`)
+}
+
 type FilterKernelWithRecordBatch struct {
 	FilterKernelTestSuite
 }
@@ -2285,6 +2331,7 @@ func TestFilterKernels(t *testing.T) {
 	suite.Run(t, new(FilterKernelWithUnion))
 	suite.Run(t, new(FilterKernelExtension))
 	suite.Run(t, new(FilterKernelWithStruct))
+	suite.Run(t, new(FilterKernelWithMap))
 	suite.Run(t, new(FilterKernelWithRecordBatch))
 	suite.Run(t, new(FilterKernelWithChunked))
 	suite.Run(t, new(FilterKernelWithTable))
