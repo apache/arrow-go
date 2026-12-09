@@ -27,7 +27,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	avro "github.com/twmb/avro"
@@ -383,9 +382,9 @@ func appendDecimal128Data(b *array.Decimal128Builder, data interface{}, typ arro
 	case *big.Rat:
 		v := bigRatToBigInt(dt, typ)
 		if v.IsInt64() {
-			b.Append(decimal128.FromI64(v.Int64()))
+			b.Append(decimal.Decimal128FromI64(v.Int64()))
 		} else {
-			b.Append(decimal128.FromBigInt(v))
+			b.Append(decimal.Decimal128FromBigInt(v))
 		}
 	default:
 		return fmt.Errorf("avro: unsupported value of type %T for Decimal128 column", data)

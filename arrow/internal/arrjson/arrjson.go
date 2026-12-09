@@ -30,7 +30,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/internal/dictutils"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
@@ -2128,15 +2127,15 @@ func decimal128ToJSON(arr *array.Decimal128) []interface{} {
 	return o
 }
 
-func decimal128FromJSON(vs []interface{}) []decimal128.Num {
+func decimal128FromJSON(vs []interface{}) []decimal.Decimal128 {
 	var tmp big.Int
-	o := make([]decimal128.Num, len(vs))
+	o := make([]decimal.Decimal128, len(vs))
 	for i, v := range vs {
 		if err := tmp.UnmarshalJSON([]byte(v.(string))); err != nil {
 			panic(fmt.Errorf("could not convert %v (%T) to decimal128: %w", v, v, err))
 		}
 
-		o[i] = decimal128.FromBigInt(&tmp)
+		o[i] = decimal.Decimal128FromBigInt(&tmp)
 	}
 	return o
 }

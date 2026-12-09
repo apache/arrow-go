@@ -23,6 +23,18 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// Array buffers, IPC endian swapping and scalars reinterpret Decimal128 values
+// as two little-endian 64-bit limbs (lo first, hi second).
+func TestDecimal128Layout(t *testing.T) {
+	var n Decimal128
+	assert.EqualValues(t, 16, unsafe.Sizeof(n))
+	assert.EqualValues(t, 0, unsafe.Offsetof(n.lo))
+	assert.EqualValues(t, 8, unsafe.Offsetof(n.hi))
+	got := NewDecimal128(1, 2)
+	assert.Equal(t, uint64(2), got.lo)
+	assert.Equal(t, int64(1), got.hi)
+}
+
 // Array buffers, IPC endian swapping and scalars reinterpret Decimal256 values
 // as four little endian uint64 limbs.
 func TestDecimal256Layout(t *testing.T) {

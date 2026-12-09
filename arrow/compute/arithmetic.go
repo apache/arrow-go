@@ -26,7 +26,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	"github.com/apache/arrow-go/v18/arrow/compute/internal/kernels"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/scalar"
 )
 
@@ -1002,7 +1001,7 @@ func RegisterScalarArithmetic(reg FunctionRegistry) {
 		}
 	}
 	floorFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)},
-		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal128.Num](kernels.RoundDown), nil)
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal128](kernels.RoundDown), nil)
 	floorFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)},
 		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal256](kernels.RoundDown), nil)
 	reg.AddFunction(floorFn, false)
@@ -1015,7 +1014,7 @@ func RegisterScalarArithmetic(reg FunctionRegistry) {
 		}
 	}
 	ceilFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)},
-		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal128.Num](kernels.RoundUp), nil)
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal128](kernels.RoundUp), nil)
 	ceilFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)},
 		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal256](kernels.RoundUp), nil)
 	reg.AddFunction(ceilFn, false)
@@ -1028,7 +1027,7 @@ func RegisterScalarArithmetic(reg FunctionRegistry) {
 		}
 	}
 	truncFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)},
-		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal128.Num](kernels.TowardsZero), nil)
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal128](kernels.TowardsZero), nil)
 	truncFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)},
 		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal256](kernels.TowardsZero), nil)
 	reg.AddFunction(truncFn, false)

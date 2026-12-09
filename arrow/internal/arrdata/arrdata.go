@@ -24,7 +24,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -760,10 +759,10 @@ func makeDecimal128sRecords() []arrow.RecordBatch {
 		}, nil,
 	)
 
-	dec128s := func(vs []int64) []decimal128.Num {
-		o := make([]decimal128.Num, len(vs))
+	dec128s := func(vs []int64) []decimal.Decimal128 {
+		o := make([]decimal.Decimal128, len(vs))
 		for i, v := range vs {
-			o[i] = decimal128.New(v, uint64(v))
+			o[i] = decimal.NewDecimal128(v, uint64(v))
 		}
 		return o
 	}
@@ -1325,7 +1324,7 @@ func arrayOf(mem memory.Allocator, a interface{}, valids []bool) arrow.Array {
 		bldr.AppendValues(a, valids)
 		return bldr.NewFloat64Array()
 
-	case []decimal128.Num:
+	case []decimal.Decimal128:
 		bldr := array.NewDecimal128Builder(mem, decimal128Type)
 		defer bldr.Release()
 

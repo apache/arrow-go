@@ -24,7 +24,6 @@ import (
 	"math/bits"
 	"strings"
 
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/internal/decimalstr"
 )
@@ -58,9 +57,9 @@ func (n Decimal256) Array() [4]uint64 { return n.arr }
 func (n Decimal256) LowBits() uint64 { return n.arr[0] }
 
 // Like Decimal256FromI64, this stays a single composite literal.
-func Decimal256FromDecimal128(n decimal128.Num) Decimal256 {
-	top := uint64(n.HighBits() >> 63)
-	return Decimal256{[4]uint64{n.LowBits(), uint64(n.HighBits()), top, top}}
+func Decimal256FromDecimal128(n Decimal128) Decimal256 {
+	top := uint64(n.hi >> 63)
+	return Decimal256{[4]uint64{n.lo, uint64(n.hi), top, top}}
 }
 
 func Decimal256FromU64(v uint64) Decimal256 {

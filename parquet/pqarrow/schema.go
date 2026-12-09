@@ -24,7 +24,7 @@ import (
 	"strconv"
 
 	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -505,7 +505,7 @@ func arrowTimestamp(logical schema.TimestampLogicalType) (arrow.DataType, error)
 }
 
 func arrowDecimal(logical schema.DecimalLogicalType) arrow.DataType {
-	if logical.Precision() <= decimal128.MaxPrecision {
+	if logical.Precision() <= int32(decimal.MaxPrecision[decimal.Decimal128]()) {
 		return &arrow.Decimal128Type{Precision: logical.Precision(), Scale: logical.Scale()}
 	}
 	return &arrow.Decimal256Type{Precision: logical.Precision(), Scale: logical.Scale()}
