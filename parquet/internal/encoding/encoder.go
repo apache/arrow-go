@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math/bits"
 	"reflect"
+	"sync"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
@@ -104,11 +105,23 @@ func (e *encoder) Bytes() []byte { return e.sink.Bytes() }
 // Reset drops the data currently in the encoder and resets for new use.
 func (e *encoder) Reset() { e.sink.Reset(0) }
 
+const (
+	minDictIdxCap           = 4096
+	maxPooledIdxBufferBytes = 4 << 20
+)
+
+var dictIdxBufferPool = sync.Pool{
+	New: func() any {
+		return memory.NewResizableBuffer(memory.NewGoAllocator())
+	},
+}
+
 type dictEncoder struct {
 	encoder
 
 	dictEncodedSize   int
 	idxBuffer         *memory.Buffer
+	idxBufferPooled   bool
 	idxValues         []int32
 	memo              MemoTable
 	trackReferences   bool
@@ -128,10 +141,30 @@ type dictEncoder struct {
 // newDictEncoderBase constructs and returns a dictionary encoder for the appropriate type using the passed
 // in memo table for constructing the index.
 func newDictEncoderBase(descr *schema.Column, memo MemoTable, mem memory.Allocator) dictEncoder {
+	alloc := mem
+	if alloc == nil {
+		alloc = memory.DefaultAllocator
+	}
+	var (
+		idxBuf *memory.Buffer
+		pooled bool
+	)
+	if _, ok := alloc.(*memory.GoAllocator); ok {
+		idxBuf = dictIdxBufferPool.Get().(*memory.Buffer)
+		pooled = true
+	} else {
+		idxBuf = memory.NewResizableBuffer(alloc)
+	}
+	var idxValues []int32
+	if idxBuf.Cap() >= arrow.Int32SizeBytes {
+		idxValues = arrow.Int32Traits.CastFromBytes(idxBuf.Buf())[: 0 : idxBuf.Cap()/arrow.Int32SizeBytes]
+	}
 	return dictEncoder{
-		encoder:   newEncoderBase(format.Encoding_PLAIN_DICTIONARY, descr, mem),
-		idxBuffer: memory.NewResizableBuffer(mem),
-		memo:      memo,
+		encoder:         newEncoderBase(format.Encoding_PLAIN_DICTIONARY, descr, mem),
+		idxBuffer:       idxBuf,
+		idxBufferPooled: pooled,
+		idxValues:       idxValues,
+		memo:            memo,
 	}
 }
 
@@ -184,6 +217,12 @@ func (d *dictEncoder) recordDictionaryReference(index int32) {
 	}
 }
 
+func (d *dictEncoder) recordDictionaryReferences(indices []int32) {
+	for _, index := range indices {
+		d.recordDictionaryReference(index)
+	}
+}
+
 // ObservedRawSize returns the number of raw input bytes accumulated since
 // the last data page flush. Used with DictEncodedSize and
 // EstimatedDataEncodedSize to evaluate whether dictionary encoding is
@@ -197,7 +236,16 @@ func (d *dictEncoder) AddRawSize(n int64) { d.rawDataSize += n }
 
 func (d *dictEncoder) Release() {
 	d.encoder.Release()
-	d.idxBuffer.Release()
+	if d.idxBuffer != nil {
+		if d.idxBufferPooled && d.idxBuffer.Cap() <= maxPooledIdxBufferBytes {
+			d.idxBuffer.ResizeNoShrink(0)
+			dictIdxBufferPool.Put(d.idxBuffer)
+		} else {
+			d.idxBuffer.Release()
+		}
+		d.idxBuffer = nil
+		d.idxValues = nil
+	}
 	if m, ok := d.memo.(BinaryMemoTable); ok {
 		m.Release()
 	} else {
@@ -215,8 +263,9 @@ func (d *dictEncoder) expandBuffer(newCap int) {
 	}
 
 	curLen := len(d.idxValues)
-	d.idxBuffer.ResizeNoShrink(arrow.Int32Traits.BytesRequired(bitutil.NextPowerOf2(newCap)))
-	d.idxValues = arrow.Int32Traits.CastFromBytes(d.idxBuffer.Buf())[: curLen : d.idxBuffer.Len()/arrow.Int32SizeBytes]
+	targetCap := bitutil.NextPowerOf2(max(newCap, minDictIdxCap))
+	d.idxBuffer.ResizeNoShrink(arrow.Int32Traits.BytesRequired(targetCap))
+	d.idxValues = arrow.Int32Traits.CastFromBytes(d.idxBuffer.Buf())[: curLen : d.idxBuffer.Cap()/arrow.Int32SizeBytes]
 }
 
 type signedDictionaryIndex interface {

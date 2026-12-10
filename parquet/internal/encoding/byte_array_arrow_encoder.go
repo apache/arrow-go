@@ -19,7 +19,9 @@ package encoding
 import (
 	"encoding/binary"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
+	"github.com/apache/arrow-go/v18/internal/hashing"
 	"github.com/apache/arrow-go/v18/parquet"
 )
 
@@ -83,11 +85,32 @@ func putArrowDictionary[T arrowByteArrayOffset](enc *DictByteArrayEncoder, value
 		return
 	}
 
-	enc.expandBuffer(len(enc.idxValues) + len(offsets) - 1)
-	memo := enc.memo.(BinaryMemoTable)
-	for i := 1; i < len(offsets); i++ {
-		enc.putByteArray(memo, values[offsets[i-1]:offsets[i]])
+	numValues := len(offsets) - 1
+	startIdx := len(enc.idxValues)
+	enc.expandBuffer(startIdx + numValues)
+	idxOut := enc.idxValues[startIdx : startIdx+numValues]
+
+	memo := enc.memo.(*hashing.BinaryMemoTable)
+	dictSize := enc.dictEncodedSize
+	start := offsets[0]
+	for i, end := range offsets[1:] {
+		val := values[start:end]
+		start = end
+		memoIdx, found, err := memo.InsertOrGet(val)
+		if err != nil {
+			panic(err)
+		}
+		if !found {
+			dictSize += len(val) + arrow.Uint32SizeBytes
+		}
+		idxOut[i] = int32(memoIdx)
 	}
+	if enc.trackReferences {
+		enc.recordDictionaryReferences(idxOut)
+	}
+	enc.dictEncodedSize = dictSize
+	enc.idxValues = enc.idxValues[:startIdx+numValues]
+	enc.AddRawSize(int64(offsets[numValues]) - int64(offsets[0]) + int64(numValues)*int64(arrow.Uint32SizeBytes))
 }
 
 func putArrowDictionarySpaced[T arrowByteArrayOffset](enc *DictByteArrayEncoder, values []byte, offsets []T, validBits []byte, validBitsOffset int64) {

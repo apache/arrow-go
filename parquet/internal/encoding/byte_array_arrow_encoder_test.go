@@ -23,6 +23,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
+	"github.com/apache/arrow-go/v18/parquet/schema"
 	"github.com/stretchr/testify/require"
 )
 
@@ -135,37 +136,80 @@ func TestDictByteArrayArrowOffsets(t *testing.T) {
 	valid := []byte{0b10110100}
 	const bitOffset = 2
 
-	for _, spaced := range []bool{false, true} {
-		newEncoder := func() *DictByteArrayEncoder {
-			return NewEncoder(parquet.Types.ByteArray, parquet.Encodings.PlainDict, true, nil, memory.DefaultAllocator).(*DictByteArrayEncoder)
-		}
-		expected, narrow, wide := newEncoder(), newEncoder(), newEncoder()
-		defer expected.Release()
-		defer narrow.Release()
-		defer wide.Release()
-		if spaced {
-			expected.PutSpaced(values, valid, bitOffset)
-			narrow.PutArrowSpaced(data, offsets32, valid, bitOffset)
-			wide.PutArrowSpaced64(data, offsets64, valid, bitOffset)
-		} else {
-			expected.Put(values)
-			narrow.PutArrow(data, offsets32)
-			wide.PutArrow64(data, offsets64)
-		}
-		expectedDict := make([]byte, expected.DictEncodedSize())
-		expected.WriteDict(expectedDict)
-		expectedIndices, err := expected.FlushValues()
-		require.NoError(t, err)
-		defer expectedIndices.Release()
+	for _, trackRefs := range []bool{false, true} {
+		for _, spaced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("track=%v/spaced=%v", trackRefs, spaced), func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+				defer mem.AssertSize(t, 0)
 
-		for _, enc := range []*DictByteArrayEncoder{narrow, wide} {
-			dict := make([]byte, enc.DictEncodedSize())
-			enc.WriteDict(dict)
-			require.Equal(t, expectedDict, dict)
-			indices, err := enc.FlushValues()
-			require.NoError(t, err)
-			require.Equal(t, expectedIndices.Bytes(), indices.Bytes())
-			indices.Release()
+				// Compute independent expected raw size, unique dict size, and reference order.
+				var (
+					wantRawSize  int64
+					wantDictSize int
+					wantRefs     []int32
+					seen         = make(map[string]int32)
+				)
+				for i, v := range values {
+					if spaced && !bitutil.BitIsSet(valid, bitOffset+i) {
+						continue
+					}
+					encodedLen := len(v) + 4
+					wantRawSize += int64(encodedLen)
+					if _, ok := seen[string(v)]; !ok {
+						idx := int32(len(seen))
+						seen[string(v)] = idx
+						wantDictSize += encodedLen
+						if trackRefs {
+							wantRefs = append(wantRefs, idx)
+						}
+					}
+				}
+
+				newEncoder := func() *DictByteArrayEncoder {
+					enc := NewEncoder(parquet.Types.ByteArray, parquet.Encodings.PlainDict, true, nil, mem).(*DictByteArrayEncoder)
+					if trackRefs {
+						enc.EnableDictionaryReferenceTracking()
+					}
+					return enc
+				}
+				expected, narrow, wide := newEncoder(), newEncoder(), newEncoder()
+				defer expected.Release()
+				defer narrow.Release()
+				defer wide.Release()
+				if spaced {
+					expected.PutSpaced(values, valid, bitOffset)
+					narrow.PutArrowSpaced(data, offsets32, valid, bitOffset)
+					wide.PutArrowSpaced64(data, offsets64, valid, bitOffset)
+				} else {
+					expected.Put(values)
+					narrow.PutArrow(data, offsets32)
+					wide.PutArrow64(data, offsets64)
+				}
+
+				expectedDict := make([]byte, expected.DictEncodedSize())
+				expected.WriteDict(expectedDict)
+				expectedIndices, err := expected.FlushValues()
+				require.NoError(t, err)
+				defer expectedIndices.Release()
+
+				for _, enc := range []*DictByteArrayEncoder{narrow, wide} {
+					require.Equal(t, wantRawSize, enc.ObservedRawSize())
+					require.Equal(t, wantDictSize, enc.DictEncodedSize())
+					require.Equal(t, len(seen), enc.NumEntries())
+					require.Equal(t, wantRefs, enc.ReferencedDictionaryIndices())
+					for i := 0; i < enc.NumEntries(); i++ {
+						require.Equal(t, trackRefs, enc.DictionaryIndexReferenced(i))
+					}
+
+					dict := make([]byte, enc.DictEncodedSize())
+					enc.WriteDict(dict)
+					require.Equal(t, expectedDict, dict)
+					indices, err := enc.FlushValues()
+					require.NoError(t, err)
+					require.Equal(t, expectedIndices.Bytes(), indices.Bytes())
+					indices.Release()
+				}
+			})
 		}
 	}
 }
@@ -491,4 +535,79 @@ func TestDeltaArrowEncodersAcrossInternalBatches(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestDictEncoderIdxBufferAllocatorAccountingAndPooling(t *testing.T) {
+	t.Run("checked-allocator", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+		defer mem.AssertSize(t, 0)
+
+		enc := NewEncoder(parquet.Types.Int32, parquet.Encodings.PlainDict, true, nil, mem).(*DictInt32Encoder)
+		require.False(t, enc.idxBufferPooled)
+		vals := make([]int32, minDictIdxCap+500)
+		for i := range vals {
+			vals[i] = int32(i % 16)
+		}
+		enc.Put(vals)
+		require.Greater(t, mem.CurrentAlloc(), 0)
+
+		enc.Reset()
+		enc.Put(vals[:128])
+		buf, err := enc.FlushValues()
+		require.NoError(t, err)
+		buf.Release()
+		enc.Release()
+	})
+
+	t.Run("go-allocator-pooled-reuse-roundtrip", func(t *testing.T) {
+		goAlloc := memory.NewGoAllocator()
+		vals := make([]int32, minDictIdxCap*2)
+		for i := range vals {
+			vals[i] = int32(i % 32)
+		}
+		enc := NewEncoder(parquet.Types.Int32, parquet.Encodings.PlainDict, true, nil, goAlloc).(*DictInt32Encoder)
+		require.True(t, enc.idxBufferPooled)
+		enc.Put(vals)
+		buf, err := enc.FlushValues()
+		require.NoError(t, err)
+		buf.Release()
+		enc.Release()
+		require.Nil(t, enc.idxBuffer)
+		require.Nil(t, enc.idxValues)
+
+		want := []int32{101, 202, 101, 303, 404, 202, 505}
+		enc2 := NewEncoder(parquet.Types.Int32, parquet.Encodings.PlainDict, true, nil, goAlloc).(*DictInt32Encoder)
+		require.True(t, enc2.idxBufferPooled)
+		enc2.Put(want)
+		dictBytes := make([]byte, enc2.DictEncodedSize())
+		enc2.WriteDict(dictBytes)
+		numDictEntries := enc2.NumEntries()
+		buf2, err := enc2.FlushValues()
+		require.NoError(t, err)
+		defer buf2.Release()
+		enc2.Release()
+
+		col := schema.NewColumn(schema.NewInt32Node("v", parquet.Repetitions.Required, -1), 0, 0)
+		dictDec := NewDecoder(parquet.Types.Int32, parquet.Encodings.Plain, col, goAlloc)
+		require.NoError(t, dictDec.SetData(numDictEntries, dictBytes))
+		dec := NewDictDecoder(parquet.Types.Int32, col, goAlloc).(*DictInt32Decoder)
+		dec.SetDict(dictDec)
+		require.NoError(t, dec.SetData(len(want), buf2.Bytes()))
+		got := make([]int32, len(want))
+		n, err := dec.Decode(got)
+		require.NoError(t, err)
+		require.Equal(t, len(want), n)
+		require.Equal(t, want, got)
+	})
+
+	t.Run("default-allocator-follows-go-allocator-check", func(t *testing.T) {
+		_, isGoAlloc := memory.DefaultAllocator.(*memory.GoAllocator)
+		enc := NewEncoder(parquet.Types.Int32, parquet.Encodings.PlainDict, true, nil, nil).(*DictInt32Encoder)
+		require.Equal(t, isGoAlloc, enc.idxBufferPooled)
+		enc.Put([]int32{1, 2, 1, 3})
+		buf, err := enc.FlushValues()
+		require.NoError(t, err)
+		buf.Release()
+		enc.Release()
+	})
 }
