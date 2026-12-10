@@ -279,9 +279,9 @@ func (fr *FileReader) GetFieldReaders(ctx context.Context, colIndices, rowGroups
 		return out, arrow.NewSchema(outFields, fr.Manifest.SchemaMeta), nil
 	}
 
-	// Nested struct children of these readers run serially, so each outer worker
-	// stays within MaxConcurrency instead of multiplying across nesting levels.
-	childProps := fr.Props.childProps()
+	// Divide MaxConcurrency across outer workers so nested struct readers can
+	// use leftover budget without multiplying past the configured cap.
+	childProps := fr.Props.childProps(conc)
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(conc)
 	for idx, fidx := range fieldIndices {
@@ -757,7 +757,7 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 			}
 		} else {
 			childRctx := rctx
-			childRctx.props = rctx.props.childProps()
+			childRctx.props = rctx.props.childProps(conc)
 			childCtx := context.WithValue(ctx, rdrCtxKey{}, childRctx)
 
 			g, gctx := errgroup.WithContext(childCtx)
