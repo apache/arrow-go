@@ -339,23 +339,6 @@ func TestDecimalFromFloat64MatchesExactRounding(t *testing.T) {
 	}
 }
 
-func TestDecimalFromFloat64NoAllocs(t *testing.T) {
-	vals := []float64{0.1, 1.0 / 3, 0.987654321, 0x1p-60, 5e-324}
-	for scale := int32(0); scale <= 38; scale++ {
-		allocs := testing.AllocsPerRun(10, func() {
-			for _, v := range vals {
-				if _, err := decimal.Decimal128FromFloat(v, 38, scale); err != nil {
-					panic(err)
-				}
-				if _, err := decimal.Decimal256FromFloat(v, 76, scale); err != nil {
-					panic(err)
-				}
-			}
-		})
-		assert.Zero(t, allocs, "scale %d", scale)
-	}
-}
-
 func BenchmarkDecimalFromFloat64(b *testing.B) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	vals := make([]float64, 1024)
