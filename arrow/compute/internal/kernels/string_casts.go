@@ -221,6 +221,16 @@ func addViewToViewCast(inType arrow.Type, outType exec.OutputType) exec.ScalarKe
 	return k
 }
 
+func addFsbToBinaryCast[OffsetsT int32 | int64](outType exec.OutputType) exec.ScalarKernel {
+	k := exec.NewScalarKernel([]exec.InputType{exec.NewIDInput(arrow.FIXED_SIZE_BINARY)},
+		outType, CastFsbToBinary[OffsetsT], nil)
+	// CastFsbToBinary sets the output validity buffer itself, from the input's
+	// bitmap or a fresh copy for a sliced input, so the executor must not
+	// preallocate one. The offsets buffer is still preallocated for it.
+	k.NullHandling = exec.NullComputedNoPrealloc
+	return k
+}
+
 func addToBinaryKernels[OffsetsT int32 | int64](outType exec.OutputType, kernels []exec.ScalarKernel) []exec.ScalarKernel {
 	return append(kernels,
 		addBinaryToBinaryCast[int32, OffsetsT](arrow.STRING, outType),
@@ -229,8 +239,7 @@ func addToBinaryKernels[OffsetsT int32 | int64](outType exec.OutputType, kernels
 		addBinaryToBinaryCast[int64, OffsetsT](arrow.LARGE_BINARY, outType),
 		addViewToBinaryCast[OffsetsT](arrow.BINARY_VIEW, outType),
 		addViewToBinaryCast[OffsetsT](arrow.STRING_VIEW, outType),
-		exec.NewScalarKernel([]exec.InputType{exec.NewIDInput(arrow.FIXED_SIZE_BINARY)},
-			outType, CastFsbToBinary[OffsetsT], nil),
+		addFsbToBinaryCast[OffsetsT](outType),
 	)
 }
 
@@ -298,6 +307,7 @@ func boolToStringCastExec(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 
 	arr := bldr.NewArray()
 	out.TakeOwnership(arr.Data())
+	arr.Release()
 	return nil
 }
 
@@ -327,6 +337,7 @@ func timeToStringCastExec[T timeIntrinsic](ctx *exec.KernelCtx, batch *exec.Exec
 
 	arr := bldr.NewArray()
 	out.TakeOwnership(arr.Data())
+	arr.Release()
 	return nil
 }
 
@@ -351,6 +362,7 @@ func numericToStringCastExec[T arrow.IntType | arrow.UintType | arrow.FloatType]
 
 		arr := bldr.NewArray()
 		out.TakeOwnership(arr.Data())
+		arr.Release()
 		return nil
 	}
 }
@@ -382,7 +394,7 @@ func reserveFormattedData(bldr array.StringLikeBuilder, input *exec.ArraySpan, p
 func reserveFormattedDataExact(bldr array.StringLikeBuilder, total int64) error {
 	limit := formattedDataLimit(bldr)
 	if total > limit {
-		return fmt.Errorf("%w: formatted cast payload (%d bytes) exceeds single data buffer limit (%d bytes) for destination builder",
+		return fmt.Errorf("%w: payload (%d bytes) exceeds single data buffer limit (%d bytes) for destination builder",
 			arrow.ErrInvalid, total, limit)
 	}
 	if total > 0 {
@@ -518,6 +530,7 @@ func castTimestampToString(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.
 
 	arr := bldr.NewArray()
 	out.TakeOwnership(arr.Data())
+	arr.Release()
 	return nil
 }
 
@@ -565,12 +578,14 @@ func addNumericAndTemporalToStringCasts(outType exec.OutputType, out []exec.Scal
 	k := exec.NewScalarKernel([]exec.InputType{exec.NewExactInput(arrow.FixedWidthTypes.Boolean)}, outType,
 		getNumericToStringCastExec(arrow.BOOL), nil)
 	k.NullHandling = exec.NullComputedNoPrealloc
+	k.MemAlloc = exec.MemNoPrealloc
 	out = append(out, k)
 
-	for _, dt := range numericTypes {
+	for _, dt := range append([]arrow.DataType{arrow.FixedWidthTypes.Float16}, numericTypes...) {
 		k = exec.NewScalarKernel([]exec.InputType{exec.NewExactInput(dt)}, outType,
 			getNumericToStringCastExec(dt.ID()), nil)
 		k.NullHandling = exec.NullComputedNoPrealloc
+		k.MemAlloc = exec.MemNoPrealloc
 		out = append(out, k)
 	}
 
@@ -578,6 +593,7 @@ func addNumericAndTemporalToStringCasts(outType exec.OutputType, out []exec.Scal
 		k = exec.NewScalarKernel([]exec.InputType{exec.NewExactInput(dt)}, outType,
 			getNumericToStringCastExec(dt.ID()), nil)
 		k.NullHandling = exec.NullComputedNoPrealloc
+		k.MemAlloc = exec.MemNoPrealloc
 		out = append(out, k)
 	}
 
@@ -585,6 +601,7 @@ func addNumericAndTemporalToStringCasts(outType exec.OutputType, out []exec.Scal
 		k = exec.NewScalarKernel([]exec.InputType{exec.NewIDInput(id)}, outType,
 			getNumericToStringCastExec(id), nil)
 		k.NullHandling = exec.NullComputedNoPrealloc
+		k.MemAlloc = exec.MemNoPrealloc
 		out = append(out, k)
 	}
 

@@ -199,6 +199,54 @@ func TestRestoreDurationFromStoredSchema(t *testing.T) {
 	}
 }
 
+// The writer coerces seconds to milliseconds, and nanoseconds to microseconds for
+// Parquet 1.0. Reading back must keep the stored unit and restore the original time zone.
+func TestRestoreTimestampTimeZoneWithCoercedUnit(t *testing.T) {
+	const tz = "America/New_York"
+	tests := []struct {
+		name  string
+		unit  arrow.TimeUnit
+		props *parquet.WriterProperties
+		want  arrow.DataType
+		vals  []arrow.Timestamp
+	}{
+		{"seconds", arrow.Second, nil,
+			&arrow.TimestampType{Unit: arrow.Millisecond, TimeZone: tz}, []arrow.Timestamp{0, 1000000}},
+		{"milliseconds", arrow.Millisecond, nil,
+			&arrow.TimestampType{Unit: arrow.Millisecond, TimeZone: tz}, []arrow.Timestamp{0, 1000}},
+		{"nanoseconds v1", arrow.Nanosecond, parquet.NewWriterProperties(parquet.WithVersion(parquet.V1_0)),
+			&arrow.TimestampType{Unit: arrow.Microsecond, TimeZone: tz}, []arrow.Timestamp{0, 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			dt := &arrow.TimestampType{Unit: tt.unit, TimeZone: tz}
+			sc := arrow.NewSchema([]arrow.Field{{Name: "ts", Type: dt, Nullable: true}}, nil)
+			bldr := array.NewRecordBuilder(mem, sc)
+			defer bldr.Release()
+			bldr.Field(0).(*array.TimestampBuilder).AppendValues([]arrow.Timestamp{0, 1000}, nil)
+			rec := bldr.NewRecordBatch()
+			defer rec.Release()
+
+			var buf bytes.Buffer
+			w, err := pqarrow.NewFileWriter(sc, &buf, tt.props, pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema()))
+			require.NoError(t, err)
+			require.NoError(t, w.Write(rec))
+			require.NoError(t, w.Close())
+
+			tbl, err := pqarrow.ReadTable(context.Background(), bytes.NewReader(buf.Bytes()), nil, pqarrow.ArrowReadProperties{}, mem)
+			require.NoError(t, err)
+			defer tbl.Release()
+
+			require.True(t, arrow.TypeEqual(tt.want, tbl.Column(0).DataType()), "got %s", tbl.Column(0).DataType())
+			col := tbl.Column(0).Data().Chunk(0).(*array.Timestamp)
+			assert.Equal(t, tt.vals, col.TimestampValues())
+		})
+	}
+}
+
 // Parquet has no duration type. pyarrow, pandas timedelta64 columns and arrow-rs store a
 // duration as a plain INT64 column and keep the Arrow type in the ARROW:schema metadata,
 // which the reader uses to restore it. Build a file with that layout and read it back.

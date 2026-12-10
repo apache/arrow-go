@@ -18,6 +18,7 @@ package compress
 
 import (
 	"io"
+	"math/bits"
 	"sync"
 
 	"github.com/apache/arrow-go/v18/parquet/internal/debug"
@@ -31,70 +32,82 @@ type zstdcloser struct {
 }
 
 var (
-	enc         *zstd.Encoder
 	dec         *zstd.Decoder
-	initEncoder sync.Once
 	initDecoder sync.Once
 )
 
-// zstdEncoderPool manages a pool of zstd encoders for different compression levels
-// to avoid the expensive encoder initialization on every compression operation.
+const (
+	zstdMinWindowLog        = 19 // 512 KiB window (1 MiB history)
+	zstdMaxWindowLog        = 23 // 8 MiB window (16 MiB history), matching klauspost default
+	zstdFastestMaxWindowLog = 22 // 4 MiB window, matching klauspost SpeedFastest default
+	zstdWindowBuckets       = zstdMaxWindowLog - zstdMinWindowLog + 1
+)
+
+func zstdWindowLog(srcLen int, level zstd.EncoderLevel) uint8 {
+	maxLog := uint8(zstdMaxWindowLog)
+	if level == zstd.SpeedFastest {
+		maxLog = zstdFastestMaxWindowLog
+	}
+	if srcLen <= 1<<zstdMinWindowLog {
+		return zstdMinWindowLog
+	}
+	if srcLen >= 1<<maxLog {
+		return maxLog
+	}
+	return uint8(bits.Len(uint(srcLen - 1)))
+}
+
+// zstdEncoderPool manages lock-free pools of zstd encoders keyed by compression level
+// and window size to avoid expensive encoder initialization while scaling
+// per-encoder history allocation with input size.
 type zstdEncoderPool struct {
-	pools map[zstd.EncoderLevel]*sync.Pool
-	mu    sync.RWMutex
+	pools [4][zstdWindowBuckets]sync.Pool
 }
 
-var globalEncoderPool = &zstdEncoderPool{
-	pools: make(map[zstd.EncoderLevel]*sync.Pool),
-}
+var globalEncoderPool zstdEncoderPool
 
-// getEncoderFromPool retrieves an encoder from the pool for the specified compression level,
-// creating a new pool for that level if it doesn't exist.
-func (p *zstdEncoderPool) getEncoderFromPool(level zstd.EncoderLevel) *zstd.Encoder {
-	// Fast path: try to get pool without lock
-	p.mu.RLock()
-	pool, ok := p.pools[level]
-	p.mu.RUnlock()
-
-	if !ok {
-		// Slow path: create new pool for this level
-		p.mu.Lock()
-		// Double-check after acquiring write lock
-		pool, ok = p.pools[level]
-		if !ok {
-			pool = &sync.Pool{
-				New: func() interface{} {
-					enc, _ := zstd.NewWriter(nil, zstd.WithZeroFrames(true), zstd.WithEncoderLevel(level), zstd.WithEncoderConcurrency(1), zstd.WithAllLitEntropyCompression(true))
-					return enc
-				},
-			}
-			p.pools[level] = pool
-		}
-		p.mu.Unlock()
+func (p *zstdEncoderPool) pool(level zstd.EncoderLevel, windowLog uint8) *sync.Pool {
+	var lIdx int
+	switch level {
+	case zstd.SpeedFastest:
+		lIdx = 0
+	case zstd.SpeedDefault:
+		lIdx = 1
+	case zstd.SpeedBetterCompression:
+		lIdx = 2
+	case zstd.SpeedBestCompression:
+		lIdx = 3
+	default:
+		return nil
 	}
-
-	return pool.Get().(*zstd.Encoder)
-}
-
-// putEncoderToPool returns an encoder to the pool after use.
-func (p *zstdEncoderPool) putEncoderToPool(enc *zstd.Encoder, level zstd.EncoderLevel) {
-	p.mu.RLock()
-	pool, ok := p.pools[level]
-	p.mu.RUnlock()
-
-	if ok {
-		// Reset encoder state before returning to pool to prevent memory leaks
-		// and ensure clean state for next use
-		enc.Reset(nil)
-		pool.Put(enc)
+	wIdx := int(windowLog) - zstdMinWindowLog
+	if wIdx < 0 || wIdx >= len(p.pools[0]) {
+		return nil
 	}
+	return &p.pools[lIdx][wIdx]
 }
 
-func getencoder() *zstd.Encoder {
-	initEncoder.Do(func() {
-		enc, _ = zstd.NewWriter(nil, zstd.WithZeroFrames(true), zstd.WithAllLitEntropyCompression(true))
-	})
+func newZstdEncoder(level zstd.EncoderLevel, windowLog uint8) *zstd.Encoder {
+	// WithEncoderLevel must precede WithWindowSize so SpeedFastest
+	// retains its default 64 KiB blockSize before customWindow is set.
+	enc, _ := zstd.NewWriter(nil,
+		zstd.WithZeroFrames(true),
+		zstd.WithEncoderLevel(level),
+		zstd.WithWindowSize(1<<windowLog),
+		zstd.WithEncoderConcurrency(1),
+		zstd.WithAllLitEntropyCompression(true),
+	)
 	return enc
+}
+
+func (p *zstdEncoderPool) get(level zstd.EncoderLevel, windowLog uint8) (*sync.Pool, *zstd.Encoder) {
+	pool := p.pool(level, windowLog)
+	if pool != nil {
+		if enc, ok := pool.Get().(*zstd.Encoder); ok {
+			return pool, enc
+		}
+	}
+	return pool, newZstdEncoder(level, windowLog)
 }
 
 func getdecoder() *zstd.Decoder {
@@ -156,7 +169,7 @@ func (zstdCodec) NewWriterLevel(w io.Writer, level int) (io.WriteCloser, error) 
 }
 
 func (z zstdCodec) Encode(dst, src []byte) []byte {
-	return getencoder().EncodeAll(src, dst[:0])
+	return z.EncodeLevel(dst, src, DefaultCompressionLevel)
 }
 
 func (z zstdCodec) EncodeLevel(dst, src []byte, level int) []byte {
@@ -165,9 +178,13 @@ func (z zstdCodec) EncodeLevel(dst, src []byte, level int) []byte {
 		compressLevel = zstd.SpeedDefault
 	}
 
-	// Get encoder from pool
-	enc := globalEncoderPool.getEncoderFromPool(compressLevel)
-	defer globalEncoderPool.putEncoderToPool(enc, compressLevel)
+	windowLog := zstdWindowLog(len(src), compressLevel)
+	pool, enc := globalEncoderPool.get(compressLevel, windowLog)
+	if pool != nil {
+		defer pool.Put(enc)
+	} else {
+		defer enc.Close()
+	}
 
 	return enc.EncodeAll(src, dst[:0])
 }

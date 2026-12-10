@@ -92,6 +92,33 @@ func TestReadLevelDataBitPacked(t *testing.T) {
 	out.Release()
 }
 
+func TestCountRowsV1ReusesDecoderAcrossEncodings(t *testing.T) {
+	p := &serializedPageReader{maxRepLevel: 1}
+
+	// maxRep 1 -> bitWidth 1. The same reader counts records from RLE and
+	// bit-packed level regions in turn; each SetData has to reset the
+	// decoder the previous page left behind.
+	tests := []struct {
+		name string
+		enc  format.Encoding
+		data []byte
+		rows int64
+	}{
+		// RLE runs carry a 4-byte length prefix; the run header is
+		// len<<1: [0,0,0,0,1,1,1,1]
+		{"rle", format.Encoding_RLE, []byte{4, 0, 0, 0, 8, 0, 8, 1}, 4},
+		// bit-packed has no prefix; all-zero levels are 8 record starts
+		{"bit-packed", format.Encoding_BIT_PACKED, []byte{0b00000000}, 8},
+		// [1,1,1,1,1,1,1,0]: one record, the tail of the previous one
+		{"rle again", format.Encoding_RLE, []byte{4, 0, 0, 0, 14, 1, 2, 0}, 1},
+	}
+	for _, tt := range tests {
+		rows, err := p.countRowsV1(tt.data, tt.enc, 8)
+		require.NoError(t, err, tt.name)
+		require.Equal(t, tt.rows, rows, tt.name)
+	}
+}
+
 // parquet-mr zero-pads every encrypted thrift module out to its buffer size, so a
 // decrypted page header is the thrift struct followed by zero bytes. The reader has
 // to move past the whole encrypted module, not just the thrift it parsed.
@@ -337,10 +364,17 @@ func (c countingBufferedReader) Outer() utils.Reader { return c.outer }
 
 func unencryptedChunkReader(t *testing.T, nrows int64, chunk []byte) (*serializedPageReader, *int) {
 	t.Helper()
+	return unencryptedChunkReaderAlloc(t, nrows, chunk, memory.DefaultAllocator)
+}
+
+// unencryptedChunkReaderAlloc is unencryptedChunkReader with the allocator the
+// reader allocates from, so a test can check that allocator for leaks.
+func unencryptedChunkReaderAlloc(t *testing.T, nrows int64, chunk []byte, mem memory.Allocator) (*serializedPageReader, *int) {
+	t.Helper()
 	read := new(int)
 	br := utils.NewByteReader(chunk)
 	p, err := NewPageReader(countingBufferedReader{br, countingReader{br, read}}, nrows,
-		compress.Codecs.Uncompressed, memory.DefaultAllocator, nil)
+		compress.Codecs.Uncompressed, mem, nil)
 	require.NoError(t, err)
 	return p.(*serializedPageReader), read
 }
@@ -444,4 +478,62 @@ func TestNextFailedDictionaryPageInvalidatesCachedDictionary(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 2, dict.NumValues())
 	require.Equal(t, []byte{10, 0, 0, 0, 20, 0, 0, 0}, dict.Data())
+}
+
+// Close releases the dictionary buffer and clears the cache, so a closed reader
+// returns errPageReaderClosed from GetDictionaryPage and Next instead of a page
+// that no longer carries its values.
+func TestCloseInvalidatesCachedDictionary(t *testing.T) {
+	indices := []byte{1, 3, 0x46}
+	chunk := append(
+		serializePage(t, dictPageSpec(10, 20)),
+		serializePage(t, dataPageSpec(8, format.Encoding_RLE_DICTIONARY, indices))...,
+	)
+
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	p, _ := unencryptedChunkReaderAlloc(t, 8, chunk, mem)
+	require.True(t, p.Next())
+	dict, err := p.GetDictionaryPage()
+	require.NoError(t, err)
+	require.Equal(t, []byte{10, 0, 0, 0, 20, 0, 0, 0}, dict.Data())
+
+	require.NoError(t, p.Close())
+	dict, err = p.GetDictionaryPage()
+	require.ErrorIs(t, err, errPageReaderClosed)
+	require.Nil(t, dict)
+	require.False(t, p.Next())
+	require.ErrorIs(t, p.Err(), errPageReaderClosed)
+}
+
+// A second Close must not release the buffers again, which the assert build
+// reports as too many releases.
+func TestCloseTwiceReleasesBuffersOnce(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	p, _ := unencryptedChunkReaderAlloc(t, 0, nil, mem)
+
+	require.NoError(t, p.Close())
+	require.NoError(t, p.Close())
+}
+
+// Reset re-creates the buffers Close released, so a closed reader reads again.
+func TestResetReusesClosedPageReader(t *testing.T) {
+	indices := []byte{1, 3, 0x46}
+	chunk := append(
+		serializePage(t, dictPageSpec(10, 20)),
+		serializePage(t, dataPageSpec(8, format.Encoding_RLE_DICTIONARY, indices))...,
+	)
+
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	p, _ := unencryptedChunkReaderAlloc(t, 8, chunk, mem)
+	require.NoError(t, p.Close())
+
+	p.Reset(utils.NewByteReader(chunk), 8, compress.Codecs.Uncompressed, nil)
+	require.True(t, p.Next())
+	dict, err := p.GetDictionaryPage()
+	require.NoError(t, err)
+	require.Equal(t, []byte{10, 0, 0, 0, 20, 0, 0, 0}, dict.Data())
+	require.NoError(t, p.Close())
 }

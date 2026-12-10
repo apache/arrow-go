@@ -32,7 +32,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -537,6 +536,10 @@ func (r *Reader) initFieldConverter(bldr array.Builder) func(string) {
 		return func(str string) {
 			r.parseTime32(bldr, str, dt.Unit)
 		}
+	case *arrow.Time64Type:
+		return func(str string) {
+			r.parseTime64(bldr, str, dt.Unit)
+		}
 	case *arrow.Decimal128Type:
 		return func(str string) {
 			r.parseDecimal128(bldr, str, dt.Precision, dt.Scale)
@@ -568,6 +571,13 @@ func (r *Reader) initFieldConverter(bldr array.Builder) func(string) {
 	case arrow.ExtensionType:
 		return func(s string) {
 			r.parseExtension(bldr, s)
+		}
+	case *arrow.NullType:
+		return func(s string) {
+			if s != "" && !r.isNull(s) {
+				r.setParseError(fmt.Errorf("%w: expected null, got %s", arrow.ErrInvalid, s))
+			}
+			bldr.AppendNull()
 		}
 	default:
 		panic(fmt.Errorf("arrow/csv: unhandled field type %T", bldr.Type()))
@@ -819,13 +829,28 @@ func (r *Reader) parseTime32(field array.Builder, str string, unit arrow.TimeUni
 	field.(*array.Time32Builder).Append(val)
 }
 
+func (r *Reader) parseTime64(field array.Builder, str string, unit arrow.TimeUnit) {
+	if r.isNull(str) {
+		field.AppendNull()
+		return
+	}
+
+	val, err := arrow.Time64FromString(str, unit)
+	if err != nil {
+		r.setParseError(err)
+		field.AppendNull()
+		return
+	}
+	field.(*array.Time64Builder).Append(val)
+}
+
 func (r *Reader) parseDecimal128(field array.Builder, str string, prec, scale int32) {
 	if r.isNull(str) {
 		field.AppendNull()
 		return
 	}
 
-	val, err := decimal128.FromString(str, prec, scale)
+	val, err := decimal.Decimal128FromString(str, prec, scale)
 	if err != nil {
 		r.setParseError(err)
 		field.AppendNull()
@@ -1077,7 +1102,11 @@ func (c conversionColumn) inferType(v string) arrow.DataType {
 		case *arrow.Date32Type:
 			c.typ = arrow.FixedWidthTypes.Time32s
 		case *arrow.Time32Type:
-			c.typ = &arrow.TimestampType{Unit: arrow.Second}
+			if dt.Unit == arrow.Second {
+				c.typ = arrow.FixedWidthTypes.Time32ms
+			} else {
+				c.typ = &arrow.TimestampType{Unit: arrow.Second}
+			}
 		case *arrow.TimestampType:
 			if dt.TimeZone == "" {
 				if dt.Unit == arrow.Second {

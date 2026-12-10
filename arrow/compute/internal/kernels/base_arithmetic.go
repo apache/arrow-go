@@ -26,7 +26,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	dec "github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"golang.org/x/exp/constraints"
@@ -248,12 +247,17 @@ func getGoArithmeticOpIntegral[InT, OutT arrow.UintType | arrow.IntType](op Arit
 		}))
 	case OpAddChecked:
 		shiftBy := (SizeOf[InT]() * 8) - 1
-		// ie: uint32 does a >> 31 at the end, int32 does >> 30
-		if ^InT(0) < 0 {
-			shiftBy--
-		}
+		signed := ^InT(0) < 0
 		return ScalarBinaryNotNull(func(_ *exec.KernelCtx, a, b InT, e *error) (out OutT) {
 			out = OutT(a + b)
+			if signed {
+				// signed overflow: both operands have the same sign and
+				// the sum has the opposite sign
+				if (OutT(a)^out)&(OutT(b)^out) < 0 {
+					*e = errOverflow
+				}
+				return
+			}
 			// see math/bits/bits.go Add64 for explanation of logic
 			carry := (OutT(a&b) | (OutT(a|b) &^ out)) >> shiftBy
 			if carry > 0 {
@@ -263,12 +267,17 @@ func getGoArithmeticOpIntegral[InT, OutT arrow.UintType | arrow.IntType](op Arit
 		})
 	case OpSubChecked:
 		shiftBy := (SizeOf[InT]() * 8) - 1
-		// ie: uint32 does a >> 31 at the end, int32 does >> 30
-		if ^InT(0) < 0 {
-			shiftBy--
-		}
+		signed := ^InT(0) < 0
 		return ScalarBinaryNotNull(func(_ *exec.KernelCtx, a, b InT, e *error) (out OutT) {
 			out = OutT(a - b)
+			if signed {
+				// signed overflow: operands have different signs and the
+				// difference has the opposite sign of the minuend
+				if (OutT(a)^OutT(b))&(OutT(a)^out) < 0 {
+					*e = errOverflow
+				}
+				return
+			}
 			// see math/bits/bits.go Sub64 for explanation of bit logic
 			carry := (OutT(^a&b) | (^OutT(a^b) & out)) >> shiftBy
 			if carry > 0 {
@@ -285,9 +294,16 @@ func getGoArithmeticOpIntegral[InT, OutT arrow.UintType | arrow.IntType](op Arit
 			return OutT(o)
 		}))
 	case OpDivChecked:
+		// for signed types, ^InT(0) is -1 and min / -1 overflows
+		minusOne, min := ^InT(0), MinOf[InT]()
+		signed := minusOne < 0
 		return ScalarBinaryNotNull(func(_ *exec.KernelCtx, a, b InT, e *error) (out OutT) {
 			if b == 0 {
 				*e = errDivByZero
+				return
+			}
+			if signed && a == min && b == minusOne {
+				*e = errOverflow
 				return
 			}
 			return OutT(a / b)
@@ -719,7 +735,7 @@ func SubtractDate32(op ArithmeticOp) exec.ArrayKernelExec {
 	panic("invalid op for subtractDate32")
 }
 
-type decOps[T decimal128.Num | dec.Decimal256] struct {
+type decOps[T dec.Decimal128 | dec.Decimal256] struct {
 	Add  func(T, T) T
 	Sub  func(T, T) T
 	Div  func(T, T) T
@@ -729,17 +745,17 @@ type decOps[T decimal128.Num | dec.Decimal256] struct {
 	Sign func(T) int
 }
 
-var dec128Ops = decOps[decimal128.Num]{
-	Add: func(a, b decimal128.Num) decimal128.Num { return a.Add(b) },
-	Sub: func(a, b decimal128.Num) decimal128.Num { return a.Sub(b) },
-	Mul: func(a, b decimal128.Num) decimal128.Num { return a.Mul(b) },
-	Div: func(a, b decimal128.Num) decimal128.Num {
+var dec128Ops = decOps[dec.Decimal128]{
+	Add: func(a, b dec.Decimal128) dec.Decimal128 { return a.Add(b) },
+	Sub: func(a, b dec.Decimal128) dec.Decimal128 { return a.Sub(b) },
+	Mul: func(a, b dec.Decimal128) dec.Decimal128 { return a.Mul(b) },
+	Div: func(a, b dec.Decimal128) dec.Decimal128 {
 		a, _ = a.Div(b)
 		return a
 	},
-	Abs:  func(a decimal128.Num) decimal128.Num { return a.Abs() },
-	Neg:  func(a decimal128.Num) decimal128.Num { return a.Negate() },
-	Sign: func(a decimal128.Num) int { return a.Sign() },
+	Abs:  func(a dec.Decimal128) dec.Decimal128 { return a.Abs() },
+	Neg:  func(a dec.Decimal128) dec.Decimal128 { return a.Negate() },
+	Sign: func(a dec.Decimal128) int { return a.Sign() },
 }
 
 var dec256Ops = decOps[dec.Decimal256]{
@@ -755,7 +771,7 @@ var dec256Ops = decOps[dec.Decimal256]{
 	Sign: func(a dec.Decimal256) int { return a.Sign() },
 }
 
-func getArithmeticOpDecimalImpl[T decimal128.Num | dec.Decimal256](op ArithmeticOp, fns decOps[T]) exec.ArrayKernelExec {
+func getArithmeticOpDecimalImpl[T dec.Decimal128 | dec.Decimal256](op ArithmeticOp, fns decOps[T]) exec.ArrayKernelExec {
 	if op >= OpAddChecked {
 		op -= OpAddChecked // decimal128/256 checked is the same as unchecked
 	}
@@ -799,10 +815,10 @@ func getArithmeticOpDecimalImpl[T decimal128.Num | dec.Decimal256](op Arithmetic
 	return nil
 }
 
-func getArithmeticDecimal[T decimal128.Num | dec.Decimal256](op ArithmeticOp) exec.ArrayKernelExec {
+func getArithmeticDecimal[T dec.Decimal128 | dec.Decimal256](op ArithmeticOp) exec.ArrayKernelExec {
 	var def T
 	switch any(def).(type) {
-	case decimal128.Num:
+	case dec.Decimal128:
 		return getArithmeticOpDecimalImpl(op, dec128Ops)
 	case dec.Decimal256:
 		return getArithmeticOpDecimalImpl(op, dec256Ops)

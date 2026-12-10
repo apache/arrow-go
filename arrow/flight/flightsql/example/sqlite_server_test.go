@@ -18,8 +18,15 @@
 package example
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"testing"
+
+	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/flight"
+	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
 func TestCreateDBIsolation(t *testing.T) {
@@ -64,4 +71,97 @@ func TestCreateDBIsolation(t *testing.T) {
 	if value != 42 {
 		t.Fatalf("unexpected sentinel value: got %d, want 42", value)
 	}
+}
+
+// poisoningAllocator overwrites freed memory so that reads through a stale
+// buffer return corrupted bytes instead of silently succeeding.
+type poisoningAllocator struct{ mem memory.Allocator }
+
+func (a poisoningAllocator) Allocate(size int) []byte { return a.mem.Allocate(size) }
+
+func (a poisoningAllocator) Reallocate(size int, b []byte) []byte {
+	return a.mem.Reallocate(size, b)
+}
+
+func (a poisoningAllocator) Free(b []byte) {
+	for i := range b {
+		b[i] = 0xdd
+	}
+	a.mem.Free(b)
+}
+
+type staticMessageReader struct{ array.RecordReader }
+
+func (staticMessageReader) Chunk() flight.StreamChunk { return flight.StreamChunk{} }
+
+func (staticMessageReader) LatestFlightDescriptor() *flight.FlightDescriptor { return nil }
+
+func (staticMessageReader) LatestAppMetadata() []byte { return nil }
+
+func (r staticMessageReader) Read() (arrow.RecordBatch, error) {
+	if !r.Next() {
+		return nil, io.EOF
+	}
+	return r.RecordBatch(), nil
+}
+
+func checkParamsMatch(t *testing.T, params [][]interface{}) {
+	t.Helper()
+
+	want := []interface{}{int64(42), "hello", []byte{0x00, 0x01, 0xfe, 0xff}, nil}
+	if len(params) != 1 {
+		t.Fatalf("expected 1 row of parameters, got %d", len(params))
+	}
+	if len(params[0]) != len(want) {
+		t.Fatalf("expected %d columns of parameters, got %d", len(want), len(params[0]))
+	}
+	for i, w := range want {
+		if b, ok := w.([]byte); ok {
+			got, ok := params[0][i].([]byte)
+			if !ok || !bytes.Equal(got, b) {
+				t.Errorf("column %d: got %v, want %v", i, params[0][i], b)
+			}
+			continue
+		}
+		if params[0][i] != w {
+			t.Errorf("column %d: got %v, want %v", i, params[0][i], w)
+		}
+	}
+}
+
+func TestGetParamsForStatementParameterValues(t *testing.T) {
+	mem := memory.NewCheckedAllocator(poisoningAllocator{memory.NewGoAllocator()})
+	defer mem.AssertSize(t, 0)
+
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "int", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+		{Name: "str", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "bin", Type: arrow.BinaryTypes.Binary, Nullable: true},
+		{Name: "null", Type: arrow.BinaryTypes.String, Nullable: true},
+	}, nil)
+
+	bldr := array.NewRecordBuilder(mem, schema)
+	bldr.Field(0).(*array.Int64Builder).Append(42)
+	bldr.Field(1).(*array.StringBuilder).Append("hello")
+	bldr.Field(2).(*array.BinaryBuilder).Append([]byte{0x00, 0x01, 0xfe, 0xff})
+	bldr.Field(3).(*array.StringBuilder).AppendNull()
+	rec := bldr.NewRecordBatch()
+	bldr.Release()
+
+	rdr, err := array.NewRecordReader(schema, []arrow.RecordBatch{rec})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	params, err := getParamsForStatement(staticMessageReader{rdr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkParamsMatch(t, params)
+
+	// Parameters outlive the reader that produced them: the caller stores them
+	// on the prepared statement and executes it later.
+	rdr.Release()
+	rec.Release()
+	checkParamsMatch(t, params)
 }

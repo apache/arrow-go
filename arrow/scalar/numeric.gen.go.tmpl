@@ -89,21 +89,21 @@ func (s *{{.Name}}) CastTo(dt arrow.DataType) (Scalar, error) {
         return NewLargeStringScalar(fmt.Sprintf("%v", s.Value)), nil
     case *arrow.Decimal128Type:
 {{if eq .Name "Float32" -}}
-        v, err := decimal128.FromFloat32(s.Value, dt.Precision, dt.Scale)
+        v, err := decimal.Decimal128FromFloat32(s.Value, dt.Precision, dt.Scale)
         if err != nil {
             return nil, err
         }
         return NewDecimal128Scalar(v, dt), nil
 {{else if eq .Name "Float64" -}}
-        v, err := decimal128.FromFloat64(s.Value, dt.Precision, dt.Scale)
+        v, err := decimal.Decimal128FromFloat(s.Value, dt.Precision, dt.Scale)
         if err != nil {
             return nil, err
         }
         return NewDecimal128Scalar(v, dt), nil
 {{else if eq .Name "Uint64" -}}
-        return NewDecimal128Scalar(decimal128.FromU64(s.Value), dt), nil
+        return NewDecimal128Scalar(decimal.Decimal128FromU64(s.Value), dt), nil
 {{else -}}
-        return NewDecimal128Scalar(decimal128.FromI64(int64(s.Value)), dt), nil
+        return NewDecimal128Scalar(decimal.Decimal128FromI64(int64(s.Value)), dt), nil
 {{end -}}
     case *arrow.Decimal256Type:
 {{if eq .Name "Float32" -}}

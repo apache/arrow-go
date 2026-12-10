@@ -540,6 +540,7 @@ func (b *BinaryViewBuilder) Release() {
 		return
 	}
 
+	b.blockBuilder.Release()
 	if b.nullBitmap != nil {
 		b.nullBitmap.Release()
 		b.nullBitmap = nil
@@ -820,9 +821,9 @@ func (b *BinaryViewBuilder) newData() (data *Data) {
 		b.data.Release()
 		b.data = nil
 		b.rawData = nil
-		for _, buf := range dataBuffers {
-			buf.Release()
-		}
+	}
+	for _, buf := range dataBuffers {
+		buf.Release()
 	}
 	return
 }

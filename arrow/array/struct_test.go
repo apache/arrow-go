@@ -165,15 +165,30 @@ func TestStructValidateFullRejectsShortField(t *testing.T) {
 }
 
 func TestStructValidateRejectsOffsetLengthOverflow(t *testing.T) {
-	childData := array.NewData(arrow.PrimitiveTypes.Int32, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
-	defer childData.Release()
-	data := array.NewData(arrow.StructOf(arrow.Field{Name: "value", Type: arrow.PrimitiveTypes.Int32}),
-		math.MaxInt, nil, []arrow.ArrayData{childData}, 0, 1)
-	defer data.Release()
+	t.Run("with child", func(t *testing.T) {
+		childData := array.NewData(arrow.PrimitiveTypes.Int32, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+		defer childData.Release()
+		data := array.NewData(arrow.StructOf(arrow.Field{Name: "value", Type: arrow.PrimitiveTypes.Int32}),
+			math.MaxInt, nil, []arrow.ArrayData{childData}, 0, 1)
+		defer data.Release()
 
-	arr := array.NewStructData(data)
-	defer arr.Release()
-	require.ErrorIs(t, arr.Validate(), arrow.ErrInvalid)
+		arr := array.NewStructData(data)
+		defer arr.Release()
+		err := arr.Validate()
+		require.ErrorIs(t, err, arrow.ErrInvalid)
+		assert.ErrorContains(t, err, "struct offset and length overflow")
+	})
+
+	t.Run("without children", func(t *testing.T) {
+		data := array.NewData(arrow.StructOf(), math.MaxInt, nil, nil, 0, 1)
+		defer data.Release()
+
+		arr := array.NewStructData(data)
+		defer arr.Release()
+		err := arr.Validate()
+		require.ErrorIs(t, err, arrow.ErrInvalid)
+		assert.ErrorContains(t, err, "struct offset and length overflow")
+	})
 }
 
 func TestStructStringRoundTrip(t *testing.T) {

@@ -258,20 +258,6 @@ func (s *statistics) merge(other TypedStatistics) {
 	}
 }
 
-func coalesce(val, fallback interface{}) interface{} {
-	switch v := val.(type) {
-	case float32:
-		if math.IsNaN(float64(v)) {
-			return fallback
-		}
-	case float64:
-		if math.IsNaN(v) {
-			return fallback
-		}
-	}
-	return val
-}
-
 func signedByteLess(a, b []byte) bool {
 	// signed comparison is used for integers encoded as big-endian twos complement
 	// integers (e.g. decimals)

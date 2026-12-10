@@ -19,6 +19,7 @@ package ipc
 import (
 	"bytes"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -29,6 +30,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	flatbuffers "github.com/google/flatbuffers/go"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRWSchema(t *testing.T) {
@@ -265,4 +267,105 @@ func TestUnrecognizedExtensionType(t *testing.T) {
 	defer batchNoExt.Release()
 
 	assert.Truef(t, array.RecordEqual(rec, batchNoExt), "expected: %s\ngot: %s\n", batchNoExt, rec)
+}
+
+func TestDecimalFromFBPrecision(t *testing.T) {
+	for _, tc := range []struct{ width, max int32 }{{32, 9}, {64, 18}, {128, 38}, {256, 76}} {
+		for _, precision := range []int32{-1, 0, 1, tc.max, tc.max + 1} {
+			b := flatbuffers.NewBuilder(0)
+			flatbuf.DecimalStart(b)
+			flatbuf.DecimalAddBitWidth(b, tc.width)
+			flatbuf.DecimalAddPrecision(b, precision)
+			flatbuf.DecimalAddScale(b, -2)
+			b.Finish(flatbuf.DecimalEnd(b))
+			data := flatbuf.GetRootAsDecimal(b.FinishedBytes(), 0)
+			got, err := decimalFromFB(*data)
+			if precision < 1 || precision > tc.max {
+				assert.Error(t, err, "width=%d precision=%d", tc.width, precision)
+			} else if assert.NoError(t, err, "width=%d precision=%d", tc.width, precision) {
+				decimal := got.(arrow.DecimalType)
+				assert.Equal(t, int(tc.width), decimal.BitWidth())
+				assert.Equal(t, precision, decimal.GetPrecision())
+				assert.Equal(t, int32(-2), decimal.GetScale())
+			}
+		}
+	}
+}
+
+func TestReadDictionaryHonorsMessageMetadataVersion(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	unionType := arrow.SparseUnionOf(
+		[]arrow.Field{{Name: "i", Type: arrow.PrimitiveTypes.Int32, Nullable: true}},
+		[]arrow.UnionTypeCode{0},
+	)
+	expected, _, err := array.FromJSON(mem, unionType, strings.NewReader(`[[0, 10], [0, 20]]`))
+	require.NoError(t, err)
+	defer expected.Release()
+
+	// Body layout: 8-byte padded type_ids [0, 0] + 8-byte int32 child values [10, 20].
+	rawBody := make([]byte, 16)
+	arrow.Int32Traits.PutValue(rawBody[8:12], 10)
+	arrow.Int32Traits.PutValue(rawBody[12:16], 20)
+	bodyBuf := memory.NewBufferBytes(rawBody)
+	defer bodyBuf.Release()
+
+	fields := []fieldMetadata{{Len: 2, Nulls: 0}, {Len: 2, Nulls: 0}}
+	v5Bufs := []bufferMetadata{
+		{Offset: 0, Len: 2}, // union type_ids
+		{Offset: 8, Len: 0}, // child validity (0 nulls)
+		{Offset: 8, Len: 8}, // child values
+	}
+	v4Bufs := append([]bufferMetadata{{Offset: 0, Len: 0}}, v5Bufs...) // pre-V5 union validity slot
+
+	buildDictMsg := func(ver flatbuf.MetadataVersion, bufs []bufferMetadata) *memory.Buffer {
+		b := flatbuffers.NewBuilder(256)
+		recFB := recordToFB(b, 2, int64(len(rawBody)), fields, bufs, -1, nil)
+		flatbuf.DictionaryBatchStart(b)
+		flatbuf.DictionaryBatchAddId(b, 0)
+		flatbuf.DictionaryBatchAddData(b, recFB)
+		flatbuf.DictionaryBatchAddIsDelta(b, false)
+		dictFB := flatbuf.DictionaryBatchEnd(b)
+
+		flatbuf.MessageStart(b)
+		flatbuf.MessageAddVersion(b, ver)
+		flatbuf.MessageAddHeaderType(b, flatbuf.MessageHeaderDictionaryBatch)
+		flatbuf.MessageAddHeader(b, dictFB)
+		flatbuf.MessageAddBodyLength(b, int64(len(rawBody)))
+		b.Finish(flatbuf.MessageEnd(b))
+		return writeFBBuilder(b, mem)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		ver     flatbuf.MetadataVersion
+		bufs    []bufferMetadata
+		wantErr bool
+	}{
+		{name: "V4_with_legacy_union_validity_slot", ver: flatbuf.MetadataVersionV4, bufs: v4Bufs, wantErr: false},
+		{name: "V5_without_union_validity_slot", ver: flatbuf.MetadataVersionV5, bufs: v5Bufs, wantErr: false},
+		{name: "V4_missing_legacy_union_validity_slot", ver: flatbuf.MetadataVersionV4, bufs: v5Bufs, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := ipcDecoder{memo: dictutils.NewMemo(), mem: mem}
+			defer dec.memo.Clear()
+			require.NoError(t, dec.memo.AddType(0, unionType))
+
+			metaBuf := buildDictMsg(tc.ver, tc.bufs)
+			defer metaBuf.Release()
+
+			_, err := dec.readDictionary(metaBuf, bodyBuf)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			gotData, err := dec.memo.Dict(0, mem)
+			require.NoError(t, err)
+			gotArr := array.MakeFromData(gotData)
+			defer gotArr.Release()
+			assert.True(t, array.Equal(expected, gotArr))
+		})
+	}
 }

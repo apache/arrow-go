@@ -23,7 +23,45 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
 	"github.com/apache/arrow-go/v18/parquet/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
+	"github.com/apache/arrow-go/v18/parquet/schema"
 )
+
+// BufferedStats reports the estimated byte sizes of data currently buffered
+// in memory by open column writers that have not yet been serialized into
+// data or dictionary pages.
+type BufferedStats struct {
+	// DefLevelBytes is the encoded definition level buffer size for the current page.
+	DefLevelBytes int64
+	// RepLevelBytes is the encoded repetition level buffer size for the current page.
+	RepLevelBytes int64
+	// ValueBytes is the estimated encoded value size for the current page
+	// (RLE index bytes while dictionary encoding is active).
+	ValueBytes int64
+	// DictBytes is the encoded size of an active dictionary that has not yet
+	// been written or fallen back to plain encoding.
+	DictBytes int64
+}
+
+// Total returns the sum of all buffered byte estimates.
+func (s BufferedStats) Total() int64 {
+	return s.DefLevelBytes + s.RepLevelBytes + s.ValueBytes + s.DictBytes
+}
+
+// BufferedStatsProvider is implemented by row group and column writers
+// that report estimated in-memory buffered byte counts. It supplements
+// RowGroupWriter and ColumnChunkWriter without changing those interfaces.
+type BufferedStatsProvider interface {
+	// EstimatedBufferedStats returns the breakdown of unflushed encoder data
+	// currently buffered in memory, excluding already-serialized buffered pages.
+	// Returns zero after Close.
+	EstimatedBufferedStats() BufferedStats
+	// EstimatedBufferedBytes returns the estimated total bytes currently buffered
+	// in memory, including buffered pages plus unflushed encoder data.
+	// Returns 0 after Close.
+	EstimatedBufferedBytes() int64
+}
+
+var _ BufferedStatsProvider = (*rowGroupWriter)(nil)
 
 // RowGroupWriter is the base interface for writing rowgroups, the actual writer
 // will be either the SerialRowGroupWriter or the BufferedRowGroupWriter
@@ -69,12 +107,13 @@ type BufferedRowGroupWriter interface {
 type rowGroupWriter struct {
 	sink                   utils.WriterTell
 	metadata               *metadata.RowGroupMetaDataBuilder
+	schema                 *schema.Schema
 	props                  *parquet.WriterProperties
 	bytesWritten           int64
 	compressedBytesWritten int64
 	closed                 bool
 	closeErr               error
-	ordinal                int16
+	ordinal                int
 	nextColumnIdx          int
 	nrows                  int
 	buffered               bool
@@ -87,10 +126,11 @@ type rowGroupWriter struct {
 	bloomFilters map[string]metadata.BloomFilterBuilder
 }
 
-func newRowGroupWriter(sink utils.WriterTell, rgMeta *metadata.RowGroupMetaDataBuilder, ordinal int16, props *parquet.WriterProperties, buffered bool, fileEncryptor encryption.FileEncryptor, pageIdxBldr *metadata.PageIndexBuilder) (*rowGroupWriter, error) {
+func newRowGroupWriter(sink utils.WriterTell, rgMeta *metadata.RowGroupMetaDataBuilder, sc *schema.Schema, ordinal int, props *parquet.WriterProperties, buffered bool, fileEncryptor encryption.FileEncryptor, pageIdxBldr *metadata.PageIndexBuilder) (*rowGroupWriter, error) {
 	ret := &rowGroupWriter{
 		sink:             sink,
 		metadata:         rgMeta,
+		schema:           sc,
 		props:            props,
 		ordinal:          ordinal,
 		buffered:         buffered,
@@ -151,6 +191,13 @@ func (rg *rowGroupWriter) NextColumn() (ColumnChunkWriter, error) {
 		}
 	}
 
+	// Check the type before requesting the next chunk, which advances metadata.
+	if next := rg.metadata.CurrentColumn() + 1; next < rg.NumColumns() {
+		if err := validateDictionarySizeFallback(rg.schema.Column(next), rg.props); err != nil {
+			return nil, err
+		}
+	}
+
 	// throw an error if more columns are being written
 	colMeta := rg.metadata.NextColumnChunk()
 	if rg.columnWriters[0] != nil {
@@ -186,17 +233,17 @@ func (rg *rowGroupWriter) NextColumn() (ColumnChunkWriter, error) {
 
 	if rg.pager == nil {
 		var err error
-		rg.pager, err = NewPageWriter(rg.sink, rg.props.CompressionFor(path), rg.props.CompressionLevelFor(path), colMeta, rg.ordinal, int16(columnOrdinal), rg.props.Allocator(), false, metaEncryptor, dataEncryptor)
+		rg.pager, err = NewPageWriter(rg.sink, rg.props.CompressionFor(path), rg.props.CompressionLevelFor(path), colMeta, int16(rg.ordinal), int16(columnOrdinal), rg.props.Allocator(), false, metaEncryptor, dataEncryptor)
 		if err != nil {
 			return nil, err
 		}
 		rg.pager.SetIndexBuilders(colIdxBldr, offsetIdxBldr)
 	} else {
-		rg.pager.Reset(rg.sink, rg.props.CompressionFor(path), rg.props.CompressionLevelFor(path), colMeta, rg.ordinal, int16(columnOrdinal), metaEncryptor, dataEncryptor)
+		rg.pager.Reset(rg.sink, rg.props.CompressionFor(path), rg.props.CompressionLevelFor(path), colMeta, int16(rg.ordinal), int16(columnOrdinal), metaEncryptor, dataEncryptor)
 		rg.pager.SetIndexBuilders(colIdxBldr, offsetIdxBldr)
 	}
 
-	rg.columnWriters[0] = NewColumnChunkWriter(colMeta, rg.pager, rg.props)
+	rg.columnWriters[0] = newColumnChunkWriter(colMeta, rg.pager, rg.props, rg.ordinal, columnOrdinal)
 	rg.bloomFilters[path] = rg.columnWriters[0].GetBloomFilter()
 	return rg.columnWriters[0], nil
 }
@@ -231,6 +278,36 @@ func (rg *rowGroupWriter) TotalBytesWritten() int64 {
 		}
 	}
 	return total + rg.bytesWritten
+}
+
+func (rg *rowGroupWriter) EstimatedBufferedStats() BufferedStats {
+	if rg.closed {
+		return BufferedStats{}
+	}
+	var total BufferedStats
+	for _, wr := range rg.columnWriters {
+		if p, ok := wr.(BufferedStatsProvider); ok {
+			s := p.EstimatedBufferedStats()
+			total.DefLevelBytes += s.DefLevelBytes
+			total.RepLevelBytes += s.RepLevelBytes
+			total.ValueBytes += s.ValueBytes
+			total.DictBytes += s.DictBytes
+		}
+	}
+	return total
+}
+
+func (rg *rowGroupWriter) EstimatedBufferedBytes() int64 {
+	if rg.closed {
+		return 0
+	}
+	var total int64
+	for _, wr := range rg.columnWriters {
+		if p, ok := wr.(BufferedStatsProvider); ok {
+			total += p.EstimatedBufferedBytes()
+		}
+	}
+	return total
 }
 
 func (rg *rowGroupWriter) Close() error {
@@ -268,11 +345,19 @@ func (rg *rowGroupWriter) Close() error {
 
 		rg.columnWriters = nil
 		rg.metadata.SetNumRows(rg.nrows)
-		if err := rg.metadata.Finish(rg.bytesWritten, rg.ordinal); err != nil {
+		if err := rg.metadata.Finish(rg.bytesWritten, int16(rg.ordinal)); err != nil {
 			rg.closeErr = err
 		}
 	}
 	return rg.closeErr
+}
+
+func validateDictionarySizeFallback(col *schema.Column, props *parquet.WriterProperties) error {
+	if props.DictionarySizeFallbackFor(col.Path()) == parquet.Encodings.DeltaBinaryPacked &&
+		col.PhysicalType() != parquet.Types.Int32 && col.PhysicalType() != parquet.Types.Int64 {
+		return fmt.Errorf("parquet: DELTA_BINARY_PACKED dictionary fallback requires INT32 or INT64 for column %q, got %s", col.Path(), col.PhysicalType())
+	}
+	return nil
 }
 
 func (rg *rowGroupWriter) initColumns() error {
@@ -302,14 +387,14 @@ func (rg *rowGroupWriter) initColumns() error {
 			}
 		}
 
-		pager, err := NewPageWriter(rg.sink, rg.props.CompressionFor(path), rg.props.CompressionLevelFor(path), colMeta, rg.ordinal, int16(rg.nextColumnIdx), rg.props.Allocator(), rg.buffered, metaEncryptor, dataEncryptor)
+		pager, err := NewPageWriter(rg.sink, rg.props.CompressionFor(path), rg.props.CompressionLevelFor(path), colMeta, int16(rg.ordinal), int16(rg.nextColumnIdx), rg.props.Allocator(), rg.buffered, metaEncryptor, dataEncryptor)
 		if err != nil {
 			return err
 		}
 		pager.SetIndexBuilders(colIdxBldr, offsetIdxBldr)
 
+		cw := newColumnChunkWriter(colMeta, pager, rg.props, rg.ordinal, rg.nextColumnIdx)
 		rg.nextColumnIdx++
-		cw := NewColumnChunkWriter(colMeta, pager, rg.props)
 		rg.columnWriters = append(rg.columnWriters, cw)
 		rg.bloomFilters[path] = cw.GetBloomFilter()
 	}

@@ -80,6 +80,8 @@ type ColumnProperties struct {
 	Encoding          Encoding
 	Codec             compress.Compression
 	DictionaryEnabled bool
+	// DictionarySizeFallback selects the encoding used at the dictionary size limit.
+	DictionarySizeFallback Encoding
 	// DictionaryCostFallback overrides the codec-based default of the
 	// pre-first-page cost-based dictionary fallback; nil keeps the default
 	// (enabled only for columns written without page compression). See
@@ -120,6 +122,7 @@ func DefaultColumnProperties() ColumnProperties {
 		Encoding:                   Encodings.Plain,
 		Codec:                      compress.Codecs.Uncompressed,
 		DictionaryEnabled:          DefaultDictionaryEnabled,
+		DictionarySizeFallback:     Encodings.Plain,
 		StatsEnabled:               DefaultStatsEnabled,
 		PageIndexEnabled:           DefaultPageIndexEnabled,
 		MaxStatsSize:               DefaultMaxStatsSize,
@@ -133,6 +136,42 @@ func DefaultColumnProperties() ColumnProperties {
 	}
 }
 
+// CDCOptions configures content-defined chunking of data pages.
+type CDCOptions struct {
+	// MinChunkSize is the minimum chunk size in bytes, 256 KiB in
+	// DefaultCDCOptions. The rolling hash is not updated until this size is
+	// reached for each chunk. All data sent through the hash function counts
+	// towards the chunk size, including the definition and repetition levels, as
+	// 2 bytes each.
+	MinChunkSize int64
+	// MaxChunkSize is the maximum chunk size in bytes, 1 MiB in DefaultCDCOptions.
+	// A new chunk is created whenever the chunk size reaches this value, but a
+	// nested record is never split, so a chunk of a nested column can exceed it by
+	// up to one record. The writer's DataPageSize limits the size of an encoded
+	// data page as well: setting it below MaxChunkSize doesn't affect the chunking
+	// effectiveness, but results in more small data pages.
+	MaxChunkSize int64
+	// NormLevel is the number of bits the gear hash mask is adjusted by, to center
+	// the chunk size around the average size more aggressively, 0 by default.
+	// Increasing it increases the probability of finding a chunk boundary, which
+	// improves the deduplication ratio but also increases the number of small
+	// chunks, resulting in many small data pages. Use 1 or 2 to reach a higher
+	// deduplication ratio at the expense of fragmentation. Negative values reduce
+	// the probability of finding a chunk boundary, resulting in larger chunks and
+	// fewer data pages. Values outside [-3, 3] are not recommended.
+	NormLevel int
+}
+
+// DefaultCDCOptions returns the default content-defined chunking options:
+// MinChunkSize of 256 KiB, MaxChunkSize of 1 MiB and NormLevel 0.
+func DefaultCDCOptions() CDCOptions {
+	return CDCOptions{
+		MinChunkSize: 256 * 1024,
+		MaxChunkSize: 1024 * 1024,
+		NormLevel:    0,
+	}
+}
+
 // SortingColumn specifies a sort order within a rowgroup of a specific leaf column.
 type SortingColumn = format.SortingColumn
 
@@ -143,6 +182,7 @@ type writerPropConfig struct {
 	compressLevel              map[string]int
 	dictEnabled                map[string]bool
 	dictCostFallback           map[string]bool
+	dictSizeFallback           map[string]Encoding
 	statsEnabled               map[string]bool
 	indexEnabled               map[string]bool
 	bloomFilterNDVs            map[string]int64
@@ -183,12 +223,31 @@ func WithDictionaryPath(path ColumnPath, dict bool) WriterProperty {
 	return WithDictionaryFor(path.String(), dict)
 }
 
-// WithDictionaryPageSizeLimit is the limit of the dictionary at which the writer
-// will fallback to plain encoding instead
+// WithDictionaryPageSizeLimit sets the size at which dictionary encoding falls
+// back. The default fallback is PLAIN; see [WithDictionarySizeFallbackFor].
 func WithDictionaryPageSizeLimit(limit int64) WriterProperty {
 	return func(cfg *writerPropConfig) {
 		cfg.wr.dictPagesize = limit
 	}
+}
+
+// WithDictionarySizeFallbackFor selects the encoding used when the
+// dictionary of an INT32 or INT64 column exceeds the size limit.
+// PLAIN remains the default. DELTA_BINARY_PACKED requires Parquet version 2.
+// The cost-based fallback still uses PLAIN. This option does not enable dictionary encoding.
+func WithDictionarySizeFallbackFor(path string, enc Encoding) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		if enc != Encodings.Plain && enc != Encodings.DeltaBinaryPacked {
+			panic("parquet: unsupported dictionary size fallback encoding")
+		}
+		cfg.dictSizeFallback[path] = enc
+	}
+}
+
+// WithDictionarySizeFallbackPath is like WithDictionarySizeFallbackFor, but
+// takes a ColumnPath type.
+func WithDictionarySizeFallbackPath(path ColumnPath, enc Encoding) WriterProperty {
+	return WithDictionarySizeFallbackFor(path.String(), enc)
 }
 
 // WithDictionaryCostFallbackFor controls the cost-based dictionary fallback for the
@@ -272,10 +331,8 @@ func WithRootRepetition(repetition Repetition) WriterProperty {
 	}
 }
 
-// WithEncoding defines the encoding that is used when we aren't using dictionary encoding.
-//
-// This is either applied if dictionary encoding is disabled, or if we fallback if the dictionary
-// grew too large.
+// WithEncoding sets the data-page encoding for columns written without a
+// dictionary. To configure size-limit fallback, use [WithDictionarySizeFallbackFor].
 func WithEncoding(encoding Encoding) WriterProperty {
 	return func(cfg *writerPropConfig) {
 		if encoding == Encodings.PlainDict || encoding == Encodings.RLEDict {
@@ -285,8 +342,7 @@ func WithEncoding(encoding Encoding) WriterProperty {
 	}
 }
 
-// WithEncodingFor is for defining the encoding only for a specific column path. This encoding will be used
-// if dictionary encoding is disabled for the column or if we fallback because the dictionary grew too large
+// WithEncodingFor is like [WithEncoding], but for a specific column path.
 func WithEncodingFor(path string, encoding Encoding) WriterProperty {
 	return func(cfg *writerPropConfig) {
 		if encoding == Encodings.PlainDict || encoding == Encodings.RLEDict {
@@ -391,6 +447,32 @@ func WithMaxStatsSize(maxStatsSize int64) WriterProperty {
 	}
 }
 
+// ColumnChunkBounds holds a column chunk's min and max in Parquet statistics
+// encoding. Use the column's schema for its physical type and sort order.
+//
+// RowGroup and Column are zero-based indexes in the file's row groups and
+// leaf columns. Both are -1 for standalone column writers outside a file writer.
+// Path, Min, and Max are read-only and must be copied to retain them.
+type ColumnChunkBounds struct {
+	Path             ColumnPath
+	RowGroup, Column int
+	Min, Max         []byte
+}
+
+// WithColumnChunkBoundsObserver calls observe synchronously with each column
+// chunk's min and max, before the statistics size limit is applied. Chunks
+// without both bounds do not call the observer. Use the observed bounds only
+// if writing the file succeeds.
+//
+// Different writers sharing these properties can call observe concurrently,
+// so observe must be safe for concurrent use in that case.
+// Pass nil to disable the observer.
+func WithColumnChunkBoundsObserver(observe func(ColumnChunkBounds)) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		cfg.wr.columnChunkBoundsObserver = observe
+	}
+}
+
 // WithCompressionLevel specifies the default compression level for the compressor in every column.
 //
 // The provided compression level is compressor specific. The user would have to know what the available
@@ -447,6 +529,27 @@ func WithEncryptionProperties(props *FileEncryptionProperties) WriterProperty {
 func WithStoreDecimalAsInteger(enabled bool) WriterProperty {
 	return func(cfg *writerPropConfig) {
 		cfg.wr.storeDecimalAsInt = enabled
+	}
+}
+
+// WithContentDefinedChunking enables content-defined chunking of data pages with
+// the given options, see CDCOptions. Content-defined chunking is experimental.
+//
+// Only pqarrow.FileWriter honors it: pqarrow.WriteArrowToColumn returns an error
+// when it is enabled, and the column writers of the file package ignore it. The
+// chunking state of each leaf column carries over across row groups and write
+// calls for the life of the file, as in Arrow C++ 26.0.1 and later; earlier C++
+// versions restart it at every row group.
+//
+// Unlike the C++ implementation, a dictionary fallback does not end the current page,
+// and the cost-based dictionary fallback is only evaluated until the first page is cut,
+// so pages forced by CDC end that window earlier.
+//
+// Invalid options make pqarrow.NewFileWriter return an error.
+func WithContentDefinedChunking(opts CDCOptions) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		cfg.wr.cdcEnabled = true
+		cfg.wr.cdcOpts = opts
 	}
 }
 
@@ -625,11 +728,15 @@ type WriterProperties struct {
 	rootRepetition      Repetition
 	storeDecimalAsInt   bool
 	maxBloomFilterBytes int64
+	cdcEnabled          bool
+	cdcOpts             CDCOptions
 
 	defColumnProps  ColumnProperties
 	columnProps     map[string]*ColumnProperties
 	encryptionProps *FileEncryptionProperties
 	sortingCols     []SortingColumn
+
+	columnChunkBoundsObserver func(ColumnChunkBounds)
 }
 
 func defaultWriterProperties() *WriterProperties {
@@ -672,6 +779,7 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 		compressLevel:              make(map[string]int),
 		dictEnabled:                make(map[string]bool),
 		dictCostFallback:           make(map[string]bool),
+		dictSizeFallback:           make(map[string]Encoding),
 		statsEnabled:               make(map[string]bool),
 		indexEnabled:               make(map[string]bool),
 		bloomFilterNDVs:            make(map[string]int64),
@@ -763,6 +871,13 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 				path, path))
 		}
 		checkALPVectorSize(path, props.ALPVectorSize)
+	}
+
+	for key, enc := range cfg.dictSizeFallback {
+		if enc == Encodings.DeltaBinaryPacked && cfg.wr.parquetVersion == V1_0 {
+			panic("parquet: DELTA_BINARY_PACKED dictionary fallback requires Parquet version 2")
+		}
+		get(key).DictionarySizeFallback = enc
 	}
 
 	return cfg.wr
@@ -922,6 +1037,14 @@ func (w *WriterProperties) DictionaryEnabledFor(path string) bool {
 	return w.defColumnProps.DictionaryEnabled
 }
 
+// DictionarySizeFallbackFor returns the size-limit fallback for the given column path.
+func (w *WriterProperties) DictionarySizeFallbackFor(path string) Encoding {
+	if p, ok := w.columnProps[path]; ok {
+		return p.DictionarySizeFallback
+	}
+	return w.defColumnProps.DictionarySizeFallback
+}
+
 // DictionaryCostFallbackEnabledFor returns whether the pre-first-page cost-based
 // dictionary fallback applies for the given column path: an explicit per-column
 // WithDictionaryCostFallbackFor setting wins, otherwise the fallback is enabled
@@ -994,6 +1117,12 @@ func (w *WriterProperties) MaxStatsSizePath(path ColumnPath) int64 {
 	return w.MaxStatsSizeFor(path.String())
 }
 
+// ColumnChunkBoundsObserver returns the callback configured by
+// [WithColumnChunkBoundsObserver], or nil if none is configured.
+func (w *WriterProperties) ColumnChunkBoundsObserver() func(ColumnChunkBounds) {
+	return w.columnChunkBoundsObserver
+}
+
 // ColumnEncryptionProperties returns the specific properties for encryption that will be used for the given column path
 func (w *WriterProperties) ColumnEncryptionProperties(path string) *ColumnEncryptionProperties {
 	if w.encryptionProps != nil {
@@ -1008,6 +1137,12 @@ func (w *WriterProperties) ColumnEncryptionProperties(path string) *ColumnEncryp
 // a fixed len byte array.
 func (w *WriterProperties) StoreDecimalAsInteger() bool {
 	return w.storeDecimalAsInt
+}
+
+// ContentDefinedChunking returns the content-defined chunking options and whether
+// content-defined chunking is enabled.
+func (w *WriterProperties) ContentDefinedChunking() (CDCOptions, bool) {
+	return w.cdcOpts, w.cdcEnabled
 }
 
 // MaxBloomFilterBytes returns the maximum number of bytes that a bloom filter can use

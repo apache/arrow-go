@@ -31,6 +31,7 @@ import (
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/compress"
+	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding/streaming"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
@@ -56,7 +57,8 @@ type PageReader interface {
 	// Get the dictionary page for this column chunk
 	GetDictionaryPage() (*DictionaryPage, error)
 	SeekToPageWithRow(rowIdx int64) error
-	// Close releases the resources held by the reader.
+	// Close releases the resources held by the reader. Reading from a closed
+	// reader returns an error until it is Reset.
 	Close() error
 }
 
@@ -451,9 +453,21 @@ type serializedPageReader struct {
 	dictPageBuffer   *memory.Buffer
 	cachedDict       cachedDictPage
 	err              error
+	closed           bool
+
+	// repetitionDecoder counts the records of each V1 page of a repeated
+	// column. Like columnChunkReader's level decoders it is reused across
+	// pages, so SetData allocates its RLE decoder once instead of per page.
+	repetitionDecoder encoding.LevelDecoder
 }
 
+var errPageReaderClosed = errors.New("parquet: page reader is closed")
+
 func (p *serializedPageReader) Close() error {
+	if p.closed {
+		return nil
+	}
+	p.closed = true
 	if p.curPage != nil {
 		// free a direct PageReader user's streaming value stream
 		p.curPage.Release()
@@ -463,18 +477,26 @@ func (p *serializedPageReader) Close() error {
 		p.decompressBuffer.Release()
 		p.dictPageBuffer.Release()
 		p.dataPageBuffer.Release()
+		p.decompressBuffer, p.dictPageBuffer, p.dataPageBuffer = nil, nil, nil
 	}
+	p.cachedDict = cachedDictPage{}
 	return nil
+}
+
+// allocBuffers creates the reader's three resizable buffers, on first use or
+// after Close released them.
+func (p *serializedPageReader) allocBuffers() {
+	p.decompressBuffer = memory.NewResizableBuffer(p.mem)
+	p.dataPageBuffer = memory.NewResizableBuffer(p.mem)
+	p.dictPageBuffer = memory.NewResizableBuffer(p.mem)
+	p.decompressBuffer.ResizeNoShrink(defaultPageHeaderSize)
 }
 
 func (p *serializedPageReader) init(compressType compress.Compression, ctx *CryptoContext) error {
 	if p.mem == nil {
 		p.mem = memory.NewGoAllocator()
 	}
-	p.decompressBuffer = memory.NewResizableBuffer(p.mem)
-	p.dataPageBuffer = memory.NewResizableBuffer(p.mem)
-	p.dictPageBuffer = memory.NewResizableBuffer(p.mem)
-	p.decompressBuffer.ResizeNoShrink(defaultPageHeaderSize)
+	p.allocBuffers()
 
 	codec, err := compress.GetCodec(compressType)
 	if err != nil {
@@ -525,12 +547,8 @@ func NewPageReader(r parquet.BufferedReader, nrows int64, compressType compress.
 		codec:                   codec,
 		maxCompressedPageSize:   parquet.DefaultMaxCompressedPageSize,
 		maxUncompressedPageSize: parquet.DefaultMaxUncompressedPageSize,
-
-		decompressBuffer: memory.NewResizableBuffer(mem),
-		dataPageBuffer:   memory.NewResizableBuffer(mem),
-		dictPageBuffer:   memory.NewResizableBuffer(mem),
 	}
-	rdr.decompressBuffer.ResizeNoShrink(defaultPageHeaderSize)
+	rdr.allocBuffers()
 	if ctx != nil {
 		rdr.cryptoCtx = *ctx
 		rdr.chunkStartsWithDict = ctx.StartDecryptWithDictionaryPage
@@ -548,6 +566,12 @@ func (p *serializedPageReader) Reset(r parquet.BufferedReader, nrows int64, comp
 	p.cachedDict = cachedDictPage{}
 	p.r = r
 	p.columnCanStream = false
+
+	if p.closed {
+		// Close released the buffers; a reused reader needs them back.
+		p.closed = false
+		p.allocBuffers()
+	}
 
 	p.codec, p.err = compress.GetCodec(compressType)
 	if p.err != nil {
@@ -802,6 +826,9 @@ func (p *serializedPageReader) decodeDictPage(rd io.Reader, dictHeader *format.D
 }
 
 func (p *serializedPageReader) GetDictionaryPage() (*DictionaryPage, error) {
+	if p.closed {
+		return nil, errPageReaderClosed
+	}
 	if p.cachedDict.valid {
 		return p.dictionaryPage(), nil
 	}
@@ -981,6 +1008,34 @@ func (p *serializedPageReader) SeekToPageWithRow(rowIdx int64) error {
 	return p.err
 }
 
+// countRowsV1 returns the number of records in a V1 data page by counting
+// the level-0 repetition levels in the page's level region, which the
+// DataPageV1 layout puts first. The levels stay encoded on the page, so this
+// decodes just the repetition run and leaves the buffer untouched.
+func (p *serializedPageReader) countRowsV1(levels []byte, repEnc format.Encoding, numValues int32) (int64, error) {
+	var (
+		batch [4096]int16
+		rows  int64
+	)
+	if _, err := p.repetitionDecoder.SetData(parquet.Encoding(repEnc), p.maxRepLevel, int(numValues), levels); err != nil {
+		return 0, err
+	}
+
+	for remaining := int(numValues); remaining > 0; {
+		decoded, _, err := p.repetitionDecoder.Decode(batch[:min(len(batch), remaining)])
+		if err != nil {
+			return 0, err
+		}
+		for _, lvl := range batch[:decoded] {
+			if lvl == 0 {
+				rows++
+			}
+		}
+		remaining -= decoded
+	}
+	return rows, nil
+}
+
 func (p *serializedPageReader) valueStream(limit io.Reader, compressed bool) (io.Reader, io.Closer) {
 	if compressed {
 		dec := p.codec.(compress.StreamingCodec).NewReader(limit)
@@ -1068,6 +1123,10 @@ func (p *serializedPageReader) readLevelData(r io.Reader, repEnc, defEnc format.
 }
 
 func (p *serializedPageReader) Next() bool {
+	if p.closed {
+		p.err = errPageReaderClosed
+		return false
+	}
 	// Loop here because there may be unhandled page types that we skip until
 	// finding a page that we do know what to do with
 	if p.curPage != nil {
@@ -1114,7 +1173,6 @@ func (p *serializedPageReader) Next() bool {
 			}
 
 			firstRowIdx := p.rowsSeen
-			p.rowsSeen += int64(dataHeader.GetNumValues())
 
 			dp := &DataPageV1{
 				dataPageBase: dataPageBase{page: page{
@@ -1155,6 +1213,23 @@ func (p *serializedPageReader) Next() bool {
 					return false
 				}
 				dp.buf = buf
+			}
+
+			// A V1 page header only counts leaf values, which for a repeated
+			// column is the number of levels rather than the number of records.
+			// Count the records from the repetition levels so rowsSeen and
+			// firstRowIndex stay correct for seeking and chunk termination.
+			if p.maxRepLevel > 0 {
+				rows, err := p.countRowsV1(dp.levelBuffer(),
+					dataHeader.GetRepetitionLevelEncoding(), dataHeader.GetNumValues())
+				if err != nil {
+					dp.Release()
+					p.err = err
+					return false
+				}
+				p.rowsSeen += rows
+			} else {
+				p.rowsSeen += int64(dataHeader.GetNumValues())
 			}
 			p.curPage = dp
 		case format.PageType_DATA_PAGE_V2:

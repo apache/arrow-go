@@ -89,6 +89,22 @@ func assertGetMemoValue(t *testing.T, table *hashing.Table[int32], value int32, 
 	assert.Equal(t, want, got)
 }
 
+func TestBinaryMemoTableShortKeys(t *testing.T) {
+	table := hashing.NewBinaryMemoTable(0, 0, array.NewBinaryBuilder(memory.DefaultAllocator, arrow.BinaryTypes.Binary))
+	defer table.Release()
+	values := []string{"", "\x00", "a", "a\x00", "\x00a", "abcdefg", "abcdefg\x00", "\x00\x00\x00\x00\x00\x00\xff"}
+	for i, val := range values {
+		insertBinaryMemoValue(t, table, val, i)
+	}
+	for i, val := range values {
+		assertGetBinaryMemoValue(t, table, val, i)
+		assert.True(t, table.ExistsDirect([]byte(val)))
+	}
+	table.Truncate(2)
+	assert.True(t, table.Exists(nil))
+	assert.False(t, table.Exists([]byte("a")))
+}
+
 func TestBinaryMemoTableTruncate(t *testing.T) {
 	t.Run("reinsert discarded values", func(t *testing.T) {
 		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
@@ -223,4 +239,67 @@ func binaryMemoOffsets(table *hashing.BinaryMemoTable) []int32 {
 	offsets := make([]int32, table.Size()+1)
 	table.CopyOffsets(offsets)
 	return offsets
+}
+
+func TestBinaryMemoTableCopyFixedWidthValues(t *testing.T) {
+	const width = 3
+
+	tests := []struct {
+		name  string
+		items []string // "" inserts null
+		start int
+		want  []byte
+	}{
+		{
+			name:  "only null",
+			items: []string{""},
+			start: 0,
+			want:  []byte{0, 0, 0},
+		},
+		{
+			name:  "null at end of subset",
+			items: []string{"aaa", ""},
+			start: 1,
+			want:  []byte{0, 0, 0},
+		},
+		{
+			name:  "null at start of subset followed by value",
+			items: []string{"aaa", "", "bbb"},
+			start: 1,
+			want:  []byte{0, 0, 0, 'b', 'b', 'b'},
+		},
+		{
+			name:  "null in middle of subset",
+			items: []string{"aaa", "bbb", "", "ccc"},
+			start: 1,
+			want:  []byte{'b', 'b', 'b', 0, 0, 0, 'c', 'c', 'c'},
+		},
+		{
+			name:  "null before start",
+			items: []string{"", "aaa", "bbb"},
+			start: 1,
+			want:  []byte{'a', 'a', 'a', 'b', 'b', 'b'},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+			table := hashing.NewBinaryMemoTable(0, -1, array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary))
+			defer table.Release()
+
+			for i, item := range tc.items {
+				if item == "" {
+					insertBinaryMemoNull(t, table, i)
+				} else {
+					insertBinaryMemoValue(t, table, item, i)
+				}
+			}
+
+			out := make([]byte, (table.Size()-tc.start)*width)
+			table.CopyFixedWidthValues(tc.start, width, out)
+			assert.Equal(t, tc.want, out)
+		})
+	}
 }

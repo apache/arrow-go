@@ -194,6 +194,14 @@ func TestCSVReadInvalidFields(t *testing.T) {
 			},
 			ExpectedError: true,
 		},
+		{
+			Name: "InvalidNull",
+			Data: "hello",
+			Fields: []arrow.Field{
+				{Name: "null", Type: arrow.Null, Nullable: true},
+			},
+			ExpectedError: true,
+		},
 	}
 	for _, tc := range tests {
 		tc := tc
@@ -217,6 +225,26 @@ func TestCSVReadInvalidFields(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCSVReaderNullColumn(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	schema := arrow.NewSchema(
+		[]arrow.Field{
+			{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+			{Name: "nothing", Type: arrow.Null, Nullable: true},
+		},
+		nil,
+	)
+	r := csv.NewReader(strings.NewReader("1,\n2,\n"), schema, csv.WithAllocator(mem), csv.WithChunk(-1))
+	defer r.Release()
+
+	require.True(t, r.Next())
+	require.NoError(t, r.Err())
+	record := r.RecordBatch()
+	require.EqualValues(t, 2, record.NumRows())
+	assert.Equal(t, 2, record.Column(1).NullN())
 }
 
 func TestCSVListRoundTrip(t *testing.T) {
@@ -538,6 +566,47 @@ func TestInferringReaderUsesTimezoneAwareTimestamp(t *testing.T) {
 	assert.Equal(t, arrow.Second, typ.Unit)
 	assert.Equal(t, "UTC", typ.TimeZone)
 	assert.Equal(t, arrow.Timestamp(1704067200), r.RecordBatch().Column(0).(*array.Timestamp).Value(0))
+}
+
+func TestInferringReaderTimeOfDay(t *testing.T) {
+	tests := []struct {
+		name   string
+		input  string
+		typ    arrow.DataType
+		values []string
+	}{
+		{"seconds", "12:34:56\n23:59:59\n", arrow.FixedWidthTypes.Time32s, []string{"12:34:56", "23:59:59"}},
+		{"milliseconds", "12:34:56.789\n23:59:59.999\n", arrow.FixedWidthTypes.Time32ms, []string{"12:34:56.789", "23:59:59.999"}},
+		{"fewer than 3 fractional digits", "12:34:56.7\n00:00:01.05\n", arrow.FixedWidthTypes.Time32ms, []string{"12:34:56.700", "00:00:01.050"}},
+		{"milliseconds then seconds", "12:34:56.789\n12:34:57\n", arrow.FixedWidthTypes.Time32ms, []string{"12:34:56.789", "12:34:57.000"}},
+		// time64 is not inferred (Arrow C++ doesn't infer it either), so more
+		// than 3 fractional digits stays a string.
+		{"microseconds", "12:34:56.789123\n", arrow.BinaryTypes.String, []string{"12:34:56.789123"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+
+			r := csv.NewInferringReader(strings.NewReader(tt.input),
+				csv.WithAllocator(mem), csv.WithHeader(false), csv.WithChunk(-1))
+			defer r.Release()
+
+			require.True(t, r.Next())
+			require.NoError(t, r.Err())
+			assert.Truef(t, arrow.TypeEqual(tt.typ, r.Schema().Field(0).Type),
+				"expected %s, got %s", tt.typ, r.Schema().Field(0).Type)
+
+			col := r.RecordBatch().Column(0)
+			require.Equal(t, len(tt.values), col.Len())
+			for i, want := range tt.values {
+				assert.Equal(t, want, col.ValueStr(i))
+			}
+			assert.False(t, r.Next())
+			require.NoError(t, r.Err())
+		})
+	}
 }
 
 func TestCSVReader(t *testing.T) {
@@ -1343,4 +1412,16 @@ func TestInferCSVOptions(t *testing.T) {
 
 	assert.True(t, expSchema.Equal(r.Schema()), expSchema.String(), r.Schema().String())
 	assert.Truef(t, array.RecordEqual(expRec, rec), "expected: %s\ngot: %s", expRec, rec)
+}
+
+func TestCSVTime64RejectsExcessPrecision(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+	schema := arrow.NewSchema([]arrow.Field{{Name: "time", Type: arrow.FixedWidthTypes.Time64us}}, nil)
+	r := csv.NewReader(strings.NewReader("00:00:00.0000001\n"), schema, csv.WithAllocator(mem))
+	defer r.Release()
+	require.True(t, r.Next())
+	require.True(t, r.RecordBatch().Column(0).IsNull(0))
+	require.ErrorContains(t, r.Err(), "microsecond precision")
+	require.False(t, r.Next())
 }

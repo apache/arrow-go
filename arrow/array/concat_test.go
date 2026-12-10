@@ -27,8 +27,8 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
-	"github.com/apache/arrow-go/v18/arrow/internal/testing/gen"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/internal/testing/gen"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -1361,9 +1361,9 @@ func TestConcatPanic(t *testing.T) {
 	}
 
 	g := gen.NewRandomArrayGenerator(0, memory.DefaultAllocator)
-	ar1 := g.ArrayOf(arrow.STRING, 32, 0)
+	ar1 := g.ArrayOf(arrow.BinaryTypes.String, 32, 0)
 	defer ar1.Release()
-	ar2 := g.ArrayOf(arrow.STRING, 32, 0)
+	ar2 := g.ArrayOf(arrow.BinaryTypes.String, 32, 0)
 	defer ar2.Release()
 
 	concat, err := array.Concatenate([]arrow.Array{ar1, ar2}, allocator)

@@ -24,7 +24,6 @@ import (
 	"math/bits"
 	"strings"
 
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/internal/decimalstr"
 )
@@ -58,9 +57,9 @@ func (n Decimal256) Array() [4]uint64 { return n.arr }
 func (n Decimal256) LowBits() uint64 { return n.arr[0] }
 
 // Like Decimal256FromI64, this stays a single composite literal.
-func Decimal256FromDecimal128(n decimal128.Num) Decimal256 {
-	top := uint64(n.HighBits() >> 63)
-	return Decimal256{[4]uint64{n.LowBits(), uint64(n.HighBits()), top, top}}
+func Decimal256FromDecimal128(n Decimal128) Decimal256 {
+	top := uint64(n.hi >> 63)
+	return Decimal256{[4]uint64{n.lo, uint64(n.hi), top, top}}
 }
 
 func Decimal256FromU64(v uint64) Decimal256 {
@@ -121,18 +120,10 @@ func Decimal256FromString(v string, prec, scale int32) (n Decimal256, err error)
 }
 
 func fromDecimalLiteral256(lit decimalstr.Parsed, prec, scale int32) (n Decimal256, err error) {
-	if scale < 0 {
-		// Reject an unscaled magnitude that would not fit in signed 256-bit
-		// storage, before using the scale.
-		if lit.AtLeastTwoPower(0, 255) {
-			return Decimal256{}, errors.New("bitlen too large for decimal256")
-		}
-		if scale < -maxScale256 {
-			return Decimal256{}, fmt.Errorf("scale %d out of range for decimal256, must be between %d and %d", scale, -maxScale256, maxScale256)
-		}
-	} else if scale > maxScale256 {
+	if scale < -maxScale256 || scale > maxScale256 {
 		return Decimal256{}, fmt.Errorf("scale %d out of range for decimal256, must be between %d and %d", scale, -maxScale256, maxScale256)
-	} else if lit.AtLeastTwoPower(int64(scale), 256) {
+	}
+	if lit.AtLeastTwoPower(int64(scale), 256) {
 		return Decimal256{}, errors.New("bitlen too large for decimal256")
 	}
 

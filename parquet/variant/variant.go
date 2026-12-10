@@ -31,7 +31,6 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/parquet/internal/debug"
 	"github.com/google/uuid"
 )
@@ -1120,7 +1119,7 @@ func (v Value) Value() any {
 			highBits := readExact[int64](v.value[10:])
 			return DecimalValue[decimal.Decimal128]{
 				Scale: scale,
-				Value: decimal128.New(highBits, lowBits),
+				Value: decimal.NewDecimal128(highBits, lowBits),
 			}
 		}
 	case BasicShortString:

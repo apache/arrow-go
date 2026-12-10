@@ -380,6 +380,26 @@ func TestStringMakeScalar(t *testing.T) {
 	assertParseScalar(t, arrow.BinaryTypes.String, "three", scalar.NewStringScalar("three"))
 }
 
+func TestParseLargeStringAndLargeBinary(t *testing.T) {
+	assertParseScalar(t, arrow.BinaryTypes.LargeString, "three", scalar.NewLargeStringScalar("three"))
+	buf := memory.NewBufferBytes([]byte("three"))
+	defer buf.Release()
+	assertParseScalar(t, arrow.BinaryTypes.LargeBinary, "three", scalar.NewLargeBinaryScalar(buf))
+
+	got, err := scalar.NewStringScalar("three").CastTo(arrow.BinaryTypes.LargeString)
+	require.NoError(t, err)
+	assert.IsType(t, &scalar.LargeString{}, got)
+	assertScalarsEqual(t, scalar.NewLargeStringScalar("three"), got)
+
+	got, err = scalar.NewStringScalar("three").CastTo(arrow.BinaryTypes.LargeBinary)
+	require.NoError(t, err)
+	assert.IsType(t, &scalar.LargeBinary{}, got)
+
+	got, err = scalar.NewLargeStringScalar("three").CastTo(arrow.BinaryTypes.LargeString)
+	require.NoError(t, err)
+	assertScalarsEqual(t, scalar.NewLargeStringScalar("three"), got)
+}
+
 func TestStringScalarValidateErrors(t *testing.T) {
 	sc := scalar.NewStringScalar("xxx")
 	sc.Valid = false
@@ -526,7 +546,7 @@ func TestTimeScalarsMakeScalar(t *testing.T) {
 	assertMakeScalarParam(t, scalar.NewTime64Scalar(arrow.Time64(1), typ3), typ3, arrow.Time64(1))
 	assertMakeScalarParam(t, scalar.NewTime64Scalar(arrow.Time64(1), typ4), typ4, arrow.Time64(1))
 
-	tententen := 60*(60*(10)+10) + 10
+	tententen := int64(60*(60*(10)+10) + 10)
 	assertParseScalar(t, typ1, "10:10:10", scalar.NewTime32Scalar(arrow.Time32(tententen), typ1))
 	assert.Equal(t, "10:10:10", scalar.NewTime32Scalar(arrow.Time32(tententen), typ1).String())
 
@@ -2903,8 +2923,8 @@ func TestToScalar(t *testing.T) {
 		`u32:list<item: uint32, nullable> = [25 26 27 28], ` +
 		`val64:list<item: int64, nullable> = [-1 -2 -3 -4 -5], ` +
 		`u64:list<item: uint64, nullable> = [1 2 3], ` +
-		`valint:list<item: int64, nullable> = [10 11 12 13], ` +
-		`valuint:list<item: uint64, nullable> = [14 15 16]}`
+		fmt.Sprintf("valint:list<item: int%d, nullable> = [10 11 12 13], ", strconv.IntSize) +
+		fmt.Sprintf("valuint:list<item: uint%d, nullable> = [14 15 16]}", strconv.IntSize)
 
 	assert.Equal(t, expected, sc.String())
 }
@@ -2964,6 +2984,288 @@ func TestFromScalarMetadataDoesNotPrependEmptyEntries(t *testing.T) {
 	require.NotNil(t, out.FieldMeta[0])
 	assert.Equal(t, meta.Keys(), out.FieldMeta[0].Keys())
 	assert.Equal(t, meta.Values(), out.FieldMeta[0].Values())
+}
+
+func TestFromScalarSlicedMapMetadata(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	bldr := array.NewMapBuilder(mem, arrow.BinaryTypes.Binary, arrow.BinaryTypes.Binary, false)
+	defer bldr.Release()
+
+	kbldr := bldr.KeyBuilder().(*array.BinaryBuilder)
+	ibldr := bldr.ItemBuilder().(*array.BinaryBuilder)
+
+	entries := []struct {
+		keys   []string
+		values []string
+	}{
+		{keys: []string{"k0"}, values: []string{"v0"}},
+		{keys: []string{"k1a", "k1b"}, values: []string{"v1a", "v1b"}},
+		{keys: []string{"k2"}, values: []string{"v2"}},
+		{keys: []string{"k3a", "k3b"}, values: []string{"v3a", "v3b"}},
+	}
+	for _, entry := range entries {
+		bldr.Append(true)
+		kbldr.AppendStringValues(entry.keys, nil)
+		ibldr.AppendStringValues(entry.values, nil)
+	}
+
+	full := bldr.NewMapArray()
+	defer full.Release()
+
+	cases := []struct {
+		name  string
+		start int64
+		end   int64
+	}{
+		{name: "middle_slice", start: 1, end: 3},
+		{name: "empty_slice_at_offset", start: 2, end: 2},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sliced := array.NewSlice(full, tc.start, tc.end)
+			defer sliced.Release()
+
+			listScalar := scalar.NewListScalar(sliced)
+			structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{listScalar}, []string{"field_metadata"})
+			require.NoError(t, err)
+			defer structScalar.Release()
+
+			var out MetadataScalarTest
+			require.NoError(t, scalar.FromScalarWithAllocator(structScalar, &out, mem))
+
+			want := entries[tc.start:tc.end]
+			require.Len(t, out.FieldMeta, len(want))
+			for i, w := range want {
+				require.NotNil(t, out.FieldMeta[i])
+				assert.Equal(t, w.keys, out.FieldMeta[i].Keys())
+				assert.Equal(t, w.values, out.FieldMeta[i].Values())
+			}
+		})
+	}
+}
+
+func TestFromScalarMapNullEntries(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	t.Run("bitmap_masked_null_with_non_empty_offsets", func(t *testing.T) {
+		bldr := array.NewMapBuilder(mem, arrow.BinaryTypes.Binary, arrow.BinaryTypes.Binary, false)
+		defer bldr.Release()
+
+		kbldr := bldr.KeyBuilder().(*array.BinaryBuilder)
+		ibldr := bldr.ItemBuilder().(*array.BinaryBuilder)
+
+		for _, kv := range [][2]string{{"k0", "v0"}, {"masked_k", "masked_v"}, {"k2", "v2"}} {
+			bldr.Append(true)
+			kbldr.AppendString(kv[0])
+			ibldr.AppendString(kv[1])
+		}
+
+		base := bldr.NewMapArray()
+		defer base.Release()
+
+		validity := memory.NewBufferBytes([]byte{0b00000101})
+		defer validity.Release()
+
+		maskedData := array.NewData(
+			base.DataType(),
+			base.Len(),
+			[]*memory.Buffer{validity, base.Data().Buffers()[1]},
+			base.Data().Children(),
+			1,
+			0,
+		)
+		defer maskedData.Release()
+
+		masked := array.NewMapData(maskedData)
+		defer masked.Release()
+
+		sliced := array.NewSlice(masked, 1, 3)
+		defer sliced.Release()
+
+		structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{scalar.NewListScalar(sliced)}, []string{"field_metadata"})
+		require.NoError(t, err)
+		defer structScalar.Release()
+
+		var out MetadataScalarTest
+		require.NoError(t, scalar.FromScalarWithAllocator(structScalar, &out, mem))
+		require.Len(t, out.FieldMeta, 2)
+		assert.Nil(t, out.FieldMeta[0])
+		require.NotNil(t, out.FieldMeta[1])
+		assert.Equal(t, []string{"k2"}, out.FieldMeta[1].Keys())
+		assert.Equal(t, []string{"v2"}, out.FieldMeta[1].Values())
+	})
+}
+
+func TestFromScalarMapChildStructOffset(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	bldr := array.NewMapBuilder(mem, arrow.BinaryTypes.Binary, arrow.BinaryTypes.Binary, false)
+	defer bldr.Release()
+
+	kbldr := bldr.KeyBuilder().(*array.BinaryBuilder)
+	ibldr := bldr.ItemBuilder().(*array.BinaryBuilder)
+
+	bldr.Append(true)
+	kbldr.AppendStringValues([]string{"skip_k", "k1", "k2a", "k2b"}, nil)
+	ibldr.AppendStringValues([]string{"skip_v", "v1", "v2a", "v2b"}, nil)
+
+	base := bldr.NewMapArray()
+	defer base.Release()
+
+	childSliced := array.NewSliceData(base.Data().Children()[0], 1, 4)
+	defer childSliced.Release()
+
+	offsets := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1, 3}))
+	defer offsets.Release()
+
+	mapData := array.NewData(
+		base.DataType(),
+		2,
+		[]*memory.Buffer{nil, offsets},
+		[]arrow.ArrayData{childSliced},
+		0,
+		0,
+	)
+	defer mapData.Release()
+
+	mapArr := array.NewMapData(mapData)
+	defer mapArr.Release()
+
+	structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{scalar.NewListScalar(mapArr)}, []string{"field_metadata"})
+	require.NoError(t, err)
+	defer structScalar.Release()
+
+	var out MetadataScalarTest
+	require.NoError(t, scalar.FromScalarWithAllocator(structScalar, &out, mem))
+	require.Len(t, out.FieldMeta, 2)
+	assert.Equal(t, []string{"k1"}, out.FieldMeta[0].Keys())
+	assert.Equal(t, []string{"v1"}, out.FieldMeta[0].Values())
+	assert.Equal(t, []string{"k2a", "k2b"}, out.FieldMeta[1].Keys())
+	assert.Equal(t, []string{"v2a", "v2b"}, out.FieldMeta[1].Values())
+}
+
+func TestFromScalarMapNullItemValue(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	bldr := array.NewMapBuilder(mem, arrow.BinaryTypes.Binary, arrow.BinaryTypes.Binary, false)
+	defer bldr.Release()
+
+	kbldr := bldr.KeyBuilder().(*array.BinaryBuilder)
+	ibldr := bldr.ItemBuilder().(*array.BinaryBuilder)
+
+	bldr.Append(true)
+	kbldr.AppendStringValues([]string{"k0", "k1"}, nil)
+	ibldr.AppendStringValues([]string{"v0", "masked_secret"}, nil)
+
+	base := bldr.NewMapArray()
+	defer base.Release()
+
+	baseStruct := base.Data().Children()[0]
+	baseItems := baseStruct.Children()[1]
+
+	itemValidity := memory.NewBufferBytes([]byte{0b00000001})
+	defer itemValidity.Release()
+
+	maskedItems := array.NewData(
+		baseItems.DataType(),
+		baseItems.Len(),
+		[]*memory.Buffer{itemValidity, baseItems.Buffers()[1], baseItems.Buffers()[2]},
+		nil,
+		1,
+		0,
+	)
+	defer maskedItems.Release()
+
+	structData := array.NewData(
+		baseStruct.DataType(),
+		baseStruct.Len(),
+		baseStruct.Buffers(),
+		[]arrow.ArrayData{baseStruct.Children()[0], maskedItems},
+		0,
+		0,
+	)
+	defer structData.Release()
+
+	mapData := array.NewData(
+		base.DataType(),
+		base.Len(),
+		base.Data().Buffers(),
+		[]arrow.ArrayData{structData},
+		0,
+		0,
+	)
+	defer mapData.Release()
+
+	mapArr := array.NewMapData(mapData)
+	defer mapArr.Release()
+
+	structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{scalar.NewListScalar(mapArr)}, []string{"field_metadata"})
+	require.NoError(t, err)
+	defer structScalar.Release()
+
+	var out MetadataScalarTest
+	require.NoError(t, scalar.FromScalarWithAllocator(structScalar, &out, mem))
+	require.Len(t, out.FieldMeta, 1)
+	assert.Equal(t, []string{"k0", "k1"}, out.FieldMeta[0].Keys())
+	assert.Equal(t, []string{"v0", ""}, out.FieldMeta[0].Values())
+}
+
+func TestFromScalarMapUnsupportedKeyOrItemType(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	cases := []struct {
+		name     string
+		keyType  arrow.DataType
+		itemType arrow.DataType
+	}{
+		{name: "string_key", keyType: arrow.BinaryTypes.String, itemType: arrow.BinaryTypes.Binary},
+		{name: "string_item", keyType: arrow.BinaryTypes.Binary, itemType: arrow.BinaryTypes.String},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bldr := array.NewMapBuilder(mem, tc.keyType, tc.itemType, false)
+			defer bldr.Release()
+
+			mapArr := bldr.NewMapArray()
+			defer mapArr.Release()
+
+			structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{scalar.NewListScalar(mapArr)}, []string{"field_metadata"})
+			require.NoError(t, err)
+			defer structScalar.Release()
+
+			var out MetadataScalarTest
+			err = scalar.FromScalarWithAllocator(structScalar, &out, mem)
+			require.ErrorIs(t, err, arrow.ErrInvalid)
+		})
+	}
+}
+
+func TestFromScalarMapMetadataOwnsStrings(t *testing.T) {
+	mem := memory.NewCheckedAllocator(&zeroingAllocator{})
+	defer mem.AssertSize(t, 0)
+
+	meta := arrow.NewMetadata([]string{"k0", "k1"}, []string{"v0", "v1"})
+	sc, err := scalar.ToScalar(MetadataScalarTest{FieldMeta: []*arrow.Metadata{&meta}}, mem)
+	require.NoError(t, err)
+
+	var out MetadataScalarTest
+	err = scalar.FromScalarWithAllocator(sc.(*scalar.Struct), &out, mem)
+	sc.(*scalar.Struct).Release()
+	require.NoError(t, err)
+	mem.AssertSize(t, 0)
+
+	require.Len(t, out.FieldMeta, 1)
+	require.NotNil(t, out.FieldMeta[0])
+	assert.Equal(t, []string{"k0", "k1"}, out.FieldMeta[0].Keys())
+	assert.Equal(t, []string{"v0", "v1"}, out.FieldMeta[0].Values())
 }
 
 func TestToScalarReleasesPartialStructOnError(t *testing.T) {
@@ -3801,4 +4103,106 @@ func TestExtensionIdentityCastOwnsStorage(t *testing.T) {
 	input.Release()
 	require.Positive(t, mem.CurrentAlloc(), "cast result should still own the UUID storage")
 	releaseScalar(result)
+}
+
+func TestListLikeScalarSameTypeCastTo(t *testing.T) {
+	t.Run("large_list", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+		defer mem.AssertSize(t, 0)
+
+		vals, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[1, 2]`))
+		require.NoError(t, err)
+		src := scalar.NewLargeListScalar(vals)
+		vals.Release()
+
+		got, err := src.CastTo(src.DataType())
+		require.NoError(t, err)
+		assert.Same(t, src, got)
+		_, ok := got.(*scalar.LargeList)
+		assert.True(t, ok, "expected *scalar.LargeList, got %T", got)
+
+		src.Release()
+		require.Positive(t, mem.CurrentAlloc(), "cast result should still own the underlying array")
+
+		arr, err := scalar.MakeArrayFromScalar(got, 2, mem)
+		require.NoError(t, err)
+		assert.Equal(t, 2, arr.Len())
+		arr.Release()
+		releaseScalar(got)
+
+		nullSrc := scalar.MakeNullScalar(arrow.LargeListOf(arrow.PrimitiveTypes.Int32))
+		nullGot, err := nullSrc.CastTo(nullSrc.DataType())
+		require.NoError(t, err)
+		assert.False(t, nullGot.IsValid())
+		_, ok = nullGot.(*scalar.LargeList)
+		assert.True(t, ok, "expected null *scalar.LargeList, got %T", nullGot)
+	})
+
+	t.Run("fixed_size_list", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+		defer mem.AssertSize(t, 0)
+
+		vals, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[1, 2]`))
+		require.NoError(t, err)
+		src := scalar.NewFixedSizeListScalar(vals)
+		vals.Release()
+
+		got, err := src.CastTo(src.DataType())
+		require.NoError(t, err)
+		assert.Same(t, src, got)
+		_, ok := got.(*scalar.FixedSizeList)
+		assert.True(t, ok, "expected *scalar.FixedSizeList, got %T", got)
+
+		src.Release()
+		require.Positive(t, mem.CurrentAlloc(), "cast result should still own the underlying array")
+
+		arr, err := scalar.MakeArrayFromScalar(got, 2, mem)
+		require.NoError(t, err)
+		assert.Equal(t, 2, arr.Len())
+		arr.Release()
+		releaseScalar(got)
+
+		nullSrc := scalar.MakeNullScalar(arrow.FixedSizeListOf(2, arrow.PrimitiveTypes.Int32))
+		nullGot, err := nullSrc.CastTo(nullSrc.DataType())
+		require.NoError(t, err)
+		assert.False(t, nullGot.IsValid())
+		_, ok = nullGot.(*scalar.FixedSizeList)
+		assert.True(t, ok, "expected null *scalar.FixedSizeList, got %T", nullGot)
+	})
+
+	t.Run("map", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+		defer mem.AssertSize(t, 0)
+
+		entryType := arrow.StructOf(
+			arrow.Field{Name: "key", Type: arrow.BinaryTypes.String, Nullable: false},
+			arrow.Field{Name: "value", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		)
+		entries, _, err := array.FromJSON(mem, entryType, strings.NewReader(`[{"key": "a", "value": 1}, {"key": "b", "value": 2}]`))
+		require.NoError(t, err)
+		src := scalar.NewMapScalar(entries)
+		entries.Release()
+
+		got, err := src.CastTo(src.DataType())
+		require.NoError(t, err)
+		assert.Same(t, src, got)
+		_, ok := got.(*scalar.Map)
+		assert.True(t, ok, "expected *scalar.Map, got %T", got)
+
+		src.Release()
+		require.Positive(t, mem.CurrentAlloc(), "cast result should still own the underlying array")
+
+		arr, err := scalar.MakeArrayFromScalar(got, 2, mem)
+		require.NoError(t, err)
+		assert.Equal(t, 2, arr.Len())
+		arr.Release()
+		releaseScalar(got)
+
+		nullSrc := scalar.MakeNullScalar(arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32))
+		nullGot, err := nullSrc.CastTo(nullSrc.DataType())
+		require.NoError(t, err)
+		assert.False(t, nullGot.IsValid())
+		_, ok = nullGot.(*scalar.Map)
+		assert.True(t, ok, "expected null *scalar.Map, got %T", nullGot)
+	})
 }

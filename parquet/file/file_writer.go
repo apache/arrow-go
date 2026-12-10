@@ -163,6 +163,26 @@ func (fw *Writer) TotalCompressedBytes() int64 {
 	return total
 }
 
+// RowGroupEstimatedBufferedStats returns the estimated byte breakdown of
+// unflushed encoder data currently buffered in memory for the open row group
+// (excluding buffered pages), or zero if no row group is open.
+func (fw *Writer) RowGroupEstimatedBufferedStats() BufferedStats {
+	if fw.rowGroupWriter != nil {
+		return fw.rowGroupWriter.EstimatedBufferedStats()
+	}
+	return BufferedStats{}
+}
+
+// RowGroupEstimatedBufferedBytes returns the estimated total in-memory buffered
+// bytes for the currently open row group, including buffered pages and
+// unflushed column encoder data, or 0 if no row group is open.
+func (fw *Writer) RowGroupEstimatedBufferedBytes() int64 {
+	if fw.rowGroupWriter != nil {
+		return fw.rowGroupWriter.EstimatedBufferedBytes()
+	}
+	return 0
+}
+
 // AppendBufferedRowGroup appends a rowgroup to the file and returns a writer
 // that buffers the row group in memory allowing writing multiple columns
 // at once to the row group. Data is not flushed out until the row group
@@ -233,6 +253,16 @@ func (fw *Writer) appendRowGroup(buffered bool) (*rowGroupWriter, error) {
 		return nil, errEncryptedRowGroupLimit
 	}
 
+	// A buffered group constructs every column immediately. Validate before
+	// adding row group metadata or page indexes.
+	if buffered {
+		for i := 0; i < fw.Schema.NumColumns(); i++ {
+			if err := validateDictionarySizeFallback(fw.Schema.Column(i), fw.props); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	if fw.rowGroupWriter != nil {
 		if err := fw.rowGroupWriter.Close(); err != nil {
 			return nil, err
@@ -247,7 +277,7 @@ func (fw *Writer) appendRowGroup(buffered bool) (*rowGroupWriter, error) {
 	}
 
 	rgMeta := fw.metadata.AppendRowGroup()
-	rgw, err := newRowGroupWriter(fw.sink, rgMeta, int16(fw.rowGroups),
+	rgw, err := newRowGroupWriter(fw.sink, rgMeta, fw.Schema, fw.rowGroups,
 		fw.props, buffered, fw.fileEncryptor, fw.pageIndexBuilder)
 	if err != nil {
 		return nil, err

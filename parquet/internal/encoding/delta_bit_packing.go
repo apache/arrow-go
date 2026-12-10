@@ -23,6 +23,7 @@ import (
 	"io"
 	"math"
 	"math/bits"
+	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -528,13 +529,14 @@ func (enc *deltaBitPackEncoder[T]) Reset() {
 	enc.deltas = enc.deltas[:0]
 }
 
-// EstimatedDataEncodedSize returns the current amount of data actually flushed out and written
+// EstimatedDataEncodedSize returns the estimated byte size of flushed blocks
+// plus unflushed values buffered in the current block.
 func (enc *deltaBitPackEncoder[T]) EstimatedDataEncodedSize() int64 {
-	if enc.bitWriter == nil {
+	if enc.bitWriter == nil || enc.totalVals == 0 {
 		return 0
 	}
 
-	return int64(enc.bitWriter.Written())
+	return int64(enc.bitWriter.Written()) + int64(unsafe.Sizeof(T(0)))*int64(1+len(enc.deltas))
 }
 
 func (enc *deltaBitPackEncoder[T]) Release() {

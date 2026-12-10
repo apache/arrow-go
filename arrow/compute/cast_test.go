@@ -34,9 +34,10 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/decimal256"
-	"github.com/apache/arrow-go/v18/arrow/internal/testing/gen"
+	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/arrow/scalar"
+	"github.com/apache/arrow-go/v18/internal/testing/gen"
 	"github.com/apache/arrow-go/v18/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -402,6 +403,7 @@ func (c *CastSuite) TestCanCast() {
 	canCast(types.NewSmallintType(), numericTypes) // any cast which is valid for storage is supported
 	canCast(arrow.Null, []arrow.DataType{types.NewSmallintType()})
 
+	canCast(arrow.FixedWidthTypes.Float16, []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView})
 	canCast(arrow.FixedWidthTypes.Date32, []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString})
 	canCast(arrow.FixedWidthTypes.Date64, []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString})
 	canCast(arrow.FixedWidthTypes.Timestamp_ns, []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString})
@@ -733,6 +735,83 @@ func (c *CastSuite) TestFloatingToInt() {
 	}
 }
 
+func (c *CastSuite) TestFloatingToIntSliced() {
+	// The padding starts with a null so that reading the validity bitmap from
+	// bit 0 instead of the slice offset picks different slots.
+	for _, pad := range []int{0, 64} {
+		c.Run(fmt.Sprintf("offset=%d", pad), func() {
+			build := func(vals []float64, valid []bool) arrow.Array {
+				bldr := array.NewFloat64Builder(c.mem)
+				defer bldr.Release()
+				if pad > 0 {
+					padValid := make([]bool, pad)
+					for i := 1; i < pad; i++ {
+						padValid[i] = true
+					}
+					bldr.AppendValues(make([]float64, pad), padValid)
+				}
+				bldr.AppendValues(vals, valid)
+				return bldr.NewArray()
+			}
+			opts := compute.SafeCastOptions(arrow.PrimitiveTypes.Int32)
+
+			// [1.5, 2, null] must fail like the unsliced array
+			arr := build([]float64{0, 1.5, 2, 0}, []bool{false, true, true, false})
+			defer arr.Release()
+			sliced := array.NewSlice(arr, int64(pad+1), int64(pad+4))
+			defer sliced.Release()
+			checkCastFails(c.T(), sliced, *opts)
+
+			// [2, null] with 9.5 stored under the null must not fail
+			arr = build([]float64{0, 2, 9.5}, []bool{false, true, false})
+			defer arr.Release()
+			sliced = array.NewSlice(arr, int64(pad+1), int64(pad+3))
+			defer sliced.Release()
+			c.checkCastArr(sliced, arrow.PrimitiveTypes.Int32, `[2, null]`, *opts)
+		})
+	}
+}
+
+func (c *CastSuite) TestFloatingToIntOutOfRange() {
+	// tooLarge is the smallest power of two the target can't hold. Out-of-range
+	// conversions saturate on arm64, and for 32- and 64-bit targets the saturated
+	// maximum rounds back to that power of two. The narrower targets are controls:
+	// their maximum is exact in the input type.
+	tests := []struct {
+		from     arrow.DataType
+		to       arrow.DataType
+		tooLarge string
+		inRange  string
+		expected string
+	}{
+		{arrow.PrimitiveTypes.Float64, arrow.PrimitiveTypes.Int8, `128`, `[127, -128]`, `[127, -128]`},
+		{arrow.PrimitiveTypes.Float64, arrow.PrimitiveTypes.Uint8, `256`, `[255]`, `[255]`},
+		{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Int32, `2147483648`,
+			`[2147483520, -2147483648]`, `[2147483520, -2147483648]`},
+		{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Uint32, `4294967296`, `[4294967040]`, `[4294967040]`},
+		{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Int64, `9223372036854775808`,
+			`[9223371487098961920, -9223372036854775808]`, `[9223371487098961920, -9223372036854775808]`},
+		{arrow.PrimitiveTypes.Float64, arrow.PrimitiveTypes.Int64, `9223372036854775808`,
+			`[9223372036854774784, -9223372036854775808]`, `[9223372036854774784, -9223372036854775808]`},
+		{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Uint64, `18446744073709551616`,
+			`[18446742974197923840]`, `[18446742974197923840]`},
+		{arrow.PrimitiveTypes.Float64, arrow.PrimitiveTypes.Uint64, `18446744073709551616`,
+			`[18446744073709549568]`, `[18446744073709549568]`},
+		{arrow.FixedWidthTypes.Float16, arrow.PrimitiveTypes.Int16, `32768`, `[32752, -32768]`, `[32752, -32768]`},
+	}
+
+	for _, tt := range tests {
+		c.Run(tt.from.String()+" to "+tt.to.String(), func() {
+			c.checkCastFails(tt.from, `[`+tt.tooLarge+`]`, compute.SafeCastOptions(tt.to))
+			c.checkCastFails(tt.from, `[1, null, `+tt.tooLarge+`]`, compute.SafeCastOptions(tt.to))
+			c.checkCast(tt.from, tt.to, tt.inRange, tt.expected)
+		})
+	}
+
+	// float16 is compared as a float, so -0.0 casts to 0 as it does for float32 and float64.
+	c.checkCast(arrow.FixedWidthTypes.Float16, arrow.PrimitiveTypes.Int32, `[-0.0]`, `[0]`)
+}
+
 func (c *CastSuite) TestFloat16ToFloating() {
 	for _, to := range []arrow.DataType{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64} {
 		c.checkCast(arrow.FixedWidthTypes.Float16, to, `[1.5, null, 0.0, -1.5, 5.5]`, `[1.5, null, 0.0, -1.5, 5.5]`)
@@ -1031,6 +1110,22 @@ func (c *CastSuite) TestDecimal256ToInt() {
 			`["200", "-300", "32767", "-32768", null]`, `[200, -300, 32767, -32768, null]`, *opts)
 		c.checkCastFails(dt, `["32768", "-32769"]`, opts)
 	})
+}
+
+func (c *CastSuite) TestDecimalToIntTruncateTowardZero() {
+	for _, decType := range []arrow.DataType{&arrow.Decimal128Type{Precision: 2, Scale: 1}, &arrow.Decimal256Type{Precision: 2, Scale: 1}} {
+		c.Run(decType.String(), func() {
+			const input = `["1.9", "-1.9", "1.5", "-1.5", "0.9", "-0.9", "1.1", "-1.1", "0.0", null]`
+			c.checkCastFails(decType, input, compute.SafeCastOptions(arrow.PrimitiveTypes.Int64))
+			for _, safe := range []bool{true, false} {
+				c.Run("safe="+strconv.FormatBool(safe), func() {
+					opts := compute.NewCastOptions(arrow.PrimitiveTypes.Int64, safe)
+					opts.AllowDecimalTruncate = true
+					c.checkCastOpts(decType, arrow.PrimitiveTypes.Int64, input, `[1, -1, 1, -1, 0, 0, 1, -1, 0, null]`, *opts)
+				})
+			}
+		})
+	}
 }
 
 func (c *CastSuite) TestIntegerToDecimal() {
@@ -3439,6 +3534,25 @@ func (c *CastSuite) TestFloatingToString() {
 	}
 }
 
+func (c *CastSuite) TestFloat16ToString() {
+	bldr := array.NewFloat16Builder(c.mem)
+	defer bldr.Release()
+	bldr.AppendValues([]float16.Num{
+		float16.New(0), float16.New(0).Negate(), float16.New(1.5), float16.New(-2.25),
+		float16.New(65504), float16.Inf().Negate(), float16.Inf(), float16.NaN()}, nil)
+	bldr.AppendNull()
+	arr := bldr.NewArray()
+	defer arr.Release()
+
+	for _, stype := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView} {
+		c.Run(stype.String(), func() {
+			c.checkCastArr(arr, stype,
+				`["0", "-0", "1.5", "-2.25", "65504", "-Inf", "+Inf", "NaN", null]`,
+				*compute.DefaultCastOptions(true))
+		})
+	}
+}
+
 func (c *CastSuite) TestBooleanToString() {
 	for _, stype := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString} {
 		c.Run(stype.String(), func() {
@@ -3995,6 +4109,103 @@ func (c *CastSuite) TestFromDictionary() {
 
 func TestCasts(t *testing.T) {
 	suite.Run(t, new(CastSuite))
+}
+
+func TestCastToStringReleasesBuilderArray(t *testing.T) {
+	tests := []struct {
+		dt              arrow.DataType
+		inJSON, outJSON string
+	}{
+		{arrow.FixedWidthTypes.Boolean, `[true, null, false]`, `["true", null, "false"]`},
+		{arrow.PrimitiveTypes.Int8, `[-1, null, 2]`, `["-1", null, "2"]`},
+		{arrow.PrimitiveTypes.Uint8, `[1, null, 2]`, `["1", null, "2"]`},
+		{arrow.PrimitiveTypes.Int16, `[-1, null, 2]`, `["-1", null, "2"]`},
+		{arrow.PrimitiveTypes.Uint16, `[1, null, 2]`, `["1", null, "2"]`},
+		{arrow.PrimitiveTypes.Int32, `[-1, null, 2]`, `["-1", null, "2"]`},
+		{arrow.PrimitiveTypes.Uint32, `[1, null, 2]`, `["1", null, "2"]`},
+		{arrow.PrimitiveTypes.Int64, `[-1, null, 2]`, `["-1", null, "2"]`},
+		{arrow.PrimitiveTypes.Uint64, `[1, null, 2]`, `["1", null, "2"]`},
+		{arrow.PrimitiveTypes.Float32, `[1.5, null, 2]`, `["1.5", null, "2"]`},
+		{arrow.PrimitiveTypes.Float64, `[1.5, null, 2]`, `["1.5", null, "2"]`},
+		{arrow.FixedWidthTypes.Date32, `[0, null, 1]`, `["1970-01-01", null, "1970-01-02"]`},
+		{arrow.FixedWidthTypes.Date64, `[0, null, 86400000]`, `["1970-01-01", null, "1970-01-02"]`},
+		{arrow.FixedWidthTypes.Time32s, `[1, null, 62]`, `["00:00:01", null, "00:01:02"]`},
+		{arrow.FixedWidthTypes.Time64ns, `[0, null, 1]`, `["00:00:00.000000000", null, "00:00:00.000000001"]`},
+		{&arrow.TimestampType{Unit: arrow.Second}, `[0, null, 1]`, `["1970-01-01 00:00:00", null, "1970-01-01 00:00:01"]`},
+		{arrow.FixedWidthTypes.Timestamp_s, `[0, null, 1]`, `["1970-01-01 00:00:00Z", null, "1970-01-01 00:00:01Z"]`},
+	}
+
+	for _, outType := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView} {
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("%s->%s", tt.dt, outType), func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(t, 0)
+				ctx := compute.WithAllocator(context.Background(), mem)
+
+				in, _, err := array.FromJSON(mem, tt.dt, strings.NewReader(tt.inJSON))
+				require.NoError(t, err)
+				defer in.Release()
+				expected, _, err := array.FromJSON(mem, outType, strings.NewReader(tt.outJSON))
+				require.NoError(t, err)
+				defer expected.Release()
+
+				out, err := compute.CastArray(ctx, in, compute.SafeCastOptions(outType))
+				require.NoError(t, err)
+				defer out.Release()
+				assertArraysEqual(t, expected, out)
+			})
+		}
+	}
+}
+
+func TestCastFixedSizeBinaryToBinaryNoLeak(t *testing.T) {
+	fsbt := &arrow.FixedSizeBinaryType{ByteWidth: 3}
+	tests := []struct {
+		outType      arrow.DataType
+		unslicedJSON string
+		slicedJSON   string
+	}{
+		{arrow.BinaryTypes.Binary, `["YWJj", "ZGVm", null, "eHl6"]`, `["ZGVm", null, "eHl6"]`},
+		{arrow.BinaryTypes.LargeBinary, `["YWJj", "ZGVm", null, "eHl6"]`, `["ZGVm", null, "eHl6"]`},
+		{arrow.BinaryTypes.String, `["abc", "def", null, "xyz"]`, `["def", null, "xyz"]`},
+		{arrow.BinaryTypes.LargeString, `["abc", "def", null, "xyz"]`, `["def", null, "xyz"]`},
+	}
+
+	for _, tt := range tests {
+		for _, sliced := range []bool{false, true} {
+			name := fmt.Sprintf("%s->%s", fsbt, tt.outType)
+			if sliced {
+				name += "/sliced"
+			}
+			t.Run(name, func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(t, 0)
+				ctx := compute.WithAllocator(context.Background(), mem)
+
+				in, _, err := array.FromJSON(mem, fsbt, strings.NewReader(`["YWJj", "ZGVm", null, "eHl6"]`))
+				require.NoError(t, err)
+				defer in.Release()
+
+				expJSON := tt.unslicedJSON
+				if sliced {
+					s := array.NewSlice(in, 1, 4)
+					defer s.Release()
+					in = s
+					expJSON = tt.slicedJSON
+				}
+
+				expected, _, err := array.FromJSON(mem, tt.outType, strings.NewReader(expJSON))
+				require.NoError(t, err)
+				defer expected.Release()
+
+				out, err := compute.CastArray(ctx, in, compute.SafeCastOptions(tt.outType))
+				require.NoError(t, err)
+				defer out.Release()
+				require.Equal(t, 1, out.NullN())
+				assertArraysEqual(t, expected, out)
+			})
+		}
+	}
 }
 
 const rngseed = 0x94378165

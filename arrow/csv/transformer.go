@@ -26,18 +26,22 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 )
 
-func (w *Writer) transformColToStringArr(typ arrow.DataType, col arrow.Array, stringsReplacer func(string) string) ([]string, error) {
+func (w *Writer) transformColToStringArr(typ arrow.DataType, col arrow.Array, stringsReplacer func(string) string, res []string) ([]string, error) {
 	if w.customTypeConverter != nil {
 		result, handled := w.customTypeConverter(typ, col)
 		if handled {
 			if len(result) != col.Len() {
 				return nil, fmt.Errorf("%w: custom type converter returned %d values for column with %d rows", arrow.ErrInvalid, len(result), col.Len())
 			}
-			return append([]string(nil), result...), nil
+			return append(res[:0], result...), nil
 		}
 	}
 
-	res := make([]string, col.Len())
+	if cap(res) < col.Len() {
+		res = make([]string, col.Len())
+	} else {
+		res = res[:col.Len()]
+	}
 	switch typ.(type) {
 	case *arrow.BooleanType:
 		arr := col.(*array.Boolean)
@@ -165,6 +169,16 @@ func (w *Writer) transformColToStringArr(typ arrow.DataType, col arrow.Array, st
 				res[i] = w.nullValue
 			}
 		}
+	case *arrow.Time64Type:
+		arr := col.(*array.Time64)
+		unit := typ.(*arrow.Time64Type).Unit
+		for i := 0; i < arr.Len(); i++ {
+			if arr.IsValid(i) {
+				res[i] = arr.Value(i).FormattedString(unit)
+			} else {
+				res[i] = w.nullValue
+			}
+		}
 	case *arrow.Date32Type:
 		arr := col.(*array.Date32)
 		for i := 0; i < arr.Len(); i++ {
@@ -179,6 +193,16 @@ func (w *Writer) transformColToStringArr(typ arrow.DataType, col arrow.Array, st
 		for i := 0; i < arr.Len(); i++ {
 			if arr.IsValid(i) {
 				res[i] = arr.Value(i).FormattedString()
+			} else {
+				res[i] = w.nullValue
+			}
+		}
+	case *arrow.Time32Type:
+		arr := col.(*array.Time32)
+		unit := typ.(*arrow.Time32Type).Unit
+		for i := 0; i < arr.Len(); i++ {
+			if arr.IsValid(i) {
+				res[i] = arr.Value(i).FormattedString(unit)
 			} else {
 				res[i] = w.nullValue
 			}
@@ -243,7 +267,7 @@ func (w *Writer) transformColToStringArr(typ arrow.DataType, col arrow.Array, st
 			}
 			start, end := arr.ValueOffsets(i)
 			list := array.NewSlice(listVals, start, end)
-			values, err := w.transformColToStringArr(list.DataType(), list, stringsReplacer)
+			values, err := w.transformColToStringArr(list.DataType(), list, stringsReplacer, nil)
 			if err != nil {
 				list.Release()
 				return nil, err

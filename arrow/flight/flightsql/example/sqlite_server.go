@@ -578,7 +578,8 @@ func scalarToIFace(s scalar.Scalar) (interface{}, error) {
 	case *scalar.String:
 		return string(val.Value.Bytes()), nil
 	case *scalar.Binary:
-		return val.Value.Bytes(), nil
+		// Callers keep parameters beyond the lifetime of the source buffer.
+		return bytes.Clone(val.Value.Bytes()), nil
 	case scalar.DateScalar:
 		return val.ToTime(), nil
 	case scalar.TimeScalar:
@@ -618,11 +619,10 @@ func getParamsForStatement(rdr flight.MessageReader) (params [][]interface{}, er
 				if err != nil {
 					return nil, err
 				}
+				invokeParams[c], err = scalarToIFace(sc)
 				if r, ok := sc.(scalar.Releasable); ok {
 					r.Release()
 				}
-
-				invokeParams[c], err = scalarToIFace(sc)
 				if err != nil {
 					return nil, err
 				}

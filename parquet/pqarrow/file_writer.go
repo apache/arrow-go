@@ -30,6 +30,7 @@ import (
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/file"
+	"github.com/apache/arrow-go/v18/parquet/internal/cdc"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 )
 
@@ -135,6 +136,9 @@ type FileWriter struct {
 	colIdx     int
 	closed     bool
 	closeErr   error
+	// chunkers holds one chunker per leaf column, or nil when content-defined
+	// chunking is disabled.
+	chunkers []*cdc.Chunker
 }
 
 // NewFileWriter returns a writer for writing Arrow directly to a parquetfile, rather than
@@ -170,6 +174,16 @@ func NewFileWriter(arrschema *arrow.Schema, w io.Writer, props *parquet.WriterPr
 		meta.Append("ARROW:schema", base64.StdEncoding.EncodeToString(serializedSchema))
 	}
 
+	var chunkers []*cdc.Chunker
+	if opts, ok := props.ContentDefinedChunking(); ok {
+		chunkers = make([]*cdc.Chunker, pqschema.NumColumns())
+		for i := range chunkers {
+			if chunkers[i], err = cdc.NewChunker(opts); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	schemaNode := pqschema.Root()
 	baseWriter, err := file.NewParquetWriterWithError(w, schemaNode, file.WithWriterProps(props), file.WithWriteMetadata(meta))
 	if err != nil {
@@ -181,7 +195,7 @@ func NewFileWriter(arrschema *arrow.Schema, w io.Writer, props *parquet.WriterPr
 		return nil, err
 	}
 
-	return &FileWriter{wr: baseWriter, schema: arrschema, manifest: manifest, arrowProps: arrprops, ctx: NewArrowWriteContext(context.TODO(), &arrprops)}, nil
+	return &FileWriter{wr: baseWriter, schema: arrschema, manifest: manifest, arrowProps: arrprops, chunkers: chunkers, ctx: NewArrowWriteContext(context.TODO(), &arrprops)}, nil
 }
 
 // NewRowGroup does what it says on the tin, creates a new row group in the underlying file.
@@ -212,7 +226,8 @@ func (fw *FileWriter) NewRowGroupChecked() error {
 
 // NewBufferedRowGroup starts a new memory Buffered Row Group to allow writing columns / records
 // without immediately flushing them to disk. This allows using WriteBuffered to write records
-// and decide where to break your row group based on the TotalBytesWritten rather than on the max
+// and decide where to break your row group based on RowGroupEstimatedBufferedBytes (or
+// RowGroupTotalBytesWritten for already-flushed pages) rather than on the max
 // row group len. If using Records, this should be paired with WriteBuffered, while
 // Write will always write a new record as a row group in and of itself.
 // It panics if closing the previous row group or starting the new row group fails.
@@ -269,10 +284,39 @@ func (fw *FileWriter) RowGroupTotalCompressedBytes() int64 {
 }
 
 // RowGroupTotalBytesWritten returns the total number of bytes written and flushed out in
-// the current row group.
+// the current row group. It counts only already-flushed pages and does not include
+// data still buffered in column encoders. To estimate total in-memory row-group
+// buffering across buffered pages and unflushed encoder data, use
+// RowGroupEstimatedBufferedBytes (or RowGroupEstimatedBufferedStats for the
+// unflushed-encoder breakdown).
 func (fw *FileWriter) RowGroupTotalBytesWritten() int64 {
 	if fw.rgw != nil {
 		return fw.rgw.TotalBytesWritten()
+	}
+	return 0
+}
+
+// RowGroupEstimatedBufferedStats returns the estimated byte sizes of unflushed
+// data currently buffered in memory by open column writers in the current row
+// group (values, active dictionaries, and encoded definition/repetition levels).
+// It does not include reusable scratch buffers, dictionary hash-table overhead,
+// or bloom filters. Returns zero when no row group is open or after Close.
+func (fw *FileWriter) RowGroupEstimatedBufferedStats() file.BufferedStats {
+	if p, ok := fw.rgw.(file.BufferedStatsProvider); ok {
+		return p.EstimatedBufferedStats()
+	}
+	return file.BufferedStats{}
+}
+
+// RowGroupEstimatedBufferedBytes returns the estimated total bytes currently
+// buffered in memory for the current row group, including buffered pages in
+// memory plus unflushed encoder values, active dictionaries, and encoded
+// definition/repetition levels. It does not include reusable scratch buffers,
+// dictionary hash-table overhead, or bloom filters. Returns 0 when no row
+// group is open or after Close.
+func (fw *FileWriter) RowGroupEstimatedBufferedBytes() int64 {
+	if p, ok := fw.rgw.(file.BufferedStatsProvider); ok {
+		return p.EstimatedBufferedBytes()
 	}
 	return 0
 }
@@ -298,8 +342,11 @@ func (fw *FileWriter) NumRows() int {
 // based on the record length and max row group length.
 //
 // Additionally, it allows to manually break your row group by
-// checking RowGroupTotalBytesWritten and calling NewBufferedRowGroup,
-// while Write will always create at least 1 row group for the record.
+// checking RowGroupEstimatedBufferedBytes (which estimates encoded bytes across
+// buffered pages and unflushed encoder data, not full Go heap allocations) or
+// RowGroupTotalBytesWritten (for already-flushed pages) and calling
+// NewBufferedRowGroup or NewBufferedRowGroupChecked, while Write will always
+// create at least 1 row group for the record.
 //
 // Performance-wise WriteBuffered might be more favorable than Write if you're dealing with:
 // * a loose memory environment (meaning you have a lot of memory to utilize)
@@ -527,7 +574,7 @@ func (fw *FileWriter) WriteColumnChunked(data *arrow.Chunked, offset, size int64
 	if fw.closed {
 		return fmt.Errorf("invalid write call: FileWriter is already closed")
 	}
-	acw, err := newArrowColumnWriter(data, offset, size, fw.manifest, fw.rgw, fw.colIdx)
+	acw, err := newArrowColumnWriter(data, offset, size, fw.manifest, fw.rgw, fw.colIdx, fw.chunkers)
 	if err != nil {
 		return err
 	}

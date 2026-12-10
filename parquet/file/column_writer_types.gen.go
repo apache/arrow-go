@@ -69,7 +69,7 @@ func NewInt32ColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager 
 func (w *Int32ColumnChunkWriter) WriteBatch(values []int32, defLevels, repLevels []int16) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	// We check for DataPage limits only after we have inserted the values. If a user
@@ -135,7 +135,7 @@ func (w *Int32ColumnChunkWriter) WriteBatchSpaced(values []int32, defLevels, rep
 func (w *Int32ColumnChunkWriter) WriteBatchSpacedWithError(values []int32, defLevels, repLevels []int16, validBits []byte, validBitsOffset int64) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	length := len(defLevels)
@@ -237,7 +237,7 @@ func (w *Int32ColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -273,12 +273,16 @@ func (w *Int32ColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *Int32ColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *Int32ColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.Int32EncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.Int32Encoder)
+	nextEnc := encoding.Int32EncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.Int32Encoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -291,13 +295,13 @@ func (w *Int32ColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -340,7 +344,7 @@ func NewInt64ColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager 
 func (w *Int64ColumnChunkWriter) WriteBatch(values []int64, defLevels, repLevels []int16) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	// We check for DataPage limits only after we have inserted the values. If a user
@@ -406,7 +410,7 @@ func (w *Int64ColumnChunkWriter) WriteBatchSpaced(values []int64, defLevels, rep
 func (w *Int64ColumnChunkWriter) WriteBatchSpacedWithError(values []int64, defLevels, repLevels []int16, validBits []byte, validBitsOffset int64) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	length := len(defLevels)
@@ -508,7 +512,7 @@ func (w *Int64ColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -544,12 +548,16 @@ func (w *Int64ColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *Int64ColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *Int64ColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.Int64EncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.Int64Encoder)
+	nextEnc := encoding.Int64EncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.Int64Encoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -562,13 +570,13 @@ func (w *Int64ColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -611,7 +619,7 @@ func NewInt96ColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager 
 func (w *Int96ColumnChunkWriter) WriteBatch(values []parquet.Int96, defLevels, repLevels []int16) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	// We check for DataPage limits only after we have inserted the values. If a user
@@ -677,7 +685,7 @@ func (w *Int96ColumnChunkWriter) WriteBatchSpaced(values []parquet.Int96, defLev
 func (w *Int96ColumnChunkWriter) WriteBatchSpacedWithError(values []parquet.Int96, defLevels, repLevels []int16, validBits []byte, validBitsOffset int64) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	length := len(defLevels)
@@ -779,7 +787,7 @@ func (w *Int96ColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -815,12 +823,16 @@ func (w *Int96ColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *Int96ColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *Int96ColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.Int96EncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.Int96Encoder)
+	nextEnc := encoding.Int96EncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.Int96Encoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -833,13 +845,13 @@ func (w *Int96ColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -888,7 +900,7 @@ func NewFloat32ColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, page
 func (w *Float32ColumnChunkWriter) WriteBatch(values []float32, defLevels, repLevels []int16) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	// We check for DataPage limits only after we have inserted the values. If a user
@@ -954,7 +966,7 @@ func (w *Float32ColumnChunkWriter) WriteBatchSpaced(values []float32, defLevels,
 func (w *Float32ColumnChunkWriter) WriteBatchSpacedWithError(values []float32, defLevels, repLevels []int16, validBits []byte, validBitsOffset int64) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	length := len(defLevels)
@@ -1056,7 +1068,7 @@ func (w *Float32ColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -1092,12 +1104,16 @@ func (w *Float32ColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *Float32ColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *Float32ColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.Float32EncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.Float32Encoder)
+	nextEnc := encoding.Float32EncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.Float32Encoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -1110,13 +1126,13 @@ func (w *Float32ColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -1165,7 +1181,7 @@ func NewFloat64ColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, page
 func (w *Float64ColumnChunkWriter) WriteBatch(values []float64, defLevels, repLevels []int16) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	// We check for DataPage limits only after we have inserted the values. If a user
@@ -1231,7 +1247,7 @@ func (w *Float64ColumnChunkWriter) WriteBatchSpaced(values []float64, defLevels,
 func (w *Float64ColumnChunkWriter) WriteBatchSpacedWithError(values []float64, defLevels, repLevels []int16, validBits []byte, validBitsOffset int64) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	length := len(defLevels)
@@ -1333,7 +1349,7 @@ func (w *Float64ColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -1369,12 +1385,16 @@ func (w *Float64ColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *Float64ColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *Float64ColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.Float64EncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.Float64Encoder)
+	nextEnc := encoding.Float64EncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.Float64Encoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -1387,13 +1407,13 @@ func (w *Float64ColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -1439,7 +1459,7 @@ func NewBooleanColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, page
 func (w *BooleanColumnChunkWriter) WriteBatch(values []bool, defLevels, repLevels []int16) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	// We check for DataPage limits only after we have inserted the values. If a user
@@ -1505,7 +1525,7 @@ func (w *BooleanColumnChunkWriter) WriteBatchSpaced(values []bool, defLevels, re
 func (w *BooleanColumnChunkWriter) WriteBatchSpacedWithError(values []bool, defLevels, repLevels []int16, validBits []byte, validBitsOffset int64) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	length := len(defLevels)
@@ -1542,7 +1562,7 @@ func (w *BooleanColumnChunkWriter) WriteBatchSpacedWithError(values []bool, defL
 func (w *BooleanColumnChunkWriter) WriteBitmapBatch(bitmap []byte, bitmapOffset int64, numValues int, defLevels, repLevels []int16) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 
@@ -1587,7 +1607,7 @@ func (w *BooleanColumnChunkWriter) WriteBitmapBatchSpaced(bitmap []byte, bitmapO
 func (w *BooleanColumnChunkWriter) WriteBitmapBatchSpacedWithError(bitmap []byte, bitmapOffset int64, numValues int, defLevels, repLevels []int16, validBits []byte, validBitsOffset int64) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	length := len(defLevels)
@@ -1750,7 +1770,7 @@ func (w *BooleanColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -1786,12 +1806,16 @@ func (w *BooleanColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *BooleanColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *BooleanColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.BooleanEncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.BooleanEncoder)
+	nextEnc := encoding.BooleanEncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.BooleanEncoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -1804,13 +1828,13 @@ func (w *BooleanColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -1853,7 +1877,7 @@ func NewByteArrayColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pa
 func (w *ByteArrayColumnChunkWriter) WriteBatch(values []parquet.ByteArray, defLevels, repLevels []int16) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	// We check for DataPage limits only after we have inserted the values. If a user
@@ -1980,7 +2004,7 @@ func (w *ByteArrayColumnChunkWriter) WriteBatchSpaced(values []parquet.ByteArray
 func (w *ByteArrayColumnChunkWriter) WriteBatchSpacedWithError(values []parquet.ByteArray, defLevels, repLevels []int16, validBits []byte, validBitsOffset int64) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	length := len(defLevels)
@@ -2156,7 +2180,7 @@ func (w *ByteArrayColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -2192,12 +2216,16 @@ func (w *ByteArrayColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *ByteArrayColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *ByteArrayColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.ByteArrayEncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.ByteArrayEncoder)
+	nextEnc := encoding.ByteArrayEncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.ByteArrayEncoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -2210,13 +2238,13 @@ func (w *ByteArrayColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -2259,7 +2287,7 @@ func NewFixedLenByteArrayColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBui
 func (w *FixedLenByteArrayColumnChunkWriter) WriteBatch(values []parquet.FixedLenByteArray, defLevels, repLevels []int16) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	// We check for DataPage limits only after we have inserted the values. If a user
@@ -2386,7 +2414,7 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchSpaced(values []parquet.F
 func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchSpacedWithError(values []parquet.FixedLenByteArray, defLevels, repLevels []int16, validBits []byte, validBitsOffset int64) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	length := len(defLevels)
@@ -2545,7 +2573,7 @@ func (w *FixedLenByteArrayColumnChunkWriter) checkDictionarySizeLimit() {
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
-		w.FallbackToPlain()
+		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
 		return
 	}
 
@@ -2581,12 +2609,16 @@ func (w *FixedLenByteArrayColumnChunkWriter) checkDictionarySizeLimit() {
 // dictionary page is emitted only if a dict-encoded data page had already
 // been cut before the overflow — otherwise the dictionary is discarded.
 func (w *FixedLenByteArrayColumnChunkWriter) FallbackToPlain() {
+	w.fallbackToEncoding(parquet.Encodings.Plain)
+}
+
+func (w *FixedLenByteArrayColumnChunkWriter) fallbackToEncoding(enc parquet.Encoding) {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		return
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
-	plainEnc := encoding.FixedLenByteArrayEncoderTraits.Encoder(format.Encoding(parquet.Encodings.Plain), false, w.descr, w.mem).(encoding.FixedLenByteArrayEncoder)
+	nextEnc := encoding.FixedLenByteArrayEncoderTraits.Encoder(format.Encoding(enc), false, w.descr, w.mem).(encoding.FixedLenByteArrayEncoder)
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
@@ -2599,13 +2631,13 @@ func (w *FixedLenByteArrayColumnChunkWriter) FallbackToPlain() {
 		panic(err)
 	}
 
-	if err := dictEnc.FallBackTo(plainEnc); err != nil {
+	if err := dictEnc.FallBackTo(nextEnc); err != nil {
 		panic(err)
 	}
 
 	dictEnc.Release()
-	w.currentEncoder = plainEnc
-	w.encoding = parquet.Encodings.Plain
+	w.currentEncoder = nextEnc
+	w.encoding = enc
 	w.fallbackToNonDict = true
 }
 
@@ -2613,6 +2645,13 @@ func (w *FixedLenByteArrayColumnChunkWriter) FallbackToPlain() {
 // and writer properties to determine the correct type of column writer to construct and whether
 // or not to use dictionary encoding.
 func NewColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager PageWriter, props *parquet.WriterProperties) ColumnChunkWriter {
+	if err := validateDictionarySizeFallback(meta.Descr(), props); err != nil {
+		panic(err)
+	}
+	return newColumnChunkWriter(meta, pager, props, -1, -1)
+}
+
+func newColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager PageWriter, props *parquet.WriterProperties, rowGroup, column int) ColumnChunkWriter {
 	descr := meta.Descr()
 	useDict := props.DictionaryEnabledFor(descr.Path()) && descr.PhysicalType() != parquet.Types.Boolean && descr.PhysicalType() != parquet.Types.Int96
 	enc := props.EncodingFor(descr.Path())
@@ -2622,21 +2661,37 @@ func NewColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager PageW
 
 	switch descr.PhysicalType() {
 	case parquet.Types.Int32:
-		return NewInt32ColumnChunkWriter(meta, pager, useDict, enc, props)
+		w := NewInt32ColumnChunkWriter(meta, pager, useDict, enc, props)
+		w.rowGroupOrdinal, w.columnOrdinal = rowGroup, column
+		return w
 	case parquet.Types.Int64:
-		return NewInt64ColumnChunkWriter(meta, pager, useDict, enc, props)
+		w := NewInt64ColumnChunkWriter(meta, pager, useDict, enc, props)
+		w.rowGroupOrdinal, w.columnOrdinal = rowGroup, column
+		return w
 	case parquet.Types.Int96:
-		return NewInt96ColumnChunkWriter(meta, pager, useDict, enc, props)
+		w := NewInt96ColumnChunkWriter(meta, pager, useDict, enc, props)
+		w.rowGroupOrdinal, w.columnOrdinal = rowGroup, column
+		return w
 	case parquet.Types.Float:
-		return NewFloat32ColumnChunkWriter(meta, pager, useDict, enc, props)
+		w := NewFloat32ColumnChunkWriter(meta, pager, useDict, enc, props)
+		w.rowGroupOrdinal, w.columnOrdinal = rowGroup, column
+		return w
 	case parquet.Types.Double:
-		return NewFloat64ColumnChunkWriter(meta, pager, useDict, enc, props)
+		w := NewFloat64ColumnChunkWriter(meta, pager, useDict, enc, props)
+		w.rowGroupOrdinal, w.columnOrdinal = rowGroup, column
+		return w
 	case parquet.Types.Boolean:
-		return NewBooleanColumnChunkWriter(meta, pager, useDict, enc, props)
+		w := NewBooleanColumnChunkWriter(meta, pager, useDict, enc, props)
+		w.rowGroupOrdinal, w.columnOrdinal = rowGroup, column
+		return w
 	case parquet.Types.ByteArray:
-		return NewByteArrayColumnChunkWriter(meta, pager, useDict, enc, props)
+		w := NewByteArrayColumnChunkWriter(meta, pager, useDict, enc, props)
+		w.rowGroupOrdinal, w.columnOrdinal = rowGroup, column
+		return w
 	case parquet.Types.FixedLenByteArray:
-		return NewFixedLenByteArrayColumnChunkWriter(meta, pager, useDict, enc, props)
+		w := NewFixedLenByteArrayColumnChunkWriter(meta, pager, useDict, enc, props)
+		w.rowGroupOrdinal, w.columnOrdinal = rowGroup, column
+		return w
 	default:
 		panic("unimplemented")
 	}

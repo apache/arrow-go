@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -45,6 +46,7 @@ type readerCtx struct {
 	colFactory     itrFactory
 	filterLeaves   bool
 	includedLeaves map[int]bool
+	props          ArrowReadProperties
 }
 
 func (r readerCtx) includesLeaf(idx int) bool {
@@ -219,6 +221,10 @@ func (fr *FileReader) allRowGroupFactory() itrFactory {
 //
 // IncludedLeaves and RowGroups are used to specify precisely which leaf indexes and row groups to read a subset of.
 func (fr *FileReader) GetFieldReader(ctx context.Context, i int, includedLeaves map[int]bool, rowGroups []int) (*ColumnReader, error) {
+	return fr.getFieldReader(ctx, i, includedLeaves, rowGroups, fr.Props)
+}
+
+func (fr *FileReader) getFieldReader(ctx context.Context, i int, includedLeaves map[int]bool, rowGroups []int, props ArrowReadProperties) (*ColumnReader, error) {
 	if i < 0 || i >= len(fr.Manifest.Fields) {
 		return nil, fmt.Errorf("%w: invalid field index chosen %d, there are only %d fields", arrow.ErrIndex, i, len(fr.Manifest.Fields))
 	}
@@ -232,6 +238,7 @@ func (fr *FileReader) GetFieldReader(ctx context.Context, i int, includedLeaves 
 		colFactory:     rowGroupFactory(rowGroups),
 		filterLeaves:   true,
 		includedLeaves: includedLeaves,
+		props:          props,
 	})
 	return fr.getReader(ctx, &fr.Manifest.Fields[i], *fr.Manifest.Fields[i].Field)
 }
@@ -253,9 +260,10 @@ func (fr *FileReader) GetFieldReaders(ctx context.Context, colIndices, rowGroups
 	out := make([]*ColumnReader, len(fieldIndices))
 	outFields := make([]arrow.Field, len(fieldIndices))
 
-	if !fr.Props.Parallel {
+	conc := fr.Props.columnConcurrency(len(fieldIndices))
+	if conc <= 1 {
 		for idx, fidx := range fieldIndices {
-			rdr, err := fr.GetFieldReader(ctx, fidx, includedLeaves, rowGroups)
+			rdr, err := fr.getFieldReader(ctx, fidx, includedLeaves, rowGroups, fr.Props)
 			if err != nil {
 				for _, rdr := range out {
 					if rdr != nil {
@@ -271,17 +279,14 @@ func (fr *FileReader) GetFieldReaders(ctx context.Context, colIndices, rowGroups
 		return out, arrow.NewSchema(outFields, fr.Manifest.SchemaMeta), nil
 	}
 
-	// Load batches in parallel
-	// When reading structs with large numbers of columns, the serial load is very slow.
-	// This is especially true when reading Cloud Storage. Loading concurrently
-	// greatly improves performance.
-	// GetFieldReader causes read operations, when issued serially on large numbers of columns,
-	// this is super time consuming. Get field readers concurrently.
+	// Nested struct children of these readers run serially, so each outer worker
+	// stays within MaxConcurrency instead of multiplying across nesting levels.
+	childProps := fr.Props.childProps()
 	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(conc)
 	for idx, fidx := range fieldIndices {
-		idx, fidx := idx, fidx // create concurrent copy
 		g.Go(func() error {
-			rdr, err := fr.GetFieldReader(gctx, fidx, includedLeaves, rowGroups)
+			rdr, err := fr.getFieldReader(gctx, fidx, includedLeaves, rowGroups, childProps)
 			if err != nil {
 				return err
 			}
@@ -394,7 +399,8 @@ func (fr *FileReader) ReadRowGroups(ctx context.Context, indices, rowGroups []in
 		return nil, err
 	}
 
-	if !fr.Props.Parallel {
+	np := fr.Props.columnConcurrency(len(readers))
+	if np <= 1 {
 		columns := make([]arrow.Column, sc.NumFields())
 		defer releaseColumns(columns)
 		defer func() {
@@ -432,15 +438,10 @@ func (fr *FileReader) ReadRowGroups(ctx context.Context, indices, rowGroups []in
 
 	// producer-consumer parallelization
 	var (
-		np      = 1
 		wg      sync.WaitGroup
 		ch      = make(chan readerInfo, len(readers))
 		results = make(chan resultPair, 2)
 	)
-
-	if fr.Props.Parallel {
-		np = len(readers)
-	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -536,6 +537,7 @@ func (fr *FileReader) getColumnReader(ctx context.Context, i int, colFactory itr
 		mem:          fr.mem,
 		colFactory:   colFactory,
 		filterLeaves: false,
+		props:        fr.Props,
 	})
 
 	return fr.getReader(ctx, &fr.Manifest.Fields[i], *fr.Manifest.Fields[i].Field)
@@ -616,15 +618,37 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 		}
 	}
 
-	// TODO(mtopol): add optimizations to pre-buffer data from the file
+	if fr.Props.PreBuffer {
+		if err := fr.rdr.PreBuffer(rowGroups, colIndices, fr.Props.CacheOptions); err != nil {
+			return nil, err
+		}
+	}
 
 	readers, sc, err := fr.GetFieldReaders(ctx, colIndices, rowGroups)
+	if err == nil && len(readers) == 0 {
+		err = errors.New("no leaf column readers matched col indices")
+	}
 	if err != nil {
+		if fr.Props.PreBuffer {
+			// Drop slices buffered for row groups whose column readers were not built.
+			_ = fr.rdr.PreBuffer(nil, nil, parquet.CacheOptions{})
+		}
 		return nil, err
 	}
 
-	if len(readers) == 0 {
-		return nil, errors.New("no leaf column readers matched col indices")
+	var rgEnds []int64
+	if fr.Props.PreBuffer && len(rowGroups) > 1 {
+		rgEnds = make([]int64, 0, len(rowGroups))
+		var end int64
+		for _, rg := range rowGroups {
+			if n := fr.rdr.MetaData().RowGroup(rg).NumRows(); n > 0 {
+				end += n
+				rgEnds = append(rgEnds, end)
+			}
+		}
+		if len(rgEnds) <= 1 {
+			rgEnds = nil
+		}
 	}
 
 	var batchSize int64
@@ -636,14 +660,45 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 	rr := &recordReader{
 		numRows:      nrows,
 		batchSize:    batchSize,
-		parallel:     fr.Props.Parallel,
+		concurrency:  fr.Props.columnConcurrency(len(readers)),
 		sc:           sc,
 		fieldReaders: readers,
 		mem:          fr.mem,
 		selection:    selection,
+		rgEnds:       rgEnds,
 	}
 	rr.refCount.Add(1)
 	return rr, nil
+}
+
+// hasSelectedReader reports whether field holds a selected leaf. Maps are always
+// built once reached, matching getReader's disabled leaf filtering for them.
+func hasSelectedReader(field *SchemaField, rctx readerCtx) bool {
+	if !rctx.filterLeaves {
+		return true
+	}
+	if len(field.Children) == 0 {
+		return field.IsLeaf() && rctx.includesLeaf(field.ColIndex)
+	}
+	if field.Field != nil {
+		typ := field.Field.Type
+		for {
+			ext, ok := typ.(arrow.ExtensionType)
+			if !ok {
+				break
+			}
+			typ = ext.StorageType()
+		}
+		if _, ok := typ.(*arrow.MapType); ok {
+			return true
+		}
+	}
+	for i := range field.Children {
+		if hasSelectedReader(&field.Children[i], rctx) {
+			return true
+		}
+	}
+	return false
 }
 
 func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowField arrow.Field) (out *ColumnReader, err error) {
@@ -656,7 +711,7 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 			return nil, nil
 		}
 
-		out, err = newLeafReader(&rctx, field.Field, rctx.colFactory(field.ColIndex, rctx.rdr), field.LevelInfo, fr.Props, fr.rdr.BufferPool())
+		out, err = newLeafReader(&rctx, field.Field, rctx.colFactory(field.ColIndex, rctx.rdr), field.LevelInfo, rctx.props, fr.rdr.BufferPool())
 		return
 	}
 
@@ -675,8 +730,19 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 		childReaders := make([]*ColumnReader, len(field.Children))
 		childFields := make([]arrow.Field, len(field.Children))
 
-		if !fr.Props.Parallel {
+		conc := rctx.props.columnConcurrency(len(field.Children))
+		if conc > 1 && rctx.filterLeaves {
+			selectedChildren := 0
+			for i := range field.Children {
+				if hasSelectedReader(&field.Children[i], rctx) {
+					selectedChildren++
+				}
+			}
+			conc = rctx.props.columnConcurrency(selectedChildren)
+		}
+		if conc <= 1 {
 			// Serial reads build the child readers in order, without a goroutine per child.
+			// A single selected subtree keeps the full budget instead of being downgraded.
 			for n, child := range field.Children {
 				var reader *ColumnReader
 				reader, err = fr.getReader(ctx, &child, *child.Field)
@@ -686,18 +752,17 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 				if reader == nil {
 					continue
 				}
-				childFields[n] = *child.Field
+				childFields[n] = *reader.Field()
 				childReaders[n] = reader
 			}
 		} else {
-			// Get child field readers concurrently
-			// 'getReader' causes a read operation.  Issue the 'reads' concurrently
-			// When reading structs with large numbers of columns, the serial load is very slow.
-			// This is especially true when reading Cloud Storage. Loading concurrently
-			// greatly improves performance.
-			g, gctx := errgroup.WithContext(ctx)
+			childRctx := rctx
+			childRctx.props = rctx.props.childProps()
+			childCtx := context.WithValue(ctx, rdrCtxKey{}, childRctx)
+
+			g, gctx := errgroup.WithContext(childCtx)
+			g.SetLimit(conc)
 			for n, child := range field.Children {
-				n, child := n, child
 				g.Go(func() error {
 					reader, err := fr.getReader(gctx, &child, *child.Field)
 					if err != nil {
@@ -706,7 +771,7 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 					if reader == nil {
 						return nil
 					}
-					childFields[n] = *child.Field
+					childFields[n] = *reader.Field()
 					childReaders[n] = reader
 					return nil
 				})
@@ -734,7 +799,7 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 			Name: arrowField.Name, Nullable: arrowField.Nullable,
 			Metadata: arrowField.Metadata, Type: arrow.StructOf(childFields...),
 		}
-		out = newStructReader(&rctx, &filtered, field.LevelInfo, childReaders, fr.Props)
+		out = newStructReader(&rctx, &filtered, field.LevelInfo, childReaders, rctx.props)
 	case arrow.LIST, arrow.LARGE_LIST, arrow.FIXED_SIZE_LIST, arrow.MAP:
 		child := field.Children[0]
 
@@ -743,13 +808,9 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 		// Disable leaf filtering when reading a map's key-value struct.
 		childCtx := ctx
 		if _, isMap := arrowField.Type.(*arrow.MapType); isMap {
-			childCtx = context.WithValue(ctx, rdrCtxKey{}, readerCtx{
-				rdr:            rctx.rdr,
-				mem:            rctx.mem,
-				colFactory:     rctx.colFactory,
-				filterLeaves:   false, // Don't filter leaves for map key-value struct
-				includedLeaves: rctx.includedLeaves,
-			})
+			mapRctx := rctx
+			mapRctx.filterLeaves = false // Don't filter leaves for map key-value struct
+			childCtx = context.WithValue(ctx, rdrCtxKey{}, mapRctx)
 		}
 
 		childReader, err := fr.getReader(childCtx, &child, *child.Field)
@@ -761,21 +822,33 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 		}
 		defer childReader.Release()
 
-		switch arrowField.Type.(type) {
+		switch dt := arrowField.Type.(type) {
 		case *arrow.MapType:
 			if len(child.Children) != 2 {
 				arrowField.Type = arrow.ListOf(childReader.Field().Type)
 			}
-			out = newListReader(&rctx, &arrowField, field.LevelInfo, childReader, fr.Props)
-		case *arrow.ListType, *arrow.LargeListType:
-			out = newListReader(&rctx, &arrowField, field.LevelInfo, childReader, fr.Props)
+			out = newListReader(&rctx, &arrowField, field.LevelInfo, childReader, rctx.props)
+		case *arrow.ListType:
+			arrowField.Type = arrow.ListOfField(listElemField(dt.ElemField(), childReader))
+			out = newListReader(&rctx, &arrowField, field.LevelInfo, childReader, rctx.props)
+		case *arrow.LargeListType:
+			arrowField.Type = arrow.LargeListOfField(listElemField(dt.ElemField(), childReader))
+			out = newListReader(&rctx, &arrowField, field.LevelInfo, childReader, rctx.props)
 		case *arrow.FixedSizeListType:
-			out = newFixedSizeListReader(&rctx, &arrowField, field.LevelInfo, childReader, fr.Props)
+			arrowField.Type = arrow.FixedSizeListOfField(dt.Len(), listElemField(dt.ElemField(), childReader))
+			out = newFixedSizeListReader(&rctx, &arrowField, field.LevelInfo, childReader, rctx.props)
 		default:
 			return nil, fmt.Errorf("unknown list type: %s", field.Field.String())
 		}
 	}
 	return
+}
+
+// listElemField returns elem with the type read by childReader, which leaves
+// out any nested fields that were not selected.
+func listElemField(elem arrow.Field, childReader *ColumnReader) arrow.Field {
+	elem.Type = childReader.Field().Type
+	return elem
 }
 
 // RowGroupReader is a reader for getting data only from a single row group of the file
@@ -873,13 +946,15 @@ func (c *columnIterator) Descr() *schema.Column { return c.schema.Column(c.index
 type recordReader struct {
 	numRows      int64
 	batchSize    int64
-	parallel     bool
+	concurrency  int
 	sc           *arrow.Schema
 	fieldReaders []*ColumnReader
 	cur          arrow.RecordBatch
 	err          error
 	mem          memory.Allocator
 	selection    *rowRangeSelection
+	rgEnds       []int64
+	curRow       int64
 
 	refCount atomic.Int64
 }
@@ -905,22 +980,26 @@ func (r *recordReader) seekToInputRow(row int64) error {
 		return fmt.Errorf("invalid row index %d, file only has %d rows", row, r.numRows)
 	}
 
-	var (
-		np = 1
-		g  errgroup.Group
-	)
-
-	if r.parallel {
-		np = len(r.fieldReaders)
+	if r.concurrency <= 1 {
+		for _, fr := range r.fieldReaders {
+			if err := fr.SeekToRow(row); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 
-	g.SetLimit(np)
+	var g errgroup.Group
+	g.SetLimit(r.concurrency)
 	for _, fr := range r.fieldReaders {
-		fr := fr
 		g.Go(func() error { return fr.SeekToRow(row) })
 	}
 
-	return g.Wait()
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	r.curRow = row
+	return nil
 }
 
 func (r *recordReader) Retain() {
@@ -945,9 +1024,21 @@ func (r *recordReader) Release() {
 
 func (r *recordReader) Schema() *arrow.Schema { return r.sc }
 
-func (r *recordReader) readBatch(batchSize int64) bool {
+func (r *recordReader) remainingInCurrentRG() int64 {
+	if len(r.rgEnds) == 0 || r.curRow >= r.numRows {
+		return 0
+	}
+	idx := sort.Search(len(r.rgEnds), func(i int) bool {
+		return r.rgEnds[i] > r.curRow
+	})
+	if idx >= len(r.rgEnds) {
+		return 0
+	}
+	return r.rgEnds[idx] - r.curRow
+}
+
+func (r *recordReader) readBatchCols(batchSize int64) ([]arrow.Array, error) {
 	cols := make([]arrow.Array, len(r.sc.Fields()))
-	defer releaseArrays(cols)
 	readField := func(idx int, rdr *ColumnReader) error {
 		data, err := rdr.NextBatch(batchSize)
 		if err != nil {
@@ -969,30 +1060,29 @@ func (r *recordReader) readBatch(batchSize int64) bool {
 		return nil
 	}
 
-	if !r.parallel {
+	if r.concurrency <= 1 {
 		for idx, rdr := range r.fieldReaders {
 			if err := readField(idx, rdr); err != nil {
-				r.err = err
-				return false
+				releaseArrays(cols)
+				return nil, err
 			}
 		}
 
-		r.cur = array.NewRecordBatch(r.sc, cols, -1)
-		return true
+		return cols, nil
 	}
 
 	var (
-		wg    sync.WaitGroup
-		np    = len(cols)
-		ch    = make(chan int, np)
-		errch = make(chan error, np)
+		wg sync.WaitGroup
+		// Buffer all field indices so sending never blocks if workers exit early on error.
+		ch    = make(chan int, len(r.fieldReaders))
+		errch = make(chan error, r.concurrency)
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	wg.Add(np)
-	for i := 0; i < np; i++ {
+	wg.Add(r.concurrency)
+	for i := 0; i < r.concurrency; i++ {
 		go func() {
 			defer wg.Done()
 			for {
@@ -1022,17 +1112,92 @@ func (r *recordReader) readBatch(batchSize int64) bool {
 	wg.Wait()
 	close(errch)
 
-	var ok bool
-	// check for any errors
-	if r.err, ok = <-errch; ok {
-		// return the first error that was reported and drain
-		// any remaining errors from the channel before returning.
+	if err, ok := <-errch; ok {
 		for range errch {
 		}
+		releaseArrays(cols)
+		return nil, err
+	}
+
+	return cols, nil
+}
+
+func (r *recordReader) readBatch(batchSize int64) bool {
+	if rem := r.remainingInCurrentRG(); rem == 0 || batchSize <= rem {
+		cols, err := r.readBatchCols(batchSize)
+		if err != nil {
+			r.err = err
+			return false
+		}
+		r.cur = array.NewRecordBatch(r.sc, cols, -1)
+		releaseArrays(cols)
+		r.curRow += r.cur.NumRows()
+		return true
+	}
+
+	// Step one row group at a time so every column consumes and evicts the
+	// active row group from the pre-buffer cache before the next group is fetched.
+	numCols := len(r.sc.Fields())
+	colChunks := make([][]arrow.Array, numCols)
+	releaseColChunks := func() {
+		for i := range colChunks {
+			releaseArrays(colChunks[i])
+			colChunks[i] = nil
+		}
+	}
+
+	remaining := batchSize
+	for remaining > 0 {
+		step := min(remaining, r.remainingInCurrentRG())
+		if step <= 0 {
+			break
+		}
+		stepCols, err := r.readBatchCols(step)
+		if err != nil {
+			if err == io.EOF && len(colChunks[0]) > 0 {
+				break
+			}
+			releaseColChunks()
+			r.err = err
+			return false
+		}
+		for i, c := range stepCols {
+			colChunks[i] = append(colChunks[i], c)
+		}
+		stepRows := int64(stepCols[0].Len())
+		r.curRow += stepRows
+		remaining -= stepRows
+		if stepRows < step {
+			break
+		}
+	}
+
+	if len(colChunks[0]) == 0 {
+		r.err = io.EOF
 		return false
 	}
 
-	r.cur = array.NewRecordBatch(r.sc, cols, -1)
+	finalCols := make([]arrow.Array, numCols)
+	for i := range numCols {
+		if len(colChunks[i]) == 1 {
+			finalCols[i] = colChunks[i][0]
+			colChunks[i][0] = nil
+			continue
+		}
+		concat, err := array.Concatenate(colChunks[i], r.mem)
+		releaseArrays(colChunks[i])
+		colChunks[i] = nil
+		if err != nil {
+			releaseArrays(finalCols)
+			releaseColChunks()
+			r.err = err
+			return false
+		}
+		finalCols[i] = concat
+	}
+
+	r.cur = array.NewRecordBatch(r.sc, finalCols, -1)
+	releaseArrays(finalCols)
 	return true
 }
 

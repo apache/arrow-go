@@ -19,12 +19,14 @@ package gen
 import (
 	"math"
 	"math/rand/v2"
+	"time"
 	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
-	"github.com/apache/arrow-go/v18/arrow/internal/debug"
+	"github.com/apache/arrow-go/v18/arrow/decimal128"
+	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"gonum.org/v1/gonum/stat/distuv"
 )
@@ -110,7 +112,7 @@ func genArray[T arrow.IntType | arrow.UintType](r *RandomArrayGenerator, size in
 	dist := rand.New(rand.NewPCG(r.seed, r.extra))
 	out := arrow.GetData[T](buffers[1].Bytes())
 	for i := int64(0); i < size; i++ {
-		out[i] = T(dist.IntN(int(max)-int(min+1))) + min
+		out[i] = T(dist.Int64N(int64(max)-int64(min)+1) + int64(min))
 	}
 
 	data := array.NewData(arrow.GetDataType[T](), int(size), buffers, nil, int(nullcount), 0)
@@ -200,7 +202,8 @@ func (r *RandomArrayGenerator) Float32(size int64, min, max float32, prob float6
 	dist := rand.New(rand.NewPCG(r.seed, r.extra))
 	out := arrow.Float32Traits.CastFromBytes(buffers[1].Bytes())
 	for i := int64(0); i < size; i++ {
-		out[i] = min + dist.Float32()*(max+1-min)
+		u := dist.Float32()
+		out[i] = (1-u)*min + u*max
 	}
 
 	data := array.NewData(arrow.PrimitiveTypes.Float32, int(size), buffers, nil, int(nullcount), 0)
@@ -218,7 +221,8 @@ func (r *RandomArrayGenerator) Float64(size int64, min, max float64, prob float6
 	dist := rand.New(rand.NewPCG(r.seed, r.extra))
 	out := arrow.Float64Traits.CastFromBytes(buffers[1].Bytes())
 	for i := int64(0); i < size; i++ {
-		out[i] = dist.NormFloat64() + (max - min)
+		u := dist.Float64()
+		out[i] = (1-u)*min + u*max
 	}
 
 	data := array.NewData(arrow.PrimitiveTypes.Float64, int(size), buffers, nil, int(nullcount), 0)
@@ -449,10 +453,11 @@ func (r *RandomArrayGenerator) genListViewData(dt arrow.VarLenListLikeType, leng
 	if valuesLength < int64(maxLength) {
 		valuesLength = int64(maxLength)
 	}
-	debug.Assert(offsetByteWidth == 8 || valuesLength < math.MaxInt32,
-		"valuesLength must be less than math.MaxInt32")
+	if offsetByteWidth == 4 && valuesLength >= math.MaxInt32 {
+		panic("valuesLength must be less than math.MaxInt32")
+	}
 
-	values := r.ArrayOf(dt.Elem().ID(), int64(valuesLength), 0.0)
+	values := r.ArrayOf(dt.Elem(), int64(valuesLength), 0.0)
 	defer values.Release()
 
 	var offsets *memory.Buffer
@@ -496,8 +501,10 @@ func (r *RandomArrayGenerator) LargeListView(dt arrow.VarLenListLikeType, length
 	return array.NewLargeListViewData(data)
 }
 
-func (r *RandomArrayGenerator) ArrayOf(dt arrow.Type, size int64, nullprob float64) arrow.Array {
-	switch dt {
+// ArrayOf generates size random values of the data type, each null with probability
+// nullprob, as are the values of its nested fields that are nullable.
+func (r *RandomArrayGenerator) ArrayOf(dt arrow.DataType, size int64, nullprob float64) arrow.Array {
+	switch dt.ID() {
 	case arrow.BOOL:
 		return r.Boolean(size, 0.50, nullprob)
 	case arrow.STRING:
@@ -524,6 +531,156 @@ func (r *RandomArrayGenerator) ArrayOf(dt arrow.Type, size int64, nullprob float
 		return r.Float32(size, -math.MaxFloat32, math.MaxFloat32, nullprob)
 	case arrow.FLOAT64:
 		return r.Float64(size, -math.MaxFloat64, math.MaxFloat64, nullprob)
+	case arrow.FLOAT16:
+		// the finite non-negative half floats, leaving out NaN which doesn't equal itself
+		return storedAs(dt, r.Uint16(size, 0, 0x7bff, nullprob))
+	case arrow.DECIMAL128, arrow.DECIMAL256:
+		return r.genDecimal(dt.(arrow.DecimalType), size, nullprob)
+	case arrow.DATE32:
+		return storedAs(dt, r.Int32(size, math.MinInt32, math.MaxInt32, nullprob))
+	case arrow.TIME32:
+		// a time of the day
+		day := int32(24 * time.Hour / dt.(*arrow.Time32Type).Unit.Multiplier())
+		return storedAs(dt, r.Int32(size, 0, day-1, nullprob))
+	case arrow.TIME64:
+		day := int64(24 * time.Hour / dt.(*arrow.Time64Type).Unit.Multiplier())
+		return storedAs(dt, r.Int64(size, 0, day-1, nullprob))
+	case arrow.TIMESTAMP:
+		return storedAs(dt, r.Int64(size, math.MinInt64, math.MaxInt64, nullprob))
+	case arrow.BINARY:
+		return storedAs(dt, r.String(size, 0, 20, nullprob))
+	case arrow.LARGE_BINARY:
+		return storedAs(dt, r.LargeString(size, 0, 20, nullprob))
+	case arrow.FIXED_SIZE_BINARY:
+		return r.genFixedSizeBinary(dt.(*arrow.FixedSizeBinaryType), size, nullprob)
+	case arrow.LIST, arrow.MAP:
+		return r.genList(dt.(arrow.ListLikeType), size, nullprob)
+	case arrow.STRUCT:
+		return r.genStruct(dt.(*arrow.StructType), size, nullprob)
+	case arrow.DICTIONARY:
+		return r.genDictionary(dt.(*arrow.DictionaryType), size, nullprob)
+	case arrow.EXTENSION:
+		storage := r.ArrayOf(dt.(arrow.ExtensionType).StorageType(), size, nullprob)
+		defer storage.Release()
+		return array.NewExtensionArrayWithStorage(dt.(arrow.ExtensionType), storage)
 	}
 	panic("unimplemented ArrayOf type")
+}
+
+// storedAs returns the array of the data type holding the buffers of storage, an array
+// of the same layout.
+func storedAs(dt arrow.DataType, storage arrow.Array) arrow.Array {
+	defer storage.Release()
+	data := array.NewData(dt, storage.Len(), storage.Data().Buffers(), nil, storage.NullN(), 0)
+	defer data.Release()
+	return array.MakeFromData(data)
+}
+
+// genDecimal generates decimals of up to 18 digits that fit the precision of the type.
+func (r *RandomArrayGenerator) genDecimal(dt arrow.DecimalType, size int64, nullprob float64) arrow.Array {
+	bound := int64(math.Pow10(int(min(dt.GetPrecision(), 18)))) - 1
+	ints := r.Int64(size, -bound, bound, nullprob).(*array.Int64)
+	defer ints.Release()
+
+	bldr := array.NewBuilder(r.mem, dt)
+	defer bldr.Release()
+	for i, v := range ints.Int64Values() {
+		if ints.IsNull(i) {
+			bldr.AppendNull()
+			continue
+		}
+		switch b := bldr.(type) {
+		case *array.Decimal128Builder:
+			b.Append(decimal128.FromI64(v))
+		case *array.Decimal256Builder:
+			b.Append(decimal256.FromI64(v))
+		}
+	}
+	return bldr.NewArray()
+}
+
+func (r *RandomArrayGenerator) genFixedSizeBinary(dt *arrow.FixedSizeBinaryType, size int64, nullprob float64) arrow.Array {
+	buffers, nullcount := r.baseGenPrimitive(size, nullprob, dt.ByteWidth)
+	for _, b := range buffers {
+		defer b.Release()
+	}
+
+	r.extra++
+	dist := rand.New(rand.NewPCG(r.seed, r.extra))
+	values := buffers[1].Bytes()
+	for i := range values {
+		values[i] = byte(dist.Uint32())
+	}
+
+	data := array.NewData(dt, int(size), buffers, nil, int(nullcount), 0)
+	defer data.Release()
+	return array.MakeFromData(data)
+}
+
+// genList generates lists, or maps, of up to 4 elements.
+func (r *RandomArrayGenerator) genList(dt arrow.ListLikeType, size int64, nullprob float64) arrow.Array {
+	lengths := r.Int32(size, 0, 4, nullprob).(*array.Int32)
+	defer lengths.Release()
+
+	offsets := make([]int32, size+1)
+	for i := range int(size) {
+		offsets[i+1] = offsets[i]
+		if lengths.IsValid(i) {
+			offsets[i+1] += lengths.Value(i)
+		}
+	}
+	values := r.ArrayOf(dt.Elem(), int64(offsets[size]), nullprobOf(dt.ElemField(), nullprob))
+	defer values.Release()
+
+	buffers := []*memory.Buffer{lengths.Data().Buffers()[0], memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(offsets))}
+	data := array.NewData(dt, int(size), buffers, []arrow.ArrayData{values.Data()}, lengths.NullN(), 0)
+	defer data.Release()
+	return array.MakeFromData(data)
+}
+
+// genStruct generates structs that are never null, only their fields are, since a null
+// struct would need its fields to be null too.
+func (r *RandomArrayGenerator) genStruct(dt *arrow.StructType, size int64, nullprob float64) arrow.Array {
+	fields := make([]arrow.Array, dt.NumFields())
+	for i, field := range dt.Fields() {
+		fields[i] = r.ArrayOf(field.Type, size, nullprobOf(field, nullprob))
+		defer fields[i].Release()
+	}
+	arr, err := array.NewStructArrayWithFields(fields, dt.Fields())
+	if err != nil {
+		panic(err)
+	}
+	return arr
+}
+
+// genDictionary generates the indices into a dictionary of up to 100 values. The values
+// are unique, as the Parquet writers require.
+func (r *RandomArrayGenerator) genDictionary(dt *arrow.DictionaryType, size int64, nullprob float64) arrow.Array {
+	values := r.ArrayOf(dt.ValueType, 100, 0)
+	defer values.Release()
+	unifier, err := array.NewDictionaryUnifier(r.mem, dt.ValueType)
+	if err != nil {
+		panic(err)
+	}
+	defer unifier.Release()
+	if err := unifier.Unify(values); err != nil {
+		panic(err)
+	}
+	_, dictionary, err := unifier.GetResult()
+	if err != nil {
+		panic(err)
+	}
+	defer dictionary.Release()
+
+	indices := r.Numeric(dt.IndexType.ID(), size, 0, int64(dictionary.Len())-1, nullprob)
+	defer indices.Release()
+	return array.NewDictionaryArray(dt, indices, dictionary)
+}
+
+// nullprobOf returns nullprob if the field is nullable, and 0 otherwise.
+func nullprobOf(field arrow.Field, nullprob float64) float64 {
+	if field.Nullable {
+		return nullprob
+	}
+	return 0
 }

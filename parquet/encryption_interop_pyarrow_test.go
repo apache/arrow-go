@@ -193,6 +193,33 @@ func TestGoWrittenEncryptionReadByPyarrow(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "go_written.parquet")
 	writeInteropEncryptedFile(t, path)
+	assertPyarrowReadsGoEncryptedFile(t, path)
+}
+
+func TestGoWrittenCtrPlaintextFooterReadByPyarrow(t *testing.T) {
+	requirePyarrow(t)
+
+	path := filepath.Join(t.TempDir(), "go_written_ctr_plaintext.parquet")
+	writeInteropEncryptedFile(t, path, parquet.WithAlg(parquet.AesCtr), parquet.WithPlaintextFooter())
+
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(raw), 4)
+	require.Equal(t, "PAR1", string(raw[len(raw)-4:]))
+
+	props := parquet.NewReaderProperties(memory.DefaultAllocator)
+	props.FileDecryptProps = parquet.NewFileDecryptionProperties(parquet.WithFooterKey(interopFooterKey))
+	fr, err := file.OpenParquetFile(path, false, file.WithReadProps(props))
+	require.NoError(t, err)
+	defer fr.Close()
+	require.True(t, fr.MetaData().IsSetEncryptionAlgorithm())
+	require.Equal(t, parquet.AesCtr, fr.MetaData().EncryptionAlgorithm().Algo)
+
+	assertPyarrowReadsGoEncryptedFile(t, path)
+}
+
+func assertPyarrowReadsGoEncryptedFile(t *testing.T, path string) {
+	t.Helper()
 
 	out := interopPython(t, "read", path, interopFooterKey)
 	got := map[string]string{}
@@ -286,7 +313,7 @@ func TestPyarrowKmsWrittenConfigs(t *testing.T) {
 
 // writeInteropEncryptedFile writes a small encrypted parquet file with a footer
 // key for pyarrow to read back.
-func writeInteropEncryptedFile(t *testing.T, path string) {
+func writeInteropEncryptedFile(t *testing.T, path string, opts ...parquet.EncryptOption) {
 	t.Helper()
 
 	fields := schema.FieldList{
@@ -300,7 +327,7 @@ func writeInteropEncryptedFile(t *testing.T, path string) {
 	out, err := os.Create(path)
 	require.NoError(t, err)
 
-	encProps := parquet.NewFileEncryptionProperties(interopFooterKey)
+	encProps := parquet.NewFileEncryptionProperties(interopFooterKey, opts...)
 	props := parquet.NewWriterProperties(parquet.WithEncryptionProperties(encProps))
 	w := file.NewParquetWriter(out, root, file.WithWriterProps(props))
 

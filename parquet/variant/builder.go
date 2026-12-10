@@ -32,6 +32,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
+	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/internal/json"
 	"github.com/google/uuid"
 	"golang.org/x/exp/constraints"
@@ -821,6 +822,7 @@ func (b *Builder) Reset() {
 		b.dictKeys[i] = nil
 	}
 	b.dictKeys = b.dictKeys[:0]
+	b.totalDictSize = 0
 }
 
 // BuildWithoutMeta returns just the raw variant bytes that were built without
@@ -1045,6 +1047,9 @@ func (b *Builder) buildJSON(dec *json.Decoder) error {
 func (b *Builder) tryParseDecimal(input string) bool {
 	prec, scale, err := decimal.PrecScaleFromString(input)
 	if err != nil {
+		return false
+	}
+	if prec < 1 || prec > decimal128.MaxPrecision || scale < 0 || scale > prec {
 		return false
 	}
 

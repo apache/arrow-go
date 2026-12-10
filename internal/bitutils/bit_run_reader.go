@@ -34,21 +34,10 @@ type BitRun struct {
 	Set bool
 }
 
-// BitRunReader is an interface that is usable by multiple callers to provide
-// multiple types of bit run readers such as a reverse reader and so on.
-//
-// It's a convenience interface for counting contiguous set/unset bits in a bitmap.
+// BitRunReader is a convenience utility for counting contiguous set/unset bits in a bitmap.
 // In places where BitBlockCounter can be used, then it would be preferred to use that
 // as it would be faster than using BitRunReader.
-type BitRunReader interface {
-	NextRun() BitRun
-}
-
-func (b BitRun) String() string {
-	return fmt.Sprintf("{Length: %d, set=%t}", b.Len, b.Set)
-}
-
-type bitRunReader struct {
+type BitRunReader struct {
 	bitmap       []byte
 	pos          int64
 	length       int64
@@ -56,10 +45,14 @@ type bitRunReader struct {
 	curRunBitSet bool
 }
 
+func (b BitRun) String() string {
+	return fmt.Sprintf("{Length: %d, set=%t}", b.Len, b.Set)
+}
+
 // NewBitRunReader returns a reader for the given bitmap, offset and length that
 // grabs runs of the same value bit at a time for easy iteration.
 func NewBitRunReader(bitmap []byte, offset int64, length int64) BitRunReader {
-	ret := &bitRunReader{
+	ret := BitRunReader{
 		bitmap: bitmap[offset/8:],
 		pos:    offset % 8,
 		length: (offset % 8) + length,
@@ -78,7 +71,7 @@ func NewBitRunReader(bitmap []byte, offset int64, length int64) BitRunReader {
 
 // NextRun returns a new BitRun containing the number of contiguous bits with the
 // same value. Len == 0 indicates the end of the bitmap.
-func (b *bitRunReader) NextRun() BitRun {
+func (b *BitRunReader) NextRun() BitRun {
 	if b.pos >= b.length {
 		return BitRun{0, false}
 	}
@@ -110,7 +103,7 @@ func (b *bitRunReader) NextRun() BitRun {
 	return BitRun{b.pos - start, b.curRunBitSet}
 }
 
-func (b *bitRunReader) advanceUntilChange() {
+func (b *BitRunReader) advanceUntilChange() {
 	newbits := int64(0)
 	for {
 		b.bitmap = b.bitmap[arrow.Uint64SizeBytes:]
@@ -123,11 +116,11 @@ func (b *bitRunReader) advanceUntilChange() {
 	}
 }
 
-func (b *bitRunReader) loadNextWord() {
+func (b *BitRunReader) loadNextWord() {
 	b.loadWord(b.length - b.pos)
 }
 
-func (b *bitRunReader) loadWord(bitsRemaining int64) {
+func (b *BitRunReader) loadWord(bitsRemaining int64) {
 	b.word = 0
 	if bitsRemaining >= 64 {
 		b.word = binary.LittleEndian.Uint64(b.bitmap)

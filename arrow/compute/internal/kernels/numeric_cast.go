@@ -20,6 +20,7 @@ package kernels
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"unsafe"
 
@@ -27,7 +28,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	dec "github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
@@ -70,13 +70,13 @@ func CastIntegerToFloating(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.
 	return nil
 }
 
-type decimal[T decimal128.Num | dec.Decimal256] interface {
+type decimal[T dec.Decimal128 | dec.Decimal256] interface {
 	Less(T) bool
 	Greater(T) bool
 	LowBits() uint64
 }
 
-func decimalToIntImpl[InT decimal128.Num | dec.Decimal256, OutT arrow.IntType | arrow.UintType](allowOverflow bool, min, max InT, v decimal[InT], err *error) OutT {
+func decimalToIntImpl[InT dec.Decimal128 | dec.Decimal256, OutT arrow.IntType | arrow.UintType](allowOverflow bool, min, max InT, v decimal[InT], err *error) OutT {
 	// min and max are the inclusive bounds of the output integer type, so a
 	// value equal to max (e.g. math.MaxInt64) is in range. Use a strict
 	// greater-than check rather than >= so the endpoints are not rejected.
@@ -111,7 +111,7 @@ func CastDecimal256ToInteger[T arrow.IntType | arrow.UintType](ctx *exec.KernelC
 			})
 		} else {
 			ex = ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) T {
-				v := val.ReduceScaleBy(inScale, true)
+				v := val.ReduceScaleBy(inScale, false)
 				return decimalToIntImpl[dec.Decimal256, T](opts.AllowIntOverflow, min, max, v, err)
 			})
 		}
@@ -137,33 +137,33 @@ func CastDecimal128ToInteger[T arrow.IntType | arrow.UintType](ctx *exec.KernelC
 		ex         exec.ArrayKernelExec
 		minLowBits = uint64(MinOf[T]())
 		minHiBits  int64
-		max        = decimal128.FromU64(uint64(MaxOf[T]()))
+		max        = dec.Decimal128FromU64(uint64(MaxOf[T]()))
 	)
 
 	if MinOf[T]() < 0 {
 		minHiBits = -1
 	}
-	min := decimal128.New(minHiBits, minLowBits)
+	min := dec.NewDecimal128(minHiBits, minLowBits)
 	if opts.AllowDecimalTruncate {
 		if inScale < 0 {
-			ex = ScalarUnaryNotNull(func(_ *exec.KernelCtx, val decimal128.Num, err *error) T {
+			ex = ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) T {
 				v := val.IncreaseScaleBy(-inScale)
-				return decimalToIntImpl[decimal128.Num, T](opts.AllowIntOverflow, min, max, v, err)
+				return decimalToIntImpl[dec.Decimal128, T](opts.AllowIntOverflow, min, max, v, err)
 			})
 		} else {
-			ex = ScalarUnaryNotNull(func(_ *exec.KernelCtx, val decimal128.Num, err *error) T {
-				v := val.ReduceScaleBy(inScale, true)
-				return decimalToIntImpl[decimal128.Num, T](opts.AllowIntOverflow, min, max, v, err)
+			ex = ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) T {
+				v := val.ReduceScaleBy(inScale, false)
+				return decimalToIntImpl[dec.Decimal128, T](opts.AllowIntOverflow, min, max, v, err)
 			})
 		}
 	} else {
-		ex = ScalarUnaryNotNull(func(_ *exec.KernelCtx, val decimal128.Num, err *error) T {
+		ex = ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) T {
 			v, e := val.Rescale(inScale, 0)
 			if e != nil {
 				*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
 				return T(0)
 			}
-			return decimalToIntImpl[decimal128.Num, T](opts.AllowIntOverflow, min, max, v, err)
+			return decimalToIntImpl[dec.Decimal128, T](opts.AllowIntOverflow, min, max, v, err)
 		})
 	}
 
@@ -171,14 +171,14 @@ func CastDecimal128ToInteger[T arrow.IntType | arrow.UintType](ctx *exec.KernelC
 }
 
 func integerToDecimal128[T arrow.IntType | arrow.UintType](inType arrow.Type, outScale int32) exec.ArrayKernelExec {
-	var getDecimal func(v T) decimal128.Num
+	var getDecimal func(v T) dec.Decimal128
 	switch inType {
 	case arrow.UINT8, arrow.UINT16, arrow.UINT32, arrow.UINT64:
-		getDecimal = func(v T) decimal128.Num { return decimal128.FromU64(uint64(v)) }
+		getDecimal = func(v T) dec.Decimal128 { return dec.Decimal128FromU64(uint64(v)) }
 	default:
-		getDecimal = func(v T) decimal128.Num { return decimal128.FromI64(int64(v)) }
+		getDecimal = func(v T) dec.Decimal128 { return dec.Decimal128FromI64(int64(v)) }
 	}
-	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val T, err *error) decimal128.Num {
+	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val T, err *error) dec.Decimal128 {
 		out, e := getDecimal(val).Rescale(0, outScale)
 		if e != nil {
 			*err = e
@@ -204,7 +204,7 @@ func integerToDecimal256[T arrow.IntType | arrow.UintType](inType arrow.Type, ou
 	})
 }
 
-func CastIntegerToDecimal[OutT decimal128.Num | dec.Decimal256, Arg0 arrow.IntType | arrow.UintType](ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
+func CastIntegerToDecimal[OutT dec.Decimal128 | dec.Decimal256, Arg0 arrow.IntType | arrow.UintType](ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
 	var (
 		precision, scale int32
 		executor         exec.ArrayKernelExec
@@ -238,7 +238,7 @@ func CastIntegerToDecimal[OutT decimal128.Num | dec.Decimal256, Arg0 arrow.IntTy
 	return executor(ctx, batch, out)
 }
 
-func getCastIntToDecimal[T decimal128.Num | dec.Decimal256](inType arrow.Type) exec.ArrayKernelExec {
+func getCastIntToDecimal[T dec.Decimal128 | dec.Decimal256](inType arrow.Type) exec.ArrayKernelExec {
 	switch inType {
 	case arrow.UINT8:
 		return CastIntegerToDecimal[T, uint8]
@@ -263,7 +263,7 @@ func getCastIntToDecimal[T decimal128.Num | dec.Decimal256](inType arrow.Type) e
 
 func unsafeUpscaleDecimal256Out(inputType arrow.Type, by int32) exec.ArrayKernelExec {
 	if inputType == arrow.DECIMAL128 {
-		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val decimal128.Num, err *error) dec.Decimal256 {
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) dec.Decimal256 {
 			return dec.Decimal256FromDecimal128(val).IncreaseScaleBy(by)
 		})
 	}
@@ -274,19 +274,19 @@ func unsafeUpscaleDecimal256Out(inputType arrow.Type, by int32) exec.ArrayKernel
 
 func unsafeUpscaleDecimal128Out(inputType arrow.Type, by int32) exec.ArrayKernelExec {
 	if inputType == arrow.DECIMAL128 {
-		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val decimal128.Num, err *error) decimal128.Num {
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) dec.Decimal128 {
 			return val.IncreaseScaleBy(by)
 		})
 	}
-	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) decimal128.Num {
+	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) dec.Decimal128 {
 		vals := val.IncreaseScaleBy(by).Array()
-		return decimal128.New(int64(vals[1]), vals[0])
+		return dec.NewDecimal128(int64(vals[1]), vals[0])
 	})
 }
 
 func unsafeDownscaleDecimal256Out(inputType arrow.Type, by int32) exec.ArrayKernelExec {
 	if inputType == arrow.DECIMAL128 {
-		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val decimal128.Num, err *error) dec.Decimal256 {
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) dec.Decimal256 {
 			return dec.Decimal256FromDecimal128(val).ReduceScaleBy(by, false)
 		})
 	}
@@ -297,19 +297,19 @@ func unsafeDownscaleDecimal256Out(inputType arrow.Type, by int32) exec.ArrayKern
 
 func unsafeDownscaleDecimal128Out(inputType arrow.Type, by int32) exec.ArrayKernelExec {
 	if inputType == arrow.DECIMAL128 {
-		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val decimal128.Num, err *error) decimal128.Num {
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) dec.Decimal128 {
 			return val.ReduceScaleBy(by, false)
 		})
 	}
-	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) decimal128.Num {
+	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) dec.Decimal128 {
 		vals := val.ReduceScaleBy(by, false).Array()
-		return decimal128.New(int64(vals[1]), vals[0])
+		return dec.NewDecimal128(int64(vals[1]), vals[0])
 	})
 }
 
 func safeRescaleDecimal256Out(inputType arrow.Type, outScale, outPrecision, inScale int32) exec.ArrayKernelExec {
 	if inputType == arrow.DECIMAL128 {
-		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val decimal128.Num, err *error) dec.Decimal256 {
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) dec.Decimal256 {
 			out, e := dec.Decimal256FromDecimal128(val).Rescale(inScale, outScale)
 			if e != nil {
 				*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
@@ -342,11 +342,11 @@ func safeRescaleDecimal256Out(inputType arrow.Type, outScale, outPrecision, inSc
 
 func safeRescaleDecimal128Out(inputType arrow.Type, outScale, outPrecision, inScale int32) exec.ArrayKernelExec {
 	if inputType == arrow.DECIMAL128 {
-		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val decimal128.Num, err *error) decimal128.Num {
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) dec.Decimal128 {
 			out, e := val.Rescale(inScale, outScale)
 			if e != nil {
 				*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
-				return decimal128.Num{}
+				return dec.Decimal128{}
 			}
 
 			if out.FitsInPrecision(outPrecision) {
@@ -354,23 +354,23 @@ func safeRescaleDecimal128Out(inputType arrow.Type, outScale, outPrecision, inSc
 			}
 
 			*err = fmt.Errorf("%w: decimal value does not fit in precision", arrow.ErrInvalid)
-			return decimal128.Num{}
+			return dec.Decimal128{}
 		})
 	}
-	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) decimal128.Num {
+	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) dec.Decimal128 {
 		out, e := val.Rescale(inScale, outScale)
 		if e != nil {
 			*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
-			return decimal128.Num{}
+			return dec.Decimal128{}
 		}
 
 		if out.FitsInPrecision(outPrecision) {
 			arr := out.Array()
-			return decimal128.New(int64(arr[1]), arr[0])
+			return dec.NewDecimal128(int64(arr[1]), arr[0])
 		}
 
 		*err = fmt.Errorf("%w: decimal value does not fit in precision", arrow.ErrInvalid)
-		return decimal128.Num{}
+		return dec.Decimal128{}
 	})
 }
 
@@ -440,8 +440,8 @@ func CastFloat32ToDecimal(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 	switch dt := out.Type.(type) {
 	case *arrow.Decimal128Type:
 		prec, scale = dt.Precision, dt.Scale
-		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v float32, err *error) decimal128.Num {
-			out, e := decimal128.FromFloat32(v, prec, scale)
+		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v float32, err *error) dec.Decimal128 {
+			out, e := dec.Decimal128FromFloat32(v, prec, scale)
 			if e == nil {
 				return out
 			}
@@ -449,7 +449,7 @@ func CastFloat32ToDecimal(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 			if !allowTrunc {
 				*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
 			}
-			return decimal128.Num{}
+			return dec.Decimal128{}
 		})
 	case *arrow.Decimal256Type:
 		prec, scale = dt.Precision, dt.Scale
@@ -481,8 +481,8 @@ func CastFloat64ToDecimal(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 	switch dt := out.Type.(type) {
 	case *arrow.Decimal128Type:
 		prec, scale = dt.Precision, dt.Scale
-		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v float64, err *error) decimal128.Num {
-			out, e := decimal128.FromFloat64(v, prec, scale)
+		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v float64, err *error) dec.Decimal128 {
+			out, e := dec.Decimal128FromFloat(v, prec, scale)
 			if e == nil {
 				return out
 			}
@@ -490,7 +490,7 @@ func CastFloat64ToDecimal(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 			if !allowTrunc {
 				*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
 			}
-			return decimal128.Num{}
+			return dec.Decimal128{}
 		})
 	case *arrow.Decimal256Type:
 		prec, scale = dt.Precision, dt.Scale
@@ -518,7 +518,7 @@ func CastDecimalToFloat16(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 	switch dt := batch.Values[0].Array.Type.(type) {
 	case *arrow.Decimal128Type:
 		scale := dt.Scale
-		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v decimal128.Num, err *error) float16.Num {
+		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal128, err *error) float16.Num {
 			return float16.New(v.ToFloat32(scale))
 		})
 	case *arrow.Decimal256Type:
@@ -539,7 +539,7 @@ func CastDecimalToFloating[OutT constraints.Float](ctx *exec.KernelCtx, batch *e
 	switch dt := batch.Values[0].Array.Type.(type) {
 	case *arrow.Decimal128Type:
 		scale := dt.Scale
-		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v decimal128.Num, err *error) OutT {
+		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal128, err *error) OutT {
 			return OutT(v.ToFloat64(scale))
 		})
 	case *arrow.Decimal256Type:
@@ -584,30 +584,34 @@ func boolToFloat16(_ *exec.KernelCtx, in []byte, out []float16.Num) error {
 	return nil
 }
 
-func wasTrunc[InT constraints.Float | float16.Num, OutT arrow.IntType | arrow.UintType](out OutT, in InT) bool {
+func wasTrunc[InT constraints.Float | float16.Num, OutT arrow.IntType | arrow.UintType](out OutT, in InT, upper float64) bool {
 	switch v := any(in).(type) {
 	case float16.Num:
-		return float16.New(float32(out)) != v
+		f := v.Float32()
+		return float32(out) != f || float64(f) >= upper
 	case float32:
-		return float32(out) != v
+		return float32(out) != v || float64(v) >= upper
 	case float64:
-		return float64(out) != v
+		return float64(out) != v || v >= upper
 	default:
 		return false
 	}
 }
 
-func wasTruncMaybeNull[InT constraints.Float | float16.Num, OutT arrow.IntType | arrow.UintType](out OutT, in InT, isValid bool) bool {
-	switch v := any(in).(type) {
-	case float16.Num:
-		return isValid && (float16.New(float32(out)) != v)
-	case float32:
-		return isValid && (float32(out) != v)
-	case float64:
-		return isValid && (float64(out) != v)
-	default:
-		return false
+func wasTruncMaybeNull[InT constraints.Float | float16.Num, OutT arrow.IntType | arrow.UintType](out OutT, in InT, upper float64, isValid bool) bool {
+	return isValid && wasTrunc(out, in, upper)
+}
+
+// intUpperBound returns 2^n, the smallest power of two that does not fit in OutT.
+// Go leaves out-of-range float to int conversions implementation-defined: arm64
+// saturates, so 2^n converts to the maximum value of OutT, which rounds back to
+// 2^n and passes the round-trip check in wasTrunc.
+func intUpperBound[OutT arrow.IntType | arrow.UintType]() float64 {
+	bits := 8 * int(SizeOf[OutT]())
+	if MinOf[OutT]() < 0 {
+		bits--
 	}
+	return math.Ldexp(1, bits)
 }
 
 func checkFloatTrunc[InT constraints.Float | float16.Num, OutT arrow.IntType | arrow.UintType](in, out *exec.ArraySpan) error {
@@ -618,34 +622,35 @@ func checkFloatTrunc[InT constraints.Float | float16.Num, OutT arrow.IntType | a
 
 	inData := exec.GetSpanValues[InT](in, 1)
 	outData := exec.GetSpanValues[OutT](out, 1)
+	upper := intUpperBound[OutT]()
 
 	bitmap := in.Buffers[0].Buf
 	bitCounter := bitutils.NewOptionalBitBlockCounter(bitmap, in.Offset, in.Len)
-	pos, offsetPos := int64(0), int64(0)
+	pos, offsetPos := int64(0), in.Offset
 	for pos < in.Len {
 		block := bitCounter.NextBlock()
 		outOfBounds := false
 		if block.Popcnt == block.Len {
 			// fast path: branchless
 			for i := 0; i < int(block.Len); i++ {
-				outOfBounds = outOfBounds || wasTrunc(outData[i], inData[i])
+				outOfBounds = outOfBounds || wasTrunc(outData[i], inData[i], upper)
 			}
 		} else if block.Popcnt > 0 {
 			// must only bounds check non-null
 			for i := 0; i < int(block.Len); i++ {
-				outOfBounds = outOfBounds || wasTruncMaybeNull(outData[i], inData[i], bitutil.BitIsSet(bitmap, int(offsetPos)+i))
+				outOfBounds = outOfBounds || wasTruncMaybeNull(outData[i], inData[i], upper, bitutil.BitIsSet(bitmap, int(offsetPos)+i))
 			}
 		}
 		if outOfBounds {
 			if in.Nulls > 0 {
 				for i := 0; i < int(block.Len); i++ {
-					if wasTruncMaybeNull(outData[i], inData[i], bitutil.BitIsSet(bitmap, int(offsetPos)+i)) {
+					if wasTruncMaybeNull(outData[i], inData[i], upper, bitutil.BitIsSet(bitmap, int(offsetPos)+i)) {
 						return getError(inData[i])
 					}
 				}
 			} else {
 				for i := 0; i < int(block.Len); i++ {
-					if wasTrunc(outData[i], inData[i]) {
+					if wasTrunc(outData[i], inData[i], upper) {
 						return getError(inData[i])
 					}
 				}
@@ -927,7 +932,7 @@ func GetCastToDecimal128() []exec.ScalarKernel {
 	for _, inTy := range intTypes {
 		kernels = append(kernels, exec.NewScalarKernel(
 			[]exec.InputType{exec.NewExactInput(inTy)}, outputType,
-			getCastIntToDecimal[decimal128.Num](inTy.ID()), nil))
+			getCastIntToDecimal[dec.Decimal128](inTy.ID()), nil))
 	}
 
 	kernels = append(kernels, exec.NewScalarKernel(

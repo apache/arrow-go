@@ -64,8 +64,8 @@ type ColumnChunkWriter interface {
 	// and then changing the encoder to use plain encoding from
 	// here on out.
 	//
-	// This is automatically called if the dictionary reaches the
-	// limit in the write properties or under specific conditions.
+	// Automatic size-limit fallback can select another encoding through
+	// [parquet.WithDictionarySizeFallbackFor].
 	//
 	// Has no effect if the column is not currently dictionary encoded.
 	FallbackToPlain()
@@ -103,6 +103,8 @@ func computeLevelInfo(descr *schema.Column) (info LevelInfo) {
 type columnWriter struct {
 	metaData *metadata.ColumnChunkMetaDataBuilder
 	descr    *schema.Column
+
+	rowGroupOrdinal, columnOrdinal int
 
 	// scratch buffer if validity bits need to be recalculated
 	bitsBuffer *memory.Buffer
@@ -184,16 +186,18 @@ type columnWriter struct {
 
 func newColumnWriterBase(metaData *metadata.ColumnChunkMetaDataBuilder, pager PageWriter, useDict bool, enc parquet.Encoding, props *parquet.WriterProperties) columnWriter {
 	ret := columnWriter{
-		metaData:     metaData,
-		descr:        metaData.Descr(),
-		levelInfo:    computeLevelInfo(metaData.Descr()),
-		pager:        pager,
-		hasDict:      useDict,
-		encoding:     enc,
-		props:        props,
-		mem:          props.Allocator(),
-		defLevelSink: encoding.NewPooledBufferWriter(0),
-		repLevelSink: encoding.NewPooledBufferWriter(0),
+		metaData:        metaData,
+		descr:           metaData.Descr(),
+		rowGroupOrdinal: -1,
+		columnOrdinal:   -1,
+		levelInfo:       computeLevelInfo(metaData.Descr()),
+		pager:           pager,
+		hasDict:         useDict,
+		encoding:        enc,
+		props:           props,
+		mem:             props.Allocator(),
+		defLevelSink:    encoding.NewPooledBufferWriter(0),
+		repLevelSink:    encoding.NewPooledBufferWriter(0),
 	}
 	if pager.HasCompressor() {
 		ret.compressedTemp = new(bytes.Buffer)
@@ -306,8 +310,64 @@ func (w *columnWriter) concatBuffers(defLevelsSize, repLevelsSize int32, values 
 	wr.Write(values)
 }
 
+var _ BufferedStatsProvider = (*columnWriter)(nil)
+
+// EstimatedBufferedValueBytes returns the estimated encoded byte size of
+// unflushed values buffered in the current encoder, or 0 when closed or empty.
 func (w *columnWriter) EstimatedBufferedValueBytes() int64 {
+	if w.closed || w.currentEncoder == nil || w.numBufferedValues == 0 {
+		return 0
+	}
 	return w.currentEncoder.EstimatedDataEncodedSize()
+}
+
+// EstimatedBufferedStats returns the estimated byte breakdown of unflushed
+// encoder data currently buffered in memory (excluding buffered pages), or
+// zero when closed.
+func (w *columnWriter) EstimatedBufferedStats() BufferedStats {
+	if w.closed || w.currentEncoder == nil {
+		return BufferedStats{}
+	}
+	var stats BufferedStats
+	if w.numBufferedValues > 0 {
+		stats.ValueBytes = w.currentEncoder.EstimatedDataEncodedSize()
+		if w.descr.MaxDefinitionLevel() > 0 && w.defLevelSink != nil {
+			stats.DefLevelBytes = int64(w.defLevelSink.Len())
+		}
+		if w.descr.MaxRepetitionLevel() > 0 && w.repLevelSink != nil {
+			stats.RepLevelBytes = int64(w.repLevelSink.Len())
+		}
+	}
+	if w.hasDict && !w.fallbackToNonDict && !w.dictPageWritten {
+		if dictEnc, ok := w.currentEncoder.(encoding.DictEncoder); ok {
+			stats.DictBytes = int64(dictEnc.DictEncodedSize())
+		}
+	}
+	return stats
+}
+
+func (w *columnWriter) bufferedPageBytes() int64 {
+	if w.closed {
+		return 0
+	}
+	var total int64
+	for _, p := range w.pages {
+		total += int64(len(p.Data()))
+	}
+	if bw, ok := w.pager.(*bufferedPageWriter); ok && bw.inMemSink != nil {
+		total += bw.inMemSink.Tell()
+	}
+	return total
+}
+
+// EstimatedBufferedBytes returns the estimated total bytes currently buffered
+// in memory for this column, including buffered pages and unflushed encoder
+// data, or 0 when closed.
+func (w *columnWriter) EstimatedBufferedBytes() int64 {
+	if w.closed {
+		return 0
+	}
+	return w.bufferedPageBytes() + w.EstimatedBufferedStats().Total()
 }
 
 func (w *columnWriter) commitWriteAndCheckPageLimit(numLevels, numValues int64) error {
@@ -340,6 +400,10 @@ func (w *columnWriter) FlushCurrentPage() error {
 }
 
 func (w *columnWriter) flushCurrentPage() error {
+	if w.numBufferedValues == 0 {
+		return nil
+	}
+
 	var (
 		defLevelsRLESize int32 = 0
 		repLevelsRLESize int32 = 0
@@ -785,6 +849,15 @@ func (w *columnWriter) Close() (err error) {
 			return err
 		}
 
+		if observe := w.props.ColumnChunkBoundsObserver(); observe != nil && w.rowsWritten > 0 && chunkStats.HasMin && chunkStats.HasMax {
+			observe(parquet.ColumnChunkBounds{
+				Path:     w.descr.ColumnPath(),
+				RowGroup: w.rowGroupOrdinal,
+				Column:   w.columnOrdinal,
+				Min:      chunkStats.Min,
+				Max:      chunkStats.Max,
+			})
+		}
 		chunkStats.ApplyStatSizeLimits(int(w.props.MaxStatsSizeFor(w.descr.Path())))
 		chunkStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
 

@@ -57,6 +57,8 @@ type Reader struct {
 	bloomFilterReader *metadata.BloomFilterReader
 
 	bufferPool sync.Pool
+
+	chunkCache *chunkCache
 }
 
 type ReadOption func(*Reader)
@@ -114,7 +116,10 @@ func newParquetReaderFromFile(source readerAtSeekerCloser, opts ...ReadOption) (
 // If no read properties are provided then the default ReaderProperties will be used. The WithMetadata
 // option can be used to provide a FileMetaData object rather than reading the file metadata from the file.
 func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, error) {
-	f := &Reader{r: r}
+	f := &Reader{
+		r:          r,
+		chunkCache: &chunkCache{},
+	}
 	for _, o := range opts {
 		o(f)
 	}
@@ -160,6 +165,8 @@ func (f *Reader) BufferPool() *sync.Pool {
 // Close will close the current reader, and if the underlying reader being used
 // is an `io.Closer` then Close will be called on it too.
 func (f *Reader) Close() error {
+	f.chunkCache.clear()
+
 	if r, ok := f.r.(io.Closer); ok {
 		return r.Close()
 	}
@@ -330,9 +337,11 @@ func (f *Reader) RowGroup(i int) *RowGroupReader {
 	return &RowGroupReader{
 		fileMetadata:    f.metadata,
 		rgMetadata:      metadata.NewRowGroupMetaData(rg, f.metadata.Schema, f.WriterVersion(), f.fileDecryptor),
+		rgIdx:           i,
 		props:           f.props,
 		r:               f.r,
 		fileDecryptor:   f.fileDecryptor,
+		chunkCache:      f.chunkCache,
 		bufferPool:      &f.bufferPool,
 		pageIndexReader: f.pageIndexReader,
 		// don't pre-emptively initialize the row group page index reader

@@ -267,8 +267,14 @@ func (s *Int32Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool)
 			arrow.ErrInvalid, values.DataType())
 	}
 
-	rawBytes := values.Data().Buffers()[1].Bytes()[values.Data().Offset()*arrow.Int32SizeBytes:]
-	s.SetMinMax(s.getMinMax(arrow.Int32Traits.CastFromBytes(rawBytes)))
+	start := values.Data().Offset() * arrow.Int32SizeBytes
+	rawBytes := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*arrow.Int32SizeBytes]
+	typedVals := arrow.Int32Traits.CastFromBytes(rawBytes)
+	if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
+		s.SetMinMax(s.getMinMaxSpaced(typedVals, values.NullBitmapBytes(), int64(values.Data().Offset())))
+	} else {
+		s.SetMinMax(s.getMinMax(typedVals))
+	}
 	return nil
 }
 
@@ -571,8 +577,14 @@ func (s *Int64Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool)
 			arrow.ErrInvalid, values.DataType())
 	}
 
-	rawBytes := values.Data().Buffers()[1].Bytes()[values.Data().Offset()*arrow.Int64SizeBytes:]
-	s.SetMinMax(s.getMinMax(arrow.Int64Traits.CastFromBytes(rawBytes)))
+	start := values.Data().Offset() * arrow.Int64SizeBytes
+	rawBytes := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*arrow.Int64SizeBytes]
+	typedVals := arrow.Int64Traits.CastFromBytes(rawBytes)
+	if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
+		s.SetMinMax(s.getMinMaxSpaced(typedVals, values.NullBitmapBytes(), int64(values.Data().Offset())))
+	} else {
+		s.SetMinMax(s.getMinMax(typedVals))
+	}
 	return nil
 }
 
@@ -1067,8 +1079,10 @@ func (s *Float32Statistics) getMinMax(values []float32) (min, max float32) {
 }
 
 func (s *Float32Statistics) getMinMaxSpaced(values []float32, validBits []byte, validBitsOffset int64) (min, max float32) {
-	min = s.defaultMin()
-	max = s.defaultMax()
+	defMin := s.defaultMin()
+	defMax := s.defaultMax()
+	min = defMin
+	max = defMax
 
 	if s.bitSetReader == nil {
 		s.bitSetReader = bitutils.NewSetBitRunReader(validBits, validBitsOffset, int64(len(values)))
@@ -1082,8 +1096,8 @@ func (s *Float32Statistics) getMinMaxSpaced(values []float32, validBits []byte, 
 			break
 		}
 		for _, v := range values[int(run.Pos):int(run.Pos+run.Length)] {
-			min = s.minval(min, coalesce(v, s.defaultMin()).(float32))
-			max = s.maxval(max, coalesce(v, s.defaultMax()).(float32))
+			min = s.minval(min, s.coalesce(v, defMin))
+			max = s.maxval(max, s.coalesce(v, defMax))
 		}
 	}
 	return
@@ -1149,8 +1163,14 @@ func (s *Float32Statistics) UpdateFromArrow(values arrow.Array, updateCounts boo
 			arrow.ErrInvalid, values.DataType())
 	}
 
-	rawBytes := values.Data().Buffers()[1].Bytes()[values.Data().Offset()*arrow.Float32SizeBytes:]
-	s.SetMinMax(s.getMinMax(arrow.Float32Traits.CastFromBytes(rawBytes)))
+	start := values.Data().Offset() * arrow.Float32SizeBytes
+	rawBytes := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*arrow.Float32SizeBytes]
+	typedVals := arrow.Float32Traits.CastFromBytes(rawBytes)
+	if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
+		s.SetMinMax(s.getMinMaxSpaced(typedVals, values.NullBitmapBytes(), int64(values.Data().Offset())))
+	} else {
+		s.SetMinMax(s.getMinMax(typedVals))
+	}
 	return nil
 }
 
@@ -1363,8 +1383,10 @@ func (s *Float64Statistics) getMinMax(values []float64) (min, max float64) {
 }
 
 func (s *Float64Statistics) getMinMaxSpaced(values []float64, validBits []byte, validBitsOffset int64) (min, max float64) {
-	min = s.defaultMin()
-	max = s.defaultMax()
+	defMin := s.defaultMin()
+	defMax := s.defaultMax()
+	min = defMin
+	max = defMax
 
 	if s.bitSetReader == nil {
 		s.bitSetReader = bitutils.NewSetBitRunReader(validBits, validBitsOffset, int64(len(values)))
@@ -1378,8 +1400,8 @@ func (s *Float64Statistics) getMinMaxSpaced(values []float64, validBits []byte, 
 			break
 		}
 		for _, v := range values[int(run.Pos):int(run.Pos+run.Length)] {
-			min = s.minval(min, coalesce(v, s.defaultMin()).(float64))
-			max = s.maxval(max, coalesce(v, s.defaultMax()).(float64))
+			min = s.minval(min, s.coalesce(v, defMin))
+			max = s.maxval(max, s.coalesce(v, defMax))
 		}
 	}
 	return
@@ -1445,8 +1467,14 @@ func (s *Float64Statistics) UpdateFromArrow(values arrow.Array, updateCounts boo
 			arrow.ErrInvalid, values.DataType())
 	}
 
-	rawBytes := values.Data().Buffers()[1].Bytes()[values.Data().Offset()*arrow.Float64SizeBytes:]
-	s.SetMinMax(s.getMinMax(arrow.Float64Traits.CastFromBytes(rawBytes)))
+	start := values.Data().Offset() * arrow.Float64SizeBytes
+	rawBytes := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*arrow.Float64SizeBytes]
+	typedVals := arrow.Float64Traits.CastFromBytes(rawBytes)
+	if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
+		s.SetMinMax(s.getMinMaxSpaced(typedVals, values.NullBitmapBytes(), int64(values.Data().Offset())))
+	} else {
+		s.SetMinMax(s.getMinMax(typedVals))
+	}
 	return nil
 }
 
@@ -2448,20 +2476,14 @@ func (s *FixedLenByteArrayStatistics) UpdateFromArrow(values arrow.Array, update
 			arrow.ErrInvalid)
 	}
 
-	var (
-		width = dt.(arrow.FixedWidthDataType).Bytes()
-		data  = values.Data().Buffers()[1].Bytes()[values.Data().Offset()*width:]
-		min   = s.defaultMin()
-		max   = s.defaultMax()
-	)
-
-	for i := 0; i < values.Len(); i++ {
-		v := data[i*width : (i+1)*width]
-		min = s.minval(min, v)
-		max = s.maxval(max, v)
+	width := dt.(arrow.FixedWidthDataType).Bytes()
+	start := values.Data().Offset() * width
+	data := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*width]
+	if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
+		s.setMinMaxFromArrowFixedWidthSpaced(data, width, values.NullBitmapBytes(), int64(values.Data().Offset()))
+	} else {
+		s.setMinMaxFromArrowFixedWidth(data, width)
 	}
-
-	s.SetMinMax(min, max)
 	return nil
 }
 
@@ -2697,8 +2719,10 @@ func (s *Float16Statistics) getMinMax(values []parquet.FixedLenByteArray) (min, 
 }
 
 func (s *Float16Statistics) getMinMaxSpaced(values []parquet.FixedLenByteArray, validBits []byte, validBitsOffset int64) (min, max parquet.FixedLenByteArray) {
-	min = s.defaultMin()
-	max = s.defaultMax()
+	defMin := s.defaultMin()
+	defMax := s.defaultMax()
+	min = defMin
+	max = defMax
 
 	if s.bitSetReader == nil {
 		s.bitSetReader = bitutils.NewSetBitRunReader(validBits, validBitsOffset, int64(len(values)))
@@ -2712,8 +2736,8 @@ func (s *Float16Statistics) getMinMaxSpaced(values []parquet.FixedLenByteArray, 
 			break
 		}
 		for _, v := range values[int(run.Pos):int(run.Pos+run.Length)] {
-			min = s.minval(min, coalesce(v, s.defaultMin()).(parquet.FixedLenByteArray))
-			max = s.maxval(max, coalesce(v, s.defaultMax()).(parquet.FixedLenByteArray))
+			min = s.minval(min, s.coalesce(v, defMin))
+			max = s.maxval(max, s.coalesce(v, defMax))
 		}
 	}
 	return
