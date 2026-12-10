@@ -20,7 +20,6 @@ package compute_test
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -30,8 +29,8 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
-func newCastBufferTestInput(dt arrow.DataType, values []string, valid []bool) arrow.Array {
-	b := array.NewBuilder(memory.DefaultAllocator, dt)
+func newCastBufferTestInput(mem memory.Allocator, dt arrow.DataType, values []string, valid []bool) arrow.Array {
+	b := array.NewBuilder(mem, dt)
 	defer b.Release()
 	for i, v := range values {
 		if !valid[i] {
@@ -44,6 +43,8 @@ func newCastBufferTestInput(dt arrow.DataType, values []string, valid []bool) ar
 		case *array.StringBuilder:
 			bb.Append(v)
 		case *array.LargeStringBuilder:
+			bb.Append(v)
+		case *array.StringViewBuilder:
 			bb.Append(v)
 		default:
 			panic("unexpected binary-like builder")
@@ -95,7 +96,7 @@ func assertCastBufferContents(t *testing.T, expected, got arrow.Array) {
 	}
 }
 
-func TestCastBinaryViewDirectBuffers(t *testing.T) {
+func TestCastBinaryLikeViewRoundTrip(t *testing.T) {
 	values := []string{"slice-prefix", "", "a", "123456789012", "1234567890123",
 		strings.Repeat("hello", 16), "héllo 🌍", strings.Repeat("data", 32), "tail"}
 	validity := []struct {
@@ -115,7 +116,11 @@ func TestCastBinaryViewDirectBuffers(t *testing.T) {
 	for _, dt := range physicalTypes {
 		for _, validityCase := range validity {
 			t.Run(dt.String()+"/"+validityCase.name, func(t *testing.T) {
-				input := newCastBufferTestInput(dt, values, validityCase.valid)
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(t, 0)
+				ctx := compute.WithAllocator(context.Background(), mem)
+
+				input := newCastBufferTestInput(mem, dt, values, validityCase.valid)
 				defer input.Release()
 				// Non-zero offsets exercise both sliced input data and bitmap alignment.
 				sliced := array.NewSlice(input, 1, int64(input.Len()-1))
@@ -123,7 +128,7 @@ func TestCastBinaryViewDirectBuffers(t *testing.T) {
 
 				for _, viewType := range viewTypes {
 					t.Run(viewType.String(), func(t *testing.T) {
-						view, err := compute.CastArray(context.Background(), sliced, compute.SafeCastOptions(viewType))
+						view, err := compute.CastArray(ctx, sliced, compute.SafeCastOptions(viewType))
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -135,7 +140,7 @@ func TestCastBinaryViewDirectBuffers(t *testing.T) {
 
 						for _, targetType := range physicalTypes {
 							t.Run(targetType.String(), func(t *testing.T) {
-								got, err := compute.CastArray(context.Background(), view, compute.SafeCastOptions(targetType))
+								got, err := compute.CastArray(ctx, view, compute.SafeCastOptions(targetType))
 								if err != nil {
 									t.Fatal(err)
 								}
@@ -153,8 +158,12 @@ func TestCastBinaryViewDirectBuffers(t *testing.T) {
 	}
 }
 
-func TestCastFixedSizeBinaryToViewDirectBuffers(t *testing.T) {
-	b := array.NewFixedSizeBinaryBuilder(memory.DefaultAllocator, &arrow.FixedSizeBinaryType{ByteWidth: 16})
+func TestCastFixedSizeBinaryToView(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	b := array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: 16})
 	b.Append([]byte("abcdefghijklmnop"))
 	b.AppendNull()
 	b.Append([]byte("1234567890abcdef"))
@@ -164,7 +173,7 @@ func TestCastFixedSizeBinaryToViewDirectBuffers(t *testing.T) {
 	defer input.Release()
 
 	for _, viewType := range []arrow.DataType{arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.StringView} {
-		view, err := compute.CastArray(context.Background(), input, compute.SafeCastOptions(viewType))
+		view, err := compute.CastArray(ctx, input, compute.SafeCastOptions(viewType))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,32 +182,45 @@ func TestCastFixedSizeBinaryToViewDirectBuffers(t *testing.T) {
 	}
 }
 
-func BenchmarkBinaryToViewDirectBuffers(b *testing.B) {
-	const count = 64 * 1024
-	for _, payloadSize := range []int{8, 32, 256} {
-		for _, nullEvery := range []int{0, 10} {
-			name := strings.Repeat("x", payloadSize)
-			values := make([]string, count)
-			valid := make([]bool, count)
-			for i := range values {
-				values[i] = name
-				valid[i] = nullEvery == 0 || i%nullEvery != 0
+// dirtyAllocator hands out memory filled with set bits, like an allocator
+// that does not zero its buffers.
+type dirtyAllocator struct{ memory.Allocator }
+
+func (a dirtyAllocator) Allocate(size int) []byte {
+	buf := a.Allocator.Allocate(size)
+	for i := range buf {
+		buf[i] = 0xff
+	}
+	return buf
+}
+
+// TestCastBinaryViewValidityPadding checks that the bits past the array length
+// in the last byte of the validity bitmap are zero, even when the allocator
+// does not zero its memory.
+func TestCastBinaryViewValidityPadding(t *testing.T) {
+	checked := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer checked.AssertSize(t, 0)
+	mem := dirtyAllocator{checked}
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	// 3 values, so bits 3 to 7 of the bitmap's only byte are padding.
+	values, valid := []string{"a", "", strings.Repeat("long", 8)}, []bool{true, false, true}
+	for _, tc := range []struct{ from, to arrow.DataType }{
+		{arrow.BinaryTypes.String, arrow.BinaryTypes.StringView},
+		{arrow.BinaryTypes.StringView, arrow.BinaryTypes.String},
+	} {
+		t.Run(tc.from.String()+"->"+tc.to.String(), func(t *testing.T) {
+			input := newCastBufferTestInput(memory.DefaultAllocator, tc.from, values, valid)
+			defer input.Release()
+			got, err := compute.CastArray(ctx, input, compute.SafeCastOptions(tc.to))
+			if err != nil {
+				t.Fatal(err)
 			}
-			b.Run(fmt.Sprintf("bytes=%d/null-every=%d", payloadSize, nullEvery), func(b *testing.B) {
-				input := newCastBufferTestInput(arrow.BinaryTypes.String, values, valid)
-				defer input.Release()
-				b.SetBytes(int64(count * payloadSize))
-				b.ReportAllocs()
-				b.ResetTimer()
-				for i := 0; i < b.N; i++ {
-					out, err := compute.CastArray(context.Background(), input,
-						compute.SafeCastOptions(arrow.BinaryTypes.StringView))
-					if err != nil {
-						b.Fatal(err)
-					}
-					out.Release()
-				}
-			})
-		}
+			defer got.Release()
+			assertCastBufferContents(t, input, got)
+			if padding := got.Data().Buffers()[0].Bytes()[0] >> 3; padding != 0 {
+				t.Fatalf("validity padding bits are %05b, want 0", padding)
+			}
+		})
 	}
 }
