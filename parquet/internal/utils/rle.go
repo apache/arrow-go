@@ -31,6 +31,7 @@ import (
 
 const (
 	MaxValuesPerLiteralRun = (1 << 6) * 8
+	rleIndexScratchSize    = 1024
 )
 
 func MinRLEBufferSize(bitWidth int) int {
@@ -106,6 +107,15 @@ type RleDecoder struct {
 	curVal   uint64
 	repCount int32
 	litCount int32
+
+	idxScratch []IndexType
+}
+
+func (r *RleDecoder) indexScratch() []IndexType {
+	if len(r.idxScratch) < rleIndexScratchSize {
+		r.idxScratch = make([]IndexType, rleIndexScratchSize)
+	}
+	return r.idxScratch
 }
 
 func NewRleDecoder(data *bytes.Reader, width int) *RleDecoder {
