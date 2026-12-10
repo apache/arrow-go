@@ -19,18 +19,20 @@
 
 # FastLanes SIMD kernels
 
-`fastlanes_neon.c` holds the NEON forms of the delta kernels at 32-bit lanes.
-It is compiled to Go assembly, which is checked in next to the Go file that
-declares it:
+`fastlanes_neon.c` and `fastlanes_avx2.c` hold the NEON and AVX2 implementations of the
+delta kernels at 32-bit lanes. They are compiled to Go assembly, which is
+checked in next to the Go files that declare it:
 
 | source | generated file | converter |
 |---|---|---|
 | `fastlanes_neon.c` | `../fastlanes_neon_arm64.s` | `../../_lib/neon2goasm.py` |
+| `fastlanes_avx2.c` | `../fastlanes_avx2_amd64.s` | `c2goasm` |
 
-`make assembly` in the parent directory regenerates it. `make check-assembly`
-regenerates it in a temporary directory and fails if it differs from the
-checked-in file, so run it after changing the C file. It needs `clang` and
-`llvm-objdump` on the path. The checked-in file was generated with clang and
+`make assembly` in the parent directory regenerates both. `make check-assembly`
+regenerates them in a temporary directory and fails if either differs from the
+checked-in file, so run it after changing a C file. It needs `clang` and
+`llvm-objdump` on the path, and `c2goasm`, `asm2plan9s`, `asmfmt` and `yasm`
+for the AVX2 file. The checked-in files were generated with clang and
 llvm-objdump 21.1.8, and other versions can schedule instructions differently,
 so the check is only meaningful with that version. A compiler wrapper that adds
 flags of its own changes the output too.
