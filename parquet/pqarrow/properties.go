@@ -168,6 +168,9 @@ type ArrowReadProperties struct {
 	// when Parallel is true. Ignored when Parallel is false.
 	// When <= 0, concurrency is uncapped (one goroutine per column/field).
 	// When == 1, reads take the serial path without spawning goroutines.
+	// At each fan-out level the budget is divided across active sibling workers
+	// so nested structs can use leftover concurrency without exceeding MaxConcurrency.
+	// When PreBuffer is enabled, pre-buffering I/O is governed separately by CacheOptions.MaxConcurrency.
 	MaxConcurrency int
 	// BatchSize is the size used for calls to NextBatch when reading whole columns
 	BatchSize int64
@@ -249,10 +252,10 @@ func (props ArrowReadProperties) columnConcurrency(n int) int {
 	return min(n, props.MaxConcurrency)
 }
 
-func (props ArrowReadProperties) childProps() ArrowReadProperties {
-	if props.MaxConcurrency <= 0 {
+func (props ArrowReadProperties) childProps(conc int) ArrowReadProperties {
+	if props.MaxConcurrency <= 0 || conc <= 1 {
 		return props
 	}
-	props.MaxConcurrency = 1
+	props.MaxConcurrency = max(1, props.MaxConcurrency/conc)
 	return props
 }
