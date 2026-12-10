@@ -40,9 +40,6 @@ type {{.Name}}Statistics struct {
   max {{.name}}
 
   bitSetReader bitutils.SetBitRunReader
-{{- if eq .Name "ByteArray"}}
-  dictSeen []uint64
-{{- end}}
 }
 
 // New{{.Name}}Statistics constructs an appropriate stat object type using the

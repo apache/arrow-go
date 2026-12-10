@@ -1912,7 +1912,6 @@ type ByteArrayStatistics struct {
 	max parquet.ByteArray
 
 	bitSetReader bitutils.SetBitRunReader
-	dictSeen     []uint64
 }
 
 // NewByteArrayStatistics constructs an appropriate stat object type using the

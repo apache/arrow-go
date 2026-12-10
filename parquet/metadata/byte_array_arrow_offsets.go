@@ -18,7 +18,6 @@ package metadata
 
 import (
 	"bytes"
-	"slices"
 
 	"github.com/apache/arrow-go/v18/internal/bitutils"
 	"github.com/apache/arrow-go/v18/parquet/schema"
@@ -26,20 +25,6 @@ import (
 
 type byteArrayArrowOffset interface {
 	~int32 | ~int64
-}
-
-// ByteArrayDictLookup provides read-only indexed access to dictionary entries.
-// DictValue must return a non-nil empty slice ([]byte{}) for empty values so
-// statistics bounds are not treated as unset.
-type ByteArrayDictLookup interface {
-	NumEntries() int
-	DictValue(index int) []byte
-}
-
-// Reset clears the statistics state, including any per-page dictionary tracking.
-func (s *ByteArrayStatistics) Reset() {
-	s.statistics.Reset()
-	clear(s.dictSeen)
 }
 
 func byteArrayArrowOffsetsMinMax[T byteArrayArrowOffset](values []byte, offsets []T, unsigned bool) (minVal, maxVal []byte) {
@@ -87,7 +72,7 @@ func updateByteArrayStatisticsFromArrowOffsets[T byteArrayArrowOffset](s *ByteAr
 		return
 	}
 	if values == nil {
-		// cleanStat treats nil as unset; non-nil empty slice preserves "" bounds.
+		// cleanStat treats nil as unset. Non-nil empty slice preserves "" bounds.
 		values = []byte{}
 	}
 
@@ -126,54 +111,6 @@ func updateByteArrayStatisticsFromArrowOffsets[T byteArrayArrowOffset](s *ByteAr
 			}
 			if signedByteLess(maxVal, runMax) {
 				maxVal = runMax
-			}
-		}
-	}
-	if minVal != nil {
-		s.SetMinMax(minVal, maxVal)
-	}
-}
-
-// UpdateFromDictIndices updates statistics from dictionary indices referenced in
-// the current page, comparing each distinct dictionary entry at most once per page.
-func (s *ByteArrayStatistics) UpdateFromDictIndices(indices []int32, dict ByteArrayDictLookup, numNull int64) {
-	s.IncNulls(numNull)
-	s.nvalues += int64(len(indices))
-	dictSize := dict.NumEntries()
-	if len(indices) == 0 || dictSize <= 0 {
-		return
-	}
-
-	if words := (dictSize + 63) >> 6; len(s.dictSeen) < words {
-		s.dictSeen = slices.Grow(s.dictSeen, words-len(s.dictSeen))[:words]
-	}
-	seen := s.dictSeen
-	unsigned := s.order == schema.SortUNSIGNED
-
-	var minVal, maxVal []byte
-	for _, idx := range indices {
-		u := uint(idx)
-		wordIdx := u >> 6
-		bit := uint64(1) << (u & 63)
-		if seen[wordIdx]&bit != 0 {
-			continue
-		}
-		seen[wordIdx] |= bit
-		value := dict.DictValue(int(idx))
-		if minVal == nil {
-			minVal = value
-			maxVal = value
-		} else if unsigned {
-			if bytes.Compare(value, minVal) < 0 {
-				minVal = value
-			} else if bytes.Compare(value, maxVal) > 0 {
-				maxVal = value
-			}
-		} else {
-			if signedByteLess(value, minVal) {
-				minVal = value
-			} else if signedByteLess(maxVal, value) {
-				maxVal = value
 			}
 		}
 	}

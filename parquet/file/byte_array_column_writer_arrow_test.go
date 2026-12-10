@@ -67,7 +67,7 @@ func readAllPageAndChunkStats(t *testing.T, buf []byte) ([]metadata.EncodedStati
 }
 
 type arrowBatchSpec struct {
-	values          [][]byte // len == len(valid); nil entry means null when spaced
+	values          [][]byte // len == len(valid). Nil entry means null when spaced.
 	valid           []bool   // nil means all non-null
 	validBitsOffset int64
 	spaced          bool
@@ -278,7 +278,7 @@ func TestByteArrayArrowDictStatsMatchPlain(t *testing.T) {
 			batches: []arrowBatchSpec{
 				// Page 1: 0x80 (-128), 0x7f (+127), 0x01 (+1)
 				{values: repeat(24, []byte{0x01}, []byte{0x80}, []byte{0x7f}), flushPage: true},
-				// Page 2: only 0x01 (+1) and 0x05 (+5) — must not inherit -128 or +127
+				// Page 2: only 0x01 (+1) and 0x05 (+5), must not inherit -128 or +127
 				{values: repeat(24, []byte{0x05}, []byte{0x01}), flushPage: true},
 				// Page 3: negative sign-extended 0xff01 (-255) and empty []byte{}
 				{values: repeat(24, []byte{0xff, 0x01}, []byte{}, []byte{0xfe}), flushPage: true},
@@ -467,5 +467,118 @@ func TestByteArrayArrowDictStatsRepeatedWithAncestorNulls(t *testing.T) {
 			require.Equal(t, []byte("gamma"), dictChunk.Max)
 			require.Equal(t, int64(3), dictChunk.NullCount)
 		})
+	}
+}
+
+func TestByteArrayArrowDictStatsMultiWordPageReset(t *testing.T) {
+	binNode := schema.NewByteArrayNode("u", parquet.Repetitions.Optional, -1)
+	decNode, err := schema.NewPrimitiveNodeLogical("s", parquet.Repetitions.Optional, schema.NewDecimalLogicalType(10, 2), parquet.Types.ByteArray, -1, -1)
+	require.NoError(t, err)
+
+	// 130 distinct values span 3 uint64 bitmap words (word 0: 0..63, word 1: 64..127, word 2: 128..129).
+	dictVals := make([][]byte, 130)
+	for i := range dictVals {
+		dictVals[i] = []byte(fmt.Sprintf("val-%03d", i))
+	}
+	dictVals[0] = []byte{}
+	dictVals[129] = []byte{0x80, 0x01}
+
+	p1Vals := make([][]byte, 0, len(dictVals)+2)
+	p1Valid := make([]bool, 0, len(dictVals)+2)
+	for _, v := range dictVals {
+		p1Vals = append(p1Vals, v)
+		p1Valid = append(p1Valid, true)
+	}
+	p1Vals = append(p1Vals, nil, nil)
+	p1Valid = append(p1Valid, false, false)
+
+	// Page 2 reuses only dictionary entries already seen in Page 1 across words 0, 1, and 2.
+	p2Vals := [][]byte{dictVals[80], nil, dictVals[0], dictVals[127], nil, dictVals[129], dictVals[80], nil}
+	p2Valid := []bool{true, false, true, true, false, true, true, false}
+
+	// Page 3 is all nulls.
+	p3Vals := make([][]byte, 5)
+	p3Valid := make([]bool, 5)
+
+	// Page 4 mixes extrema from Page 1 (words 0, 1, and 2) with a new interior value
+	// so partial bitmap clears produce wrong bounds even when HasMin/HasMax remain true.
+	unseenInterior := []byte("val-09a")
+	p4Vals := [][]byte{unseenInterior, dictVals[1], nil, dictVals[127], dictVals[129]}
+	p4Valid := []bool{true, true, false, true, true}
+
+	batches := []arrowBatchSpec{
+		{values: p1Vals, valid: p1Valid, flushPage: true},
+		{values: p2Vals, valid: p2Valid, flushPage: true},
+		{values: p3Vals, valid: p3Valid, flushPage: true},
+		{values: p4Vals, valid: p4Valid, flushPage: true},
+	}
+
+	type pageExpect struct {
+		hasMinMax bool
+		min, max  []byte
+		nullCount int64
+	}
+	cases := []struct {
+		name  string
+		node  schema.Node
+		pages []pageExpect
+	}{
+		{
+			name: "unsigned",
+			node: binNode,
+			pages: []pageExpect{
+				{hasMinMax: true, min: []byte{}, max: []byte{0x80, 0x01}, nullCount: 2},
+				{hasMinMax: true, min: []byte{}, max: []byte{0x80, 0x01}, nullCount: 3},
+				{hasMinMax: false, nullCount: 5},
+				{hasMinMax: true, min: []byte("val-001"), max: []byte{0x80, 0x01}, nullCount: 1},
+			},
+		},
+		{
+			name: "signed_decimal",
+			node: decNode,
+			pages: []pageExpect{
+				{hasMinMax: true, min: []byte{}, max: []byte("val-128"), nullCount: 2},
+				{hasMinMax: true, min: []byte{}, max: []byte("val-127"), nullCount: 3},
+				{hasMinMax: false, nullCount: 5},
+				{hasMinMax: true, min: []byte{0x80, 0x01}, max: []byte("val-127"), nullCount: 1},
+			},
+		},
+	}
+
+	for _, version := range []parquet.DataPageVersion{parquet.DataPageV1, parquet.DataPageV2} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("v%d/%s", version+1, tc.name), func(t *testing.T) {
+				buf := writeArrowByteArrayFile(t, tc.node, batches, false, false,
+					parquet.WithDataPageVersion(version),
+					parquet.WithCompression(compress.Codecs.Uncompressed),
+					parquet.WithStats(true),
+					parquet.WithDictionaryDefault(true),
+					parquet.WithDictionaryCostFallbackFor(tc.node.Name(), false),
+					parquet.WithDictionaryPageSizeLimit(1<<20),
+					parquet.WithBatchSize(64),
+				)
+
+				rdr, err := file.NewParquetReader(bytes.NewReader(buf))
+				require.NoError(t, err)
+				colChunk, err := rdr.MetaData().RowGroup(0).ColumnChunk(0)
+				require.NoError(t, err)
+				require.True(t, colChunk.HasDictionaryPage(), "expected dictionary encoding to remain active")
+				require.NoError(t, rdr.Close())
+
+				pages, _ := readAllPageAndChunkStats(t, buf)
+				require.Len(t, pages, len(tc.pages))
+				for i, want := range tc.pages {
+					got := pages[i]
+					require.Equal(t, want.hasMinMax, got.HasMin, "page %d HasMin", i)
+					require.Equal(t, want.hasMinMax, got.HasMax, "page %d HasMax", i)
+					require.True(t, got.HasNullCount, "page %d HasNullCount", i)
+					require.Equal(t, want.nullCount, got.NullCount, "page %d NullCount", i)
+					if want.hasMinMax {
+						require.Equal(t, want.min, got.Min, "page %d Min", i)
+						require.Equal(t, want.max, got.Max, "page %d Max", i)
+					}
+				}
+			})
+		}
 	}
 }

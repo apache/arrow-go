@@ -17,7 +17,6 @@
 package metadata
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
@@ -217,84 +216,6 @@ func TestByteArrayStatisticsArrowOffsetsEdgeCases(t *testing.T) {
 			require.False(t, sAllNil.HasMinMax())
 		}
 	})
-}
-
-type sliceDictLookup [][]byte
-
-func (d sliceDictLookup) NumEntries() int        { return len(d) }
-func (d sliceDictLookup) DictValue(i int) []byte { return d[i] }
-
-func TestByteArrayStatisticsDictUpdatesAndReset(t *testing.T) {
-	unsignedCol := schema.NewColumn(schema.NewByteArrayNode("u", parquet.Repetitions.Optional, -1), 1, 0)
-	signedNode, err := schema.NewPrimitiveNodeLogical("s", parquet.Repetitions.Optional, schema.NewDecimalLogicalType(10, 2), parquet.Types.ByteArray, -1, -1)
-	require.NoError(t, err)
-	signedCol := schema.NewColumn(signedNode, 1, 0)
-
-	// Build > 64 entries so dictSeen grows across multiple uint64 words.
-	dict := make(sliceDictLookup, 130)
-	for i := range dict {
-		dict[i] = []byte(fmt.Sprintf("val-%03d", i))
-	}
-	dict[0] = []byte{}
-	dict[129] = []byte{0x80, 0x01}
-
-	cases := []struct {
-		col          *schema.Column
-		p1Min, p1Max parquet.ByteArray
-		p2Min, p2Max parquet.ByteArray
-	}{
-		{
-			col:   unsignedCol,
-			p1Min: parquet.ByteArray{},
-			p1Max: parquet.ByteArray("val-069"),
-			p2Min: parquet.ByteArray("val-080"),
-			p2Max: parquet.ByteArray{0x80, 0x01},
-		},
-		{
-			col:   signedCol,
-			p1Min: parquet.ByteArray{},
-			p1Max: parquet.ByteArray("val-069"),
-			// 0x8001 is negative in signed big-endian two's complement; "val-..." are positive ASCII.
-			p2Min: parquet.ByteArray{0x80, 0x01},
-			p2Max: parquet.ByteArray("val-100"),
-		},
-	}
-
-	p1Indices := make([]int32, 70)
-	for i := range p1Indices {
-		p1Indices[i] = int32(i)
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.col.Name(), func(t *testing.T) {
-			got := NewByteArrayStatistics(tc.col, memory.DefaultAllocator)
-			got.UpdateFromDictIndices(p1Indices, dict, 5)
-			got.UpdateFromDictIndices([]int32{0, 69}, dict, 2)
-			require.True(t, got.HasMinMax())
-			require.Equal(t, tc.p1Min, got.Min())
-			require.Equal(t, tc.p1Max, got.Max())
-			require.Equal(t, int64(72), got.NumValues())
-			require.Equal(t, int64(7), got.NullCount())
-
-			// Reset for Page 2: only indices {100, 80, 129} appear; must not inherit Page 1 bounds.
-			got.Reset()
-			require.False(t, got.HasMinMax())
-			got.UpdateFromDictIndices([]int32{100, 80, 100, 129, 80}, dict, 3)
-			got.UpdateFromDictIndices([]int32{100, 80}, dict, 1)
-			require.True(t, got.HasMinMax())
-			require.Equal(t, tc.p2Min, got.Min())
-			require.Equal(t, tc.p2Max, got.Max())
-			require.Equal(t, int64(7), got.NumValues())
-			require.Equal(t, int64(4), got.NullCount())
-
-			// Reset for Page 3: all-null batch.
-			got.Reset()
-			got.UpdateFromDictIndices(nil, dict, 10)
-			require.False(t, got.HasMinMax())
-			require.Equal(t, int64(0), got.NumValues())
-			require.Equal(t, int64(10), got.NullCount())
-		})
-	}
 }
 
 func TestByteArrayBloomHashesArrowOffsetsMatchByteArrayInput(t *testing.T) {

@@ -17,12 +17,15 @@
 package file
 
 import (
+	"bytes"
 	"fmt"
+	"slices"
 
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
+	"github.com/apache/arrow-go/v18/parquet/schema"
 )
 
 type byteArrayArrowOffset interface {
@@ -63,6 +66,50 @@ func (w *ByteArrayColumnChunkWriter) SupportsArrowOffsets() bool {
 	_, supports32 := w.currentEncoder.(byteArrayArrowEncoder32)
 	_, supports64 := w.currentEncoder.(byteArrayArrowEncoder64)
 	return supports32 || supports64
+}
+
+func (w *ByteArrayColumnChunkWriter) updateDictPageStats(dictEnc *encoding.DictByteArrayEncoder, prevIdxLen int, numNull int64) {
+	stats := w.pageStatistics.(*metadata.ByteArrayStatistics)
+	indices := dictEnc.BufferedIndices()[prevIdxLen:]
+	stats.IncNulls(numNull)
+	stats.IncNumValues(int64(len(indices)))
+	dictSize := dictEnc.NumEntries()
+	if len(indices) == 0 || dictSize <= 0 {
+		return
+	}
+
+	if words := (dictSize + 63) >> 6; len(w.dictStatsSeen) < words {
+		w.dictStatsSeen = slices.Grow(w.dictStatsSeen, words-len(w.dictStatsSeen))[:words]
+	}
+	seen := w.dictStatsSeen
+	unsigned := w.descr.SortOrder() == schema.SortUNSIGNED
+
+	var minVal, maxVal []byte
+	for _, idx := range indices {
+		u := uint(idx)
+		wordIdx := u >> 6
+		bit := uint64(1) << (u & 63)
+		if seen[wordIdx]&bit != 0 {
+			continue
+		}
+		seen[wordIdx] |= bit
+		value := dictEnc.DictValue(int(idx))
+		if unsigned {
+			if minVal == nil {
+				minVal = value
+				maxVal = value
+			} else if bytes.Compare(value, minVal) < 0 {
+				minVal = value
+			} else if bytes.Compare(value, maxVal) > 0 {
+				maxVal = value
+			}
+		} else {
+			stats.SetMinMax(value, value)
+		}
+	}
+	if minVal != nil {
+		stats.SetMinMax(minVal, maxVal)
+	}
 }
 
 func writeArrowValues[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, values []byte, offsets []T, numNulls int64) {
@@ -106,8 +153,7 @@ func writeArrowValues[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, val
 	}
 
 	if isDict && w.pageStatistics != nil {
-		w.pageStatistics.(*metadata.ByteArrayStatistics).UpdateFromDictIndices(
-			dictEnc.BufferedIndices()[prevIdxLen:], dictEnc, numNulls)
+		w.updateDictPageStats(dictEnc, prevIdxLen, numNulls)
 	}
 }
 
@@ -168,8 +214,7 @@ func writeArrowValuesSpaced[T byteArrayArrowOffset](w *ByteArrayColumnChunkWrite
 	}
 
 	if isDict && w.pageStatistics != nil {
-		w.pageStatistics.(*metadata.ByteArrayStatistics).UpdateFromDictIndices(
-			dictEnc.BufferedIndices()[prevIdxLen:], dictEnc, numValues-numRead)
+		w.updateDictPageStats(dictEnc, prevIdxLen, numValues-numRead)
 	}
 }
 
