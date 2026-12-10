@@ -22,7 +22,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
-	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
 )
 
 // ArrowWriterProperties are used to determine how to manipulate the arrow data
@@ -35,6 +34,7 @@ type ArrowWriterProperties struct {
 	allowTruncatedTimestamps bool
 	storeSchema              bool
 	noMapLogicalType         bool
+	maxConcurrency           int
 	// compliantNestedTypes     bool
 }
 
@@ -120,6 +120,30 @@ func WithNoMapLogicalType() WriterOption {
 	}
 }
 
+// WithMaxConcurrency sets the maximum number of leaf columns processed
+// concurrently during FileWriter.WriteBuffered calls and when compressing or
+// encrypting buffered pages while closing a buffered row group. Values <= 1
+// (including the default 0) keep encoding and row-group close serial with no
+// goroutine overhead. Serial Write, WriteTable, WriteColumnChunked, and
+// WriteColumnData remain sequential.
+//
+// When n > 1, both the Arrow writer allocator (WithAllocator) and the Parquet
+// writer allocator (parquet.WithAllocator) must be safe for concurrent use
+// (memory.DefaultAllocator, memory.GoAllocator, and memory.CheckedAllocator
+// already are).
+//
+// Peak transient memory scales with n because up to min(n, leafColumns) workers
+// convert and compress simultaneously. WriteArrowToColumn releases its
+// dataBuffer as each leaf write finishes.
+//
+// Errors in WriteBuffered and buffered row-group close are reported
+// deterministically in column order.
+func WithMaxConcurrency(n int) WriterOption {
+	return func(c *config) {
+		c.props.maxConcurrency = n
+	}
+}
+
 // func WithCompliantNestedTypes(enabled bool) WriterOption {
 // 	return func(c *config) {
 // 		c.props.compliantNestedTypes = enabled
@@ -127,10 +151,15 @@ func WithNoMapLogicalType() WriterOption {
 // }
 
 type arrowWriteContext struct {
-	props           ArrowWriterProperties
-	dataBuffer      *memory.Buffer
-	defLevelsBuffer encoding.Buffer
-	repLevelsBuffer encoding.Buffer
+	props      ArrowWriterProperties
+	dataBuffer *memory.Buffer
+}
+
+func (awc *arrowWriteContext) release() {
+	if awc != nil && awc.dataBuffer != nil {
+		awc.dataBuffer.Release()
+		awc.dataBuffer = nil
+	}
 }
 
 type arrowCtxKey struct{}

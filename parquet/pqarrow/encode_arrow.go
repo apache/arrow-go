@@ -277,42 +277,77 @@ func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *Sch
 	return arrowColumnWriter{builders: builders, leafCount: leafCount, rgw: rgw, colIdx: leafColIdx, chunkers: chunkers}, nil
 }
 
-func (acw *arrowColumnWriter) Write(ctx context.Context) error {
+type leafWriteJob struct {
+	builders []*multipathLevelBuilder
+	leafIdx  int
+	cw       file.ColumnChunkWriter
+	chunker  *cdc.Chunker
+}
+
+func (job leafWriteJob) execute(ctx context.Context) error {
 	arrCtx := arrowCtxFromContext(ctx)
-	for _, bldr := range acw.builders {
-		defer bldr.Release()
-	}
-	for leafIdx := 0; leafIdx < acw.leafCount; leafIdx++ {
-		var (
-			cw  file.ColumnChunkWriter
-			err error
-		)
-
-		if acw.rgw.Buffered() {
-			cw, err = acw.rgw.(file.BufferedRowGroupWriter).Column(acw.colIdx + leafIdx)
-		} else {
-			cw, err = acw.rgw.(file.SerialRowGroupWriter).NextColumn()
+	for _, bldr := range job.builders {
+		if err := writeLeafChunk(ctx, arrCtx, job.cw, job.chunker, bldr, job.leafIdx); err != nil {
+			return err
 		}
+	}
+	return nil
+}
 
+func writeLeafChunk(ctx context.Context, arrCtx *arrowWriteContext, cw file.ColumnChunkWriter, chunker *cdc.Chunker, bldr *multipathLevelBuilder, leafIdx int) error {
+	res, err := bldr.write(leafIdx, arrCtx)
+	if err != nil {
+		return err
+	}
+	defer res.Release()
+
+	return writeVisitedLeafValues(ctx, cw, chunker, &res, arrCtx.props.mem)
+}
+
+func (acw *arrowColumnWriter) Release() {
+	for _, bldr := range acw.builders {
+		bldr.Release()
+	}
+	acw.builders = nil
+}
+
+func (acw *arrowColumnWriter) leafJob(leafIdx int) (leafWriteJob, error) {
+	var (
+		cw  file.ColumnChunkWriter
+		err error
+	)
+
+	if acw.rgw.Buffered() {
+		cw, err = acw.rgw.(file.BufferedRowGroupWriter).Column(acw.colIdx + leafIdx)
+	} else {
+		cw, err = acw.rgw.(file.SerialRowGroupWriter).NextColumn()
+	}
+	if err != nil {
+		return leafWriteJob{}, err
+	}
+
+	var chunker *cdc.Chunker
+	if acw.chunkers != nil {
+		chunker = acw.chunkers[acw.colIdx+leafIdx]
+	}
+
+	return leafWriteJob{
+		builders: acw.builders,
+		leafIdx:  leafIdx,
+		cw:       cw,
+		chunker:  chunker,
+	}, nil
+}
+
+func (acw *arrowColumnWriter) Write(ctx context.Context) error {
+	defer acw.Release()
+	for leafIdx := 0; leafIdx < acw.leafCount; leafIdx++ {
+		job, err := acw.leafJob(leafIdx)
 		if err != nil {
 			return err
 		}
-
-		var chunker *cdc.Chunker
-		if acw.chunkers != nil {
-			chunker = acw.chunkers[acw.colIdx+leafIdx]
-		}
-
-		for _, bldr := range acw.builders {
-			res, err := bldr.write(leafIdx, arrCtx)
-			if err != nil {
-				return err
-			}
-			defer res.Release()
-
-			if err = writeVisitedLeafValues(ctx, cw, chunker, &res, arrCtx.props.mem); err != nil {
-				return err
-			}
+		if err := job.execute(ctx); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -381,12 +416,7 @@ func writeArrowToColumn(ctx context.Context, cw file.ColumnChunkWriter, chunker 
 	}
 
 	arrCtx := arrowCtxFromContext(ctx)
-	defer func() {
-		if arrCtx.dataBuffer != nil {
-			arrCtx.dataBuffer.Release()
-			arrCtx.dataBuffer = nil
-		}
-	}()
+	defer arrCtx.release()
 
 	write := func(values arrow.Array, defLevels, repLevels []int16) error {
 		if values.DataType().ID() == arrow.DICTIONARY {

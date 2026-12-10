@@ -17,6 +17,7 @@
 package file
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/apache/arrow-go/v18/parquet"
@@ -25,6 +26,8 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 )
+
+var errRowGroupClosePanicked = errors.New("parquet: row group close panicked")
 
 // BufferedStats reports the estimated byte sizes of data currently buffered
 // in memory by open column writers that have not yet been serialized into
@@ -62,6 +65,20 @@ type BufferedStatsProvider interface {
 }
 
 var _ BufferedStatsProvider = (*rowGroupWriter)(nil)
+
+// ParallelRowGroupCloser is implemented by row group writers that can flush
+// buffered column pages concurrently before writing them sequentially to the
+// underlying sink. It supplements RowGroupWriter without changing that
+// interface.
+type ParallelRowGroupCloser interface {
+	// CloseParallel flushes buffered column pages with up to maxConcurrency
+	// concurrent workers, then writes all column chunks to the sink and
+	// finalizes row group metadata sequentially in column order. Values <= 1
+	// behave identically to Close.
+	CloseParallel(maxConcurrency int) error
+}
+
+var _ ParallelRowGroupCloser = (*rowGroupWriter)(nil)
 
 // RowGroupWriter is the base interface for writing rowgroups, the actual writer
 // will be either the SerialRowGroupWriter or the BufferedRowGroupWriter
@@ -326,14 +343,46 @@ func (rg *rowGroupWriter) discard() {
 }
 
 func (rg *rowGroupWriter) Close() error {
+	return rg.closeWithConcurrency(1)
+}
+
+func (rg *rowGroupWriter) CloseParallel(maxConcurrency int) error {
+	return rg.closeWithConcurrency(maxConcurrency)
+}
+
+func (rg *rowGroupWriter) closeWithConcurrency(maxConcurrency int) error {
 	if !rg.closed {
 		rg.closed = true
+		completed := false
+		defer func() {
+			if !completed {
+				if rg.closeErr == nil {
+					rg.closeErr = errRowGroupClosePanicked
+				}
+				rg.discard()
+				rg.columnWriters = nil
+			}
+		}()
+
 		if err := rg.checkRowsWritten(); err != nil {
 			rg.closeErr = err
 			// the row group is invalid, so free the column writers
 			// without flushing any of their pages to the sink
 			rg.discard()
+			rg.columnWriters = nil
+			completed = true
 			return err
+		}
+
+		if rg.buffered && maxConcurrency > 1 && len(rg.columnWriters) > 1 {
+			// Return nil from fn so all remaining columns flush and the
+			// sequential Close loop below selects rg.closeErr in column order.
+			_ = utils.RunBounded(maxConcurrency, len(rg.columnWriters), func(_, idx int) error {
+				if f, ok := rg.columnWriters[idx].(interface{ flushPagesForClose() error }); ok {
+					_ = f.flushPagesForClose()
+				}
+				return nil
+			})
 		}
 
 		// close every column writer so each releases its buffers,
@@ -351,6 +400,7 @@ func (rg *rowGroupWriter) Close() error {
 			}
 		}
 		if rg.closeErr != nil {
+			completed = true
 			return rg.closeErr
 		}
 
@@ -359,6 +409,7 @@ func (rg *rowGroupWriter) Close() error {
 		if err := rg.metadata.Finish(rg.bytesWritten, int16(rg.ordinal)); err != nil {
 			rg.closeErr = err
 		}
+		completed = true
 	}
 	return rg.closeErr
 }
