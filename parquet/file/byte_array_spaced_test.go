@@ -236,3 +236,82 @@ func TestByteArrayRecordReaderSpacedAcrossEncodings(t *testing.T) {
 		}
 	}
 }
+
+func TestByteArrayRecordReaderSpacedErrorsAndRollback(t *testing.T) {
+	newPlainReader := func(t *testing.T, mem memory.Allocator) *byteArrayRecordReader {
+		t.Helper()
+		defLevels := []int16{1, 1, 1, 1, 0, 0, 0, 0}
+		vals := []parquet.ByteArray{
+			parquet.ByteArray("one"),
+			parquet.ByteArray("two"),
+			parquet.ByteArray("three"),
+			parquet.ByteArray("four"),
+		}
+		data := writeOptionalByteArrayColumn(t, vals, defLevels,
+			parquet.WithDictionaryDefault(false),
+			parquet.WithEncoding(parquet.Encodings.Plain),
+		)
+		pf, err := NewParquetReader(bytes.NewReader(data), WithReadProps(parquet.NewReaderProperties(mem)))
+		require.NoError(t, err)
+		t.Cleanup(func() { pf.Close() })
+
+		descr := pf.MetaData().Schema.Column(0)
+		rr := newByteArrayRecordReader(descr, LevelInfo{DefLevel: 1, NullSlotUsage: 1}, arrow.BinaryTypes.String, mem, nil).(*binaryRecordReader)
+		t.Cleanup(rr.Release)
+
+		pr, err := pf.RowGroup(0).GetColumnPageReader(0)
+		require.NoError(t, err)
+		rr.SetPageReader(pr)
+
+		// Advance page reader so curDecoder is initialized on the PLAIN page.
+		require.True(t, rr.HasNext())
+
+		br := rr.recordReaderImpl.(*byteArrayRecordReader)
+		require.NoError(t, br.ReserveValues(8, true))
+		return br
+	}
+
+	t.Run("non-dict-all-null-bitmap-mismatch", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		t.Cleanup(func() { mem.AssertSize(t, 0) })
+
+		br := newPlainReader(t, mem)
+		bldr := br.bldr.(*array.BinaryBuilder)
+		bldr.Append([]byte("keep"))
+
+		br.GetValidBits()[0] = 0xff
+		require.Error(t, br.ReadValuesSpaced(8, 8))
+		require.Equal(t, 1, bldr.Len())
+		require.Equal(t, len("keep"), bldr.DataLen())
+	})
+
+	t.Run("non-dict-too-many-valid-bits-rollback", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		t.Cleanup(func() { mem.AssertSize(t, 0) })
+
+		br := newPlainReader(t, mem)
+		bldr := br.bldr.(*array.BinaryBuilder)
+		bldr.Append([]byte("keep"))
+
+		// Bitmap has 6 set bits (0x3f), but nullCount=4 implies only 4 valid values.
+		br.GetValidBits()[0] = 0x3f
+		require.Error(t, br.ReadValuesSpaced(8, 4))
+		require.Equal(t, 1, bldr.Len())
+		require.Equal(t, len("keep"), bldr.DataLen())
+	})
+
+	t.Run("non-dict-too-few-valid-bits-rollback", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		t.Cleanup(func() { mem.AssertSize(t, 0) })
+
+		br := newPlainReader(t, mem)
+		bldr := br.bldr.(*array.BinaryBuilder)
+		bldr.Append([]byte("keep"))
+
+		// Bitmap has 2 set bits (0x03), but nullCount=4 implies 4 valid values.
+		br.GetValidBits()[0] = 0x03
+		require.Error(t, br.ReadValuesSpaced(8, 4))
+		require.Equal(t, 1, bldr.Len())
+		require.Equal(t, len("keep"), bldr.DataLen())
+	})
+}
