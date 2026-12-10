@@ -257,7 +257,7 @@ func TestWriteBufferedParallelByteIdentical(t *testing.T) {
 		{"snappy", compress.Codecs.Snappy},
 	}
 
-	concurrencies := []int{1, 2, 4, 16}
+	concurrencies := []int{1, 2, 4, 16, 32}
 
 	for _, tc := range codecs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -312,14 +312,12 @@ func TestWriteBufferedParallelByteIdentical(t *testing.T) {
 			})
 
 			t.Run("bloom_filter", func(t *testing.T) {
-				// BloomFilter buffers are not released by FileBloomFilterBuilder.WriteTo,
-				// so use DefaultAllocator here while keeping CheckedAllocator on the main cases.
-				serialBloom := writeBatchesBuffered(t, memory.DefaultAllocator, sc, batches, tc.codec, 75, 0,
+				serialBloom := writeBatchesBuffered(t, mem, sc, batches, tc.codec, 75, 0,
 					parquet.WithDictionaryDefault(true),
 					parquet.WithBloomFilterEnabled(true),
 					parquet.WithMaxBloomFilterBytes(1024),
 				)
-				parallelBloom := writeBatchesBuffered(t, memory.DefaultAllocator, sc, batches, tc.codec, 75, 4,
+				parallelBloom := writeBatchesBuffered(t, mem, sc, batches, tc.codec, 75, 4,
 					parquet.WithDictionaryDefault(true),
 					parquet.WithBloomFilterEnabled(true),
 					parquet.WithMaxBloomFilterBytes(1024),
@@ -394,24 +392,72 @@ func makeUnknownNullCountStringArray(mem memory.Allocator, n int) arrow.Array {
 	return array.MakeFromData(data)
 }
 
+func makeUnknownNullCountDictArray(mem memory.Allocator, dt *arrow.DictionaryType, n int) arrow.Array {
+	b := array.NewDictionaryBuilder(mem, dt).(*array.BinaryDictionaryBuilder)
+	defer b.Release()
+	for i := range n {
+		if i%3 == 0 {
+			b.AppendNull()
+		} else {
+			_ = b.AppendString(fmt.Sprintf("dict-%d", i%7))
+		}
+	}
+	base := b.NewArray()
+	defer base.Release()
+
+	data := array.NewData(
+		base.DataType(),
+		base.Len(),
+		base.Data().Buffers(),
+		nil,
+		array.UnknownNullCount,
+		base.Data().Offset(),
+	)
+	data.SetDictionary(base.Data().Dictionary().(*array.Data))
+	defer data.Release()
+	return array.NewDictionaryData(data)
+}
+
 func buildAliasedBatch(t *testing.T, mem memory.Allocator, sc *arrow.Schema, n int) arrow.RecordBatch {
 	t.Helper()
+	dictType := sc.Field(4).Type.(*arrow.DictionaryType)
 	sharedInt := makeUnknownNullCountInt64Array(mem, n)
 	defer sharedInt.Release()
 	sharedStr := makeUnknownNullCountStringArray(mem, n)
 	defer sharedStr.Release()
+	sharedDict := makeUnknownNullCountDictArray(mem, dictType, n)
+	defer sharedDict.Release()
 
 	require.Equal(t, array.UnknownNullCount, sharedInt.Data().NullN())
 	require.Equal(t, array.UnknownNullCount, sharedStr.Data().NullN())
+	require.Equal(t, array.UnknownNullCount, sharedDict.Data().NullN())
 
-	structType := sc.Field(4).Type.(*arrow.StructType)
+	listType := arrow.ListOf(dictType)
+	offsetsBuf := memory.NewResizableBuffer(mem)
+	defer offsetsBuf.Release()
+	offsetsBuf.Resize((n + 1) * arrow.Int32SizeBytes)
+	offsets := arrow.Int32Traits.CastFromBytes(offsetsBuf.Bytes())
+	for i := range n + 1 {
+		offsets[i] = int32(i)
+	}
+	dictListData := array.NewData(
+		listType,
+		n,
+		[]*memory.Buffer{nil, offsetsBuf},
+		[]arrow.ArrayData{sharedDict.Data()},
+		0,
+		0,
+	)
+	defer dictListData.Release()
+
+	structType := sc.Field(6).Type.(*arrow.StructType)
 	// Reuse sharedInt's null bitmap for the struct validity bitmap so both the
 	// struct and its aliased children start with UnknownNullCount.
 	structData := array.NewData(
 		structType,
 		n,
 		[]*memory.Buffer{sharedInt.Data().Buffers()[0]},
-		[]arrow.ArrayData{sharedInt.Data(), sharedStr.Data(), sharedInt.Data()},
+		[]arrow.ArrayData{sharedInt.Data(), sharedStr.Data(), sharedInt.Data(), sharedDict.Data(), dictListData},
 		array.UnknownNullCount,
 		0,
 	)
@@ -424,6 +470,9 @@ func buildAliasedBatch(t *testing.T, mem memory.Allocator, sc *arrow.Schema, n i
 		sharedInt,
 		sharedStr,
 		sharedStr,
+		sharedDict,
+		sharedDict,
+		sharedStruct,
 		sharedStruct,
 	}, int64(n))
 }
@@ -432,16 +481,26 @@ func TestWriteBufferedParallelAliasedArrays(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
 
+	dictType := &arrow.DictionaryType{
+		IndexType: arrow.PrimitiveTypes.Int32,
+		ValueType: arrow.BinaryTypes.String,
+	}
+	structType := arrow.StructOf(
+		arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+		arrow.Field{Name: "b", Type: arrow.BinaryTypes.String, Nullable: true},
+		arrow.Field{Name: "c", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+		arrow.Field{Name: "d", Type: dictType, Nullable: true},
+		arrow.Field{Name: "dict_list", Type: arrow.ListOf(dictType), Nullable: true},
+	)
 	sc := arrow.NewSchema([]arrow.Field{
 		{Name: "i1", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
 		{Name: "i2", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
 		{Name: "s1", Type: arrow.BinaryTypes.String, Nullable: true},
 		{Name: "s2", Type: arrow.BinaryTypes.String, Nullable: true},
-		{Name: "st", Type: arrow.StructOf(
-			arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
-			arrow.Field{Name: "b", Type: arrow.BinaryTypes.String, Nullable: true},
-			arrow.Field{Name: "c", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
-		), Nullable: true},
+		{Name: "d1", Type: dictType, Nullable: true},
+		{Name: "d2", Type: dictType, Nullable: true},
+		{Name: "st1", Type: structType, Nullable: true},
+		{Name: "st2", Type: structType, Nullable: true},
 	}, nil)
 
 	serialBatch := buildAliasedBatch(t, mem, sc, 256)
@@ -455,7 +514,7 @@ func TestWriteBufferedParallelAliasedArrays(t *testing.T) {
 	require.True(t, bytes.Equal(serialBytes, parallelBytes))
 }
 
-func TestWriteBufferedParallelContextReuse(t *testing.T) {
+func TestWriteBufferedParallelRepeatedBatches(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
 
@@ -501,7 +560,6 @@ func TestWriteBufferedParallelContextReuse(t *testing.T) {
 		require.NoError(t, parallelFW.WriteBuffered(batch))
 	}
 
-	require.LessOrEqual(t, len(parallelFW.workerCtxs), 4)
 	require.Equal(t, serialFW.RowGroupEstimatedBufferedBytes(), parallelFW.RowGroupEstimatedBufferedBytes())
 
 	require.NoError(t, serialFW.Close())
@@ -605,50 +663,6 @@ func TestWriteBufferedParallelErrorCleanup(t *testing.T) {
 		closeErr1 := fw.Close()
 		closeErr2 := fw.Close()
 		require.Equal(t, closeErr1, closeErr2)
-	})
-}
-
-func TestWriteBufferedMaxConcurrencyBound(t *testing.T) {
-	t.Run("writer_context_bounds", func(t *testing.T) {
-		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
-		defer mem.AssertSize(t, 0)
-
-		fields := make([]arrow.Field, 8)
-		for i := range fields {
-			fields[i] = arrow.Field{Name: fmt.Sprintf("c%d", i), Type: arrow.PrimitiveTypes.Int64, Nullable: true}
-		}
-		sc := arrow.NewSchema(fields, nil)
-		rb := array.NewRecordBuilder(mem, sc)
-		defer rb.Release()
-		for r := range 16 {
-			for c := range fields {
-				rb.Field(c).(*array.Int64Builder).Append(int64(r + c))
-			}
-		}
-		batch := rb.NewRecordBatch()
-		defer batch.Release()
-
-		cases := []struct {
-			maxConc      int
-			expectedCtxs int
-		}{
-			{0, 1},
-			{1, 1},
-			{2, 2},
-			{4, 4},
-			{16, 8}, // capped by leaf count
-		}
-		for _, tc := range cases {
-			var buf bytes.Buffer
-			fw, err := NewFileWriter(sc, &buf,
-				parquet.NewWriterProperties(parquet.WithAllocator(mem)),
-				NewArrowWriterProperties(WithAllocator(mem), WithMaxConcurrency(tc.maxConc)),
-			)
-			require.NoError(t, err)
-			require.NoError(t, fw.WriteBuffered(batch))
-			require.Equal(t, tc.expectedCtxs, len(fw.workerCtxs), "maxConc=%d", tc.maxConc)
-			require.NoError(t, fw.Close())
-		}
 	})
 }
 
@@ -1093,55 +1107,39 @@ func TestWriteBufferedParallelNilDictionary(t *testing.T) {
 		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 		defer mem.AssertSize(t, 0)
 
+		listType := arrow.ListOf(dictType)
+		structType := arrow.StructOf(
+			arrow.Field{Name: "nested_dict_list", Type: listType, Nullable: true},
+		)
 		sc := arrow.NewSchema([]arrow.Field{
 			{Name: "d", Type: dictType, Nullable: true},
+			{Name: "s", Type: structType, Nullable: true},
 			{Name: "i", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
 		}, nil)
 
 		nilDict := makeNilDictArray(mem)
 		defer nilDict.Release()
+		offsetsBuf := memory.NewResizableBuffer(mem)
+		defer offsetsBuf.Release()
+		offsetsBuf.Resize(arrow.Int32SizeBytes)
+		listData := array.NewData(listType, 0, []*memory.Buffer{nil, offsetsBuf}, []arrow.ArrayData{nilDict.Data()}, 0, 0)
+		defer listData.Release()
+		structData := array.NewData(structType, 0, []*memory.Buffer{nil}, []arrow.ArrayData{listData}, 0, 0)
+		defer structData.Release()
+		structArr := array.NewStructData(structData)
+		defer structArr.Release()
+
 		ib := array.NewInt64Builder(mem)
 		defer ib.Release()
 		emptyInt := ib.NewArray()
 		defer emptyInt.Release()
 
-		batch := array.NewRecordBatch(sc, []arrow.Array{nilDict, emptyInt}, 0)
+		batch := array.NewRecordBatch(sc, []arrow.Array{nilDict, structArr, emptyInt}, 0)
 		defer batch.Release()
 
 		serialBytes := writeBatchesBuffered(t, mem, sc, []arrow.RecordBatch{batch}, compress.Codecs.Uncompressed, 100, 0)
 		parallelBytes := writeBatchesBuffered(t, mem, sc, []arrow.RecordBatch{batch}, compress.Codecs.Uncompressed, 100, 4)
 		require.True(t, bytes.Equal(serialBytes, parallelBytes))
-	})
-
-	t.Run("non_empty_list_of_empty_nil_dictionary", func(t *testing.T) {
-		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
-		defer mem.AssertSize(t, 0)
-
-		listType := arrow.ListOf(dictType)
-		nilDict := makeNilDictArray(mem)
-		defer nilDict.Release()
-
-		const numRows = 8
-		offsetsBuf := memory.NewResizableBuffer(mem)
-		defer offsetsBuf.Release()
-		offsetsBuf.Resize((numRows + 1) * arrow.Int32SizeBytes)
-		listData := array.NewData(
-			listType,
-			numRows,
-			[]*memory.Buffer{nil, offsetsBuf},
-			[]arrow.ArrayData{nilDict.Data()},
-			0,
-			0,
-		)
-		defer listData.Release()
-		listArr := array.NewListData(listData)
-		defer listArr.Release()
-
-		// prewarmNullCounts must not panic when a nested Dictionary array has
-		// a nil dictionary payload.
-		require.NotPanics(t, func() {
-			prewarmNullCounts(listArr)
-		})
 	})
 }
 

@@ -38,14 +38,14 @@ func (p *panicError) Unwrap() error {
 }
 
 // RunBounded executes fn for jobIdx in [0, numJobs) across at most workers
-// goroutines, passing each worker's stable index in [0, min(workers, numJobs)).
+// goroutines.
 //
 // When clamped to 1 worker, jobs run inline on the calling goroutine with no
 // goroutine overhead. When running concurrently, any non-nil error or worker
 // panic stops dispatch of remaining jobs, waits for all active workers to exit,
 // and then re-panics with the worker stack (if any worker panicked) or returns
 // the error from the lowest jobIdx.
-func RunBounded(workers, numJobs int, fn func(workerIdx, jobIdx int) error) error {
+func RunBounded(workers, numJobs int, fn func(jobIdx int) error) error {
 	if numJobs <= 0 {
 		return nil
 	}
@@ -55,7 +55,7 @@ func RunBounded(workers, numJobs int, fn func(workerIdx, jobIdx int) error) erro
 	workers = min(workers, numJobs)
 	if workers == 1 {
 		for i := range numJobs {
-			if err := fn(0, i); err != nil {
+			if err := fn(i); err != nil {
 				return err
 			}
 		}
@@ -74,7 +74,7 @@ func RunBounded(workers, numJobs int, fn func(workerIdx, jobIdx int) error) erro
 	)
 
 	wg.Add(workers)
-	for w := range workers {
+	for range workers {
 		go func() {
 			defer wg.Done()
 			defer func() {
@@ -93,7 +93,7 @@ func RunBounded(workers, numJobs int, fn func(workerIdx, jobIdx int) error) erro
 				if idx >= numJobs {
 					return
 				}
-				if err := fn(w, idx); err != nil {
+				if err := fn(idx); err != nil {
 					stop.Store(true)
 					errMu.Lock()
 					if idx < firstErrIdx {

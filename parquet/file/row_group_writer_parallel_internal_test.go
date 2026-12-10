@@ -64,6 +64,11 @@ func TestRowGroupCloseParallelPanicRecovery(t *testing.T) {
 		parquet.NewWriterProperties(
 			parquet.WithAllocator(mem),
 			parquet.WithCompression(compress.Codecs.Zstd),
+			parquet.WithBloomFilterEnabledFor("c0", true),
+			parquet.WithBloomFilterNDVFor("c0", 100),
+			parquet.WithBloomFilterEnabledFor("c2", true),
+			parquet.WithAdaptiveBloomFilterEnabledFor("c2", true),
+			parquet.WithMaxBloomFilterBytes(1024),
 		),
 	))
 	rgw := fw.AppendBufferedRowGroup().(*rowGroupWriter)
@@ -99,6 +104,7 @@ func TestRowGroupCloseParallelPanicRecovery(t *testing.T) {
 	require.Contains(t, recoveredErr.Error(), "flushPagesForClose")
 	require.Equal(t, int64(0), active.Load(), "all flush workers must have exited before caller recovers")
 	require.Nil(t, rgw.columnWriters)
+	require.Empty(t, rgw.bloomFilters)
 	require.ErrorIs(t, fw.Close(), errRowGroupClosePanicked)
 	require.Equal(t, []byte("PAR1"), buf.Bytes())
 }

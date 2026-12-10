@@ -28,15 +28,14 @@ import (
 
 func TestRunBoundedEdgeCases(t *testing.T) {
 	called := false
-	require.NoError(t, utils.RunBounded(4, 0, func(_, _ int) error {
+	require.NoError(t, utils.RunBounded(4, 0, func(_ int) error {
 		called = true
 		return nil
 	}))
 	require.False(t, called)
 
 	var seen []int
-	require.NoError(t, utils.RunBounded(0, 3, func(w, idx int) error {
-		require.Equal(t, 0, w)
+	require.NoError(t, utils.RunBounded(0, 3, func(idx int) error {
 		seen = append(seen, idx)
 		return nil
 	}))
@@ -48,18 +47,12 @@ func TestRunBoundedConcurrencyBound(t *testing.T) {
 		numJobs := k * 4
 		var active atomic.Int64
 		var peak atomic.Int64
-		workerBusy := make([]atomic.Bool, k)
 		seen := make([]atomic.Int64, numJobs)
 
 		allReady := make(chan struct{})
 		var arrived atomic.Int64
 
-		err := utils.RunBounded(k, numJobs, func(workerIdx, jobIdx int) error {
-			require.GreaterOrEqual(t, workerIdx, 0)
-			require.Less(t, workerIdx, k)
-			require.False(t, workerBusy[workerIdx].Swap(true), "worker %d reused concurrently", workerIdx)
-			defer workerBusy[workerIdx].Store(false)
-
+		err := utils.RunBounded(k, numJobs, func(jobIdx int) error {
 			cur := active.Add(1)
 			for {
 				prev := peak.Load()
@@ -91,7 +84,7 @@ func TestRunBoundedErrorStopsDispatch(t *testing.T) {
 	job1Returning := make(chan struct{})
 	var executed atomic.Int64
 
-	err := utils.RunBounded(2, numJobs, func(_, idx int) error {
+	err := utils.RunBounded(2, numJobs, func(idx int) error {
 		executed.Add(1)
 		switch idx {
 		case 0:
@@ -117,7 +110,7 @@ func TestRunBoundedErrorDeterministicOrder(t *testing.T) {
 	err1 := errors.New("job 1 failed")
 	job1Failed := make(chan struct{})
 
-	err := utils.RunBounded(2, 4, func(_, idx int) error {
+	err := utils.RunBounded(2, 4, func(idx int) error {
 		switch idx {
 		case 0:
 			<-job1Failed
@@ -144,7 +137,7 @@ func TestRunBoundedPanicJoinsWorkersBeforeRepanic(t *testing.T) {
 			defer func() {
 				recovered = recover()
 			}()
-			_ = utils.RunBounded(2, 4, func(_, jobIdx int) error {
+			_ = utils.RunBounded(2, 4, func(jobIdx int) error {
 				active.Add(1)
 				defer active.Add(-1)
 				if jobIdx == 0 {
@@ -176,7 +169,7 @@ func TestRunBoundedPanicJoinsWorkersBeforeRepanic(t *testing.T) {
 			defer func() {
 				recovered = recover()
 			}()
-			_ = utils.RunBounded(2, 2, func(_, jobIdx int) error {
+			_ = utils.RunBounded(2, 2, func(jobIdx int) error {
 				if jobIdx == 1 {
 					panic(sentinel)
 				}
@@ -198,7 +191,7 @@ func TestRunBoundedPanicJoinsWorkersBeforeRepanic(t *testing.T) {
 			defer func() {
 				recovered = recover()
 			}()
-			_ = utils.RunBounded(1, 2, func(_, jobIdx int) error {
+			_ = utils.RunBounded(1, 2, func(jobIdx int) error {
 				if jobIdx == 1 {
 					panic(boom)
 				}

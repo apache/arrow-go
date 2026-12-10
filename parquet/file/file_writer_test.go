@@ -1219,6 +1219,9 @@ func TestColumnChunkBoundsObserver(t *testing.T) {
 }
 
 func TestWriteBloomFilters(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
 	input1 := []parquet.ByteArray{
 		parquet.ByteArray("hello"),
 		parquet.ByteArray("world"),
@@ -1237,6 +1240,7 @@ func TestWriteBloomFilters(t *testing.T) {
 	chunk := size / 2
 
 	props := parquet.NewWriterProperties(
+		parquet.WithAllocator(mem),
 		parquet.WithDictionaryDefault(false),
 		parquet.WithBloomFilterEnabledFor("col1", true),
 		parquet.WithBatchSize(int64(chunk)),
@@ -1252,7 +1256,8 @@ func TestWriteBloomFilters(t *testing.T) {
 		schema.FieldList{field1, field2}, -1)
 	require.NoError(t, err)
 
-	sink := encoding.NewBufferWriter(0, memory.DefaultAllocator)
+	sink := encoding.NewBufferWriter(0, mem)
+	defer sink.Release()
 	writer := file.NewParquetWriter(sink, sc, file.WithWriterProps(props))
 
 	rgw := writer.AppendRowGroup()
@@ -1285,6 +1290,7 @@ func TestWriteBloomFilters(t *testing.T) {
 
 	rdr, err := file.NewParquetReader(bytes.NewReader(sink.Bytes()))
 	require.NoError(t, err)
+	defer rdr.Close()
 
 	bloom := rdr.GetBloomFilterReader()
 	bloomRgr, err := bloom.RowGroup(0)
@@ -1308,12 +1314,16 @@ func TestWriteBloomFilters(t *testing.T) {
 }
 
 func TestWriteDictionaryBloomFilterAfterFallback(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
 	values := []parquet.ByteArray{
 		parquet.ByteArray("alpha"),
 		parquet.ByteArray("beta"),
 		parquet.ByteArray("alpha"),
 	}
 	props := parquet.NewWriterProperties(
+		parquet.WithAllocator(mem),
 		parquet.WithDictionaryDefault(true),
 		parquet.WithDictionaryPageSizeLimit(1),
 		parquet.WithBloomFilterEnabledFor("values", true),
@@ -1323,7 +1333,7 @@ func TestWriteDictionaryBloomFilterAfterFallback(t *testing.T) {
 	sc, err := schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{field}, -1)
 	require.NoError(t, err)
 
-	sink := encoding.NewBufferWriter(0, memory.DefaultAllocator)
+	sink := encoding.NewBufferWriter(0, mem)
 	defer sink.Release()
 	writer := file.NewParquetWriter(sink, sc, file.WithWriterProps(props))
 	rowGroup := writer.AppendRowGroup()
@@ -1350,8 +1360,12 @@ func TestWriteDictionaryBloomFilterAfterFallback(t *testing.T) {
 }
 
 func TestWriteDictionaryBloomFilterAcrossPages(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
 	values := []int32{7, 42, 7, 99, 42, 7}
 	props := parquet.NewWriterProperties(
+		parquet.WithAllocator(mem),
 		parquet.WithDictionaryDefault(true),
 		parquet.WithDataPageSize(1),
 		parquet.WithBatchSize(2),
@@ -1362,7 +1376,7 @@ func TestWriteDictionaryBloomFilterAcrossPages(t *testing.T) {
 	sc, err := schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{field}, -1)
 	require.NoError(t, err)
 
-	sink := encoding.NewBufferWriter(0, memory.DefaultAllocator)
+	sink := encoding.NewBufferWriter(0, mem)
 	defer sink.Release()
 	writer := file.NewParquetWriter(sink, sc, file.WithWriterProps(props))
 	rowGroup := writer.AppendRowGroup()
