@@ -29,6 +29,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
+	"github.com/apache/arrow-go/v18/parquet/internal/zstdscope"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 )
 
@@ -59,6 +60,7 @@ type Reader struct {
 	bufferPool sync.Pool
 
 	chunkCache *chunkCache
+	zstd       zstdscope.Scope
 }
 
 type ReadOption func(*Reader)
@@ -119,6 +121,7 @@ func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, er
 	f := &Reader{
 		r:          r,
 		chunkCache: &chunkCache{},
+		zstd:       zstdscope.New(),
 	}
 	for _, o := range opts {
 		o(f)
@@ -163,9 +166,11 @@ func (f *Reader) BufferPool() *sync.Pool {
 }
 
 // Close will close the current reader, and if the underlying reader being used
-// is an `io.Closer` then Close will be called on it too.
+// is an `io.Closer` then Close will be called on it too. Close page and column
+// readers first to release any open streams.
 func (f *Reader) Close() error {
 	f.chunkCache.clear()
+	f.zstd.Close()
 
 	if r, ok := f.r.(io.Closer); ok {
 		return r.Close()
@@ -342,6 +347,7 @@ func (f *Reader) RowGroup(i int) *RowGroupReader {
 		r:               f.r,
 		fileDecryptor:   f.fileDecryptor,
 		chunkCache:      f.chunkCache,
+		zstd:            f.zstd,
 		bufferPool:      &f.bufferPool,
 		pageIndexReader: f.pageIndexReader,
 		// don't pre-emptively initialize the row group page index reader

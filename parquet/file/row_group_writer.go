@@ -22,6 +22,7 @@ import (
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
 	"github.com/apache/arrow-go/v18/parquet/internal/utils"
+	"github.com/apache/arrow-go/v18/parquet/internal/zstdscope"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 )
@@ -119,6 +120,7 @@ type rowGroupWriter struct {
 	buffered               bool
 	fileEncryptor          encryption.FileEncryptor
 	pageIndexBuilder       *metadata.PageIndexBuilder
+	zstd                   zstdscope.Scope
 
 	columnWriters []ColumnChunkWriter
 	pager         PageWriter
@@ -126,7 +128,7 @@ type rowGroupWriter struct {
 	bloomFilters map[string]metadata.BloomFilterBuilder
 }
 
-func newRowGroupWriter(sink utils.WriterTell, rgMeta *metadata.RowGroupMetaDataBuilder, sc *schema.Schema, ordinal int, props *parquet.WriterProperties, buffered bool, fileEncryptor encryption.FileEncryptor, pageIdxBldr *metadata.PageIndexBuilder) (*rowGroupWriter, error) {
+func newRowGroupWriter(sink utils.WriterTell, rgMeta *metadata.RowGroupMetaDataBuilder, sc *schema.Schema, ordinal int, props *parquet.WriterProperties, buffered bool, fileEncryptor encryption.FileEncryptor, pageIdxBldr *metadata.PageIndexBuilder, zstd zstdscope.Scope) (*rowGroupWriter, error) {
 	ret := &rowGroupWriter{
 		sink:             sink,
 		metadata:         rgMeta,
@@ -136,6 +138,7 @@ func newRowGroupWriter(sink utils.WriterTell, rgMeta *metadata.RowGroupMetaDataB
 		buffered:         buffered,
 		fileEncryptor:    fileEncryptor,
 		pageIndexBuilder: pageIdxBldr,
+		zstd:             zstd,
 		bloomFilters:     make(map[string]metadata.BloomFilterBuilder),
 	}
 
@@ -233,7 +236,7 @@ func (rg *rowGroupWriter) NextColumn() (ColumnChunkWriter, error) {
 
 	if rg.pager == nil {
 		var err error
-		rg.pager, err = NewPageWriter(rg.sink, rg.props.CompressionFor(path), rg.props.CompressionLevelFor(path), colMeta, int16(rg.ordinal), int16(columnOrdinal), rg.props.Allocator(), false, metaEncryptor, dataEncryptor)
+		rg.pager, err = newPageWriter(rg.sink, rg.props.CompressionFor(path), rg.props.CompressionLevelFor(path), colMeta, int16(rg.ordinal), int16(columnOrdinal), rg.props.Allocator(), false, metaEncryptor, dataEncryptor, rg.zstd)
 		if err != nil {
 			return nil, err
 		}
@@ -387,7 +390,7 @@ func (rg *rowGroupWriter) initColumns() error {
 			}
 		}
 
-		pager, err := NewPageWriter(rg.sink, rg.props.CompressionFor(path), rg.props.CompressionLevelFor(path), colMeta, int16(rg.ordinal), int16(rg.nextColumnIdx), rg.props.Allocator(), rg.buffered, metaEncryptor, dataEncryptor)
+		pager, err := newPageWriter(rg.sink, rg.props.CompressionFor(path), rg.props.CompressionLevelFor(path), colMeta, int16(rg.ordinal), int16(rg.nextColumnIdx), rg.props.Allocator(), rg.buffered, metaEncryptor, dataEncryptor, rg.zstd)
 		if err != nil {
 			return err
 		}

@@ -32,6 +32,7 @@ import (
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/thrift"
 	"github.com/apache/arrow-go/v18/parquet/internal/utils"
+	"github.com/apache/arrow-go/v18/parquet/internal/zstdscope"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 	libthrift "github.com/apache/thrift/lib/go/thrift"
 )
@@ -74,6 +75,7 @@ type serializedPageWriter struct {
 
 	compressLevel int
 	compressor    compress.Codec
+	zstd          zstdscope.Scope
 	metaEncryptor encryption.Encryptor
 	dataEncryptor encryption.Encryptor
 	encryptionBuf bytes.Buffer
@@ -89,13 +91,23 @@ type serializedPageWriter struct {
 	thriftSerializer   *thrift.Serializer
 }
 
-func createSerializedPageWriter(sink utils.WriterTell, codec compress.Compression, compressionLevel int, metadata *metadata.ColumnChunkMetaDataBuilder, rowGroupOrdinal, columnChunkOrdinal int16, mem memory.Allocator, metaEncryptor, dataEncryptor encryption.Encryptor) (PageWriter, error) {
+// getCodec is compress.GetCodec bound to the zstd state of one file. A nil
+// scope, as with NewPageReader and NewPageWriter, keeps the process-wide state.
+func getCodec(typ compress.Compression, scope zstdscope.Scope) (compress.Codec, error) {
+	codec, err := compress.GetCodec(typ)
+	if err != nil || scope == nil || typ != compress.Codecs.Zstd {
+		return codec, err
+	}
+	return scope.Bind(codec).(compress.Codec), nil
+}
+
+func createSerializedPageWriter(sink utils.WriterTell, codec compress.Compression, compressionLevel int, metadata *metadata.ColumnChunkMetaDataBuilder, rowGroupOrdinal, columnChunkOrdinal int16, mem memory.Allocator, metaEncryptor, dataEncryptor encryption.Encryptor, zstd zstdscope.Scope) (PageWriter, error) {
 	var (
 		compressor compress.Codec
 		err        error
 	)
 	if codec != compress.Codecs.Uncompressed {
-		compressor, err = compress.GetCodec(codec)
+		compressor, err = getCodec(codec, zstd)
 		if err != nil {
 			return nil, err
 		}
@@ -104,6 +116,7 @@ func createSerializedPageWriter(sink utils.WriterTell, codec compress.Compressio
 	pgwriter := &serializedPageWriter{
 		sink:              sink,
 		compressor:        compressor,
+		zstd:              zstd,
 		compressLevel:     compressionLevel,
 		metaData:          metadata,
 		rgOrdinal:         rowGroupOrdinal,
@@ -123,10 +136,14 @@ func createSerializedPageWriter(sink utils.WriterTell, codec compress.Compressio
 
 // NewPageWriter returns a page writer using either the buffered or serialized implementations
 func NewPageWriter(sink utils.WriterTell, codec compress.Compression, compressionLevel int, metadata *metadata.ColumnChunkMetaDataBuilder, rowGroupOrdinal, columnChunkOrdinal int16, mem memory.Allocator, buffered bool, metaEncryptor, dataEncryptor encryption.Encryptor) (PageWriter, error) {
+	return newPageWriter(sink, codec, compressionLevel, metadata, rowGroupOrdinal, columnChunkOrdinal, mem, buffered, metaEncryptor, dataEncryptor, nil)
+}
+
+func newPageWriter(sink utils.WriterTell, codec compress.Compression, compressionLevel int, metadata *metadata.ColumnChunkMetaDataBuilder, rowGroupOrdinal, columnChunkOrdinal int16, mem memory.Allocator, buffered bool, metaEncryptor, dataEncryptor encryption.Encryptor, zstd zstdscope.Scope) (PageWriter, error) {
 	if buffered {
-		return newBufferedPageWriter(sink, codec, compressionLevel, metadata, rowGroupOrdinal, columnChunkOrdinal, mem, metaEncryptor, dataEncryptor)
+		return newBufferedPageWriter(sink, codec, compressionLevel, metadata, rowGroupOrdinal, columnChunkOrdinal, mem, metaEncryptor, dataEncryptor, zstd)
 	}
-	return createSerializedPageWriter(sink, codec, compressionLevel, metadata, rowGroupOrdinal, columnChunkOrdinal, mem, metaEncryptor, dataEncryptor)
+	return createSerializedPageWriter(sink, codec, compressionLevel, metadata, rowGroupOrdinal, columnChunkOrdinal, mem, metaEncryptor, dataEncryptor, zstd)
 }
 
 func (pw *serializedPageWriter) SetIndexBuilders(colIdxBldr metadata.ColumnIndexBuilder, offsetIdxBldr *metadata.OffsetIndexBuilder) {
@@ -141,7 +158,7 @@ func (pw *serializedPageWriter) Reset(sink utils.WriterTell, codec compress.Comp
 		err        error
 	)
 	if codec != compress.Codecs.Uncompressed {
-		compressor, err = compress.GetCodec(codec)
+		compressor, err = getCodec(codec, pw.zstd)
 		if err != nil {
 			return err
 		}
@@ -453,14 +470,14 @@ type bufferedPageWriter struct {
 	hasDictionaryPages bool
 }
 
-func newBufferedPageWriter(sink utils.WriterTell, codec compress.Compression, compressionLevel int, metadata *metadata.ColumnChunkMetaDataBuilder, rgOrdinal, columnOrdinal int16, mem memory.Allocator, metaEncryptor, dataEncryptor encryption.Encryptor) (PageWriter, error) {
+func newBufferedPageWriter(sink utils.WriterTell, codec compress.Compression, compressionLevel int, metadata *metadata.ColumnChunkMetaDataBuilder, rgOrdinal, columnOrdinal int16, mem memory.Allocator, metaEncryptor, dataEncryptor encryption.Encryptor, zstd zstdscope.Scope) (PageWriter, error) {
 	wr := &bufferedPageWriter{
 		finalSink:          sink,
 		metadata:           metadata,
 		hasDictionaryPages: false,
 		inMemSink:          encoding.NewBufferWriter(0, mem),
 	}
-	pager, err := createSerializedPageWriter(wr.inMemSink, codec, compressionLevel, metadata, rgOrdinal, columnOrdinal, mem, metaEncryptor, dataEncryptor)
+	pager, err := createSerializedPageWriter(wr.inMemSink, codec, compressionLevel, metadata, rgOrdinal, columnOrdinal, mem, metaEncryptor, dataEncryptor, zstd)
 	if err != nil {
 		return nil, err
 	}
