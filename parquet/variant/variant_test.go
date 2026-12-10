@@ -1241,3 +1241,15 @@ func TestMetadataSizeBytesMultiByteOffset(t *testing.T) {
 	assert.Equal(t, m.Bytes(), concat[:split])
 	assert.Equal(t, v.Bytes(), concat[split:])
 }
+
+func TestMarshalJSONEmptyArrays(t *testing.T) {
+	for _, input := range []string{`[]`, `[[],[1]]`, `{"tags":[]}`} {
+		t.Run(input, func(t *testing.T) {
+			v, err := variant.ParseJSON(input, false)
+			require.NoError(t, err)
+			out, err := v.MarshalJSON()
+			require.NoError(t, err)
+			assert.JSONEq(t, input, string(out))
+		})
+	}
+}
