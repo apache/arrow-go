@@ -2116,7 +2116,9 @@ func TestEncryptedPageLimitClose(t *testing.T) {
 			const key = "0123456789012345"
 			props := parquet.NewWriterProperties(parquet.WithAllocator(mem),
 				parquet.WithEncryptionProperties(parquet.NewFileEncryptionProperties(key)),
-				parquet.WithDictionaryDefault(tc.dictionary), parquet.WithBatchSize(1), parquet.WithDataPageSize(1))
+				parquet.WithDictionaryDefault(tc.dictionary),
+				parquet.WithDictionaryCostFallbackFor("col", false),
+				parquet.WithBatchSize(1), parquet.WithDataPageSize(1))
 			sc, err := schema.NewGroupNode("schema", parquet.Repetitions.Required,
 				schema.FieldList{schema.NewInt32Node("col", parquet.Repetitions.Required, -1)}, -1)
 			require.NoError(t, err)

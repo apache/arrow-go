@@ -370,10 +370,12 @@ func (w *columnWriter) EstimatedBufferedBytes() int64 {
 	return w.bufferedPageBytes() + w.EstimatedBufferedStats().Total()
 }
 
-func (w *columnWriter) commitWriteAndCheckPageLimit(numLevels, numValues int64) error {
+func (w *columnWriter) commitWrite(numLevels, numValues int64) {
 	w.numBufferedValues += numLevels
 	w.numDataValues += numValues
+}
 
+func (w *columnWriter) checkPageSizeLimit() error {
 	// While dictionary encoding is active we size pages by raw input bytes
 	// instead of the RLE-indices' encoded size. Mirrors parquet-mr's
 	// FallbackValuesWriter.getBufferedSize — it keeps dict pages roughly
@@ -391,6 +393,11 @@ func (w *columnWriter) commitWriteAndCheckPageLimit(numLevels, numValues int64) 
 		return w.FlushCurrentPage()
 	}
 	return nil
+}
+
+func (w *columnWriter) commitWriteAndCheckPageLimit(numLevels, numValues int64) error {
+	w.commitWrite(numLevels, numValues)
+	return w.checkPageSizeLimit()
 }
 
 // FlushCurrentPage keeps any failure (not only page writes) so a later Close

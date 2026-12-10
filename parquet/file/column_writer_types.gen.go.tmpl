@@ -172,11 +172,10 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBatch(values []{{.name}}, defLevels, r
       vals = values[valueOffset : valueOffset+toWrite]
     }
     w.writeValues(vals, batch-toWrite)
-    if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+    if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
       panic(err)
     }
     valueOffset += toWrite
-    w.checkDictionarySizeLimit()
     levelOffset += batch
   }
 {{- else}}
@@ -189,12 +188,11 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBatch(values []{{.name}}, defLevels, r
     }
 
     w.writeValues(vals, batch - toWrite)
-    if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+    if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
         panic(err)
     }
 
     valueOffset += toWrite
-    w.checkDictionarySizeLimit()
   })
 {{- end}}
   return
@@ -306,12 +304,10 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBatchSpacedWithError(values []{{.name}
     } else {
       w.writeValuesSpaced(vals, info.batchNum, batch, validBits, validBitsOffset+valueOffset)
     }
-    if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+    if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
       panic(err)
     }
     valueOffset += info.numSpaced()
-
-    w.checkDictionarySizeLimit()
     levelOffset += batch
   }
 {{- else}}
@@ -329,12 +325,10 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBatchSpacedWithError(values []{{.name}
     } else {
       w.writeValuesSpaced(vals, info.batchNum, batch, validBits, validBitsOffset+valueOffset)
     }
-    if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+    if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
       panic(err)
     }
     valueOffset += info.numSpaced()
-
-    w.checkDictionarySizeLimit()
   })
 {{- end}}
   return
@@ -363,12 +357,11 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBitmapBatch(bitmap []byte, bitmapOffse
     toWrite := w.writeLevels(batch, levelSliceOrNil(defLevels, offset, batch), levelSliceOrNil(repLevels, offset, batch))
 
     w.writeBitmapValues(bitmap, bitmapOffset+valueOffset, toWrite, batch-toWrite)
-    if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+    if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
       panic(err)
     }
 
     valueOffset += toWrite
-    w.checkDictionarySizeLimit()
   })
   return
 }
@@ -411,12 +404,10 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBitmapBatchSpacedWithError(bitmap []by
       w.writeBitmapValuesSpaced(bitmap, bitmapOffset+valueOffset, info.batchNum, batch, validBits, validBitsOffset+valueOffset)
     }
 
-    if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+    if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
       panic(err)
     }
     valueOffset += info.numSpaced()
-
-    w.checkDictionarySizeLimit()
   })
   return
 }
@@ -598,6 +589,12 @@ func (w *{{.Name}}ColumnChunkWriter) writeBitmapValuesSpaced(bitmap []byte, bitm
 }
 
 {{end}}
+func (w *{{.Name}}ColumnChunkWriter) commitWriteAndCheckLimits(numLevels, numValues int64) error {
+  w.commitWrite(numLevels, numValues)
+  w.checkDictionarySizeLimit()
+  return w.checkPageSizeLimit()
+}
+
 func (w *{{.Name}}ColumnChunkWriter) checkDictionarySizeLimit() {
   if !w.hasDict || w.fallbackToNonDict {
     return

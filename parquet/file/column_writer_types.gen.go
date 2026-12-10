@@ -93,12 +93,11 @@ func (w *Int32ColumnChunkWriter) WriteBatch(values []int32, defLevels, repLevels
 		}
 
 		w.writeValues(vals, batch-toWrite)
-		if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
 
 		valueOffset += toWrite
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -156,12 +155,10 @@ func (w *Int32ColumnChunkWriter) WriteBatchSpacedWithError(values []int32, defLe
 		} else {
 			w.writeValuesSpaced(vals, info.batchNum, batch, validBits, validBitsOffset+valueOffset)
 		}
-		if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
 		valueOffset += info.numSpaced()
-
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -228,6 +225,12 @@ func (w *Int32ColumnChunkWriter) writeValuesSpaced(spacedValues []int32, numRead
 	if w.bloomFilter != nil && w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		metadata.InsertSpacedHashes(w.bloomFilter, numRead, spacedValues, validBits, validBitsOffset)
 	}
+}
+
+func (w *Int32ColumnChunkWriter) commitWriteAndCheckLimits(numLevels, numValues int64) error {
+	w.commitWrite(numLevels, numValues)
+	w.checkDictionarySizeLimit()
+	return w.checkPageSizeLimit()
 }
 
 func (w *Int32ColumnChunkWriter) checkDictionarySizeLimit() {
@@ -368,12 +371,11 @@ func (w *Int64ColumnChunkWriter) WriteBatch(values []int64, defLevels, repLevels
 		}
 
 		w.writeValues(vals, batch-toWrite)
-		if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
 
 		valueOffset += toWrite
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -431,12 +433,10 @@ func (w *Int64ColumnChunkWriter) WriteBatchSpacedWithError(values []int64, defLe
 		} else {
 			w.writeValuesSpaced(vals, info.batchNum, batch, validBits, validBitsOffset+valueOffset)
 		}
-		if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
 		valueOffset += info.numSpaced()
-
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -503,6 +503,12 @@ func (w *Int64ColumnChunkWriter) writeValuesSpaced(spacedValues []int64, numRead
 	if w.bloomFilter != nil && w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		metadata.InsertSpacedHashes(w.bloomFilter, numRead, spacedValues, validBits, validBitsOffset)
 	}
+}
+
+func (w *Int64ColumnChunkWriter) commitWriteAndCheckLimits(numLevels, numValues int64) error {
+	w.commitWrite(numLevels, numValues)
+	w.checkDictionarySizeLimit()
+	return w.checkPageSizeLimit()
 }
 
 func (w *Int64ColumnChunkWriter) checkDictionarySizeLimit() {
@@ -643,12 +649,11 @@ func (w *Int96ColumnChunkWriter) WriteBatch(values []parquet.Int96, defLevels, r
 		}
 
 		w.writeValues(vals, batch-toWrite)
-		if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
 
 		valueOffset += toWrite
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -706,12 +711,10 @@ func (w *Int96ColumnChunkWriter) WriteBatchSpacedWithError(values []parquet.Int9
 		} else {
 			w.writeValuesSpaced(vals, info.batchNum, batch, validBits, validBitsOffset+valueOffset)
 		}
-		if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
 		valueOffset += info.numSpaced()
-
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -778,6 +781,12 @@ func (w *Int96ColumnChunkWriter) writeValuesSpaced(spacedValues []parquet.Int96,
 	if w.bloomFilter != nil && w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		metadata.InsertSpacedHashes(w.bloomFilter, numRead, spacedValues, validBits, validBitsOffset)
 	}
+}
+
+func (w *Int96ColumnChunkWriter) commitWriteAndCheckLimits(numLevels, numValues int64) error {
+	w.commitWrite(numLevels, numValues)
+	w.checkDictionarySizeLimit()
+	return w.checkPageSizeLimit()
 }
 
 func (w *Int96ColumnChunkWriter) checkDictionarySizeLimit() {
@@ -924,12 +933,11 @@ func (w *Float32ColumnChunkWriter) WriteBatch(values []float32, defLevels, repLe
 		}
 
 		w.writeValues(vals, batch-toWrite)
-		if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
 
 		valueOffset += toWrite
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -987,12 +995,10 @@ func (w *Float32ColumnChunkWriter) WriteBatchSpacedWithError(values []float32, d
 		} else {
 			w.writeValuesSpaced(vals, info.batchNum, batch, validBits, validBitsOffset+valueOffset)
 		}
-		if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
 		valueOffset += info.numSpaced()
-
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -1059,6 +1065,12 @@ func (w *Float32ColumnChunkWriter) writeValuesSpaced(spacedValues []float32, num
 	if w.bloomFilter != nil && w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		metadata.InsertSpacedHashes(w.bloomFilter, numRead, spacedValues, validBits, validBitsOffset)
 	}
+}
+
+func (w *Float32ColumnChunkWriter) commitWriteAndCheckLimits(numLevels, numValues int64) error {
+	w.commitWrite(numLevels, numValues)
+	w.checkDictionarySizeLimit()
+	return w.checkPageSizeLimit()
 }
 
 func (w *Float32ColumnChunkWriter) checkDictionarySizeLimit() {
@@ -1205,12 +1217,11 @@ func (w *Float64ColumnChunkWriter) WriteBatch(values []float64, defLevels, repLe
 		}
 
 		w.writeValues(vals, batch-toWrite)
-		if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
 
 		valueOffset += toWrite
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -1268,12 +1279,10 @@ func (w *Float64ColumnChunkWriter) WriteBatchSpacedWithError(values []float64, d
 		} else {
 			w.writeValuesSpaced(vals, info.batchNum, batch, validBits, validBitsOffset+valueOffset)
 		}
-		if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
 		valueOffset += info.numSpaced()
-
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -1340,6 +1349,12 @@ func (w *Float64ColumnChunkWriter) writeValuesSpaced(spacedValues []float64, num
 	if w.bloomFilter != nil && w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		metadata.InsertSpacedHashes(w.bloomFilter, numRead, spacedValues, validBits, validBitsOffset)
 	}
+}
+
+func (w *Float64ColumnChunkWriter) commitWriteAndCheckLimits(numLevels, numValues int64) error {
+	w.commitWrite(numLevels, numValues)
+	w.checkDictionarySizeLimit()
+	return w.checkPageSizeLimit()
 }
 
 func (w *Float64ColumnChunkWriter) checkDictionarySizeLimit() {
@@ -1483,12 +1498,11 @@ func (w *BooleanColumnChunkWriter) WriteBatch(values []bool, defLevels, repLevel
 		}
 
 		w.writeValues(vals, batch-toWrite)
-		if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
 
 		valueOffset += toWrite
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -1546,12 +1560,10 @@ func (w *BooleanColumnChunkWriter) WriteBatchSpacedWithError(values []bool, defL
 		} else {
 			w.writeValuesSpaced(vals, info.batchNum, batch, validBits, validBitsOffset+valueOffset)
 		}
-		if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
 		valueOffset += info.numSpaced()
-
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -1578,12 +1590,11 @@ func (w *BooleanColumnChunkWriter) WriteBitmapBatch(bitmap []byte, bitmapOffset 
 		toWrite := w.writeLevels(batch, levelSliceOrNil(defLevels, offset, batch), levelSliceOrNil(repLevels, offset, batch))
 
 		w.writeBitmapValues(bitmap, bitmapOffset+valueOffset, toWrite, batch-toWrite)
-		if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
 
 		valueOffset += toWrite
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -1626,12 +1637,10 @@ func (w *BooleanColumnChunkWriter) WriteBitmapBatchSpacedWithError(bitmap []byte
 			w.writeBitmapValuesSpaced(bitmap, bitmapOffset+valueOffset, info.batchNum, batch, validBits, validBitsOffset+valueOffset)
 		}
 
-		if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
 		valueOffset += info.numSpaced()
-
-		w.checkDictionarySizeLimit()
 	})
 	return
 }
@@ -1761,6 +1770,12 @@ func (w *BooleanColumnChunkWriter) writeBitmapValuesSpaced(bitmap []byte, bitmap
 	if w.bloomFilter != nil {
 		metadata.InsertSpacedHashesFromBitmap(w.bloomFilter, numRead, bitmap, bitmapOffset, numValues, validBits, validBitsOffset)
 	}
+}
+
+func (w *BooleanColumnChunkWriter) commitWriteAndCheckLimits(numLevels, numValues int64) error {
+	w.commitWrite(numLevels, numValues)
+	w.checkDictionarySizeLimit()
+	return w.checkPageSizeLimit()
 }
 
 func (w *BooleanColumnChunkWriter) checkDictionarySizeLimit() {
@@ -1962,11 +1977,10 @@ func (w *ByteArrayColumnChunkWriter) WriteBatch(values []parquet.ByteArray, defL
 			vals = values[valueOffset : valueOffset+toWrite]
 		}
 		w.writeValues(vals, batch-toWrite)
-		if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
 		valueOffset += toWrite
-		w.checkDictionarySizeLimit()
 		levelOffset += batch
 	}
 	return
@@ -2073,12 +2087,10 @@ func (w *ByteArrayColumnChunkWriter) WriteBatchSpacedWithError(values []parquet.
 		} else {
 			w.writeValuesSpaced(vals, info.batchNum, batch, validBits, validBitsOffset+valueOffset)
 		}
-		if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
 		valueOffset += info.numSpaced()
-
-		w.checkDictionarySizeLimit()
 		levelOffset += batch
 	}
 	return
@@ -2171,6 +2183,12 @@ func (w *ByteArrayColumnChunkWriter) writeValuesSpaced(spacedValues []parquet.By
 	if w.bloomFilter != nil && w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		metadata.InsertSpacedHashes(w.bloomFilter, numRead, spacedValues, validBits, validBitsOffset)
 	}
+}
+
+func (w *ByteArrayColumnChunkWriter) commitWriteAndCheckLimits(numLevels, numValues int64) error {
+	w.commitWrite(numLevels, numValues)
+	w.checkDictionarySizeLimit()
+	return w.checkPageSizeLimit()
 }
 
 func (w *ByteArrayColumnChunkWriter) checkDictionarySizeLimit() {
@@ -2372,11 +2390,10 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatch(values []parquet.FixedLe
 			vals = values[valueOffset : valueOffset+toWrite]
 		}
 		w.writeValues(vals, batch-toWrite)
-		if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
 		valueOffset += toWrite
-		w.checkDictionarySizeLimit()
 		levelOffset += batch
 	}
 	return
@@ -2483,12 +2500,10 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchSpacedWithError(values []
 		} else {
 			w.writeValuesSpaced(vals, info.batchNum, batch, validBits, validBitsOffset+valueOffset)
 		}
-		if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
 		valueOffset += info.numSpaced()
-
-		w.checkDictionarySizeLimit()
 		levelOffset += batch
 	}
 	return
@@ -2564,6 +2579,12 @@ func (w *FixedLenByteArrayColumnChunkWriter) writeValuesSpaced(spacedValues []pa
 	if w.bloomFilter != nil && w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 		metadata.InsertSpacedHashes(w.bloomFilter, numRead, spacedValues, validBits, validBitsOffset)
 	}
+}
+
+func (w *FixedLenByteArrayColumnChunkWriter) commitWriteAndCheckLimits(numLevels, numValues int64) error {
+	w.commitWrite(numLevels, numValues)
+	w.checkDictionarySizeLimit()
+	return w.checkPageSizeLimit()
 }
 
 func (w *FixedLenByteArrayColumnChunkWriter) checkDictionarySizeLimit() {

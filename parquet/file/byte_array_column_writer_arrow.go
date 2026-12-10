@@ -228,11 +228,10 @@ func writeBatchArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, valu
 			levelSliceOrNil(repLevels, levelOffset, batch))
 		batchOffsets := arrowOffsetsForBatch(offsets, valueOffset, toWrite)
 		writeArrowValues(w, values, batchOffsets, batch-toWrite)
-		if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
 		valueOffset += toWrite
-		w.checkDictionarySizeLimit()
 		levelOffset += batch
 	}
 	return valueOffset
@@ -307,11 +306,10 @@ func writeBatchSpacedArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter
 			writeBitsOffset = 0
 		}
 		writeArrowValuesSpaced(w, values, batchOffsets, info.batchNum, batch, writeBits, writeBitsOffset)
-		if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
 		valueOffset += info.numSpaced()
-		w.checkDictionarySizeLimit()
 		levelOffset += batch
 	}
 	return valueOffset
