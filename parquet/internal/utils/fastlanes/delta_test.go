@@ -59,3 +59,22 @@ func TestPrefixSumAndUntransposeMatchesASumDownEachRun(t *testing.T) {
 		t.Fatal("PrefixSumAndUntranspose differs from a sum down each run")
 	}
 }
+
+func TestFusedDecodeMatchesTheUnfusedDecodeAtEveryWidth(t *testing.T) {
+	const frame = 5
+	for w := 1; w <= 32; w++ {
+		rng := rand.New(rand.NewSource(int64(w)))
+		res, bases := randomResiduals(rng, w), randomBases(rng)
+		p := pack(w, res)
+		grid, unfused, fused := make([]uint32, BlockSize), make([]uint32, BlockSize), make([]uint32, BlockSize)
+		UnpackBlock(w, p, grid, frame)
+		PrefixSumAndUntranspose(grid, bases, unfused)
+		FusedDecode(w, p, frame, bases, fused)
+		if !slices.Equal(fused, unfused) {
+			t.Fatalf("width %d: FusedDecode differs from UnpackBlock and PrefixSumAndUntranspose", w)
+		}
+		if !slices.Equal(fused, referenceDecode(res, frame, bases)) {
+			t.Fatalf("width %d: FusedDecode differs from the definition", w)
+		}
+	}
+}
