@@ -1024,30 +1024,65 @@ func (br *byteArrayRecordReader) ReadValuesDense(toRead int64) error {
 }
 
 func (br *byteArrayRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int64) error {
+	if valuesWithNulls == 0 {
+		br.ResetValues()
+		return nil
+	}
+
 	validBits := br.validBits.Bytes()
 	offset := br.valuesWritten
+	dec := br.ColumnChunkReader.(*ByteArrayColumnChunkReader).curDecoder.(encoding.ByteArrayDecoder)
+
+	if bldr, ok := br.bldr.(*array.BinaryBuilder); ok {
+		if dict, ok := dec.(*encoding.DictByteArrayDecoder); ok {
+			n, err := dict.DecodeSpacedToBinaryBuilder(bldr, int(valuesWithNulls), int(nullCount), validBits, offset)
+			if err := checkDecoded(n, err, valuesWithNulls); err != nil {
+				return err
+			}
+			br.ResetValues()
+			return nil
+		}
+
+		err := encoding.AppendSpacedBinary(bldr, int(valuesWithNulls), int(nullCount), validBits, offset, func(remaining int) ([][]byte, error) {
+			if int64(cap(br.valueBuf)) < int64(remaining) {
+				br.valueBuf = make([]parquet.ByteArray, 0, remaining)
+			}
+			values := br.valueBuf[:remaining]
+			n, err := dec.Decode(values)
+			if err = checkDecoded(n, err, int64(remaining)); err != nil {
+				return nil, err
+			}
+
+			requiredBytes := uint64(bldr.DataLen())
+			for _, value := range values {
+				requiredBytes += uint64(len(value))
+			}
+			if err := encoding.ReserveBinaryData(bldr, requiredBytes); err != nil {
+				return nil, err
+			}
+
+			// ByteArray and []byte have the same representation. AppendSpacedBinary
+			// copies the payloads while the decoded page is still live.
+			return unsafe.Slice((*[]byte)(unsafe.SliceData(values)), len(values)), nil
+		})
+		if err != nil {
+			return err
+		}
+		br.ResetValues()
+		return nil
+	}
 
 	if int64(cap(br.valueBuf)) < valuesWithNulls {
 		br.valueBuf = make([]parquet.ByteArray, 0, valuesWithNulls)
 	}
 
 	values := br.valueBuf[:valuesWithNulls]
-	dec := br.ColumnChunkReader.(*ByteArrayColumnChunkReader).curDecoder.(encoding.ByteArrayDecoder)
 	_, err := dec.DecodeSpaced(values, int(nullCount), validBits, offset)
 	if err != nil {
 		return err
 	}
 
-	switch bldr := br.bldr.(type) {
-	case *array.BinaryBuilder:
-		for idx, val := range values {
-			if bitutil.BitIsSet(validBits, int(offset)+idx) {
-				bldr.Append(val)
-			} else {
-				bldr.AppendNull()
-			}
-		}
-	case *array.BinaryDictionaryBuilder:
+	if bldr, ok := br.bldr.(*array.BinaryDictionaryBuilder); ok {
 		for idx, val := range values {
 			if bitutil.BitIsSet(validBits, int(offset)+idx) {
 				if err := bldr.Append(val); err != nil {
