@@ -34,6 +34,10 @@ func TestKernelsRejectShortSlices(t *testing.T) {
 		"prefix sum, short grid":  func() { PrefixSumAndUntranspose(grid[:BlockSize-1], bases, out) },
 		"prefix sum, short out":   func() { PrefixSumAndUntranspose(grid, bases, out[:BlockSize-1]) },
 		"transpose, short grid":   func() { Transpose(out, grid[:BlockSize-1]) },
+		"fused, width 0":          func() { FusedDecode(0, packed, 0, bases, out) },
+		"fused, short packed":     func() { FusedDecode(5, packed[:5*Lanes-1], 0, bases, out) },
+		"fused, short bases":      func() { FusedDecode(5, packed, 0, bases[:Lanes-1], out) },
+		"fused, short out":        func() { FusedDecode(5, packed, 0, bases, out[:BlockSize-1]) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {

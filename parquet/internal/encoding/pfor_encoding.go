@@ -58,6 +58,7 @@ import (
 	"slices"
 	"unsafe"
 
+	"github.com/apache/arrow-go/v18/arrow/endian"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
@@ -722,10 +723,20 @@ func (dec *pforDecoder[T]) decodeVector(vectorIdx int, out []T) error {
 	return nil
 }
 
-// decodeFastLanes patches the exceptions into the unpacked grid before the sums.
-// A width-0 vector has nothing to unpack: every difference is the frame.
+// decodeFastLanes takes the fused path for a vector without exceptions. With
+// exceptions it unpacks into a grid first, because they are patched between the
+// unpack and the sums. A width-0 vector has nothing to unpack: every difference
+// is the frame.
 func (dec *pforDecoder[T]) decodeFastLanes(packed, positions, values []byte, out []T, width int, frame T) error {
-	byteWidth := pforByteWidth[T]()
+	bases, result := pforAsUint32(dec.laneBases), pforAsUint32(out)
+	if width > 0 {
+		dec.packedWords = slices.Grow(dec.packedWords[:0], width*fastlanes.Lanes)[:width*fastlanes.Lanes]
+		pforBytesToWords(dec.packedWords, packed)
+		if len(positions) == 0 {
+			fastlanes.FusedDecode(width, dec.packedWords, uint32(frame), bases, result)
+			return nil
+		}
+	}
 	dec.fastLanesGrid = slices.Grow(dec.fastLanesGrid[:0], fastlanes.BlockSize)[:fastlanes.BlockSize]
 	grid := pforAsUint32(dec.fastLanesGrid)
 	if width == 0 {
@@ -733,8 +744,6 @@ func (dec *pforDecoder[T]) decodeFastLanes(packed, positions, values []byte, out
 			grid[i] = uint32(frame)
 		}
 	} else {
-		dec.packedWords = slices.Grow(dec.packedWords[:0], width*fastlanes.Lanes)[:width*fastlanes.Lanes]
-		pforBytesToWords(dec.packedWords, packed)
 		fastlanes.UnpackBlock(width, dec.packedWords, grid, uint32(frame))
 	}
 	for i := 0; i < len(positions)/pforPositionSize; i++ {
@@ -743,15 +752,19 @@ func (dec *pforDecoder[T]) decodeFastLanes(packed, positions, values []byte, out
 			return fmt.Errorf("parquet: PFOR exception position %d is outside a vector of %d values",
 				pos, fastlanes.BlockSize)
 		}
-		grid[pos] = uint32(pforReadInt[T](values[i*byteWidth:]))
+		grid[pos] = binary.LittleEndian.Uint32(values[i*4:])
 	}
-	fastlanes.PrefixSumAndUntranspose(grid, pforAsUint32(dec.laneBases), pforAsUint32(out))
+	fastlanes.PrefixSumAndUntranspose(grid, bases, result)
 	return nil
 }
 
 // pforBytesToWords requires len(src) >= 4*len(dst); the byte view of dst is
 // exactly its words.
 func pforBytesToWords(dst []uint32, src []byte) {
+	if !endian.IsBigEndian {
+		copy(unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(dst))), len(dst)*4), src)
+		return
+	}
 	for i := range dst {
 		dst[i] = binary.LittleEndian.Uint32(src[i*4:])
 	}
