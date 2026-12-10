@@ -24,10 +24,12 @@ import (
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	shared_utils "github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/compress"
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
+	"github.com/apache/arrow-go/v18/parquet/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 	"github.com/stretchr/testify/require"
 )
@@ -236,4 +238,81 @@ func TestExplicitFlushCurrentPageErrorIsKeptForClose(t *testing.T) {
 	require.ErrorContains(t, w.Close(), "flush values failed")
 	require.ErrorContains(t, writer.Close(), "flush values failed")
 	require.Equal(t, failedSize, buf.Len(), "close must not append a footer")
+}
+
+func TestSerializedPageWriterCompressedDictionaryPageWithAndWithoutEncryption(t *testing.T) {
+	payload := bytes.Repeat([]byte("dictionary-entry-value-0123456789"), 256)
+
+	for _, encrypted := range []bool{false, true} {
+		name := "unencrypted"
+		if encrypted {
+			name = "encrypted"
+		}
+		t.Run(name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+
+			var (
+				metaEnc, dataEnc encryption.Encryptor
+				fileDec          encryption.FileDecryptor
+			)
+			if encrypted {
+				const key = "0123456789012345"
+				encProps := parquet.NewFileEncryptionProperties(key)
+				fileEnc := encryption.NewFileEncryptor(encProps, mem)
+				metaEnc = fileEnc.GetColumnMetaEncryptor("col")
+				dataEnc = fileEnc.GetColumnDataEncryptor("col")
+
+				decProps := parquet.NewFileDecryptionProperties(parquet.WithFooterKey(key))
+				fileDec = encryption.NewFileDecryptor(decProps, encProps.FileAad(), encProps.Algorithm().Algo, "", mem)
+			}
+
+			var out1, out2 bytes.Buffer
+			sink1 := &utils.TellWrapper{Writer: &out1}
+			writer, err := NewPageWriter(sink1, compress.Codecs.Zstd,
+				compress.DefaultCompressionLevel, nil, 0, 0, mem, false, metaEnc, dataEnc)
+			require.NoError(t, err)
+
+			buf := memory.NewBufferBytes(payload)
+			defer buf.Release()
+			page := NewDictionaryPage(buf, 256, parquet.Encodings.Plain)
+
+			n1, err := writer.WriteDictionaryPage(page)
+			require.NoError(t, err)
+			require.Equal(t, int(n1), out1.Len())
+
+			sink2 := &utils.TellWrapper{Writer: &out2}
+			require.NoError(t, writer.Reset(sink2, compress.Codecs.Zstd,
+				compress.DefaultCompressionLevel, nil, 0, 1, metaEnc, dataEnc))
+			n2, err := writer.WriteDictionaryPage(page)
+			require.NoError(t, err)
+			require.Equal(t, int(n2), out2.Len())
+			if !encrypted {
+				require.Equal(t, out1.Bytes(), out2.Bytes())
+			}
+
+			for colOrd, raw := range [][]byte{out1.Bytes(), out2.Bytes()} {
+				var ctx *CryptoContext
+				if encrypted {
+					ctx = &CryptoContext{
+						StartDecryptWithDictionaryPage: true,
+						RowGroupOrdinal:                0,
+						ColumnOrdinal:                  int16(colOrd),
+						MetaDecryptor:                  fileDec.GetFooterDecryptorForColumnMeta(""),
+						DataDecryptor:                  fileDec.GetFooterDecryptorForColumnData(""),
+					}
+				}
+				pr, err := NewPageReader(shared_utils.NewByteReader(raw), 256, compress.Codecs.Zstd, mem, ctx)
+				require.NoError(t, err)
+				require.True(t, pr.Next())
+				got, ok := pr.Page().(*DictionaryPage)
+				require.True(t, ok)
+				require.Equal(t, int32(256), got.NumValues())
+				require.Equal(t, payload, got.Data())
+				require.False(t, pr.Next())
+				require.NoError(t, pr.Err())
+				require.NoError(t, pr.Close())
+			}
+		})
+	}
 }

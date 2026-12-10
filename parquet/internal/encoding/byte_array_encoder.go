@@ -127,20 +127,41 @@ func (enc *DictByteArrayEncoder) putByteArray(memo BinaryMemoTable, in parquet.B
 
 // Put takes a slice of ByteArrays to add and encode.
 func (enc *DictByteArrayEncoder) Put(in []parquet.ByteArray) {
-	enc.expandBuffer(len(enc.idxValues) + len(in))
-	memo := enc.memo.(BinaryMemoTable)
-	for _, val := range in {
-		enc.putByteArray(memo, val)
+	if len(in) == 0 {
+		return
 	}
+
+	startIdx := len(enc.idxValues)
+	enc.expandBuffer(startIdx + len(in))
+	idxOut := enc.idxValues[startIdx : startIdx+len(in)]
+
+	memo := enc.memo.(*hashing.BinaryMemoTable)
+	dictSize := enc.dictEncodedSize
+	var rawSize int64
+	for i, val := range in {
+		memoIdx, found, err := memo.InsertOrGet(val)
+		if err != nil {
+			panic(err)
+		}
+		encodedSize := len(val) + arrow.Uint32SizeBytes
+		if !found {
+			dictSize += encodedSize
+		}
+		idxOut[i] = int32(memoIdx)
+		rawSize += int64(encodedSize)
+	}
+	if enc.trackReferences {
+		enc.recordDictionaryReferences(idxOut)
+	}
+	enc.dictEncodedSize = dictSize
+	enc.idxValues = enc.idxValues[:startIdx+len(in)]
+	enc.AddRawSize(rawSize)
 }
 
 // PutSpaced like with the non-dict encoder leaves out the values where the validBits bitmap is 0
 func (enc *DictByteArrayEncoder) PutSpaced(in []parquet.ByteArray, validBits []byte, validBitsOffset int64) {
-	bitutils.VisitSetBitRuns(validBits, validBitsOffset, int64(len(in)), func(pos, length int64) error {
-		for i := int64(0); i < length; i++ {
-			enc.PutByteArray(in[i+pos])
-		}
-		return nil
+	bitutils.VisitSetBitRunsNoErr(validBits, validBitsOffset, int64(len(in)), func(pos, length int64) {
+		enc.Put(in[pos : pos+length])
 	})
 }
 
