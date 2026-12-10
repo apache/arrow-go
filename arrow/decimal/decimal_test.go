@@ -230,10 +230,17 @@ func TestDecimalFromFloat64NegativePrecision(t *testing.T) {
 			_, err := decimal.Decimal128FromFloat(1.5, -1, scale)
 			assert.Error(t, err, "decimal128 scale %d", scale)
 		})
-		require.NotPanics(t, func() {
+		// With the assert build tag, Decimal256FromFloat rejects the
+		// precision in a debug.Assert; without it, it must return an error.
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					assert.Equal(t, "invalid precision for converting to decimal256", r, "decimal256 scale %d", scale)
+				}
+			}()
 			_, err := decimal.Decimal256FromFloat(1.5, -1, scale)
 			assert.Error(t, err, "decimal256 scale %d", scale)
-		})
+		}()
 	}
 	_, err := decimal.Decimal64FromFloat(1.5, -1, 2)
 	assert.Error(t, err)
