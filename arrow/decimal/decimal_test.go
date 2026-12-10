@@ -256,7 +256,7 @@ func roundScaledRef(v float64, scale int32) *big.Int {
 func TestDecimalFromFloat64MatchesExactRounding(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1663, 2026))
 	var vals []float64
-	for s := 0; s <= 24; s++ {
+	for s := 0; s <= 38; s++ {
 		// v*10^s is an exact tie for v = odd/2^(s+1).
 		for _, odd := range []float64{1, 3, 5, 25, 1001, 123457, 1<<40 + 1} {
 			v := odd / math.Ldexp(1, s+1)
@@ -270,6 +270,15 @@ func TestDecimalFromFloat64MatchesExactRounding(t *testing.T) {
 		// v*10^s close to a tie, so the float64 product often rounds onto it.
 		for i := 0; i < 20; i++ {
 			v := (float64(rng.Int64N(1<<40)) + 0.5) / math.Pow10(s)
+			vals = append(vals, v, math.Nextafter(v, 0), math.Nextafter(v, math.Inf(1)))
+		}
+	}
+	for i := 0; i < 500; i++ {
+		vals = append(vals, math.Ldexp(rng.Float64()+0.5, rng.IntN(340)-200))
+	}
+	for s := 23; s <= 38; s++ {
+		// v*10^s close to 10^38 and to 2^127, the decimal128 limits.
+		for _, v := range []float64{math.Pow10(38 - s), math.Ldexp(1, 127) / math.Pow10(s)} {
 			vals = append(vals, v, math.Nextafter(v, 0), math.Nextafter(v, math.Inf(1)))
 		}
 	}
@@ -320,6 +329,23 @@ func TestDecimalFromFloat64MatchesExactRounding(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestDecimalFromFloat64NoAllocs(t *testing.T) {
+	vals := []float64{0.1, 1.0 / 3, 0.987654321, 0x1p-60, 5e-324}
+	for scale := int32(0); scale <= 38; scale++ {
+		allocs := testing.AllocsPerRun(10, func() {
+			for _, v := range vals {
+				if _, err := decimal.Decimal128FromFloat(v, 38, scale); err != nil {
+					panic(err)
+				}
+				if _, err := decimal.Decimal256FromFloat(v, 76, scale); err != nil {
+					panic(err)
+				}
+			}
+		})
+		assert.Zero(t, allocs, "scale %d", scale)
 	}
 }
 

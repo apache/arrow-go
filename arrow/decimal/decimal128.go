@@ -169,14 +169,6 @@ func scalePositiveFloat64_128(v float64, prec, scale int32) (float64, error) {
 	return v, nil
 }
 
-// scaleMultipliersBig128 holds scaleMultipliers128 as big.Int values, built once.
-var scaleMultipliersBig128 = func() (out [len(scaleMultipliers128)]*big.Int) {
-	for i := range scaleMultipliers128 {
-		out[i] = scaleMultipliers128[i].BigInt()
-	}
-	return out
-}()
-
 func fromPositiveFloat64_128(v float64, prec, scale int32) (Decimal128, error) {
 	// a negative precision keeps the float64 path below, as before
 	if scale >= 0 && scale <= maxScale128 && prec >= 0 {
@@ -188,14 +180,12 @@ func fromPositiveFloat64_128(v float64, prec, scale int32) (Decimal128, error) {
 			}
 			return Decimal128{hi: int64(hi), lo: lo}, nil
 		}
-		coefficient := roundScaledFloat64Big(v, scaleMultipliersBig128[scale])
-		if coefficient == nil {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
 			return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128", v)
 		}
-		if coefficient.Cmp(scaleMultipliersBig128[prec]) >= 0 {
-			return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128(precision=%d, scale=%d): overflow", v, prec, scale)
-		}
-		return Decimal128FromBigInt(coefficient), nil
+		// roundScaledFloat64 covers every scale up to 38, so the result is
+		// at least 2^127 > 10^38: too large for any decimal128 precision.
+		return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128(precision=%d, scale=%d): overflow", v, prec, scale)
 	}
 
 	v, err := scalePositiveFloat64_128(v, prec, scale)
