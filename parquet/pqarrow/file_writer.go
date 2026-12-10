@@ -19,14 +19,12 @@
 package pqarrow
 
 import (
-	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 
 	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -134,7 +132,6 @@ type FileWriter struct {
 	manifest   *SchemaManifest
 	rgw        file.RowGroupWriter
 	arrowProps ArrowWriterProperties
-	workerCtxs []context.Context
 	colIdx     int
 	closed     bool
 	closeErr   error
@@ -197,23 +194,7 @@ func NewFileWriter(arrschema *arrow.Schema, w io.Writer, props *parquet.WriterPr
 		return nil, err
 	}
 
-	fw := &FileWriter{wr: baseWriter, schema: arrschema, manifest: manifest, arrowProps: arrprops, chunkers: chunkers}
-	fw.workerWriteContexts(1)
-	return fw, nil
-}
-
-func (fw *FileWriter) workerWriteContexts(n int) []context.Context {
-	for len(fw.workerCtxs) < n {
-		fw.workerCtxs = append(fw.workerCtxs, NewArrowWriteContext(context.TODO(), &fw.arrowProps))
-	}
-	return fw.workerCtxs[:n]
-}
-
-func (fw *FileWriter) releaseWriteContexts() {
-	for _, c := range fw.workerCtxs {
-		arrowCtxFromContext(c).release()
-	}
-	fw.workerCtxs = nil
+	return &FileWriter{wr: baseWriter, schema: arrschema, manifest: manifest, arrowProps: arrprops, chunkers: chunkers}, nil
 }
 
 // NewRowGroup does what it says on the tin, creates a new row group in the underlying file.
@@ -562,56 +543,9 @@ func (fw *FileWriter) writeColumnsParallel(columns []*arrow.Chunked, offset, siz
 		}
 	}
 
-	if len(jobs) == 0 {
-		return nil
-	}
-
-	workers := min(fw.arrowProps.maxConcurrency, len(jobs))
-	if workers <= 1 {
-		for _, job := range jobs {
-			if err := job.execute(fw.workerCtxs[0]); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	// Materialize lazy NullN before spawning workers so aliased arrays
-	// never race updating ArrayData.nulls.
-	for _, col := range columns {
-		for _, chunk := range col.Chunks() {
-			prewarmNullCounts(chunk)
-		}
-	}
-
-	workerCtxs := fw.workerWriteContexts(workers)
-	return pqutils.RunBounded(workers, len(jobs), func(w, idx int) error {
-		return jobs[idx].execute(workerCtxs[w])
+	return pqutils.RunBounded(fw.arrowProps.maxConcurrency, len(jobs), func(idx int) error {
+		return jobs[idx].execute(&fw.arrowProps)
 	})
-}
-
-func prewarmNullCounts(arr arrow.Array) {
-	if arr == nil {
-		return
-	}
-	_ = arr.NullN()
-	switch a := arr.(type) {
-	case array.ExtensionArray:
-		prewarmNullCounts(a.Storage())
-	case *array.Struct:
-		for i := range a.NumField() {
-			prewarmNullCounts(a.Field(i))
-		}
-	case array.ListLike:
-		prewarmNullCounts(a.ListValues())
-	case *array.Dictionary:
-		prewarmNullCounts(a.Indices())
-		if d := a.Data().Dictionary(); d != nil {
-			if concrete, ok := d.(*array.Data); !ok || concrete != nil {
-				prewarmNullCounts(a.Dictionary())
-			}
-		}
-	}
 }
 
 // WriteTable writes an arrow table to the underlying file using chunkSize to determine
@@ -681,8 +615,6 @@ func (fw *FileWriter) closeOnce() {
 		rgDone bool
 	)
 	defer func() {
-		fw.releaseWriteContexts()
-
 		// close the file writer even after a row group failure or panic so
 		// encryption keys are wiped and the owned sink is closed
 		err := fw.wr.Close()
@@ -718,7 +650,7 @@ func (fw *FileWriter) WriteColumnChunked(data *arrow.Chunked, offset, size int64
 		return err
 	}
 	fw.colIdx += acw.leafCount
-	return acw.Write(fw.workerCtxs[0])
+	return acw.Write(&fw.arrowProps)
 }
 
 // WriteColumnData writes the entire array to the file as the next columns. Like WriteColumnChunked

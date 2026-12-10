@@ -284,24 +284,33 @@ type leafWriteJob struct {
 	chunker  *cdc.Chunker
 }
 
-func (job leafWriteJob) execute(ctx context.Context) error {
-	arrCtx := arrowCtxFromContext(ctx)
+func (job leafWriteJob) execute(props *ArrowWriterProperties) error {
+	arrCtx := arrowWriteContext{props: *props}
 	for _, bldr := range job.builders {
-		if err := writeLeafChunk(ctx, arrCtx, job.cw, job.chunker, bldr, job.leafIdx); err != nil {
+		if err := job.writeChunk(&arrCtx, bldr); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func writeLeafChunk(ctx context.Context, arrCtx *arrowWriteContext, cw file.ColumnChunkWriter, chunker *cdc.Chunker, bldr *multipathLevelBuilder, leafIdx int) error {
-	res, err := bldr.write(leafIdx, arrCtx)
+// writeChunk writes one multipathLevelBuilder chunk to job.cw. Its deferred
+// Releases free a concatenated copy and the level result as soon as this chunk
+// finishes, including when the write panics.
+func (job leafWriteJob) writeChunk(arrCtx *arrowWriteContext, bldr *multipathLevelBuilder) error {
+	res, err := bldr.write(job.leafIdx, arrCtx)
 	if err != nil {
 		return err
 	}
 	defer res.Release()
 
-	return writeVisitedLeafValues(ctx, cw, chunker, &res, arrCtx.props.mem)
+	values, err := visitedLeafValues(&res, arrCtx.props.mem)
+	if err != nil {
+		return err
+	}
+	defer values.Release()
+
+	return writeArrowToColumn(arrCtx, job.cw, job.chunker, values, res.defLevels, res.repLevels, res.leafIsNullable)
 }
 
 func (acw *arrowColumnWriter) Release() {
@@ -339,30 +348,18 @@ func (acw *arrowColumnWriter) leafJob(leafIdx int) (leafWriteJob, error) {
 	}, nil
 }
 
-func (acw *arrowColumnWriter) Write(ctx context.Context) error {
+func (acw *arrowColumnWriter) Write(props *ArrowWriterProperties) error {
 	defer acw.Release()
 	for leafIdx := 0; leafIdx < acw.leafCount; leafIdx++ {
 		job, err := acw.leafJob(leafIdx)
 		if err != nil {
 			return err
 		}
-		if err := job.execute(ctx); err != nil {
+		if err := job.execute(props); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// writeVisitedLeafValues writes the visited leaf values of res to cw. Its
-// deferred Release frees a concatenated copy as soon as this chunk is written,
-// including when the write panics.
-func writeVisitedLeafValues(ctx context.Context, cw file.ColumnChunkWriter, chunker *cdc.Chunker, res *multipathLevelResult, mem memory.Allocator) error {
-	values, err := visitedLeafValues(res, mem)
-	if err != nil {
-		return err
-	}
-	defer values.Release()
-	return writeArrowToColumn(ctx, cw, chunker, values, res.defLevels, res.repLevels, res.leafIsNullable)
 }
 
 // visitedLeafValues returns the leaf values covered by the visited element
@@ -396,13 +393,13 @@ func WriteArrowToColumn(ctx context.Context, cw file.ColumnChunkWriter, leafArr 
 	if _, ok := cw.Properties().ContentDefinedChunking(); ok {
 		return fmt.Errorf("%w: pqarrow: content-defined chunking is only supported by FileWriter", arrow.ErrNotImplemented)
 	}
-	return writeArrowToColumn(ctx, cw, nil, leafArr, defLevels, repLevels, leafFieldNullable)
+	return writeArrowToColumn(arrowCtxFromContext(ctx), cw, nil, leafArr, defLevels, repLevels, leafFieldNullable)
 }
 
 // writeArrowToColumn is WriteArrowToColumn with optional content-defined
 // chunking: when chunker is non-nil the data is split at chunk boundaries and a
 // data page is closed between consecutive chunks.
-func writeArrowToColumn(ctx context.Context, cw file.ColumnChunkWriter, chunker *cdc.Chunker, leafArr arrow.Array, defLevels, repLevels []int16, leafFieldNullable bool) error {
+func writeArrowToColumn(arrCtx *arrowWriteContext, cw file.ColumnChunkWriter, chunker *cdc.Chunker, leafArr arrow.Array, defLevels, repLevels []int16, leafFieldNullable bool) error {
 	// Leaf nulls are canonical when there is only a single null element after a list
 	// and it is at the leaf.
 	colLevelInfo := cw.LevelInfo()
@@ -415,7 +412,6 @@ func writeArrowToColumn(ctx context.Context, cw file.ColumnChunkWriter, chunker 
 		cw.SetBitsBuffer(buf)
 	}
 
-	arrCtx := arrowCtxFromContext(ctx)
 	defer arrCtx.release()
 
 	write := func(values arrow.Array, defLevels, repLevels []int16) error {

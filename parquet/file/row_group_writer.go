@@ -377,7 +377,7 @@ func (rg *rowGroupWriter) closeWithConcurrency(maxConcurrency int) error {
 		if rg.buffered && maxConcurrency > 1 && len(rg.columnWriters) > 1 {
 			// Return nil from fn so all remaining columns flush and the
 			// sequential Close loop below selects rg.closeErr in column order.
-			_ = utils.RunBounded(maxConcurrency, len(rg.columnWriters), func(_, idx int) error {
+			_ = utils.RunBounded(maxConcurrency, len(rg.columnWriters), func(idx int) error {
 				if f, ok := rg.columnWriters[idx].(interface{ flushPagesForClose() error }); ok {
 					_ = f.flushPagesForClose()
 				}

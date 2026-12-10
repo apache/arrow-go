@@ -133,8 +133,8 @@ func TestBufferedRowGroupCloseParallel(t *testing.T) {
 	}
 
 	t.Run("bloom_filter", func(t *testing.T) {
-		serialBloom, serialBloomBounds := writeFile(t, memory.DefaultAllocator, 1, true)
-		parallelBloom, parallelBloomBounds := writeFile(t, memory.DefaultAllocator, 4, true)
+		serialBloom, serialBloomBounds := writeFile(t, mem, 1, true)
+		parallelBloom, parallelBloomBounds := writeFile(t, mem, 4, true)
 		require.True(t, bytes.Equal(serialBloom, parallelBloom))
 		require.Equal(t, serialBloomBounds, parallelBloomBounds)
 	})
