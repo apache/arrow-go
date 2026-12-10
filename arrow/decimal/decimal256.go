@@ -315,7 +315,40 @@ func scalePositiveFloat64_256(v float64, prec, scale int32) (float64, error) {
 	return v, nil
 }
 
+// scaleMultipliersBig256 holds scaleMultipliers256 as big.Int values, built once.
+var scaleMultipliersBig256 = func() (out [len(scaleMultipliers256)]*big.Int) {
+	for i := range scaleMultipliers256 {
+		out[i] = scaleMultipliers256[i].BigInt()
+	}
+	return out
+}()
+
 func fromPositiveFloat64_256(v float64, prec, scale int32) (Decimal256, error) {
+	// a negative precision keeps the float64 path below, as before
+	if scale >= 0 && scale <= int32(MaxScale[Decimal256]()) && prec >= 0 {
+		// Round the exact product v*10^scale to nearest even. Multiplying in
+		// float64 can lose coefficient digits before rounding.
+		if hi, lo, ok := roundScaledFloat64(v, scale); ok {
+			// roundScaledFloat64 returns ok=false for any result that needs
+			// more than 127 bits, so here it is below 2^127 < 10^39 and only
+			// prec <= 38 can overflow.
+			if prec <= 38 {
+				if pm := scaleMultipliers256[prec].arr; hi > pm[1] || (hi == pm[1] && lo >= pm[0]) {
+					return Decimal256{}, fmt.Errorf("cannot convert %f to decimal256(precision=%d, scale=%d): overflow", v, prec, scale)
+				}
+			}
+			return Decimal256{[4]uint64{lo, hi, 0, 0}}, nil
+		}
+		coefficient := roundScaledFloat64Big(v, scaleMultipliersBig256[scale])
+		if coefficient == nil {
+			return Decimal256{}, fmt.Errorf("cannot convert %f to decimal256", v)
+		}
+		if coefficient.Cmp(scaleMultipliersBig256[prec]) >= 0 {
+			return Decimal256{}, fmt.Errorf("cannot convert %f to decimal256(precision=%d, scale=%d): overflow", v, prec, scale)
+		}
+		return Decimal256FromBigInt(coefficient), nil
+	}
+
 	val, err := scalePositiveFloat64_256(v, prec, scale)
 	if err != nil {
 		return Decimal256{}, err

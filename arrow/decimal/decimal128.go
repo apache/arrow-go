@@ -172,6 +172,24 @@ func scalePositiveFloat64_128(v float64, prec, scale int32) (float64, error) {
 }
 
 func fromPositiveFloat64_128(v float64, prec, scale int32) (Decimal128, error) {
+	// a negative precision keeps the float64 path below, as before
+	if scale >= 0 && scale <= maxScale128 && prec >= 0 {
+		// Round the exact product v*10^scale to nearest even. Multiplying in
+		// float64 can lose coefficient digits before rounding.
+		if hi, lo, ok := roundScaledFloat64(v, scale); ok {
+			if pm := scaleMultipliers128[prec]; hi > uint64(pm.hi) || (hi == uint64(pm.hi) && lo >= pm.lo) {
+				return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128(precision=%d, scale=%d): overflow", v, prec, scale)
+			}
+			return Decimal128{hi: int64(hi), lo: lo}, nil
+		}
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128", v)
+		}
+		// roundScaledFloat64 covers every scale up to 38, so the result is
+		// at least 2^127 > 10^38: too large for any decimal128 precision.
+		return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128(precision=%d, scale=%d): overflow", v, prec, scale)
+	}
+
 	v, err := scalePositiveFloat64_128(v, prec, scale)
 	if err != nil {
 		return Decimal128{}, err
