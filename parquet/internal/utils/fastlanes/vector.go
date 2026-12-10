@@ -14,8 +14,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !noasm && arm64
-// +build !noasm,arm64
+//go:build !noasm && (arm64 || amd64)
+// +build !noasm
+// +build arm64 amd64
 
 package fastlanes
 

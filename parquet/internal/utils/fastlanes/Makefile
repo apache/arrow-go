@@ -15,14 +15,13 @@
 # limitations under the License.
 
 # The SIMD kernels are written in C under _lib and compiled to Go assembly, as
-# in the directory above, with clang and ../_lib/neon2goasm.py for arm64.
-# `make assembly` regenerates the assembly. `make check-assembly` regenerates it
-# in a temporary directory and fails if the result differs from the checked-in
-# file. The checked-in assembly was generated with clang and llvm-objdump
-# 21.1.8; other versions can schedule instructions differently, so
-# check-assembly is only meaningful with that version.
+# in the directory above: with clang and ../_lib/neon2goasm.py for arm64, and
+# with clang and c2goasm for amd64. `make assembly` regenerates the assembly,
+# and `make check-assembly` fails if the result differs from the checked-in
+# files. _lib/README.md lists the tools and versions both need.
 
 CLANG ?= clang
+C2GOASM ?= c2goasm
 
 # The flags ../Makefile builds bit_packing_neon_arm64.s with, kept identical so
 # that the assembly of both directories comes from the same settings; change
@@ -31,6 +30,10 @@ CLANG ?= clang
 C_FLAGS_NEON_GOASM=-target aarch64-unknown-linux-gnu -ffreestanding -O3 -fvectorize -mllvm -force-vector-width=16 \
 	-fno-asynchronous-unwind-tables -fno-exceptions -fno-builtin -ffast-math -fno-jump-tables -I_lib \
 	-fomit-frame-pointer -ffixed-x18 -ffixed-x27 -ffixed-x28
+# The flags ../Makefile builds its AVX2 assembly with, plus the instruction set.
+C_FLAGS_AVX2=-target x86_64-unknown-none -masm=intel -mno-red-zone -mstackrealign -mllvm -inline-threshold=1000 \
+	-fno-asynchronous-unwind-tables -fno-exceptions -fno-rtti -O3 -fno-builtin -ffast-math -fno-jump-tables -I_lib \
+	-mavx2 -mfma
 
 # The C functions of _lib/fastlanes_neon.c and the Go names of their arguments.
 NEON_FUNCS := \
@@ -38,7 +41,7 @@ NEON_FUNCS := \
 	'prefix_sum_and_untranspose_neon(grid,bases,out)' \
 	'fused_decode_neon(packed,out,bases,frame,mask,steps)'
 
-GENERATED := fastlanes_neon_arm64.s
+GENERATED := fastlanes_neon_arm64.s _lib/fastlanes_avx2.s fastlanes_avx2_amd64.s
 
 .PHONY: assembly check-assembly
 
@@ -48,6 +51,15 @@ fastlanes_neon_arm64.s: _lib/fastlanes_neon.c ../_lib/neon2goasm.py
 	$(CLANG) -c $(C_FLAGS_NEON_GOASM) $< -o _lib/fastlanes_neon.o
 	python3 ../_lib/neon2goasm.py _lib/fastlanes_neon.o _lib/fastlanes_neon.c $(NEON_FUNCS) > $@
 	rm -f _lib/fastlanes_neon.o
+
+_lib/fastlanes_avx2.s: _lib/fastlanes_avx2.c
+	$(CLANG) -S $(C_FLAGS_AVX2) $< -o $@
+
+# c2goasm writes a "//+build" line that the go tool ignores; replace it so that
+# the noasm tag drops this file as it drops the Go declarations.
+fastlanes_avx2_amd64.s: _lib/fastlanes_avx2.s fastlanes_avx2_amd64.go
+	$(C2GOASM) -a -f $< $@
+	perl -i -pe 's|^//\+build !noasm !appengine$$|//go:build !noasm|' $@
 
 check-assembly:
 	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && \
