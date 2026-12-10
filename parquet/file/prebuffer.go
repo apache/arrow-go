@@ -248,8 +248,14 @@ func readExactAt(r io.ReaderAt, offset, length int64) ([]byte, error) {
 // issuing at most opts.MaxConcurrency concurrent merged ReadAt requests. Each
 // column slice is handed off once and removed from the cache so memory is
 // released as columns are consumed; unplanned or skipped row groups perform no
-// I/O. Calling PreBuffer with an empty rowGroups or columns slice clears any
-// existing plan.
+// I/O. If a row group's fetch fails, that error is retained in the plan for
+// that row group and returned by subsequent reads of its planned columns until
+// PreBuffer is called again.
+//
+// Calling PreBuffer replaces any existing plan on the reader (and clears it
+// when rowGroups or columns is empty). Any existing reader using this Reader
+// falls back to per-column reads for row groups or columns not in the active
+// plan.
 func (f *Reader) PreBuffer(rowGroups, columns []int, opts parquet.CacheOptions) error {
 	norm, err := normalizeCacheOptions(opts)
 	if err != nil {

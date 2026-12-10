@@ -177,7 +177,12 @@ type ArrowReadProperties struct {
 	// for large binary/string columns. Disabled by default.
 	PreAllocBinaryData bool
 	// PreBuffer, when true, enables lazy per-row-group coalesced column-chunk
-	// reads in GetRecordReader and GetRecordReaderWithRowRanges. Disabled by default.
+	// reads in GetRecordReader and GetRecordReaderWithRowRanges. The plan is
+	// stored on the underlying Parquet file.Reader, so another GetRecordReader or
+	// GetRecordReaderWithRowRanges call with PreBuffer on the same FileReader
+	// replaces any earlier unconsumed plan, and ReadTable or ReadColumn on the
+	// same FileReader consumes matching unconsumed columns from the active plan.
+	// Disabled by default.
 	PreBuffer bool
 	// CacheOptions controls coalescing and concurrency when PreBuffer is true.
 	// Zero-valued fields use parquet.DefaultCacheOptions defaults.
