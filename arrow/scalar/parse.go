@@ -454,7 +454,7 @@ func fromListScalar(s ListScalar, v reflect.Value) error {
 			v.Index(i).SetString(arr.Value(i))
 		}
 	case *array.Map:
-		// only implementing slice of metadata for now, accepting Binary and String keys/items
+		// only implementing slice of metadata for now, accepting string and binary keys/items
 		if v.Type().Elem() != reflect.PointerTo(reflect.TypeOf(arrow.Metadata{})) {
 			return fmt.Errorf("unimplemented fromListScalar type %s to %s", arr.DataType(), v.Type().String())
 		}
@@ -501,10 +501,10 @@ func fromListScalar(s ListScalar, v reflect.Value) error {
 
 func mapStringGetter(arr arrow.Array) (func(int) string, bool) {
 	switch a := arr.(type) {
-	case *array.Binary:
-		return func(i int) string { return string(a.Value(i)) }, true
-	case *array.String:
+	case array.StringLike:
 		return func(i int) string { return strings.Clone(a.Value(i)) }, true
+	case interface{ Value(int) []byte }:
+		return func(i int) string { return string(a.Value(i)) }, true
 	default:
 		return nil, false
 	}

@@ -3107,6 +3107,11 @@ func TestFromScalarMapChildStructOffset(t *testing.T) {
 	}{
 		{name: "binary", typ: arrow.BinaryTypes.Binary},
 		{name: "string", typ: arrow.BinaryTypes.String},
+		{name: "large_binary", typ: arrow.BinaryTypes.LargeBinary},
+		{name: "large_string", typ: arrow.BinaryTypes.LargeString},
+		{name: "binary_view", typ: arrow.BinaryTypes.BinaryView},
+		{name: "string_view", typ: arrow.BinaryTypes.StringView},
+		{name: "fixed_size_binary", typ: &arrow.FixedSizeBinaryType{ByteWidth: 4}},
 	}
 
 	for _, tc := range cases {
@@ -3121,7 +3126,7 @@ func TestFromScalarMapChildStructOffset(t *testing.T) {
 			ibldr := bldr.ItemBuilder()
 
 			bldr.Append(true)
-			for _, kv := range [][2]string{{"skip_k", "skip_v"}, {"k1", "v1"}, {"k2a", "v2a"}, {"k2b", "v2b"}} {
+			for _, kv := range [][2]string{{"skpk", "skpv"}, {"k001", "v001"}, {"k02a", "v02a"}, {"k02b", "v02b"}} {
 				appendMapStringValue(t, kbldr, kv[0])
 				appendMapStringValue(t, ibldr, kv[1])
 			}
@@ -3155,10 +3160,10 @@ func TestFromScalarMapChildStructOffset(t *testing.T) {
 			mem.AssertSize(t, 0)
 
 			require.Len(t, out.FieldMeta, 2)
-			assert.Equal(t, []string{"k1"}, out.FieldMeta[0].Keys())
-			assert.Equal(t, []string{"v1"}, out.FieldMeta[0].Values())
-			assert.Equal(t, []string{"k2a", "k2b"}, out.FieldMeta[1].Keys())
-			assert.Equal(t, []string{"v2a", "v2b"}, out.FieldMeta[1].Values())
+			assert.Equal(t, []string{"k001"}, out.FieldMeta[0].Keys())
+			assert.Equal(t, []string{"v001"}, out.FieldMeta[0].Values())
+			assert.Equal(t, []string{"k02a", "k02b"}, out.FieldMeta[1].Keys())
+			assert.Equal(t, []string{"v02a", "v02b"}, out.FieldMeta[1].Values())
 		})
 	}
 }
@@ -3233,24 +3238,33 @@ func TestFromScalarMapNullItemValue(t *testing.T) {
 func appendMapStringValue(t *testing.T, bldr array.Builder, val string) {
 	t.Helper()
 	switch b := bldr.(type) {
-	case *array.BinaryBuilder:
-		b.AppendString(val)
-	case *array.StringBuilder:
+	case array.StringLikeBuilder:
 		b.Append(val)
+	case interface{ Append([]byte) }:
+		b.Append([]byte(val))
 	default:
 		t.Fatalf("unexpected builder type %T", bldr)
 	}
 }
 
 func TestFromScalarMapStringKeyAndItem(t *testing.T) {
+	fixed4 := &arrow.FixedSizeBinaryType{ByteWidth: 4}
 	cases := []struct {
 		name     string
 		keyType  arrow.DataType
 		itemType arrow.DataType
+		fixed    bool
 	}{
 		{name: "string_key_and_item", keyType: arrow.BinaryTypes.String, itemType: arrow.BinaryTypes.String},
 		{name: "string_key_binary_item", keyType: arrow.BinaryTypes.String, itemType: arrow.BinaryTypes.Binary},
 		{name: "binary_key_string_item", keyType: arrow.BinaryTypes.Binary, itemType: arrow.BinaryTypes.String},
+		{name: "large_string_key_and_item", keyType: arrow.BinaryTypes.LargeString, itemType: arrow.BinaryTypes.LargeString},
+		{name: "large_string_key_large_binary_item", keyType: arrow.BinaryTypes.LargeString, itemType: arrow.BinaryTypes.LargeBinary},
+		{name: "large_binary_key_and_item", keyType: arrow.BinaryTypes.LargeBinary, itemType: arrow.BinaryTypes.LargeBinary},
+		{name: "string_view_key_and_item", keyType: arrow.BinaryTypes.StringView, itemType: arrow.BinaryTypes.StringView},
+		{name: "binary_view_key_and_item", keyType: arrow.BinaryTypes.BinaryView, itemType: arrow.BinaryTypes.BinaryView},
+		{name: "string_view_key_binary_view_item", keyType: arrow.BinaryTypes.StringView, itemType: arrow.BinaryTypes.BinaryView},
+		{name: "fixed_size_binary_key_and_item", keyType: fixed4, itemType: fixed4, fixed: true},
 	}
 
 	for _, tc := range cases {
@@ -3264,26 +3278,37 @@ func TestFromScalarMapStringKeyAndItem(t *testing.T) {
 			kbldr := bldr.KeyBuilder()
 			ibldr := bldr.ItemBuilder()
 
+			skipK, skipV := "skip_k", "skip_v"
+			k1a, v1a := "k1a", "v1a"
+			k1b, v1b := "k1b_out_of_line_key", "v1b_out_of_line_val"
+			k3a, v3a, k3b := "k3a", "v3a", "k3b"
+			if tc.fixed {
+				skipK, skipV = "skpk", "skpv"
+				k1a, v1a = "k01a", "v01a"
+				k1b, v1b = "k01b", "v01b"
+				k3a, v3a, k3b = "k03a", "v03a", "k03b"
+			}
+
 			// entry 0: skipped by slice
 			bldr.Append(true)
-			appendMapStringValue(t, kbldr, "skip_k")
-			appendMapStringValue(t, ibldr, "skip_v")
+			appendMapStringValue(t, kbldr, skipK)
+			appendMapStringValue(t, ibldr, skipV)
 
-			// entry 1: multi-pair
+			// entry 1: multi-pair (includes >12B values for out-of-line view buffers)
 			bldr.Append(true)
-			appendMapStringValue(t, kbldr, "k1a")
-			appendMapStringValue(t, ibldr, "v1a")
-			appendMapStringValue(t, kbldr, "k1b")
-			appendMapStringValue(t, ibldr, "v1b")
+			appendMapStringValue(t, kbldr, k1a)
+			appendMapStringValue(t, ibldr, v1a)
+			appendMapStringValue(t, kbldr, k1b)
+			appendMapStringValue(t, ibldr, v1b)
 
 			// entry 2: null map entry
 			bldr.AppendNull()
 
 			// entry 3: null item value
 			bldr.Append(true)
-			appendMapStringValue(t, kbldr, "k3a")
-			appendMapStringValue(t, ibldr, "v3a")
-			appendMapStringValue(t, kbldr, "k3b")
+			appendMapStringValue(t, kbldr, k3a)
+			appendMapStringValue(t, ibldr, v3a)
+			appendMapStringValue(t, kbldr, k3b)
 			ibldr.AppendNull()
 
 			full := bldr.NewMapArray()
@@ -3302,12 +3327,12 @@ func TestFromScalarMapStringKeyAndItem(t *testing.T) {
 
 			require.Len(t, out.FieldMeta, 3)
 			require.NotNil(t, out.FieldMeta[0])
-			assert.Equal(t, []string{"k1a", "k1b"}, out.FieldMeta[0].Keys())
-			assert.Equal(t, []string{"v1a", "v1b"}, out.FieldMeta[0].Values())
+			assert.Equal(t, []string{k1a, k1b}, out.FieldMeta[0].Keys())
+			assert.Equal(t, []string{v1a, v1b}, out.FieldMeta[0].Values())
 			assert.Nil(t, out.FieldMeta[1])
 			require.NotNil(t, out.FieldMeta[2])
-			assert.Equal(t, []string{"k3a", "k3b"}, out.FieldMeta[2].Keys())
-			assert.Equal(t, []string{"v3a", ""}, out.FieldMeta[2].Values())
+			assert.Equal(t, []string{k3a, k3b}, out.FieldMeta[2].Keys())
+			assert.Equal(t, []string{v3a, ""}, out.FieldMeta[2].Values())
 		})
 	}
 }
@@ -3323,8 +3348,8 @@ func TestFromScalarMapUnsupportedKeyOrItemType(t *testing.T) {
 	}{
 		{name: "int32_key", keyType: arrow.PrimitiveTypes.Int32, itemType: arrow.BinaryTypes.Binary},
 		{name: "int32_item", keyType: arrow.BinaryTypes.String, itemType: arrow.PrimitiveTypes.Int32},
-		{name: "large_string_key", keyType: arrow.BinaryTypes.LargeString, itemType: arrow.BinaryTypes.String},
-		{name: "large_binary_item", keyType: arrow.BinaryTypes.Binary, itemType: arrow.BinaryTypes.LargeBinary},
+		{name: "bool_key", keyType: arrow.FixedWidthTypes.Boolean, itemType: arrow.BinaryTypes.String},
+		{name: "float64_item", keyType: arrow.BinaryTypes.Binary, itemType: arrow.PrimitiveTypes.Float64},
 	}
 
 	for _, tc := range cases {
