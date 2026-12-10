@@ -27,6 +27,64 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// pforMinFrameCost is the cost of a vector framed at its minimum, which the
+// search must never do worse than.
+func pforMinFrameCost[T pforInt](values []T) int64 {
+	var histogram [65]int32
+	pforWidthHistogram(values, slices.Min(values), &histogram)
+	_, cost := pforBestWidth[T](&histogram, len(values))
+	return cost
+}
+
+func TestPFORFrameSearchCoversTheCluster(t *testing.T) {
+	rng := rand.New(rand.NewPCG(9, 10))
+	values := make([]int32, 1024)
+	for i := range values {
+		values[i] = 1_000_000 + int32(rng.IntN(16))
+	}
+	values[3], values[700] = -5, 1
+	choice := pforChooseRawFrame(values)
+	assert.GreaterOrEqual(t, choice.frame, int32(1_000_000), "the frame sits on the cluster")
+	assert.EqualValues(t, 4, choice.width)
+	assert.Less(t, choice.cost, pforMinFrameCost(values))
+
+	page := pforRoundTrip(t, values)
+	width, numExc := pforVector[int32](page, 0)
+	assert.EqualValues(t, 4, width)
+	assert.Equal(t, 2, numExc, "both values below the frame are patched")
+}
+
+func TestPFORFrameSearchPatchesBothSides(t *testing.T) {
+	values := make([]int64, 1024)
+	for i := range values {
+		values[i] = 1 << 40
+	}
+	values[1], values[2] = math.MinInt64, math.MaxInt64
+	page := pforRoundTrip(t, values)
+	width, numExc := pforVector[int64](page, 0)
+	assert.Zero(t, width)
+	assert.Equal(t, 2, numExc)
+}
+
+// The search costs the minimum exactly and keeps it unless an exact second
+// pass finds a cheaper frame, so it can never lose to the minimum.
+func TestPFORFrameSearchNeverLosesToTheMinimum(t *testing.T) {
+	rng := rand.New(rand.NewPCG(13, 14))
+	for trial := range 200 {
+		values := make([]int64, 1+rng.IntN(1500))
+		spread := int64(1) << rng.IntN(62)
+		for i := range values {
+			values[i] = rng.Int64N(spread)
+			if rng.IntN(20) == 0 {
+				values[i] = rng.Int64()
+			}
+		}
+		choice := pforChooseRawFrame(values)
+		require.LessOrEqual(t, choice.cost, pforMinFrameCost(values), "trial %d", trial)
+		pforRoundTrip(t, values)
+	}
+}
+
 func pforIsDelta[T pforInt](page []byte, v int) bool {
 	width, _ := pforVector[T](page, v)
 	return width&pforDeltaFlag != 0

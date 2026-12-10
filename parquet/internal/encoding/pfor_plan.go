@@ -21,23 +21,104 @@ import (
 	"slices"
 )
 
+const (
+	pforFrameSearchBits    = 8
+	pforFrameSearchBuckets = 1 << pforFrameSearchBits
+)
+
 type pforFrameChoice[T pforInt] struct {
 	frame T
 	width int
 	cost  int64
 }
 
-// pforChooseFrame frames values at their minimum lo and chooses the bit width
-// that costs least there.
-func pforChooseFrame[T pforInt](values []T, lo T) pforFrameChoice[T] {
+// pforChooseFrame costs the minimum as the frame, then looks for a frame above
+// it that covers a dense cluster and patches outliers on both sides. Candidates
+// are windows of whole buckets of at most 2^pforFrameSearchBits residual
+// ranges. Their exception counts are upper bounds, so the scan can miss a useful
+// frame but never picks one whose cost it underestimates. A candidate is moved
+// down to the smallest value in its window and costed exactly; it replaces the
+// minimum only if cheaper.
+func pforChooseFrame[T pforInt](values []T, lo, hi T) pforFrameChoice[T] {
+	n := len(values)
+	maxBits := pforMaxBitWidth[T]()
+	excCost := pforExceptionBits[T]()
+
+	rng := pforResidual(hi, lo)
+	if rng == 0 {
+		return pforFrameChoice[T]{frame: lo}
+	}
+	shift := max(bits.Len64(rng)-pforFrameSearchBits, 0)
+
 	var histogram [65]int32
-	pforWidthHistogram(values, lo, &histogram)
-	width, cost := pforBestWidth[T](&histogram, len(values))
-	return pforFrameChoice[T]{frame: lo, width: width, cost: cost}
+	var h [4][65]int32
+	var counts [pforFrameSearchBuckets]int32
+	for i, v := range values {
+		r := pforResidual(v, lo)
+		h[i&3][bits.Len64(r)]++
+		counts[r>>shift]++
+	}
+	pforMergeCounters(&h, &histogram)
+	width, cost := pforBestWidth[T](&histogram, n)
+	best := pforFrameChoice[T]{frame: lo, width: width, cost: cost}
+
+	numBuckets := int(rng>>shift) + 1
+	var prefix [pforFrameSearchBuckets + 1]int32
+	for b := 0; b < numBuckets; b++ {
+		prefix[b+1] = prefix[b] + counts[b]
+	}
+
+	bestStart, bestEnd := -1, 0
+	scanCost := best.cost
+	for w := shift; w <= maxBits; w++ {
+		k := int(min(int64(1)<<(w-shift), int64(numBuckets)))
+		for s := 0; s < numBuckets; s++ {
+			end := min(s+k, numBuckets)
+			exceptions := int64(n) - int64(prefix[end]-prefix[s])
+			if c := int64(n)*int64(w) + exceptions*excCost; c < scanCost {
+				scanCost, bestStart, bestEnd = c, s, end
+			}
+		}
+		if k >= numBuckets {
+			break // one window already spans the data
+		}
+	}
+	if bestStart < 0 {
+		return best
+	}
+
+	windowLo := uint64(bestStart) << shift
+	// A window that reaches the last bucket has no upper edge to test against.
+	boundedAbove := bestEnd < numBuckets
+	windowHi := uint64(bestEnd) << shift
+	var frameOffset uint64
+	covers := false
+	for _, v := range values {
+		r := pforResidual(v, lo)
+		if r < windowLo || (boundedAbove && r >= windowHi) {
+			continue
+		}
+		if !covers || r < frameOffset {
+			frameOffset, covers = r, true
+		}
+	}
+	if !covers {
+		return best
+	}
+	frame := lo + T(frameOffset)
+	if frame == lo {
+		return best
+	}
+
+	pforWidthHistogram(values, frame, &histogram)
+	if width, cost := pforBestWidth[T](&histogram, n); cost < best.cost {
+		best = pforFrameChoice[T]{frame: frame, width: width, cost: cost}
+	}
+	return best
 }
 
 func pforChooseRawFrame[T pforInt](values []T) pforFrameChoice[T] {
-	return pforChooseFrame(values, slices.Min(values))
+	return pforChooseFrame(values, slices.Min(values), slices.Max(values))
 }
 
 type pforVectorPlan[T pforInt] struct {
@@ -62,14 +143,14 @@ func pforZigZag[T pforInt](v T) uint64 {
 
 // pforComputeDeltas sets deltas[0] to zero: the first value travels as the
 // start value.
-func pforComputeDeltas[T pforInt](values, deltas []T) (lo T) {
+func pforComputeDeltas[T pforInt](values, deltas []T) (lo, hi T) {
 	deltas[0] = 0
 	for i := 1; i < len(values); i++ {
 		d := values[i] - values[i-1]
 		deltas[i] = d
-		lo = min(lo, d)
+		lo, hi = min(lo, d), max(hi, d)
 	}
-	return lo
+	return lo, hi
 }
 
 // pforEstimateDeltaCost samples about 128 differences, so that a vector that
@@ -115,8 +196,8 @@ func pforChooseVectorPlan[T pforInt](values, deltas []T, opts pforPlanOptions) p
 		return plan
 	}
 
-	lo := pforComputeDeltas(values, deltas[:len(values)])
-	d := pforChooseFrame(deltas[:len(values)], lo)
+	lo, hi := pforComputeDeltas(values, deltas[:len(values)])
+	d := pforChooseFrame(deltas[:len(values)], lo, hi)
 	if cost := d.cost + startBits; cost < plan.cost {
 		plan = pforVectorPlan[T]{delta: true, frame: d.frame, width: d.width, start: values[0], cost: cost}
 	}
