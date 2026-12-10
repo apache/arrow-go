@@ -176,29 +176,34 @@ func pforEstimateDeltaCost[T pforInt](values []T) int64 {
 
 type pforPlanOptions struct {
 	delta bool
+	// forceDelta is for tests; no writer sets it.
+	forceDelta bool
 }
 
-// pforChooseVectorPlan costs the raw and the delta form with the same model and
-// takes the cheaper. The delta form also pays for the start value. deltas holds
-// the differences when the plan is delta.
+// pforChooseVectorPlan decides whether to pack a vector as it is or as the
+// differences between neighbors, and at which frame and width. Both are costed
+// with the same model and the cheaper one wins; a delta vector also pays for
+// its start value. On return deltas holds the differences if the plan uses
+// them. opts.forceDelta takes the delta form regardless of cost.
 func pforChooseVectorPlan[T pforInt](values, deltas []T, opts pforPlanOptions) pforVectorPlan[T] {
+	force := opts.forceDelta && len(values) > 1
 	raw := pforChooseRawFrame(values)
 	plan := pforVectorPlan[T]{frame: raw.frame, width: raw.width, cost: raw.cost}
 
 	// One value has no difference to take, and a zero-cost plan cannot be
 	// improved on. Width 0 alone is not enough: its exceptions can cost more
 	// than a delta vector.
-	if !opts.delta || len(values) < 2 || raw.cost == 0 {
+	if !opts.delta || (!force && (len(values) < 2 || raw.cost == 0)) {
 		return plan
 	}
 	startBits := int64(pforMaxBitWidth[T]())
-	if pforEstimateDeltaCost(values)+startBits >= plan.cost {
+	if !force && pforEstimateDeltaCost(values)+startBits >= plan.cost {
 		return plan
 	}
 
 	lo, hi := pforComputeDeltas(values, deltas[:len(values)])
 	d := pforChooseFrame(deltas[:len(values)], lo, hi)
-	if cost := d.cost + startBits; cost < plan.cost {
+	if cost := d.cost + startBits; force || cost < plan.cost {
 		plan = pforVectorPlan[T]{delta: true, frame: d.frame, width: d.width, start: values[0], cost: cost}
 	}
 	return plan
