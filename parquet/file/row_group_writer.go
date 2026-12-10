@@ -310,6 +310,21 @@ func (rg *rowGroupWriter) EstimatedBufferedBytes() int64 {
 	return total
 }
 
+func (rg *rowGroupWriter) discard() {
+	for _, wr := range rg.columnWriters {
+		if d, ok := wr.(interface{ discard() }); ok {
+			d.discard()
+		}
+	}
+	// rg.bloomFilters is shared with FileBloomFilterBuilder; delete prevents double-release on file close.
+	for k, bf := range rg.bloomFilters {
+		if bf != nil {
+			bf.Release()
+		}
+		delete(rg.bloomFilters, k)
+	}
+}
+
 func (rg *rowGroupWriter) Close() error {
 	if !rg.closed {
 		rg.closed = true
@@ -317,11 +332,7 @@ func (rg *rowGroupWriter) Close() error {
 			rg.closeErr = err
 			// the row group is invalid, so free the column writers
 			// without flushing any of their pages to the sink
-			for _, wr := range rg.columnWriters {
-				if d, ok := wr.(interface{ discard() }); ok {
-					d.discard()
-				}
-			}
+			rg.discard()
 			return err
 		}
 
@@ -360,7 +371,12 @@ func validateDictionarySizeFallback(col *schema.Column, props *parquet.WriterPro
 	return nil
 }
 
-func (rg *rowGroupWriter) initColumns() error {
+func (rg *rowGroupWriter) initColumns() (err error) {
+	defer func() {
+		if err != nil {
+			rg.discard()
+		}
+	}()
 	if rg.columnWriters == nil {
 		rg.columnWriters = make([]ColumnChunkWriter, 0, rg.NumColumns())
 	}
