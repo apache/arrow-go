@@ -2157,3 +2157,46 @@ func TestVariantValueAsAnyInvalidMetadata(t *testing.T) {
 	require.True(t, ok)
 	assert.ErrorIs(t, gotErr, variant.ErrInvalidMetadata)
 }
+
+func TestShreddedEmptyArrayRows(t *testing.T) {
+	for _, nested := range []bool{false, true} {
+		t.Run(fmt.Sprintf("nested=%t", nested), func(t *testing.T) {
+			typ := arrow.DataType(arrow.ListOf(arrow.BinaryTypes.String))
+			inputs := []string{`[]`, `["a"]`, `["b"]`}
+			if nested {
+				typ = arrow.StructOf(arrow.Field{Name: "tags", Type: typ})
+				inputs = []string{`{"tags":[]}`, `{"tags":["a"]}`, `{"tags":["b"]}`}
+			}
+			b := extensions.NewVariantBuilder(memory.DefaultAllocator, extensions.NewShreddedVariantType(typ))
+			defer b.Release()
+			for _, input := range inputs {
+				v, err := variant.ParseJSON(input, false)
+				require.NoError(t, err)
+				b.Append(v)
+			}
+			arr := b.NewArray().(*extensions.VariantArray)
+			defer arr.Release()
+			var lists *array.List
+			if nested {
+				lists = arr.Shredded().(*array.Struct).Field(0).(*array.Struct).Field(1).(*array.List)
+			} else {
+				lists = arr.Shredded().(*array.List)
+			}
+			assert.Equal(t, []int32{0, 0, 1, 2}, lists.Offsets())
+			for i, expected := range [][]string{{}, {"a"}, {"b"}} {
+				v, err := arr.Value(i)
+				require.NoError(t, err)
+				if nested {
+					field, err := v.Value().(variant.ObjectValue).ValueByKey("tags")
+					require.NoError(t, err)
+					v = field.Value
+				}
+				got := []string{}
+				for item := range v.Value().(variant.ArrayValue).Values() {
+					got = append(got, item.Value().(string))
+				}
+				assert.Equal(t, expected, got)
+			}
+		})
+	}
+}
