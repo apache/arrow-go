@@ -259,20 +259,6 @@ func (d *DictByteArrayDecoder) decodeDictBatch(dict *dictConverter[parquet.ByteA
 	return n, nil
 }
 
-func (d *DictByteArrayDecoder) appendDictDense(dict *dictConverter[parquet.ByteArray], bldr *array.BinaryBuilder, count int, indices []uint64, values [][]byte, maxWritten *int) (int, error) {
-	written := 0
-	for written < count {
-		batch := min(count-written, len(indices))
-		n, err := d.decodeDictBatch(dict, bldr, batch, indices, values, maxWritten)
-		if err != nil {
-			return 0, err
-		}
-		bldr.AppendValues(values[:n], nil)
-		written += n
-	}
-	return written, nil
-}
-
 // DecodeToBinaryBuilder appends count dictionary values in bounded batches.
 // On error it restores the builder to its starting length.
 func (d *DictByteArrayDecoder) DecodeToBinaryBuilder(bldr *array.BinaryBuilder, count int) (_ int, err error) {
@@ -295,42 +281,48 @@ func (d *DictByteArrayDecoder) DecodeToBinaryBuilder(bldr *array.BinaryBuilder, 
 		}
 	}()
 	bldr.Reserve(count)
-	return d.appendDictDense(dict, bldr, count, indices, values, &maxWritten)
+	written := 0
+	for written < count {
+		batch := min(count-written, len(indices))
+		n, err := d.decodeDictBatch(dict, bldr, batch, indices, values, &maxWritten)
+		if err != nil {
+			return 0, err
+		}
+		bldr.AppendValues(values[:n], nil)
+		written += n
+	}
+	return written, nil
 }
 
-// DecodeSpacedToBinaryBuilder appends numValues spaced dictionary values
-// directly to bldr according to validBits at validBitsOffset.
-// ValuesLeft decrements by the number of non-null dictionary indices decoded
-// (matching DecodeToBinaryBuilder and DecodeIndicesSpaced).
-// On error it restores the builder to its starting length.
-func (d *DictByteArrayDecoder) DecodeSpacedToBinaryBuilder(bldr *array.BinaryBuilder, numValues, nullCount int, validBits []byte, validBitsOffset int64) (_ int, err error) {
-	if numValues < 0 || nullCount < 0 || nullCount > numValues {
-		return 0, errors.New("parquet: invalid null count for spaced dictionary decode")
-	}
+// AppendSpacedBinary appends numValues spaced binary values to bldr according
+// to validBits at validBitsOffset, fetching batches of non-null values from
+// nextBatch (up to remaining non-null values) as needed.
+// Callers must ensure 0 <= nullCount <= numValues, and nextBatch must reserve
+// data capacity in bldr (for example via ReserveBinaryData) for the returned
+// batch before returning.
+// On error it restores bldr to its starting length.
+func AppendSpacedBinary(
+	bldr *array.BinaryBuilder,
+	numValues, nullCount int,
+	validBits []byte,
+	validBitsOffset int64,
+	nextBatch func(remaining int) ([][]byte, error),
+) (err error) {
 	if numValues == 0 {
-		return 0, nil
+		return nil
 	}
 	nonNull := numValues - nullCount
-	if nonNull > d.nvals {
-		return 0, io.ErrUnexpectedEOF
-	}
-
-	start := bldr.Len()
 	if nonNull == 0 {
 		if bitutil.CountSetBits(validBits, int(validBitsOffset), numValues) != 0 {
-			return 0, errors.New("parquet: number of values / definition levels read did not match")
+			return errors.New("parquet: number of values / definition levels read did not match")
 		}
 		bldr.Reserve(numValues)
 		bldr.AppendNulls(numValues)
-		return numValues, nil
+		return nil
 	}
 
-	dict := d.dictValueDecoder.(*dictConverter[parquet.ByteArray])
-	indices, values := d.ensureBinaryScratch()
-
-	maxWritten := 0
+	start := bldr.Len()
 	defer func() {
-		clear(values[:maxWritten])
 		if err != nil && bldr.Len() > start {
 			bldr.Resize(start)
 		}
@@ -339,13 +331,28 @@ func (d *DictByteArrayDecoder) DecodeSpacedToBinaryBuilder(bldr *array.BinaryBui
 	bldr.Reserve(numValues)
 	if nullCount == 0 {
 		if bitutil.CountSetBits(validBits, int(validBitsOffset), numValues) != numValues {
-			return 0, errors.New("parquet: number of values / definition levels read did not match")
+			return errors.New("parquet: number of values / definition levels read did not match")
 		}
-		return d.appendDictDense(dict, bldr, numValues, indices, values, &maxWritten)
+		for written := 0; written < numValues; {
+			batch, err := nextBatch(numValues - written)
+			if err != nil {
+				return err
+			}
+			if len(batch) == 0 {
+				return io.ErrUnexpectedEOF
+			}
+			if written+len(batch) > numValues {
+				return errors.New("parquet: number of values / definition levels read did not match")
+			}
+			bldr.AppendValues(batch, nil)
+			written += len(batch)
+		}
+		return nil
 	}
 
 	decodedValid := 0
-	pos, avail := 0, 0
+	var batch [][]byte
+	pos := 0
 	rdr := bitutils.NewBitRunReader(validBits, validBitsOffset, int64(numValues))
 	for {
 		run := rdr.NextRun()
@@ -362,31 +369,78 @@ func (d *DictByteArrayDecoder) DecodeSpacedToBinaryBuilder(bldr *array.BinaryBui
 			continue
 		}
 		if decodedValid+runLen > nonNull {
-			return 0, errors.New("parquet: number of values / definition levels read did not match")
+			return errors.New("parquet: number of values / definition levels read did not match")
 		}
 		rem := runLen
 		for rem > 0 {
-			if pos == avail {
-				batch := min(nonNull-decodedValid, len(indices))
-				n, err := d.decodeDictBatch(dict, bldr, batch, indices, values, &maxWritten)
+			if pos == len(batch) {
+				batch, err = nextBatch(nonNull - decodedValid)
 				if err != nil {
-					return 0, err
+					return err
 				}
-				pos, avail = 0, n
+				if len(batch) == 0 {
+					return io.ErrUnexpectedEOF
+				}
+				pos = 0
 			}
-			take := min(rem, avail-pos)
+			take := min(rem, len(batch)-pos)
 			if take == 1 {
-				bldr.UnsafeAppend(values[pos])
+				bldr.UnsafeAppend(batch[pos])
 			} else {
-				bldr.AppendValues(values[pos:pos+take], nil)
+				bldr.AppendValues(batch[pos:pos+take], nil)
 			}
 			pos += take
 			rem -= take
 			decodedValid += take
 		}
 	}
-	if decodedValid != nonNull {
-		return 0, errors.New("parquet: number of values / definition levels read did not match")
+	if decodedValid != nonNull || bldr.Len()-start != numValues {
+		return errors.New("parquet: number of values / definition levels read did not match")
+	}
+	return nil
+}
+
+// DecodeSpacedToBinaryBuilder appends numValues spaced dictionary values
+// directly to bldr according to validBits at validBitsOffset.
+// ValuesLeft decrements by the number of non-null dictionary indices decoded
+// (matching DecodeToBinaryBuilder and DecodeIndicesSpaced).
+// On error it restores the builder to its starting length.
+func (d *DictByteArrayDecoder) DecodeSpacedToBinaryBuilder(bldr *array.BinaryBuilder, numValues, nullCount int, validBits []byte, validBitsOffset int64) (int, error) {
+	if numValues < 0 || nullCount < 0 || nullCount > numValues {
+		return 0, errors.New("parquet: invalid null count for spaced dictionary decode")
+	}
+	if numValues == 0 {
+		return 0, nil
+	}
+	nonNull := numValues - nullCount
+	if nonNull > d.nvals {
+		return 0, io.ErrUnexpectedEOF
+	}
+	if nonNull == 0 {
+		if err := AppendSpacedBinary(bldr, numValues, nullCount, validBits, validBitsOffset, nil); err != nil {
+			return 0, err
+		}
+		return numValues, nil
+	}
+
+	dict := d.dictValueDecoder.(*dictConverter[parquet.ByteArray])
+	indices, values := d.ensureBinaryScratch()
+
+	maxWritten := 0
+	defer func() {
+		clear(values[:maxWritten])
+	}()
+
+	err := AppendSpacedBinary(bldr, numValues, nullCount, validBits, validBitsOffset, func(remaining int) ([][]byte, error) {
+		batch := min(remaining, len(indices))
+		n, err := d.decodeDictBatch(dict, bldr, batch, indices, values, &maxWritten)
+		if err != nil {
+			return nil, err
+		}
+		return values[:n], nil
+	})
+	if err != nil {
+		return 0, err
 	}
 	return numValues, nil
 }
