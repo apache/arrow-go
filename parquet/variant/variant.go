@@ -328,7 +328,7 @@ type ArrayValue struct {
 
 // MarshalJSON implements the json.Marshaler interface for ArrayValue.
 func (v ArrayValue) MarshalJSON() ([]byte, error) {
-	return json.Marshal(slices.Collect(v.Values()))
+	return json.Marshal(slices.AppendSeq([]Value{}, v.Values()))
 }
 
 // Len returns the number of elements in the array.
