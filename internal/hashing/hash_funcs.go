@@ -24,37 +24,21 @@ import (
 	"github.com/zeebo/xxh3"
 )
 
-func hash[T fixedLenMemoTypes](val T, alg uint64) uint64 {
-	switch v := any(val).(type) {
-	case int8:
-		return hashInt(uint64(v), alg)
-	case uint8:
-		return hashInt(uint64(v), alg)
-	case int16:
-		return hashInt(uint64(v), alg)
-	case uint16:
-		return hashInt(uint64(v), alg)
-	case int32:
-		return hashInt(uint64(v), alg)
-	case uint32:
-		return hashInt(uint64(v), alg)
-	case int64:
-		return hashInt(uint64(v), alg)
-	case uint64:
-		return hashInt(v, alg)
-	case float32:
-		if math.IsNaN(float64(v)) {
-			return hashFloat32(float32(math.NaN()), alg)
-		}
-		return hashFloat32(v, alg)
-	case float64:
-		if math.IsNaN(v) {
-			return hashFloat64(math.NaN(), alg)
-		}
-		return hashFloat64(v, alg)
-	default:
-		panic("unsupported type for hashing")
+func hash[T fixedLenMemoTypes](val T) uint64 {
+	if T(1)/T(2) != 0 {
+		return hashFloat(float64(val))
 	}
+	return bits.ReverseBytes64(11400714785074694791 * uint64(val))
+}
+
+func hashFloat(val float64) uint64 {
+	if val != val {
+		val = math.NaN()
+	}
+	b := math.Float64bits(val)
+	hx := bits.ReverseBytes64(11400714785074694791 * (b >> 32))
+	hy := bits.ReverseBytes64(14029467366897019727 * (b & 0xffffffff))
+	return 8 ^ hx ^ hy
 }
 
 func hashInt(val uint64, alg uint64) uint64 {
@@ -65,22 +49,6 @@ func hashInt(val uint64, alg uint64) uint64 {
 	// then byte-swapping (which is a single CPU instruction) allows the
 	// combined high and low bits to participate in the initial hash table index.
 	return bits.ReverseBytes64(multipliers[alg] * val)
-}
-
-func hashFloat32(val float32, alg uint64) uint64 {
-	// grab the raw byte pattern of the
-	bt := *(*[4]byte)(unsafe.Pointer(&val))
-	x := uint64(*(*uint32)(unsafe.Pointer(&bt[0])))
-	hx := hashInt(x, alg)
-	hy := hashInt(x, alg^1)
-	return 4 ^ hx ^ hy
-}
-
-func hashFloat64(val float64, alg uint64) uint64 {
-	bt := *(*[8]byte)(unsafe.Pointer(&val))
-	hx := hashInt(uint64(*(*uint32)(unsafe.Pointer(&bt[4]))), alg)
-	hy := hashInt(uint64(*(*uint32)(unsafe.Pointer(&bt[0]))), alg^1)
-	return 8 ^ hx ^ hy
 }
 
 // prime constants used for slightly increasing the hash quality further

@@ -705,12 +705,9 @@ func newMemoTable(mem memory.Allocator, dt arrow.Type) (hashing.MemoTable, error
 		arrow.DURATION, arrow.INTERVAL_DAY_TIME:
 		return hashing.NewMemoTable[uint64](0), nil
 	case arrow.BINARY, arrow.STRING, arrow.FIXED_SIZE_BINARY, arrow.DECIMAL128,
-		arrow.DECIMAL256, arrow.INTERVAL_MONTH_DAY_NANO:
-		return hashing.NewBinaryMemoTable(0, 0,
-			array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary)), nil
-	case arrow.LARGE_BINARY, arrow.LARGE_STRING:
-		return hashing.NewBinaryMemoTable(0, 0,
-			array.NewBinaryBuilder(mem, arrow.BinaryTypes.LargeBinary)), nil
+		arrow.DECIMAL256, arrow.INTERVAL_MONTH_DAY_NANO,
+		arrow.LARGE_BINARY, arrow.LARGE_STRING:
+		return hashing.NewBinaryMemoTable(mem, 0, 0), nil
 	default:
 		return nil, fmt.Errorf("%w: unsupported type %s", arrow.ErrNotImplemented, dt)
 	}

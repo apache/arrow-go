@@ -17,6 +17,7 @@
 package encoding
 
 import (
+	"encoding/binary"
 	"math"
 	"strings"
 	"testing"
@@ -184,4 +185,92 @@ func TestPutIndicesRejectsOutOfBoundsIndices(t *testing.T) {
 			assert.Empty(t, enc.ReferencedDictionaryIndices())
 		})
 	}
+}
+
+func TestPutDictionarySignedZeroPreservesIndices(t *testing.T) {
+	t.Run("float32", func(t *testing.T) {
+		posZero := float32(0.0)
+		negZero := float32(math.Copysign(0, -1))
+		for _, order := range []struct {
+			name string
+			vals []float32
+		}{
+			{name: "pos-then-neg", vals: []float32{posZero, negZero, 7.0}},
+			{name: "neg-then-pos", vals: []float32{negZero, posZero, 7.0}},
+		} {
+			t.Run(order.name, func(t *testing.T) {
+				bldr := array.NewFloat32Builder(memory.DefaultAllocator)
+				defer bldr.Release()
+				bldr.AppendValues(order.vals, nil)
+				dictArr := bldr.NewArray()
+				defer dictArr.Release()
+
+				idxBldr := array.NewInt32Builder(memory.DefaultAllocator)
+				defer idxBldr.Release()
+				idxBldr.AppendValues([]int32{0, 1, 2}, nil)
+				indices := idxBldr.NewArray()
+				defer indices.Release()
+
+				typ := schema.NewFloat32Node("f32", parquet.Repetitions.Required, -1)
+				descr := schema.NewColumn(typ, 0, 0)
+				enc := &typedDictEncoder[float32]{newDictEncoderBase(descr, NewDictionary[float32](), memory.DefaultAllocator)}
+				defer enc.Release()
+
+				require.NoError(t, enc.PutDictionary(dictArr))
+				require.Equal(t, len(order.vals), enc.NumEntries())
+				require.NoError(t, enc.PutIndices(indices))
+				assert.Equal(t, []int32{0, 1, 2}, enc.idxValues)
+
+				out := make([]byte, enc.DictEncodedSize())
+				enc.WriteDict(out)
+				require.Len(t, out, len(order.vals)*4)
+				for i, want := range order.vals {
+					assert.Equal(t, math.Float32bits(want), binary.LittleEndian.Uint32(out[i*4:]))
+				}
+			})
+		}
+	})
+
+	t.Run("float64", func(t *testing.T) {
+		posZero := 0.0
+		negZero := math.Copysign(0, -1)
+		for _, order := range []struct {
+			name string
+			vals []float64
+		}{
+			{name: "pos-then-neg", vals: []float64{posZero, negZero, 7.0}},
+			{name: "neg-then-pos", vals: []float64{negZero, posZero, 7.0}},
+		} {
+			t.Run(order.name, func(t *testing.T) {
+				bldr := array.NewFloat64Builder(memory.DefaultAllocator)
+				defer bldr.Release()
+				bldr.AppendValues(order.vals, nil)
+				dictArr := bldr.NewArray()
+				defer dictArr.Release()
+
+				idxBldr := array.NewInt32Builder(memory.DefaultAllocator)
+				defer idxBldr.Release()
+				idxBldr.AppendValues([]int32{0, 1, 2}, nil)
+				indices := idxBldr.NewArray()
+				defer indices.Release()
+
+				typ := schema.NewFloat64Node("f64", parquet.Repetitions.Required, -1)
+				descr := schema.NewColumn(typ, 0, 0)
+				enc := &typedDictEncoder[float64]{newDictEncoderBase(descr, NewDictionary[float64](), memory.DefaultAllocator)}
+				defer enc.Release()
+
+				require.NoError(t, enc.PutDictionary(dictArr))
+				require.Equal(t, len(order.vals), enc.NumEntries())
+				require.NoError(t, enc.PutIndices(indices))
+				assert.Equal(t, []int32{0, 1, 2}, enc.idxValues)
+
+				out := make([]byte, enc.DictEncodedSize())
+				enc.WriteDict(out)
+				require.Len(t, out, len(order.vals)*8)
+				for i, want := range order.vals {
+					assert.Equal(t, math.Float64bits(want), binary.LittleEndian.Uint64(out[i*8:]))
+				}
+			})
+		}
+	})
 }
