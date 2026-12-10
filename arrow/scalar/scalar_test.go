@@ -3101,52 +3101,66 @@ func TestFromScalarMapNullEntries(t *testing.T) {
 }
 
 func TestFromScalarMapChildStructOffset(t *testing.T) {
-	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
-	defer mem.AssertSize(t, 0)
+	cases := []struct {
+		name string
+		typ  arrow.DataType
+	}{
+		{name: "binary", typ: arrow.BinaryTypes.Binary},
+		{name: "string", typ: arrow.BinaryTypes.String},
+	}
 
-	bldr := array.NewMapBuilder(mem, arrow.BinaryTypes.Binary, arrow.BinaryTypes.Binary, false)
-	defer bldr.Release()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(&zeroingAllocator{})
+			defer mem.AssertSize(t, 0)
 
-	kbldr := bldr.KeyBuilder().(*array.BinaryBuilder)
-	ibldr := bldr.ItemBuilder().(*array.BinaryBuilder)
+			bldr := array.NewMapBuilder(mem, tc.typ, tc.typ, false)
+			defer bldr.Release()
 
-	bldr.Append(true)
-	kbldr.AppendStringValues([]string{"skip_k", "k1", "k2a", "k2b"}, nil)
-	ibldr.AppendStringValues([]string{"skip_v", "v1", "v2a", "v2b"}, nil)
+			kbldr := bldr.KeyBuilder()
+			ibldr := bldr.ItemBuilder()
 
-	base := bldr.NewMapArray()
-	defer base.Release()
+			bldr.Append(true)
+			for _, kv := range [][2]string{{"skip_k", "skip_v"}, {"k1", "v1"}, {"k2a", "v2a"}, {"k2b", "v2b"}} {
+				appendMapStringValue(t, kbldr, kv[0])
+				appendMapStringValue(t, ibldr, kv[1])
+			}
 
-	childSliced := array.NewSliceData(base.Data().Children()[0], 1, 4)
-	defer childSliced.Release()
+			base := bldr.NewMapArray()
+			childSliced := array.NewSliceData(base.Data().Children()[0], 1, 4)
+			offsets := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1, 3}))
+			mapData := array.NewData(
+				base.DataType(),
+				2,
+				[]*memory.Buffer{nil, offsets},
+				[]arrow.ArrayData{childSliced},
+				0,
+				0,
+			)
+			base.Release()
+			childSliced.Release()
+			offsets.Release()
 
-	offsets := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1, 3}))
-	defer offsets.Release()
+			mapArr := array.NewMapData(mapData)
+			mapData.Release()
 
-	mapData := array.NewData(
-		base.DataType(),
-		2,
-		[]*memory.Buffer{nil, offsets},
-		[]arrow.ArrayData{childSliced},
-		0,
-		0,
-	)
-	defer mapData.Release()
+			structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{scalar.NewListScalar(mapArr)}, []string{"field_metadata"})
+			mapArr.Release()
+			require.NoError(t, err)
 
-	mapArr := array.NewMapData(mapData)
-	defer mapArr.Release()
+			var out MetadataScalarTest
+			err = scalar.FromScalarWithAllocator(structScalar, &out, mem)
+			structScalar.Release()
+			require.NoError(t, err)
+			mem.AssertSize(t, 0)
 
-	structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{scalar.NewListScalar(mapArr)}, []string{"field_metadata"})
-	require.NoError(t, err)
-	defer structScalar.Release()
-
-	var out MetadataScalarTest
-	require.NoError(t, scalar.FromScalarWithAllocator(structScalar, &out, mem))
-	require.Len(t, out.FieldMeta, 2)
-	assert.Equal(t, []string{"k1"}, out.FieldMeta[0].Keys())
-	assert.Equal(t, []string{"v1"}, out.FieldMeta[0].Values())
-	assert.Equal(t, []string{"k2a", "k2b"}, out.FieldMeta[1].Keys())
-	assert.Equal(t, []string{"v2a", "v2b"}, out.FieldMeta[1].Values())
+			require.Len(t, out.FieldMeta, 2)
+			assert.Equal(t, []string{"k1"}, out.FieldMeta[0].Keys())
+			assert.Equal(t, []string{"v1"}, out.FieldMeta[0].Values())
+			assert.Equal(t, []string{"k2a", "k2b"}, out.FieldMeta[1].Keys())
+			assert.Equal(t, []string{"v2a", "v2b"}, out.FieldMeta[1].Values())
+		})
+	}
 }
 
 func TestFromScalarMapNullItemValue(t *testing.T) {
@@ -3216,6 +3230,88 @@ func TestFromScalarMapNullItemValue(t *testing.T) {
 	assert.Equal(t, []string{"v0", ""}, out.FieldMeta[0].Values())
 }
 
+func appendMapStringValue(t *testing.T, bldr array.Builder, val string) {
+	t.Helper()
+	switch b := bldr.(type) {
+	case *array.BinaryBuilder:
+		b.AppendString(val)
+	case *array.StringBuilder:
+		b.Append(val)
+	default:
+		t.Fatalf("unexpected builder type %T", bldr)
+	}
+}
+
+func TestFromScalarMapStringKeyAndItem(t *testing.T) {
+	cases := []struct {
+		name     string
+		keyType  arrow.DataType
+		itemType arrow.DataType
+	}{
+		{name: "string_key_and_item", keyType: arrow.BinaryTypes.String, itemType: arrow.BinaryTypes.String},
+		{name: "string_key_binary_item", keyType: arrow.BinaryTypes.String, itemType: arrow.BinaryTypes.Binary},
+		{name: "binary_key_string_item", keyType: arrow.BinaryTypes.Binary, itemType: arrow.BinaryTypes.String},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(&zeroingAllocator{})
+			defer mem.AssertSize(t, 0)
+
+			bldr := array.NewMapBuilder(mem, tc.keyType, tc.itemType, false)
+			defer bldr.Release()
+
+			kbldr := bldr.KeyBuilder()
+			ibldr := bldr.ItemBuilder()
+
+			// entry 0: skipped by slice
+			bldr.Append(true)
+			appendMapStringValue(t, kbldr, "skip_k")
+			appendMapStringValue(t, ibldr, "skip_v")
+
+			// entry 1: multi-pair
+			bldr.Append(true)
+			appendMapStringValue(t, kbldr, "k1a")
+			appendMapStringValue(t, ibldr, "v1a")
+			appendMapStringValue(t, kbldr, "k1b")
+			appendMapStringValue(t, ibldr, "v1b")
+
+			// entry 2: null map entry
+			bldr.AppendNull()
+
+			// entry 3: null item value
+			bldr.Append(true)
+			appendMapStringValue(t, kbldr, "k3a")
+			appendMapStringValue(t, ibldr, "v3a")
+			appendMapStringValue(t, kbldr, "k3b")
+			ibldr.AppendNull()
+
+			full := bldr.NewMapArray()
+			sliced := array.NewSlice(full, 1, 4)
+			full.Release()
+
+			structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{scalar.NewListScalar(sliced)}, []string{"field_metadata"})
+			sliced.Release()
+			require.NoError(t, err)
+
+			var out MetadataScalarTest
+			err = scalar.FromScalarWithAllocator(structScalar, &out, mem)
+			structScalar.Release()
+			require.NoError(t, err)
+			mem.AssertSize(t, 0)
+
+			require.Len(t, out.FieldMeta, 3)
+			require.NotNil(t, out.FieldMeta[0])
+			assert.Equal(t, []string{"k1a", "k1b"}, out.FieldMeta[0].Keys())
+			assert.Equal(t, []string{"v1a", "v1b"}, out.FieldMeta[0].Values())
+			assert.Nil(t, out.FieldMeta[1])
+			require.NotNil(t, out.FieldMeta[2])
+			assert.Equal(t, []string{"k3a", "k3b"}, out.FieldMeta[2].Keys())
+			assert.Equal(t, []string{"v3a", ""}, out.FieldMeta[2].Values())
+		})
+	}
+}
+
 func TestFromScalarMapUnsupportedKeyOrItemType(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)
@@ -3225,8 +3321,10 @@ func TestFromScalarMapUnsupportedKeyOrItemType(t *testing.T) {
 		keyType  arrow.DataType
 		itemType arrow.DataType
 	}{
-		{name: "string_key", keyType: arrow.BinaryTypes.String, itemType: arrow.BinaryTypes.Binary},
-		{name: "string_item", keyType: arrow.BinaryTypes.Binary, itemType: arrow.BinaryTypes.String},
+		{name: "int32_key", keyType: arrow.PrimitiveTypes.Int32, itemType: arrow.BinaryTypes.Binary},
+		{name: "int32_item", keyType: arrow.BinaryTypes.String, itemType: arrow.PrimitiveTypes.Int32},
+		{name: "large_string_key", keyType: arrow.BinaryTypes.LargeString, itemType: arrow.BinaryTypes.String},
+		{name: "large_binary_item", keyType: arrow.BinaryTypes.Binary, itemType: arrow.BinaryTypes.LargeBinary},
 	}
 
 	for _, tc := range cases {

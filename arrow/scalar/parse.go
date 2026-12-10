@@ -22,6 +22,7 @@ import (
 	"math/bits"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -453,19 +454,21 @@ func fromListScalar(s ListScalar, v reflect.Value) error {
 			v.Index(i).SetString(arr.Value(i))
 		}
 	case *array.Map:
-		// only implementing slice of metadata for now
+		// only implementing slice of metadata for now, accepting Binary and String keys/items
 		if v.Type().Elem() != reflect.PointerTo(reflect.TypeOf(arrow.Metadata{})) {
 			return fmt.Errorf("unimplemented fromListScalar type %s to %s", arr.DataType(), v.Type().String())
 		}
 
 		entries := arr.ListValues().(*array.Struct)
-		keys, ok := entries.Field(0).(*array.Binary)
+		keys := entries.Field(0)
+		getKey, ok := mapStringGetter(keys)
 		if !ok {
-			return fmt.Errorf("%w: unsupported map key type %s", arrow.ErrInvalid, entries.Field(0).DataType())
+			return fmt.Errorf("%w: unsupported map key type %s", arrow.ErrInvalid, keys.DataType())
 		}
-		values, ok := entries.Field(1).(*array.Binary)
+		values := entries.Field(1)
+		getValue, ok := mapStringGetter(values)
 		if !ok {
-			return fmt.Errorf("%w: unsupported map item type %s", arrow.ErrInvalid, entries.Field(1).DataType())
+			return fmt.Errorf("%w: unsupported map item type %s", arrow.ErrInvalid, values.DataType())
 		}
 
 		for i := 0; i < arr.Len(); i++ {
@@ -477,11 +480,11 @@ func fromListScalar(s ListScalar, v reflect.Value) error {
 			metaKeys := make([]string, 0, end-start)
 			metaValues := make([]string, 0, end-start)
 			for j := start; j < end; j++ {
-				metaKeys = append(metaKeys, string(keys.Value(int(j))))
+				metaKeys = append(metaKeys, getKey(int(j)))
 				if values.IsNull(int(j)) {
 					metaValues = append(metaValues, "")
 				} else {
-					metaValues = append(metaValues, string(values.Value(int(j))))
+					metaValues = append(metaValues, getValue(int(j)))
 				}
 			}
 
@@ -494,6 +497,17 @@ func fromListScalar(s ListScalar, v reflect.Value) error {
 	}
 
 	return nil
+}
+
+func mapStringGetter(arr arrow.Array) (func(int) string, bool) {
+	switch a := arr.(type) {
+	case *array.Binary:
+		return func(i int) string { return string(a.Value(i)) }, true
+	case *array.String:
+		return func(i int) string { return strings.Clone(a.Value(i)) }, true
+	default:
+		return nil, false
+	}
 }
 
 // MakeScalarParam is for converting a value to a scalar when it requires a
