@@ -17,6 +17,7 @@
 package encoding_test
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -85,9 +86,13 @@ var pforBenchEncodings = []struct {
 	{"delta_binary_packed", parquet.Encodings.DeltaBinaryPacked},
 }
 
-func pforBenchPage[T int32 | int64](b *testing.B, typ parquet.Type, e parquet.Encoding, values []T) []byte {
+func pforBenchPage[T int32 | int64](b *testing.B, typ parquet.Type, e parquet.Encoding, values []T,
+	configure ...func(encoding.Encoder[T])) []byte {
 	enc := encoding.NewEncoder(typ, e, false, nil, memory.DefaultAllocator).(encoding.Encoder[T])
 	defer enc.Release()
+	for _, c := range configure {
+		c(enc)
+	}
 	enc.Put(values)
 	buf, err := enc.FlushValues()
 	if err != nil {
@@ -161,4 +166,76 @@ func pforDecodeAll[T int32 | int64](dec encoding.Decoder[T], page []byte, out []
 		err = fmt.Errorf("decoded %d values, want %d", n, len(out))
 	}
 	return err
+}
+
+// pforRequireDeltaFlags fails unless every vector of a PFOR page of 1024-value
+// vectors has its delta flag equal to want.
+func pforRequireDeltaFlags(b *testing.B, page []byte, numValues int, want bool) {
+	const header, offset, frame = 7, 4, 4
+	for v := 0; v < numValues/1024; v++ {
+		at := header + int(binary.LittleEndian.Uint32(page[header+v*offset:]))
+		if isDelta := page[at+frame]&0x80 != 0; isDelta != want {
+			b.Fatalf("vector %d has delta flag %t, want %t", v, isDelta, want)
+		}
+	}
+}
+
+// BenchmarkPFORFastLanesDeltaDecode decodes a page of 2^20 INT32 values whose
+// differences are random below 2^width, in the sequential layout and with
+// FastLanes delta. Every vector is a delta vector, so both layouts decode the
+// same differences.
+func BenchmarkPFORFastLanesDeltaDecode(b *testing.B) {
+	for _, width := range []int{3, 7, 11, 16, 24} {
+		rng := rand.New(rand.NewPCG(uint64(width), 1))
+		values := make([]int32, 1<<20)
+		x := int32(0)
+		for i := range values {
+			x += int32(rng.Uint32() & (1<<width - 1))
+			values[i] = x
+		}
+		for _, layout := range []string{"sequential", "fastlanes"} {
+			page := pforDeltaBenchPage(b, values, layout == "fastlanes")
+			b.Run(fmt.Sprintf("width=%d/%s", width, layout), func(b *testing.B) {
+				dec := encoding.NewDecoder(parquet.Types.Int32, parquet.Encodings.PFOR, nil,
+					memory.DefaultAllocator).(encoding.Decoder[int32])
+				out := make([]int32, len(values))
+				decode := func() {
+					if err := dec.SetData(len(values), page); err != nil {
+						b.Fatal(err)
+					}
+					if n, err := dec.Decode(out); err != nil {
+						b.Fatal(err)
+					} else if n != len(out) {
+						b.Fatalf("decoded %d values, want %d", n, len(out))
+					}
+				}
+				decode()
+				if !slices.Equal(out, values) {
+					b.Fatal("the page does not round-trip")
+				}
+				b.SetBytes(int64(4 * len(values)))
+				for b.Loop() {
+					decode()
+				}
+			})
+		}
+	}
+}
+
+// pforDeltaBenchPage encodes values in one INT32 page and fails unless the page
+// is in the requested packing mode and the planner made every vector a delta
+// vector.
+func pforDeltaBenchPage(b *testing.B, values []int32, fastLanes bool) []byte {
+	page := pforBenchPage(b, parquet.Types.Int32, parquet.Encodings.PFOR, values, func(enc encoding.Encoder[int32]) {
+		enc.(encoding.PFOREncoder).SetFastLanesDeltaEnabled(fastLanes)
+	})
+	wantMode := byte(0)
+	if fastLanes {
+		wantMode = 1
+	}
+	if page[0] != wantMode {
+		b.Fatalf("packing mode %d, want %d", page[0], wantMode)
+	}
+	pforRequireDeltaFlags(b, page, len(values), true)
+	return page
 }
