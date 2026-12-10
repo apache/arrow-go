@@ -28,6 +28,7 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
+	"github.com/apache/arrow-go/v18/parquet/internal/zstdscope"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 )
 
@@ -44,6 +45,7 @@ type RowGroupReader struct {
 	props         *parquet.ReaderProperties
 	fileDecryptor encryption.FileDecryptor
 	chunkCache    *chunkCache
+	zstd          zstdscope.Scope
 
 	pageIndexReader   *metadata.PageIndexReader
 	rgPageIndexReader func() (*metadata.RowGroupPageIndexReader, error)
@@ -163,6 +165,7 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 			maxPageHeaderSize:       defaultMaxPageHeaderSize,
 			nrows:                   col.NumValues(),
 			mem:                     r.props.Allocator(),
+			zstd:                    r.zstd,
 			maxCompressedPageSize:   r.props.GetMaxCompressedPageSize(),
 			maxUncompressedPageSize: r.props.GetMaxUncompressedPageSize(),
 			// Streaming (PageStreamingEnabled) inputs; only the unencrypted path is
@@ -201,6 +204,7 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 			maxPageHeaderSize:       defaultMaxPageHeaderSize,
 			nrows:                   col.NumValues(),
 			mem:                     r.props.Allocator(),
+			zstd:                    r.zstd,
 			maxCompressedPageSize:   r.props.GetMaxCompressedPageSize(),
 			maxUncompressedPageSize: r.props.GetMaxUncompressedPageSize(),
 			maxRepLevel:             descr.MaxRepetitionLevel(),
@@ -238,6 +242,7 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 		maxPageHeaderSize:       defaultMaxPageHeaderSize,
 		nrows:                   col.NumValues(),
 		mem:                     r.props.Allocator(),
+		zstd:                    r.zstd,
 		maxCompressedPageSize:   r.props.GetMaxCompressedPageSize(),
 		maxUncompressedPageSize: r.props.GetMaxUncompressedPageSize(),
 		maxRepLevel:             descr.MaxRepetitionLevel(),

@@ -19,11 +19,14 @@ package compress
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"math/rand"
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/apache/arrow-go/v18/parquet/internal/zstdscope"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -327,5 +330,78 @@ func BenchmarkZstdEncodeLevel(b *testing.B) {
 			}
 			b.ReportMetric(float64(outLen), "out_bytes")
 		})
+	}
+}
+
+func TestZstdScope(t *testing.T) {
+	registered, err := GetCodec(Codecs.Zstd)
+	require.NoError(t, err)
+	scope := zstdscope.New()
+
+	other, err := GetCodec(Codecs.Snappy)
+	require.NoError(t, err)
+	assert.Equal(t, other, scope.Bind(other), "only the built-in zstd codec is bound")
+
+	codec := scope.Bind(registered).(Codec)
+	src := makeZstdPatternData("compressible", 64<<10)
+	compressed := codec.Encode(nil, src)
+	assert.Equal(t, registered.Encode(nil, src), compressed)
+	got, err := Decode(codec, make([]byte, len(src)), compressed)
+	require.NoError(t, err)
+	assert.Equal(t, src, got)
+
+	open := codec.(StreamingCodec).NewReader(bytes.NewReader(compressed))
+	_, err = open.Read(make([]byte, 1))
+	require.NoError(t, err)
+	scope.Close()
+	_, err = open.Read(make([]byte, 1))
+	assert.ErrorIs(t, err, zstd.ErrDecoderClosed)
+	require.NoError(t, open.Close())
+
+	_, err = Decode(codec, make([]byte, len(src)), compressed)
+	assert.ErrorIs(t, err, zstd.ErrDecoderClosed)
+	closed := codec.(StreamingCodec).NewReader(bytes.NewReader(compressed))
+	_, err = io.ReadAll(closed)
+	assert.ErrorIs(t, err, zstd.ErrDecoderClosed)
+	require.NoError(t, closed.Close())
+	scope.Close()
+}
+
+func TestZstdBlockedStreamDoesNotStallOtherColumns(t *testing.T) {
+	var scope zstdState
+	defer scope.Close()
+	codec := zstdCodec{state: &scope}
+	compressed := codec.Encode(nil, []byte("parquet column"))
+	r, w := io.Pipe()
+	defer r.Close()
+	slow := scope.newStream(r)
+	slowDone := make(chan struct{})
+	go func() {
+		defer close(slowDone)
+		defer slow.Close()
+		_, _ = slow.Read(make([]byte, 1))
+	}()
+	defer func() {
+		_ = w.Close()
+		<-slowDone
+	}()
+	// The decoder is reading the frame header and cannot finish it yet.
+	_, err := w.Write(compressed[:1])
+	require.NoError(t, err)
+
+	otherDone := make(chan error, 1)
+	go func() {
+		other := scope.newStream(bytes.NewReader(compressed))
+		_, err := scope.decodeAll(compressed, nil)
+		_ = other.Close()
+		otherDone <- err
+	}()
+	select {
+	case err := <-otherDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		_ = w.Close()
+		<-otherDone
+		t.Fatal("blocked stream stalled another column")
 	}
 }
