@@ -102,11 +102,9 @@ type pforGoldenFamily[T pforInt] struct {
 	configure func(*pforEncoder[T])
 }
 
-// With the delta mode off it frames every vector at its minimum, so it writes
-// the .plain pages.
 func pforGoldenFamilies[T pforInt]() []pforGoldenFamily[T] {
 	return []pforGoldenFamily[T]{
-		{"plain", func(e *pforEncoder[T]) { e.SetDeltaEnabled(false) }},
+		{"raw", func(e *pforEncoder[T]) { e.SetDeltaEnabled(false) }},
 	}
 }
 
@@ -124,6 +122,25 @@ func TestPFORGoldenPagesRoundTripByteForByte(t *testing.T) {
 				pforCheckGoldenPage(t, filepath.Join(dir, name+".i64."+f.suffix+".page"), v64,
 					func(v []int64) []byte { return pforEncodePageWith(t, v, f.configure) })
 			}
+		})
+	}
+}
+
+// The .plain pages come from a writer that frames every vector at its minimum
+// and has no delta mode. The encoder searches for the frame, so it does not
+// write them, but a reader has to decode them.
+func TestPFORMinimumFramePagesDecode(t *testing.T) {
+	dir := pforGoldenDir(t)
+	for _, name := range pforGoldenColumns {
+		t.Run(name, func(t *testing.T) {
+			v32 := pforReadGoldenValues[int32](t, filepath.Join(dir, name+".values"))
+			v64 := pforReadGoldenValues[int64](t, filepath.Join(dir, name+".i64.values"))
+			page, err := os.ReadFile(filepath.Join(dir, name+".plain.page"))
+			require.NoError(t, err)
+			require.Equal(t, v32, pforDecodePage[int32](t, page, len(v32)))
+			page, err = os.ReadFile(filepath.Join(dir, name+".i64.plain.page"))
+			require.NoError(t, err)
+			require.Equal(t, v64, pforDecodePage[int64](t, page, len(v64)))
 		})
 	}
 }
