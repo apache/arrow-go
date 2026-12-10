@@ -61,8 +61,14 @@ func pforReadGoldenValues[T pforInt](t *testing.T, path string) []T {
 
 func pforEncodePage[T pforInt](t *testing.T, values []T) []byte {
 	t.Helper()
+	return pforEncodePageWith(t, values, func(*pforEncoder[T]) {})
+}
+
+func pforEncodePageWith[T pforInt](t *testing.T, values []T, configure func(*pforEncoder[T])) []byte {
+	t.Helper()
 	enc := newPFOREncoder[T](format.Encoding_PFOR, nil, nil)
 	defer enc.Release()
+	configure(enc)
 	enc.Put(values)
 	buf, err := enc.FlushValues()
 	require.NoError(t, err)
@@ -91,16 +97,33 @@ func pforCheckGoldenPage[T pforInt](t *testing.T, path string, values []T, encod
 	require.Equal(t, page, encode(values), "encode %s", filepath.Base(path))
 }
 
+type pforGoldenFamily[T pforInt] struct {
+	suffix    string
+	configure func(*pforEncoder[T])
+}
+
+// With the delta mode off it frames every vector at its minimum, so it writes
+// the .plain pages.
+func pforGoldenFamilies[T pforInt]() []pforGoldenFamily[T] {
+	return []pforGoldenFamily[T]{
+		{"plain", func(e *pforEncoder[T]) { e.SetDeltaEnabled(false) }},
+	}
+}
+
 func TestPFORGoldenPagesRoundTripByteForByte(t *testing.T) {
 	dir := pforGoldenDir(t)
 	for _, name := range pforGoldenColumns {
 		t.Run(name, func(t *testing.T) {
 			v32 := pforReadGoldenValues[int32](t, filepath.Join(dir, name+".values"))
 			v64 := pforReadGoldenValues[int64](t, filepath.Join(dir, name+".i64.values"))
-			pforCheckGoldenPage(t, filepath.Join(dir, name+".plain.page"), v32,
-				func(v []int32) []byte { return pforEncodePage(t, v) })
-			pforCheckGoldenPage(t, filepath.Join(dir, name+".i64.plain.page"), v64,
-				func(v []int64) []byte { return pforEncodePage(t, v) })
+			for _, f := range pforGoldenFamilies[int32]() {
+				pforCheckGoldenPage(t, filepath.Join(dir, name+"."+f.suffix+".page"), v32,
+					func(v []int32) []byte { return pforEncodePageWith(t, v, f.configure) })
+			}
+			for _, f := range pforGoldenFamilies[int64]() {
+				pforCheckGoldenPage(t, filepath.Join(dir, name+".i64."+f.suffix+".page"), v64,
+					func(v []int64) []byte { return pforEncodePageWith(t, v, f.configure) })
+			}
 		})
 	}
 }

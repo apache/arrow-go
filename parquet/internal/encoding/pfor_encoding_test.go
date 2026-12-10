@@ -266,7 +266,6 @@ func TestPFORDecoderRejectsMalformedPages(t *testing.T) {
 			return p
 		}, "past the end"},
 		{"width too wide", 1100, func(p []byte) []byte { p[vec0+4] = 33; return p }, "bit width"},
-		{"reserved width bit", 1100, func(p []byte) []byte { p[vec0+4] |= 0x80; return p }, "reserved bit"},
 		{"too many exceptions", 1100, func(p []byte) []byte {
 			binary.LittleEndian.PutUint16(p[vec1+5:], 77)
 			return p
@@ -406,10 +405,8 @@ func TestPFORExceptionsPatchInStoredOrder(t *testing.T) {
 // vector stores. The offset table entry is the same for every plan and is not
 // counted.
 func plannedSize[T pforInt](enc *pforEncoder[T], values []T) int {
-	var histogram [65]int32
-	pforWidthHistogram(values, slices.Min(values), &histogram)
-	_, cost := pforBestWidth[T](&histogram, len(values))
-	return pforInfoSize[T]() + int((cost+7)/8)
+	plan := pforChooseVectorPlan(values, make([]T, len(values)), enc.plan)
+	return pforInfoSize[T]() + int((plan.cost+7)/8)
 }
 
 func checkPlannedSize[T pforInt](t *testing.T, name string, values []T, configure func(*pforEncoder[T])) {
@@ -452,14 +449,26 @@ func plannerColumns[T pforInt]() map[string][]T {
 		full[0], full[1] = T(lo), T(hi)
 	}
 	cols["width at the type's maximum"] = full
+	smooth := make([]T, 1024)
+	for i := range smooth {
+		smooth[i] = T(1_000_000 + 5*i + rng.IntN(5))
+	}
+	cols["delta"] = smooth
+	steps := make([]T, 1024)
+	for i := range steps {
+		steps[i] = T(11 * i)
+	}
+	cols["delta at width 0"] = steps
 	return cols
 }
 
 func TestPFORPlannedSizeMatchesEncodedSize(t *testing.T) {
 	for name, values := range plannerColumns[int32]() {
 		checkPlannedSize(t, "int32 "+name, values, func(*pforEncoder[int32]) {})
+		checkPlannedSize(t, "int32 delta off, "+name, values, func(e *pforEncoder[int32]) { e.SetDeltaEnabled(false) })
 	}
 	for name, values := range plannerColumns[int64]() {
 		checkPlannedSize(t, "int64 "+name, values, func(*pforEncoder[int64]) {})
+		checkPlannedSize(t, "int64 delta off, "+name, values, func(e *pforEncoder[int64]) { e.SetDeltaEnabled(false) })
 	}
 }

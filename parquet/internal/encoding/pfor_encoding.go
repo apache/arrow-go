@@ -44,7 +44,8 @@ const (
 	pforMinLogVectorSize     = 3
 	pforMaxLogVectorSize     = 15
 
-	pforReservedWidthBit = 0x80
+	pforBitWidthMask = 0x7F
+	pforDeltaFlag    = 0x80
 )
 
 func pforIsSupportedPackingMode(mode byte) bool {
@@ -119,17 +120,20 @@ func pforBestWidth[T pforInt](histogram *[65]int32, n int) (width int, cost int6
 	return width, cost
 }
 
-// pforWidthHistogram counts how many residuals of values against frame need
-// each number of bits. Four counters break the dependency between consecutive
-// updates of the same bin.
+// pforMergeCounters adds the four counter rows of a histogram. Four rows avoid a
+// dependency between consecutive updates of the same bin.
+func pforMergeCounters(h *[4][65]int32, out *[65]int32) {
+	for b := range out {
+		out[b] = h[0][b] + h[1][b] + h[2][b] + h[3][b]
+	}
+}
+
 func pforWidthHistogram[T pforInt](values []T, frame T, out *[65]int32) {
 	var h [4][65]int32
 	for i, v := range values {
 		h[i&3][bits.Len64(pforResidual(v, frame))]++
 	}
-	for b := range out {
-		out[b] = h[0][b] + h[1][b] + h[2][b] + h[3][b]
-	}
+	pforMergeCounters(&h, out)
 }
 
 // pforPack appends values, each below 2^width, padding the last byte with zeros.
@@ -185,12 +189,14 @@ type pforEncoder[T pforInt] struct {
 	vectorBuf  []T
 	bufCount   int
 	totalCount int
+	plan       pforPlanOptions
 
 	encodedBuf  []byte
 	vectorSizes []int
 
 	// Scratch reused across vectors and pages.
 	residuals     []uint64
+	deltas        []T
 	excPositions  []uint16
 	excValues     []T
 	spacedScratch []T
@@ -203,9 +209,16 @@ func newPFOREncoder[T pforInt](e format.Encoding, descr *schema.Column, mem memo
 		encoder:    newEncoderBase(e, descr, mem),
 		vectorSize: size,
 		vectorBuf:  make([]T, size),
+		plan:       pforPlanOptions{delta: true},
 		residuals:  make([]uint64, size),
+		deltas:     make([]T, size),
 	}
 }
+
+// SetDeltaEnabled turns the delta mode on or off. It is on by default. Every
+// PFOR reader decodes delta vectors, so turning it off only skips the planning
+// work.
+func (enc *pforEncoder[T]) SetDeltaEnabled(enabled bool) { enc.plan.delta = enabled }
 
 func (enc *pforEncoder[T]) Type() parquet.Type { return pforParquetType[T]() }
 
@@ -235,18 +248,19 @@ func (enc *pforEncoder[T]) PutSpaced(in []T, validBits []byte, validBitsOffset i
 	enc.Put(enc.spacedScratch[:nvalid])
 }
 
-// encodeVector appends one vector, framed at its minimum.
 func (enc *pforEncoder[T]) encodeVector(values []T) {
-	frame := slices.Min(values)
-	var histogram [65]int32
-	pforWidthHistogram(values, frame, &histogram)
-	width, _ := pforBestWidth[T](&histogram, len(values))
-	enc.appendVector(values, frame, width)
+	plan := pforChooseVectorPlan(values, enc.deltas, enc.plan)
+	if plan.delta {
+		values = enc.deltas[:len(values)]
+	}
+	enc.appendVector(values, plan)
 }
 
-// appendVector writes values at the chosen frame and width, moving every
-// residual that does not fit into the exception sections.
-func (enc *pforEncoder[T]) appendVector(values []T, frame T, width int) {
+// appendVector writes values, or their differences in a delta plan, at the
+// chosen frame and width, moving every residual that does not fit into the
+// exception sections.
+func (enc *pforEncoder[T]) appendVector(values []T, plan pforVectorPlan[T]) {
+	frame, width := plan.frame, plan.width
 	start := len(enc.encodedBuf)
 	mask := pforLowMask(width)
 	residuals := enc.residuals[:len(values)]
@@ -262,9 +276,16 @@ func (enc *pforEncoder[T]) appendVector(values []T, frame T, width int) {
 		residuals[i] = r
 	}
 
+	widthByte := byte(width & pforBitWidthMask)
+	if plan.delta {
+		widthByte |= pforDeltaFlag
+	}
 	buf := pforAppendInt(enc.encodedBuf, frame)
-	buf = append(buf, byte(width))
+	buf = append(buf, widthByte)
 	buf = binary.LittleEndian.AppendUint16(buf, uint16(len(enc.excPositions)))
+	if plan.delta {
+		buf = pforAppendInt(buf, plan.start)
+	}
 	if width > 0 {
 		buf = pforPack(buf, residuals, width)
 	}
@@ -278,13 +299,14 @@ func (enc *pforEncoder[T]) appendVector(values []T, frame T, width int) {
 	enc.vectorSizes = append(enc.vectorSizes, len(buf)-start)
 }
 
-// EstimatedDataEncodedSize counts the encoded vectors and their offsets, plus
-// the most the buffered values could take: every value stored as an exception
-// with its position, and the vector's offset and info.
+// EstimatedDataEncodedSize is an upper bound on the vectors and the offset
+// array, without the 7-byte page header: it counts every buffered value as an
+// exception.
 func (enc *pforEncoder[T]) EstimatedDataEncodedSize() int64 {
 	size := len(enc.encodedBuf) + pforOffsetSize*len(enc.vectorSizes)
 	if enc.bufCount > 0 {
-		size += pforOffsetSize + pforInfoSize[T]() + enc.bufCount*(2*pforByteWidth[T]()+pforPositionSize)
+		size += pforOffsetSize + pforInfoSize[T]() + pforByteWidth[T]() +
+			enc.bufCount*(2*pforByteWidth[T]()+pforPositionSize)
 	}
 	return int64(size)
 }
@@ -445,10 +467,8 @@ func (dec *pforDecoder[T]) decodeVector(vectorIdx int, out []T) error {
 			vectorIdx, pforInfoSize[T](), len(src))
 	}
 	frame := pforReadInt[T](src)
-	if src[byteWidth]&pforReservedWidthBit != 0 {
-		return fmt.Errorf("parquet: PFOR vector %d sets the reserved bit of its width byte", vectorIdx)
-	}
-	width := int(src[byteWidth])
+	width := int(src[byteWidth] & pforBitWidthMask)
+	delta := src[byteWidth]&pforDeltaFlag != 0
 	numExc := int(binary.LittleEndian.Uint16(src[byteWidth+1:]))
 	if width > pforMaxBitWidth[T]() {
 		return fmt.Errorf("parquet: PFOR bit width %d exceeds %d", width, pforMaxBitWidth[T]())
@@ -458,6 +478,15 @@ func (dec *pforDecoder[T]) decodeVector(vectorIdx int, out []T) error {
 			vectorIdx, numExc, n)
 	}
 	packedAt := pforInfoSize[T]()
+	var start T
+	if delta {
+		if len(src) < packedAt+byteWidth {
+			return fmt.Errorf("parquet: PFOR delta vector %d needs %d bytes of metadata, have %d",
+				vectorIdx, packedAt+byteWidth, len(src))
+		}
+		start = pforReadInt[T](src[packedAt:])
+		packedAt += byteWidth
+	}
 	packedBytes := (n*width + 7) / 8
 	positionsAt := packedAt + packedBytes
 	valuesAt := positionsAt + numExc*pforPositionSize
@@ -481,6 +510,17 @@ func (dec *pforDecoder[T]) decodeVector(vectorIdx int, out []T) error {
 			return fmt.Errorf("parquet: PFOR exception position %d is outside a vector of %d values", pos, n)
 		}
 		out[pos] = pforReadInt[T](src[valuesAt+i*byteWidth:])
+	}
+
+	// The sum comes after the patch, because an exception of a delta vector
+	// is a difference: summing first would carry the placeholder zero into
+	// every value after it.
+	if delta {
+		acc := start
+		for i, d := range out {
+			acc += d
+			out[i] = acc
+		}
 	}
 	return nil
 }

@@ -23,13 +23,17 @@
 // the offset array. A vector holds:
 //
 //	frame of reference (int32 or int64), bit width (1 byte), exception count (uint16)
+//	the start value (int32 or int64), only in a delta vector
 //	the values minus the frame, bit-packed least significant bit first
 //	the exception positions (uint16 each), then the exception values
 //
 // A residual that needs more bits than the vector's width is an exception: its
 // value is stored verbatim and patched in after unpacking.
 //
-// Bit 7 of the bit width byte is reserved: a reader rejects a vector that sets it.
+// Bits 0 to 6 of the bit width byte hold the width and bit 7 marks a delta
+// vector, which stores the differences between neighbors with a zero in slot 0.
+// Its exceptions are differences too, patched in before the sum from the start
+// value.
 //
 // Every integer in a page is little-endian. The decoder reads integers with
 // encoding/binary loads, which need no alignment, and moves packed words into a
