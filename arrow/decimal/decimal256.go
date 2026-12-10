@@ -329,7 +329,9 @@ func fromPositiveFloat64_256(v float64, prec, scale int32) (Decimal256, error) {
 		// Round the exact product v*10^scale to nearest even. Multiplying in
 		// float64 can lose coefficient digits before rounding.
 		if hi, lo, ok := roundScaledFloat64(v, scale); ok {
-			// the result is below 2^127 < 10^39, so only prec <= 38 can overflow
+			// roundScaledFloat64 returns ok=false for any result that needs
+			// more than 127 bits, so here it is below 2^127 < 10^39 and only
+			// prec <= 38 can overflow.
 			if prec <= 38 {
 				if pm := scaleMultipliers256[prec].arr; hi > pm[1] || (hi == pm[1] && lo >= pm[0]) {
 					return Decimal256{}, fmt.Errorf("cannot convert %f to decimal256(precision=%d, scale=%d): overflow", v, prec, scale)
