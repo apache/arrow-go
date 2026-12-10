@@ -1,0 +1,61 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package fastlanes
+
+import (
+	"math/rand"
+	"slices"
+	"testing"
+)
+
+// referenceDecode decodes a block from the definitions alone: the residual at
+// each FL_ORDER position plus the frame, summed down each lane in step order
+// from the lane's base, and written in file order.
+func referenceDecode(res []uint32, frame uint32, bases []uint32) []uint32 {
+	out := make([]uint32, BlockSize)
+	for lane := 0; lane < Lanes; lane++ {
+		acc := bases[lane]
+		for k := 0; k < rows; k++ {
+			acc += res[chainRow(k)*Lanes+lane] + frame
+			out[RunStart(lane)+k] = acc
+		}
+	}
+	return out
+}
+
+func randomBases(rng *rand.Rand) []uint32 {
+	bases := make([]uint32, Lanes)
+	for i := range bases {
+		bases[i] = rng.Uint32()
+	}
+	return bases
+}
+
+func TestPrefixSumAndUntransposeMatchesASumDownEachRun(t *testing.T) {
+	rng := rand.New(rand.NewSource(3))
+	grid := make([]uint32, BlockSize)
+	for i := range grid {
+		grid[i] = rng.Uint32()
+	}
+	bases := randomBases(rng)
+	want := referenceDecode(grid, 0, bases)
+	out := make([]uint32, BlockSize)
+	PrefixSumAndUntranspose(grid, bases, out)
+	if !slices.Equal(out, want) {
+		t.Fatal("PrefixSumAndUntranspose differs from a sum down each run")
+	}
+}
