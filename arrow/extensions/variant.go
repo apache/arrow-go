@@ -1482,7 +1482,6 @@ func (b *shreddedArrayBuilder) tryTyped(v variant.Value) (residual []byte) {
 	b.listBldr.Append(true)
 	arr := v.Value().(variant.ArrayValue)
 	if arr.Len() == 0 {
-		b.listBldr.AppendEmptyValue()
 		return nil
 	}
 
