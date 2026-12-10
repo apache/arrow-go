@@ -577,11 +577,17 @@ func (fc FileCryptoMetadata) WriteTo(w io.Writer) (int64, error) {
 func (fc FileCryptoMetadata) Len() int { return int(fc.cryptoMetadataLen) }
 
 func (fc FileCryptoMetadata) KeyMetadata() []byte {
-	return fc.metadata.KeyMetadata
+	if fc.metadata == nil {
+		return nil
+	}
+	return fc.metadata.GetKeyMetadata()
 }
 
 // EncryptionAlgorithm constructs the object from the thrift instance of
 // the encryption algorithm
 func (fc FileCryptoMetadata) EncryptionAlgorithm() parquet.Algorithm {
+	if fc.metadata == nil {
+		return parquet.Algorithm{}
+	}
 	return parquet.AlgorithmFromThrift(fc.metadata.GetEncryptionAlgorithm())
 }

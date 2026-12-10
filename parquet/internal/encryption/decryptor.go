@@ -293,9 +293,14 @@ func getColumnDecryptor(cryptoMetadata *format.ColumnCryptoMetaData, fileDecrypt
 		return fileDecryptor.GetFooterDecryptorForColumnData(fileDecryptor.FileAad()), nil
 	}
 
+	if !cryptoMetadata.IsSetENCRYPTION_WITH_COLUMN_KEY() {
+		return nil, fmt.Errorf("%w: column crypto metadata has neither footer key nor column key encryption set", arrow.ErrInvalid)
+	}
+
 	// column is encrypted with its own key
-	columnKeyMetadata := cryptoMetadata.ENCRYPTION_WITH_COLUMN_KEY.KeyMetadata
-	colPath := parquet.ColumnPath(cryptoMetadata.ENCRYPTION_WITH_COLUMN_KEY.PathInSchema).String()
+	colKey := cryptoMetadata.GetENCRYPTION_WITH_COLUMN_KEY()
+	columnKeyMetadata := colKey.GetKeyMetadata()
+	colPath := parquet.ColumnPath(colKey.GetPathInSchema()).String()
 	return fileDecryptor.GetColumnMetaDecryptor(colPath, string(columnKeyMetadata), "")
 }
 

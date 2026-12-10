@@ -22,7 +22,10 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
+	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -104,4 +107,19 @@ func framedCiphertext(declared, actual int) []byte {
 	data := make([]byte, bufferSizeLength+actual)
 	binary.LittleEndian.PutUint32(data, uint32(declared))
 	return data
+}
+
+func TestGetColumnMetaDecryptorRejectsEmptyCryptoMetadata(t *testing.T) {
+	props := parquet.NewFileDecryptionProperties(parquet.WithFooterKey("0123456789abcdef"))
+	fd := NewFileDecryptor(props, "file-aad", parquet.AesGcm, "", memory.DefaultAllocator)
+
+	var (
+		dec Decryptor
+		err error
+	)
+	require.NotPanics(t, func() {
+		dec, err = GetColumnMetaDecryptor(&format.ColumnCryptoMetaData{}, fd)
+	})
+	require.ErrorIs(t, err, arrow.ErrInvalid)
+	assert.Nil(t, dec)
 }

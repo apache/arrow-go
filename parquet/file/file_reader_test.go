@@ -1292,3 +1292,136 @@ func TestEncryptedFileCipherAndAAD(t *testing.T) {
 		}
 	}
 }
+
+func TestEncryptedFileReaderOmittedSupplyAadPrefix(t *testing.T) {
+	const footerKey = "0123456789abcdef"
+	values := []int32{1, 2, 3, 4}
+	sc, err := schema.NewGroupNode("schema", parquet.Repetitions.Required,
+		schema.FieldList{schema.NewInt32Node("value", parquet.Repetitions.Required, -1)}, -1)
+	require.NoError(t, err)
+
+	for _, cipher := range []struct {
+		name      string
+		algorithm parquet.Cipher
+	}{
+		{"GCM", parquet.AesGcm},
+		{"CTR", parquet.AesCtr},
+	} {
+		t.Run(cipher.name, func(t *testing.T) {
+			encProps := parquet.NewFileEncryptionProperties(footerKey, parquet.WithAlg(cipher.algorithm))
+			props := parquet.NewWriterProperties(
+				parquet.WithEncryptionProperties(encProps),
+				parquet.WithDictionaryDefault(false),
+			)
+
+			var buf bytes.Buffer
+			writer, err := file.NewParquetWriterWithError(&buf, sc, file.WithWriterProps(props))
+			require.NoError(t, err)
+			group, err := writer.AppendRowGroupChecked()
+			require.NoError(t, err)
+			column, err := group.NextColumn()
+			require.NoError(t, err)
+			n, err := column.(*file.Int32ColumnChunkWriter).WriteBatch(values, nil, nil)
+			require.NoError(t, err)
+			require.EqualValues(t, len(values), n)
+			require.NoError(t, group.Close())
+			require.NoError(t, writer.Close())
+
+			// Rewrite the plaintext FileCryptoMetaData header so that optional
+			// supply_aad_prefix is omitted on the wire (as done by parquet-rs).
+			raw := buf.Bytes()
+			footerLen := int(binary.LittleEndian.Uint32(raw[len(raw)-8 : len(raw)-4]))
+			footerStart := len(raw) - 8 - footerLen
+			footerBytes := raw[footerStart : len(raw)-8]
+
+			cryptoMeta := format.NewFileCryptoMetaData()
+			remain, err := thrift.DeserializeThrift(cryptoMeta, footerBytes)
+			require.NoError(t, err)
+			cryptoLen := len(footerBytes) - int(remain)
+			encryptedFooter := footerBytes[cryptoLen:]
+
+			if cryptoMeta.EncryptionAlgorithm.IsSetAES_GCM_V1() {
+				cryptoMeta.EncryptionAlgorithm.AES_GCM_V1.SupplyAadPrefix = nil
+			}
+			if cryptoMeta.EncryptionAlgorithm.IsSetAES_GCM_CTR_V1() {
+				cryptoMeta.EncryptionAlgorithm.AES_GCM_CTR_V1.SupplyAadPrefix = nil
+			}
+
+			var rewrittenCrypto bytes.Buffer
+			_, err = thrift.NewThriftSerializer().Serialize(cryptoMeta, &rewrittenCrypto, nil)
+			require.NoError(t, err)
+
+			var rewritten bytes.Buffer
+			rewritten.Write(raw[:footerStart])
+			rewritten.Write(rewrittenCrypto.Bytes())
+			rewritten.Write(encryptedFooter)
+			newFooterLen := uint32(rewrittenCrypto.Len() + len(encryptedFooter))
+			require.NoError(t, binary.Write(&rewritten, binary.LittleEndian, newFooterLen))
+			rewritten.Write(raw[len(raw)-4:]) // PARE magic bytes
+
+			alloc := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer alloc.AssertSize(t, 0)
+
+			readProps := parquet.NewReaderProperties(alloc)
+			readProps.FileDecryptProps = parquet.NewFileDecryptionProperties(parquet.WithFooterKey(footerKey))
+
+			reader, err := file.NewParquetReader(bytes.NewReader(rewritten.Bytes()), file.WithReadProps(readProps))
+			require.NoError(t, err)
+			defer reader.Close()
+			require.EqualValues(t, len(values), reader.NumRows())
+
+			readColumn, err := reader.RowGroup(0).Column(0)
+			require.NoError(t, err)
+			defer readColumn.Close()
+
+			actual := make([]int32, len(values))
+			total, count, err := readColumn.(*file.Int32ColumnChunkReader).ReadBatch(int64(len(values)), actual, nil, nil)
+			require.NoError(t, err)
+			require.EqualValues(t, len(values), total)
+			require.Equal(t, len(values), count)
+			assert.Equal(t, values, actual)
+		})
+	}
+}
+
+func TestEncryptedFileReaderRejectsEmptyColumnCryptoMetadata(t *testing.T) {
+	const footerKey = "0123456789abcdef"
+	values := []int32{1, 2, 3, 4}
+	sc, err := schema.NewGroupNode("schema", parquet.Repetitions.Required,
+		schema.FieldList{schema.NewInt32Node("value", parquet.Repetitions.Required, -1)}, -1)
+	require.NoError(t, err)
+
+	encProps := parquet.NewFileEncryptionProperties(footerKey)
+	props := parquet.NewWriterProperties(
+		parquet.WithEncryptionProperties(encProps),
+		parquet.WithDictionaryDefault(false),
+	)
+
+	var buf bytes.Buffer
+	writer, err := file.NewParquetWriterWithError(&buf, sc, file.WithWriterProps(props))
+	require.NoError(t, err)
+	group, err := writer.AppendRowGroupChecked()
+	require.NoError(t, err)
+	column, err := group.NextColumn()
+	require.NoError(t, err)
+	_, err = column.(*file.Int32ColumnChunkWriter).WriteBatch(values, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, group.Close())
+	require.NoError(t, writer.Close())
+
+	readProps := parquet.NewReaderProperties(memory.DefaultAllocator)
+	readProps.FileDecryptProps = parquet.NewFileDecryptionProperties(parquet.WithFooterKey(footerKey))
+
+	reader, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()), file.WithReadProps(readProps))
+	require.NoError(t, err)
+	defer reader.Close()
+
+	// Simulate a deserialized empty/unknown ColumnCryptoMetaData union.
+	reader.MetaData().RowGroups[0].Columns[0].CryptoMetadata = &format.ColumnCryptoMetaData{}
+
+	require.NotPanics(t, func() {
+		col, colErr := reader.RowGroup(0).Column(0)
+		require.ErrorContains(t, colErr, "neither footer key nor column key")
+		assert.Nil(t, col)
+	})
+}

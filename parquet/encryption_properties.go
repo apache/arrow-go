@@ -477,17 +477,23 @@ func (e Algorithm) ToThrift() *format.EncryptionAlgorithm {
 
 // AlgorithmFromThrift converts the thrift object to the Algorithm struct for easier usage.
 func AlgorithmFromThrift(enc *format.EncryptionAlgorithm) (ret Algorithm) {
-	if enc.IsSetAES_GCM_V1() {
-		ret.Algo = AesGcm
-		ret.Aad.AadFileUnique = enc.AES_GCM_V1.AadFileUnique
-		ret.Aad.AadPrefix = enc.AES_GCM_V1.AadPrefix
-		ret.Aad.SupplyAadPrefix = *enc.AES_GCM_V1.SupplyAadPrefix
+	if enc == nil {
 		return
 	}
-	ret.Algo = AesCtr
-	ret.Aad.AadFileUnique = enc.AES_GCM_CTR_V1.AadFileUnique
-	ret.Aad.AadPrefix = enc.AES_GCM_CTR_V1.AadPrefix
-	ret.Aad.SupplyAadPrefix = *enc.AES_GCM_CTR_V1.SupplyAadPrefix
+	if enc.IsSetAES_GCM_V1() {
+		ret.Algo = AesGcm
+		ret.Aad.AadFileUnique = enc.AES_GCM_V1.GetAadFileUnique()
+		ret.Aad.AadPrefix = enc.AES_GCM_V1.GetAadPrefix()
+		ret.Aad.SupplyAadPrefix = enc.AES_GCM_V1.GetSupplyAadPrefix()
+		return
+	}
+	if enc.IsSetAES_GCM_CTR_V1() {
+		ret.Algo = AesCtr
+		ret.Aad.AadFileUnique = enc.AES_GCM_CTR_V1.GetAadFileUnique()
+		ret.Aad.AadPrefix = enc.AES_GCM_CTR_V1.GetAadPrefix()
+		ret.Aad.SupplyAadPrefix = enc.AES_GCM_CTR_V1.GetSupplyAadPrefix()
+		return
+	}
 	return
 }
 
