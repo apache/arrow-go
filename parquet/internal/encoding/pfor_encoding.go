@@ -29,11 +29,17 @@ import (
 	"github.com/apache/arrow-go/v18/parquet"
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/utils"
+	"github.com/apache/arrow-go/v18/parquet/internal/utils/fastlanes"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 )
 
 const (
-	pforPackingModeForBitPack = 0
+	pforPackingModeForBitPack     = 0
+	pforPackingModeFastLanesDelta = 1
+
+	// pforStoredLaneBases is the number of lane bases stored after the start
+	// value: lanes 1 to 31.
+	pforStoredLaneBases = fastlanes.Lanes - 1
 
 	pforHeaderSize   = 7
 	pforOffsetSize   = 4
@@ -49,7 +55,7 @@ const (
 )
 
 func pforIsSupportedPackingMode(mode byte) bool {
-	return mode == pforPackingModeForBitPack
+	return mode == pforPackingModeForBitPack || mode == pforPackingModeFastLanesDelta
 }
 
 type pforInt interface {
@@ -80,6 +86,17 @@ func pforLowMask(width int) uint64 {
 // value below the frame wraps to a large residual rather than to a small one.
 func pforResidual[T pforInt](v, frame T) uint64 {
 	return uint64(v-frame) & pforLowMask(pforMaxBitWidth[T]())
+}
+
+func pforPageCanUseFastLanes[T pforInt](vectorSize int) bool {
+	return pforByteWidth[T]() == 4 && vectorSize == fastlanes.BlockSize
+}
+
+// pforFastLanesApplies reports whether a vector is stored in FL_ORDER: it is a
+// delta vector of one full INT32 block in a page of packing mode 1.
+func pforFastLanesApplies[T pforInt](mode uint8, isDelta bool, n int) bool {
+	return mode == pforPackingModeFastLanesDelta && isDelta && pforByteWidth[T]() == 4 &&
+		n == fastlanes.BlockSize
 }
 
 func pforParquetType[T pforInt]() parquet.Type {
@@ -190,17 +207,26 @@ type pforEncoder[T pforInt] struct {
 	bufCount   int
 	totalCount int
 	plan       pforPlanOptions
+	// fastLanesDeltaEnabled has no effect on INT64 pages.
+	fastLanesDeltaEnabled bool
+	// pagePackingMode is fixed for the page by its header, so a setting changed
+	// after the page has values applies from the next page.
+	pagePackingMode uint8
 
 	encodedBuf  []byte
 	vectorSizes []int
 
 	// Scratch reused across vectors and pages.
-	residuals     []uint64
-	deltas        []T
-	excPositions  []uint16
-	excValues     []T
-	spacedScratch []T
-	pageHeader    []byte
+	residuals          []uint64
+	deltas             []T
+	fastLanesGrid      []T
+	laneBases          []T
+	fastLanesResiduals []uint32
+	packedWords        []uint32
+	excPositions       []uint16
+	excValues          []T
+	spacedScratch      []T
+	pageHeader         []byte
 }
 
 func newPFOREncoder[T pforInt](e format.Encoding, descr *schema.Column, mem memory.Allocator) *pforEncoder[T] {
@@ -218,7 +244,33 @@ func newPFOREncoder[T pforInt](e format.Encoding, descr *schema.Column, mem memo
 // SetDeltaEnabled turns the delta mode on or off. It is on by default. Every
 // PFOR reader decodes delta vectors, so turning it off only skips the planning
 // work.
-func (enc *pforEncoder[T]) SetDeltaEnabled(enabled bool) { enc.plan.delta = enabled }
+func (enc *pforEncoder[T]) SetDeltaEnabled(enabled bool) {
+	enc.plan.delta = enabled
+	enc.startPageSettings()
+}
+
+// SetFastLanesDeltaEnabled selects packing mode 1. It is off by default because
+// a reader that predates the mode rejects the page, and it has no effect on
+// INT64.
+func (enc *pforEncoder[T]) SetFastLanesDeltaEnabled(enabled bool) {
+	enc.fastLanesDeltaEnabled = enabled
+	enc.startPageSettings()
+}
+
+func (enc *pforEncoder[T]) startPageSettings() {
+	if enc.bufCount == 0 && len(enc.vectorSizes) == 0 {
+		enc.pagePackingMode = enc.packingMode()
+	}
+}
+
+// packingMode returns mode 0 for a page that cannot hold a delta vector in
+// FL_ORDER, so that a reader without mode 1 can still read it.
+func (enc *pforEncoder[T]) packingMode() uint8 {
+	if enc.fastLanesDeltaEnabled && enc.plan.delta && pforPageCanUseFastLanes[T](enc.vectorSize) {
+		return pforPackingModeFastLanesDelta
+	}
+	return pforPackingModeForBitPack
+}
 
 func (enc *pforEncoder[T]) Type() parquet.Type { return pforParquetType[T]() }
 
@@ -248,18 +300,54 @@ func (enc *pforEncoder[T]) PutSpaced(in []T, validBits []byte, validBitsOffset i
 	enc.Put(enc.spacedScratch[:nvalid])
 }
 
-func (enc *pforEncoder[T]) encodeVector(values []T) {
-	plan := pforChooseVectorPlan(values, enc.deltas, enc.plan)
-	if plan.delta {
-		values = enc.deltas[:len(values)]
+// planOptions are the planner settings for a vector of n values. A delta vector
+// in FL_ORDER also stores the lane bases, so the delta form pays for them.
+func (enc *pforEncoder[T]) planOptions(n int) pforPlanOptions {
+	opts := enc.plan
+	if pforFastLanesApplies[T](enc.pagePackingMode, true, n) {
+		opts.extraDeltaBits = pforStoredLaneBases * int64(pforMaxBitWidth[T]())
 	}
-	enc.appendVector(values, plan)
+	return opts
 }
 
-// appendVector writes values, or their differences in a delta plan, at the
-// chosen frame and width, moving every residual that does not fit into the
-// exception sections.
-func (enc *pforEncoder[T]) appendVector(values []T, plan pforVectorPlan[T]) {
+func (enc *pforEncoder[T]) encodeVector(values []T) {
+	plan := pforChooseVectorPlan(values, enc.deltas, enc.planOptions(len(values)))
+	useFLOrder := pforFastLanesApplies[T](enc.pagePackingMode, plan.delta, len(values))
+	switch {
+	case useFLOrder:
+		enc.appendFastLanesVector(values, plan)
+	case plan.delta:
+		enc.appendVector(enc.deltas[:len(values)], plan, false)
+	default:
+		enc.appendVector(values, plan, false)
+	}
+}
+
+// appendFastLanesVector expects the differences in enc.deltas. Lane l above 0
+// starts its sum from the value before its run.
+func (enc *pforEncoder[T]) appendFastLanesVector(values []T, plan pforVectorPlan[T]) {
+	enc.fastLanesGrid = slices.Grow(enc.fastLanesGrid[:0], fastlanes.BlockSize)[:fastlanes.BlockSize]
+	diffs := pforAsUint32(enc.deltas[:fastlanes.BlockSize])
+	fastlanes.Transpose(diffs, pforAsUint32(enc.fastLanesGrid))
+	enc.laneBases = enc.laneBases[:0]
+	for lane := 1; lane <= pforStoredLaneBases; lane++ {
+		enc.laneBases = append(enc.laneBases, values[fastlanes.RunStart(lane)-1])
+	}
+	enc.appendVector(enc.fastLanesGrid, plan, true)
+}
+
+// pforAsUint32 views INT32 values as unsigned and panics for any other type.
+func pforAsUint32[T pforInt](s []T) []uint32 {
+	if pforByteWidth[T]() != 4 {
+		panic("parquet: PFOR FastLanes delta used on a column that is not INT32")
+	}
+	return unsafe.Slice((*uint32)(unsafe.Pointer(unsafe.SliceData(s))), len(s))
+}
+
+// appendVector writes values, or their differences in a delta plan. With
+// useFLOrder, values are the differences in FL_ORDER and enc.laneBases follow
+// the start value.
+func (enc *pforEncoder[T]) appendVector(values []T, plan pforVectorPlan[T], useFLOrder bool) {
 	frame, width := plan.frame, plan.width
 	start := len(enc.encodedBuf)
 	mask := pforLowMask(width)
@@ -286,7 +374,16 @@ func (enc *pforEncoder[T]) appendVector(values []T, plan pforVectorPlan[T]) {
 	if plan.delta {
 		buf = pforAppendInt(buf, plan.start)
 	}
-	if width > 0 {
+	if useFLOrder {
+		for _, b := range enc.laneBases {
+			buf = pforAppendInt(buf, b)
+		}
+	}
+	switch {
+	case width == 0:
+	case useFLOrder:
+		buf = enc.packFastLanes(buf, residuals, width)
+	default:
 		buf = pforPack(buf, residuals, width)
 	}
 	for _, p := range enc.excPositions {
@@ -297,6 +394,19 @@ func (enc *pforEncoder[T]) appendVector(values []T, plan pforVectorPlan[T]) {
 	}
 	enc.encodedBuf = buf
 	enc.vectorSizes = append(enc.vectorSizes, len(buf)-start)
+}
+
+func (enc *pforEncoder[T]) packFastLanes(dst []byte, residuals []uint64, width int) []byte {
+	enc.fastLanesResiduals = slices.Grow(enc.fastLanesResiduals[:0], len(residuals))[:len(residuals)]
+	for i, r := range residuals {
+		enc.fastLanesResiduals[i] = uint32(r)
+	}
+	enc.packedWords = slices.Grow(enc.packedWords[:0], width*fastlanes.Lanes)[:width*fastlanes.Lanes]
+	fastlanes.PackBlock(width, enc.fastLanesResiduals, enc.packedWords)
+	for _, w := range enc.packedWords {
+		dst = binary.LittleEndian.AppendUint32(dst, w)
+	}
+	return dst
 }
 
 // EstimatedDataEncodedSize is an upper bound on the vectors and the offset
@@ -327,7 +437,7 @@ func (enc *pforEncoder[T]) FlushValues() (Buffer, error) {
 	offsetArraySize := len(enc.vectorSizes) * pforOffsetSize
 	enc.sink.Reserve(pforHeaderSize + offsetArraySize + len(enc.encodedBuf))
 
-	header := append(enc.pageHeader[:0], pforPackingModeForBitPack,
+	header := append(enc.pageHeader[:0], enc.pagePackingMode,
 		byte(bits.TrailingZeros(uint(enc.vectorSize))), byte(pforByteWidth[T]()))
 	header = binary.LittleEndian.AppendUint32(header, uint32(enc.totalCount))
 	offset := uint32(offsetArraySize)
@@ -346,6 +456,7 @@ func (enc *pforEncoder[T]) resetPage() {
 	enc.totalCount = 0
 	enc.encodedBuf = enc.encodedBuf[:0]
 	enc.vectorSizes = enc.vectorSizes[:0]
+	enc.pagePackingMode = enc.packingMode()
 }
 
 func (enc *pforEncoder[T]) Reset() {
@@ -358,9 +469,10 @@ func (enc *pforEncoder[T]) Reset() {
 type pforDecoder[T pforInt] struct {
 	decoder
 
-	vectorSize int
-	totalCount int
-	numVectors int
+	vectorSize  int
+	totalCount  int
+	numVectors  int
+	packingMode uint8
 
 	vectorOffsets []uint32
 	body          []byte
@@ -369,6 +481,9 @@ type pforDecoder[T pforInt] struct {
 	currentIndex       int
 	decodedValues      []T
 	unpacked           []uint64
+	laneBases          []T
+	fastLanesGrid      []T
+	packedWords        []uint32
 }
 
 func newPFORDecoder[T pforInt](e format.Encoding, descr *schema.Column) *pforDecoder[T] {
@@ -396,6 +511,13 @@ func (dec *pforDecoder[T]) SetData(nvals int, data []byte) error {
 	if logVectorSize < pforMinLogVectorSize || logVectorSize > pforMaxLogVectorSize {
 		return fmt.Errorf("parquet: invalid PFOR log vector size: %d, must be between %d and %d",
 			logVectorSize, pforMinLogVectorSize, pforMaxLogVectorSize)
+	}
+	// A writer puts a page in packing mode 1 only if it can hold a vector in
+	// FL_ORDER, so a page that names the mode for another type or vector size
+	// was not written by one.
+	if packingMode == pforPackingModeFastLanesDelta && !pforPageCanUseFastLanes[T](1<<logVectorSize) {
+		return fmt.Errorf("parquet: PFOR FastLanes packing mode needs 4-byte values in vectors of %d",
+			fastlanes.BlockSize)
 	}
 	if numElements < 0 {
 		return fmt.Errorf("parquet: invalid PFOR element count: %d", numElements)
@@ -432,6 +554,7 @@ func (dec *pforDecoder[T]) SetData(nvals int, data []byte) error {
 		offsets[i] = off
 	}
 
+	dec.packingMode = packingMode
 	dec.vectorSize = vectorSize
 	dec.totalCount = totalCount
 	dec.numVectors = numVectors
@@ -487,6 +610,19 @@ func (dec *pforDecoder[T]) decodeVector(vectorIdx int, out []T) error {
 		start = pforReadInt[T](src[packedAt:])
 		packedAt += byteWidth
 	}
+	useFLOrder := pforFastLanesApplies[T](dec.packingMode, delta, n)
+	if useFLOrder {
+		basesEnd := packedAt + pforStoredLaneBases*byteWidth
+		if len(src) < basesEnd {
+			return fmt.Errorf("parquet: PFOR FastLanes vector %d needs %d bytes of metadata, have %d",
+				vectorIdx, basesEnd, len(src))
+		}
+		dec.laneBases = append(dec.laneBases[:0], start)
+		for i := 0; i < pforStoredLaneBases; i++ {
+			dec.laneBases = append(dec.laneBases, pforReadInt[T](src[packedAt+i*byteWidth:]))
+		}
+		packedAt = basesEnd
+	}
 	packedBytes := (n*width + 7) / 8
 	positionsAt := packedAt + packedBytes
 	valuesAt := positionsAt + numExc*pforPositionSize
@@ -495,6 +631,10 @@ func (dec *pforDecoder[T]) decodeVector(vectorIdx int, out []T) error {
 		return fmt.Errorf("parquet: PFOR vector %d needs %d bytes, have %d", vectorIdx, end, len(src))
 	}
 
+	if useFLOrder {
+		return dec.decodeFastLanes(src[packedAt:positionsAt], src[positionsAt:valuesAt], src[valuesAt:end],
+			out, width, frame)
+	}
 	if width == 0 {
 		for i := range out {
 			out[i] = frame
@@ -523,6 +663,41 @@ func (dec *pforDecoder[T]) decodeVector(vectorIdx int, out []T) error {
 		}
 	}
 	return nil
+}
+
+// decodeFastLanes patches the exceptions into the unpacked grid before the sums.
+// A width-0 vector has nothing to unpack: every difference is the frame.
+func (dec *pforDecoder[T]) decodeFastLanes(packed, positions, values []byte, out []T, width int, frame T) error {
+	byteWidth := pforByteWidth[T]()
+	dec.fastLanesGrid = slices.Grow(dec.fastLanesGrid[:0], fastlanes.BlockSize)[:fastlanes.BlockSize]
+	grid := pforAsUint32(dec.fastLanesGrid)
+	if width == 0 {
+		for i := range grid {
+			grid[i] = uint32(frame)
+		}
+	} else {
+		dec.packedWords = slices.Grow(dec.packedWords[:0], width*fastlanes.Lanes)[:width*fastlanes.Lanes]
+		pforBytesToWords(dec.packedWords, packed)
+		fastlanes.UnpackBlock(width, dec.packedWords, grid, uint32(frame))
+	}
+	for i := 0; i < len(positions)/pforPositionSize; i++ {
+		pos := int(binary.LittleEndian.Uint16(positions[i*pforPositionSize:]))
+		if pos >= fastlanes.BlockSize {
+			return fmt.Errorf("parquet: PFOR exception position %d is outside a vector of %d values",
+				pos, fastlanes.BlockSize)
+		}
+		grid[pos] = uint32(pforReadInt[T](values[i*byteWidth:]))
+	}
+	fastlanes.PrefixSumAndUntranspose(grid, pforAsUint32(dec.laneBases), pforAsUint32(out))
+	return nil
+}
+
+// pforBytesToWords requires len(src) >= 4*len(dst); the byte view of dst is
+// exactly its words.
+func pforBytesToWords(dst []uint32, src []byte) {
+	for i := range dst {
+		dst[i] = binary.LittleEndian.Uint32(src[i*4:])
+	}
 }
 
 // unpack uses the platform's vectorized unpacker for INT32 columns, for every

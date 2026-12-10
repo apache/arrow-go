@@ -35,6 +35,14 @@
 // Its exceptions are differences too, patched in before the sum from the start
 // value.
 //
+// In packing mode 1, a delta vector of one full block of INT32 values stores its
+// differences in FL_ORDER, packed in the FastLanes container (see package
+// fastlanes). The 31 bases of lanes 1 to 31 follow the start value, which is
+// lane 0's base, and an exception position is a position in FL_ORDER. Plain
+// vectors and the short tail use the sequential layout. The packing mode, the
+// vector's delta flag and its element count say which vectors are in FL_ORDER.
+// Packing mode 1 is for INT32 pages only; an INT64 page in mode 1 is rejected.
+//
 // Every integer in a page is little-endian. The decoder reads integers with
 // encoding/binary loads, which need no alignment, and moves packed words into a
 // []uint32 by byte copy on little-endian hosts and by word loads on big-endian

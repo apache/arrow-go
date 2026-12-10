@@ -243,7 +243,7 @@ func TestPFORDecoderRejectsMalformedPages(t *testing.T) {
 		errMsg string
 	}{
 		{"short header", 1100, func(p []byte) []byte { return p[:5] }, "too short for header"},
-		{"packing mode", 1100, func(p []byte) []byte { p[0] = 1; return p }, "packing mode"},
+		{"packing mode", 1100, func(p []byte) []byte { p[0] = 2; return p }, "packing mode"},
 		{"byte width", 1100, func(p []byte) []byte { p[2] = 8; return p }, "byte width"},
 		{"log vector size low", 1100, func(p []byte) []byte { p[1] = 2; return p }, "log vector size"},
 		{"log vector size high", 1100, func(p []byte) []byte { p[1] = 16; return p }, "log vector size"},
@@ -405,7 +405,7 @@ func TestPFORExceptionsPatchInStoredOrder(t *testing.T) {
 // vector stores. The offset table entry is the same for every plan and is not
 // counted.
 func plannedSize[T pforInt](enc *pforEncoder[T], values []T) int {
-	plan := pforChooseVectorPlan(values, make([]T, len(values)), enc.plan)
+	plan := pforChooseVectorPlan(values, make([]T, len(values)), enc.planOptions(len(values)))
 	return pforInfoSize[T]() + int((plan.cost+7)/8)
 }
 
