@@ -59,7 +59,7 @@ func PackBlock(bitWidth int, in, out []uint32) {
 func UnpackBlock(bitWidth int, packed, grid []uint32, frame uint32) {
 	checkPacked(packed, bitWidth)
 	checkGrid(grid)
-	unpackBlock(bitWidth, packed, grid, frame)
+	fastestKernels[bitWidth].unpackBlock(packed, grid, frame)
 }
 
 func unpackBlock(bitWidth int, packed, grid []uint32, frame uint32) {

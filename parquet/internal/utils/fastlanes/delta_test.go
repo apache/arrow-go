@@ -18,6 +18,7 @@ package fastlanes
 
 import (
 	"math/rand"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -76,5 +77,43 @@ func TestFusedDecodeMatchesTheUnfusedDecodeAtEveryWidth(t *testing.T) {
 		if !slices.Equal(fused, referenceDecode(res, frame, bases)) {
 			t.Fatalf("width %d: FusedDecode differs from the definition", w)
 		}
+	}
+}
+
+// usesSIMDKernels reports whether dispatch replaced the scalar kernels.
+func usesSIMDKernels() bool {
+	return reflect.ValueOf(fastestKernels[11].fusedDecode).Pointer() !=
+		reflect.ValueOf(scalarKernels[11].fusedDecode).Pointer()
+}
+
+// Every SIMD kernel this build and CPU have gives the same block as the scalar
+// kernel, at every bit width.
+func TestSIMDKernelsMatchTheScalarKernels(t *testing.T) {
+	const frame = 9
+	for w := 1; w <= 32; w++ {
+		rng := rand.New(rand.NewSource(int64(w)))
+		res, bases := randomResiduals(rng, w), randomBases(rng)
+		p := pack(w, res)
+		want, got := make([]uint32, BlockSize), make([]uint32, BlockSize)
+		scalarKernels[w].unpackBlock(p, want, frame)
+		fastestKernels[w].unpackBlock(p, got, frame)
+		if !slices.Equal(got, want) {
+			t.Fatalf("width %d: the unpack differs from the scalar kernel", w)
+		}
+		scalarKernels[w].fusedDecode(p, frame, bases, want)
+		fastestKernels[w].fusedDecode(p, frame, bases, got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("width %d: the fused decode differs from the scalar kernel", w)
+		}
+	}
+	rng := rand.New(rand.NewSource(4))
+	grid := randomResiduals(rng, 32)
+	bases := randomBases(rng)
+	want, got := make([]uint32, BlockSize), make([]uint32, BlockSize)
+	// The scalar kernel sums the grid in place, so each kernel gets its own copy.
+	prefixSumAndUntranspose(slices.Clone(grid), bases, want)
+	fastestPrefixSumAndUntranspose(slices.Clone(grid), bases, got)
+	if !slices.Equal(got, want) {
+		t.Fatal("the prefix sum and untranspose differs from the scalar kernel")
 	}
 }
