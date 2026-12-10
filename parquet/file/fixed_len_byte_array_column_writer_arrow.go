@@ -105,11 +105,10 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchArrow(values []byte, defL
 		start := int(valueOffset) * typeLen
 		end := int(valueOffset+toWrite) * typeLen
 		w.writeArrowValues(values[start:end], typeLen, batch-toWrite)
-		if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
 		valueOffset += toWrite
-		w.checkDictionarySizeLimit()
 	})
 	return valueOffset, nil
 }
@@ -151,11 +150,10 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchSpacedArrow(values []byte
 			writeBitsOffset = 0
 		}
 		w.writeArrowValuesSpaced(values[start:end], typeLen, info.batchNum, batch, writeBits, writeBitsOffset)
-		if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
 		valueOffset += info.numSpaced()
-		w.checkDictionarySizeLimit()
 	})
 	return valueOffset, nil
 }
