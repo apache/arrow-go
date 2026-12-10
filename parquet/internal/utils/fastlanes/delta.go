@@ -1,0 +1,45 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package fastlanes
+
+// PrefixSumAndUntranspose takes the running sum of every lane of grid, a block
+// of differences in FL_ORDER, from the lane's entry in bases, and writes the
+// sums to out in file order. grid is left undefined.
+func PrefixSumAndUntranspose(grid, bases, out []uint32) {
+	checkBases(bases)
+	checkGrid(grid, out)
+	prefixSumAndUntranspose(grid, bases, out)
+}
+
+func prefixSumAndUntranspose(grid, bases, out []uint32) {
+	prefixSumInPlace(grid, bases)
+	untranspose(grid, out)
+}
+
+func prefixSumInPlace(grid, bases []uint32) {
+	var acc [Lanes]uint32
+	copy(acc[:], bases)
+	for step := 0; step < rows; step++ {
+		row := grid[chainRow(step)*Lanes:][:Lanes]
+		for lane := range row {
+			acc[lane] += row[lane]
+			row[lane] = acc[lane]
+		}
+	}
+}
+
+func checkBases(bases []uint32) { _ = bases[Lanes-1] }
