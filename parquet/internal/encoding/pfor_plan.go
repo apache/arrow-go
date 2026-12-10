@@ -178,13 +178,14 @@ type pforPlanOptions struct {
 	delta bool
 	// forceDelta is for tests; no writer sets it.
 	forceDelta bool
+	// extraDeltaBits is side data of the delta form besides the start value,
+	// such as lane bases. It is charged to the delta form.
+	extraDeltaBits int64
 }
 
-// pforChooseVectorPlan decides whether to pack a vector as it is or as the
-// differences between neighbors, and at which frame and width. Both are costed
-// with the same model and the cheaper one wins; a delta vector also pays for
-// its start value. On return deltas holds the differences if the plan uses
-// them. opts.forceDelta takes the delta form regardless of cost.
+// pforChooseVectorPlan costs the raw and the delta form with the same model and
+// takes the cheaper. The delta form also pays for the start value and
+// opts.extraDeltaBits. deltas holds the differences when the plan is delta.
 func pforChooseVectorPlan[T pforInt](values, deltas []T, opts pforPlanOptions) pforVectorPlan[T] {
 	force := opts.forceDelta && len(values) > 1
 	raw := pforChooseRawFrame(values)
@@ -196,7 +197,7 @@ func pforChooseVectorPlan[T pforInt](values, deltas []T, opts pforPlanOptions) p
 	if !opts.delta || (!force && (len(values) < 2 || raw.cost == 0)) {
 		return plan
 	}
-	startBits := int64(pforMaxBitWidth[T]())
+	startBits := int64(pforMaxBitWidth[T]()) + opts.extraDeltaBits
 	if !force && pforEstimateDeltaCost(values)+startBits >= plan.cost {
 		return plan
 	}
