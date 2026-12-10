@@ -77,7 +77,7 @@ func (a *Null) String() string {
 func (a *Null) setData(data *Data) {
 	a.array.setData(data)
 	a.nullBitmapBytes = nil
-	a.data.nulls = a.data.length
+	a.data.SetNullN(a.data.length)
 }
 
 func (a *Null) GetOneForMarshal(i int) interface{} {

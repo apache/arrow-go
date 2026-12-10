@@ -24,6 +24,7 @@ import (
 	"math/rand"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -2707,5 +2708,108 @@ func TestDictionaryBuilderInsertDictValuesNulls(t *testing.T) {
 				})
 			}
 		}
+	})
+}
+
+func TestDictionaryConcurrentAccess(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	dictType := &arrow.DictionaryType{
+		IndexType: arrow.PrimitiveTypes.Int32,
+		ValueType: arrow.BinaryTypes.String,
+	}
+
+	for range 16 {
+		idxArr, _, err := array.FromJSON(mem, dictType.IndexType, strings.NewReader(`[0, null, 1, 2, null, 0]`))
+		require.NoError(t, err)
+		dictVals, _, err := array.FromJSON(mem, dictType.ValueType, strings.NewReader(`["alpha", null, "gamma"]`))
+		require.NoError(t, err)
+
+		unknownDictData := array.NewData(
+			dictVals.DataType(),
+			dictVals.Len(),
+			dictVals.Data().Buffers(),
+			nil,
+			array.UnknownNullCount,
+			dictVals.Data().Offset(),
+		)
+		dictVals.Release()
+
+		dictData := array.NewDataWithDictionary(
+			dictType,
+			idxArr.Len(),
+			idxArr.Data().Buffers(),
+			array.UnknownNullCount,
+			idxArr.Data().Offset(),
+			unknownDictData,
+		)
+		unknownDictData.Release()
+		idxArr.Release()
+
+		dictArr := array.NewDictionaryData(dictData)
+		dictData.Release()
+
+		require.Equal(t, array.UnknownNullCount, dictArr.Data().NullN())
+		require.Equal(t, array.UnknownNullCount, dictArr.Data().Dictionary().NullN())
+
+		const workers = 16
+		gotDicts := make([]arrow.Array, workers)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := range workers {
+			go func(id int) {
+				defer wg.Done()
+				<-start
+				dictArr.Retain()
+				defer dictArr.Release()
+				d := dictArr.Dictionary()
+				gotDicts[id] = d
+				assert.Equal(t, 1, d.NullN())
+				assert.Equal(t, 2, dictArr.NullN())
+				assert.Equal(t, "alpha", dictArr.ValueStr(0))
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		for i := 1; i < workers; i++ {
+			assert.Same(t, gotDicts[0], gotDicts[i])
+		}
+		assert.Equal(t, 2, dictArr.Data().NullN())
+		assert.Equal(t, 1, dictArr.Data().Dictionary().NullN())
+
+		dictArr.Release()
+	}
+
+	t.Run("empty nil dictionary", func(t *testing.T) {
+		scoped := memory.NewCheckedAllocatorScope(mem)
+		defer scoped.CheckSize(t)
+
+		emptyData := array.NewData(dictType, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+		defer emptyData.Release()
+
+		dictArr := array.NewDictionaryData(emptyData)
+		defer dictArr.Release()
+
+		const workers = 16
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				<-start
+				dictArr.Retain()
+				defer dictArr.Release()
+				assert.Nil(t, dictArr.Dictionary())
+				assert.Nil(t, dictArr.Dictionary())
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		assert.Nil(t, dictArr.Dictionary())
 	})
 }

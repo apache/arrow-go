@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -56,8 +58,10 @@ import (
 type Dictionary struct {
 	array
 
-	indices arrow.Array
-	dict    arrow.Array
+	indices  arrow.Array
+	dictDone atomic.Bool
+	dictMu   sync.Mutex
+	dict     arrow.Array
 }
 
 const maxDictionaryIndexValidRuns = 8
@@ -172,7 +176,7 @@ func checkIndexBounds(indices *Data, upperlimit uint64) error {
 
 	var validBits []byte
 	var validRuns dictionaryIndexValidRuns
-	if indices.buffers[0] != nil && indices.nulls != 0 {
+	if indices.buffers[0] != nil && indices.NullN() != 0 {
 		validBits = indices.buffers[0].Bytes()
 		// Run-based min/max is useful for clustered validity. Fragmented
 		// bitmaps retain the whole-slice fast path below.
@@ -414,7 +418,7 @@ func (d *Dictionary) setData(data *Data) {
 		debug.Assert(arrow.TypeEqual(dictType.ValueType, data.dictionary.DataType()), "mismatched dictionary value types")
 	}
 
-	indexData := NewData(dictType.IndexType, data.length, data.buffers, data.childData, data.nulls, data.offset)
+	indexData := NewData(dictType.IndexType, data.length, data.buffers, data.childData, data.NullN(), data.offset)
 	defer indexData.Release()
 	d.indices = MakeFromData(indexData)
 }
@@ -422,8 +426,21 @@ func (d *Dictionary) setData(data *Data) {
 // Dictionary returns the values array that makes up the dictionary for this
 // array.
 func (d *Dictionary) Dictionary() arrow.Array {
-	if d.dict == nil {
+	if d.dictDone.Load() {
+		return d.dict
+	}
+	return d.loadDictionary()
+}
+
+func (d *Dictionary) loadDictionary() arrow.Array {
+	if d.data.dictionary == nil {
+		return nil
+	}
+	d.dictMu.Lock()
+	defer d.dictMu.Unlock()
+	if !d.dictDone.Load() {
 		d.dict = MakeFromData(d.data.dictionary)
+		d.dictDone.Store(true)
 	}
 	return d.dict
 }

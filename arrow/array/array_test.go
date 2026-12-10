@@ -17,6 +17,7 @@
 package array_test
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -25,6 +26,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/internal/testing/tools"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type testDataType struct {
@@ -347,6 +349,91 @@ func TestArraySliceTypes(t *testing.T) {
 
 			if got, want := sliceOfShortSlice.Len(), 1; got != want {
 				t.Fatalf("invalid short slice length: got=%d, want=%d", got, want)
+			}
+		})
+	}
+}
+
+func TestArrayConcurrentNullN(t *testing.T) {
+	cases := []struct {
+		name      string
+		sliceFrom int64
+		sliceTo   int64
+		wantNulls int
+	}{
+		{name: "offset zero", sliceFrom: 0, sliceTo: 0, wantNulls: 4},
+		{name: "sliced offset", sliceFrom: 3, sliceTo: 13, wantNulls: 3},
+	}
+
+	values := []int32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+	valids := []bool{
+		true, false, true,
+		true, false, true, false, true, true, false, true, true, true,
+		true, true, true,
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			for range 16 {
+				b := array.NewInt32Builder(mem)
+				b.AppendValues(values, valids)
+				built := b.NewArray()
+				b.Release()
+
+				rawData := array.NewData(
+					built.DataType(),
+					built.Len(),
+					built.Data().Buffers(),
+					nil,
+					array.UnknownNullCount,
+					0,
+				)
+				built.Release()
+
+				base := array.MakeFromData(rawData)
+				rawData.Release()
+
+				arr := base
+				if tc.sliceTo > 0 {
+					arr = array.NewSlice(base, tc.sliceFrom, tc.sliceTo)
+					base.Release()
+				}
+
+				require.Equal(t, array.UnknownNullCount, arr.Data().NullN())
+
+				const workers = 16
+				start := make(chan struct{})
+				var wg sync.WaitGroup
+				wg.Add(workers)
+				for i := range workers {
+					go func(id int) {
+						defer wg.Done()
+						<-start
+						switch id % 5 {
+						case 0:
+							assert.Equal(t, tc.wantNulls, arr.NullN())
+						case 1:
+							got := arr.Data().NullN()
+							assert.True(t, got == array.UnknownNullCount || got == tc.wantNulls, "unexpected Data.NullN(): %d", got)
+						case 2:
+							s := array.NewSlice(arr, 1, int64(arr.Len()-1))
+							s.Release()
+						case 3:
+							cp := arr.Data().(*array.Data).Copy()
+							cp.Release()
+						case 4:
+							assert.NoError(t, array.ValidateFull(arr))
+						}
+					}(i)
+				}
+				close(start)
+				wg.Wait()
+
+				assert.Equal(t, tc.wantNulls, arr.Data().NullN())
+				arr.Release()
 			}
 		})
 	}

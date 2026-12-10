@@ -443,7 +443,7 @@ func (a *SparseUnion) GetFlattenedField(mem memory.Allocator, index int) (arrow.
 			int64(childOffset), int64(childData.Len()))
 	}
 	childData.(*Data).buffers[0] = flattenedNullBitmap
-	childData.(*Data).nulls = childData.Len() - bitutil.CountSetBits(flattenedNullBitmap.Bytes(), childOffset, childData.Len())
+	childData.(*Data).SetNullN(childData.Len() - bitutil.CountSetBits(flattenedNullBitmap.Bytes(), childOffset, childData.Len()))
 	return MakeFromData(childData), nil
 }
 

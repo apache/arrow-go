@@ -317,8 +317,8 @@ func validateRunEndEncoded(r *RunEndEncoded, full bool) error {
 }
 
 func reeNullCount(data *Data) int {
-	if data.nulls != UnknownNullCount {
-		return data.nulls
+	if nulls := data.NullN(); nulls != UnknownNullCount {
+		return nulls
 	}
 	if len(data.buffers) > 0 && data.buffers[0] != nil {
 		return data.length - bitutil.CountSetBits(data.buffers[0].Bytes(), data.offset, data.length)

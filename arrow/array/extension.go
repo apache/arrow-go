@@ -77,7 +77,7 @@ func NewExtensionArrayWithStorage(dt arrow.ExtensionType, storage arrow.Array) a
 	storageData := storage.Data().(*Data)
 	// create a new data instance with the ExtensionType as the datatype but referencing the
 	// same underlying buffers to share them with the storage array.
-	data := NewData(dt, storageData.length, storageData.buffers, storageData.childData, storageData.nulls, storageData.offset)
+	data := NewData(dt, storageData.length, storageData.buffers, storageData.childData, storageData.NullN(), storageData.offset)
 	data.SetDictionary(storageData.dictionary)
 	defer data.Release()
 	return NewExtensionData(data)
@@ -169,7 +169,7 @@ func (e *ExtensionArrayBase) setData(data *Data) {
 	e.array.setData(data)
 	// our underlying storage needs to reference the same data buffers (no copying)
 	// but should have the storage type's datatype, so we create a Data for it.
-	storageData := NewData(extType.StorageType(), data.length, data.buffers, data.childData, data.nulls, data.offset)
+	storageData := NewData(extType.StorageType(), data.length, data.buffers, data.childData, data.NullN(), data.offset)
 	storageData.SetDictionary(data.dictionary)
 	defer storageData.Release()
 	e.storage = MakeFromData(storageData)
