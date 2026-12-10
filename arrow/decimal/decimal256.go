@@ -315,8 +315,8 @@ func scalePositiveFloat64_256(v float64, prec, scale int32) (float64, error) {
 	return v, nil
 }
 
-var // scaleMultipliersBig256 holds scaleMultipliers256 as big.Int values, built once.
-scaleMultipliersBig256 = func() (out [len(scaleMultipliers256)]*big.Int) {
+// scaleMultipliersBig256 holds scaleMultipliers256 as big.Int values, built once.
+var scaleMultipliersBig256 = func() (out [len(scaleMultipliers256)]*big.Int) {
 	for i := range scaleMultipliers256 {
 		out[i] = scaleMultipliers256[i].BigInt()
 	}
