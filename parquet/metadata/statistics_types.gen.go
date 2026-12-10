@@ -1912,6 +1912,7 @@ type ByteArrayStatistics struct {
 	max parquet.ByteArray
 
 	bitSetReader bitutils.SetBitRunReader
+	dictSeen     []uint64
 }
 
 // NewByteArrayStatistics constructs an appropriate stat object type using the
@@ -2030,40 +2031,12 @@ func (s *ByteArrayStatistics) Equals(other TypedStatistics) bool {
 }
 
 func (s *ByteArrayStatistics) getMinMax(values []parquet.ByteArray) (min, max parquet.ByteArray) {
-	defMin := s.defaultMin()
-	defMax := s.defaultMax()
-
-	min = defMin
-	max = defMax
-
-	for _, v := range values {
-		min = s.minval(min, v)
-		max = s.maxval(max, v)
-	}
+	min, max = byteArrayMinMax(values, s.order)
 	return
 }
 
 func (s *ByteArrayStatistics) getMinMaxSpaced(values []parquet.ByteArray, validBits []byte, validBitsOffset int64) (min, max parquet.ByteArray) {
-	min = s.defaultMin()
-	max = s.defaultMax()
-
-	if s.bitSetReader == nil {
-		s.bitSetReader = bitutils.NewSetBitRunReader(validBits, validBitsOffset, int64(len(values)))
-	} else {
-		s.bitSetReader.Reset(validBits, validBitsOffset, int64(len(values)))
-	}
-
-	for {
-		run := s.bitSetReader.NextRun()
-		if run.Length == 0 {
-			break
-		}
-		for _, v := range values[int(run.Pos):int(run.Pos+run.Length)] {
-			min = s.minval(min, v)
-			max = s.maxval(max, v)
-		}
-	}
-	return
+	return byteArrayMinMaxSpaced(values, validBits, validBitsOffset, &s.bitSetReader, s.order)
 }
 
 // Min returns the current minimum value.
