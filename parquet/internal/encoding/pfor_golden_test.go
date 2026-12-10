@@ -105,6 +105,8 @@ type pforGoldenFamily[T pforInt] struct {
 func pforGoldenFamilies[T pforInt]() []pforGoldenFamily[T] {
 	return []pforGoldenFamily[T]{
 		{"raw", func(e *pforEncoder[T]) { e.SetDeltaEnabled(false) }},
+		{"auto", func(*pforEncoder[T]) {}},
+		{"seq", func(e *pforEncoder[T]) { e.plan.forceDelta = true }},
 	}
 }
 
