@@ -639,14 +639,9 @@ func createMemoTable(mem memory.Allocator, dt arrow.DataType) (ret hashing.MemoT
 	case arrow.FLOAT64:
 		ret = hashing.NewMemoTable[float64](0)
 	case arrow.BINARY, arrow.BINARY_VIEW, arrow.FIXED_SIZE_BINARY, arrow.DECIMAL32, arrow.DECIMAL64,
-		arrow.DECIMAL128, arrow.DECIMAL256, arrow.INTERVAL_DAY_TIME, arrow.INTERVAL_MONTH_DAY_NANO:
-		ret = hashing.NewBinaryMemoTable(0, 0, NewBinaryBuilder(mem, arrow.BinaryTypes.Binary))
-	case arrow.LARGE_BINARY:
-		ret = hashing.NewBinaryMemoTable(0, 0, NewBinaryBuilder(mem, arrow.BinaryTypes.LargeBinary))
-	case arrow.STRING, arrow.STRING_VIEW:
-		ret = hashing.NewBinaryMemoTable(0, 0, NewBinaryBuilder(mem, arrow.BinaryTypes.String))
-	case arrow.LARGE_STRING:
-		ret = hashing.NewBinaryMemoTable(0, 0, NewBinaryBuilder(mem, arrow.BinaryTypes.LargeString))
+		arrow.DECIMAL128, arrow.DECIMAL256, arrow.INTERVAL_DAY_TIME, arrow.INTERVAL_MONTH_DAY_NANO,
+		arrow.LARGE_BINARY, arrow.STRING, arrow.STRING_VIEW, arrow.LARGE_STRING:
+		ret = hashing.NewBinaryMemoTable(mem, 0, 0)
 	case arrow.NULL:
 	default:
 		err = fmt.Errorf("unimplemented dictionary value type, %s", dt)
@@ -1827,7 +1822,7 @@ type binaryUnifier struct {
 func NewBinaryDictionaryUnifier(alloc memory.Allocator) DictionaryUnifier {
 	return &binaryUnifier{
 		mem:       alloc,
-		memoTable: hashing.NewBinaryMemoTable(0, 0, NewBinaryBuilder(alloc, arrow.BinaryTypes.Binary)),
+		memoTable: hashing.NewBinaryMemoTable(alloc, 0, 0),
 	}
 }
 

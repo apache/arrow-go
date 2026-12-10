@@ -19,8 +19,6 @@ package hashing_test
 import (
 	"testing"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/hashing"
 )
@@ -29,8 +27,7 @@ func BenchmarkBinaryMemoTableShortKeys(b *testing.B) {
 	const batchSize = 1 << 16
 	const distinct = 256
 	keys := make([][4]byte, distinct)
-	table := hashing.NewBinaryMemoTable(distinct, distinct*4,
-		array.NewBinaryBuilder(memory.DefaultAllocator, arrow.BinaryTypes.Binary))
+	table := hashing.NewBinaryMemoTable(memory.DefaultAllocator, distinct, distinct*4)
 	defer table.Release()
 	for i := range keys {
 		keys[i] = [4]byte{'k', '0' + byte(i/100), '0' + byte(i/10%10), '0' + byte(i%10)}

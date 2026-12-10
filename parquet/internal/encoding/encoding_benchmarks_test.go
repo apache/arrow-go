@@ -315,7 +315,7 @@ func BenchmarkMemoTable(b *testing.B) {
 
 			b.Run("xxh3", func(b *testing.B) {
 				for i := 0; i < b.N; i++ {
-					tbl := hashing.NewBinaryMemoTable(0, -1, array.NewBinaryBuilder(memory.DefaultAllocator, arrow.BinaryTypes.Binary))
+					tbl := hashing.NewBinaryMemoTable(memory.DefaultAllocator, 0, -1)
 					for _, v := range values {
 						tbl.GetOrInsert(v)
 					}
@@ -382,7 +382,7 @@ func BenchmarkMemoTableAllUnique(b *testing.B) {
 
 			b.Run("xxh3", func(b *testing.B) {
 				for i := 0; i < b.N; i++ {
-					tbl := hashing.NewBinaryMemoTable(0, -1, array.NewBinaryBuilder(memory.DefaultAllocator, arrow.BinaryTypes.Binary))
+					tbl := hashing.NewBinaryMemoTable(memory.DefaultAllocator, 0, -1)
 					for _, v := range values {
 						tbl.GetOrInsert(v)
 					}
@@ -1320,7 +1320,7 @@ func BenchmarkMemoTableNullHandling(b *testing.B) {
 
 		b.Run("xxh3", func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
-				tbl := hashing.NewBinaryMemoTable(0, -1, array.NewBinaryBuilder(memory.DefaultAllocator, arrow.BinaryTypes.Binary))
+				tbl := hashing.NewBinaryMemoTable(memory.DefaultAllocator, 0, -1)
 				tbl.GetOrInsertNull()
 				for _, v := range values {
 					tbl.GetOrInsert(v)

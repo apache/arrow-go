@@ -19,9 +19,8 @@ package hashing_test
 import (
 	"fmt"
 	"testing"
+	"unsafe"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/hashing"
 	"github.com/stretchr/testify/assert"
@@ -42,7 +41,7 @@ var offsetBenchmarkCases = []struct {
 }
 
 func newOffsetBenchmarkTable(n int, empty, null bool) *hashing.BinaryMemoTable {
-	table := hashing.NewBinaryMemoTable(n, n*16, array.NewBinaryBuilder(memory.DefaultAllocator, arrow.BinaryTypes.Binary))
+	table := hashing.NewBinaryMemoTable(memory.DefaultAllocator, n, n*16)
 	if empty {
 		_, _, _ = table.GetOrInsertBytes(nil)
 	}
@@ -155,8 +154,7 @@ func BenchmarkBinaryMemoTableInsertOrGet(b *testing.B) {
 		values[i] = []byte(fmt.Sprintf("value-%08d", i%nunique))
 	}
 
-	table := hashing.NewBinaryMemoTable(nunique, nunique*16,
-		array.NewBinaryBuilder(memory.DefaultAllocator, arrow.BinaryTypes.Binary))
+	table := hashing.NewBinaryMemoTable(memory.DefaultAllocator, nunique, nunique*16)
 	defer table.Release()
 	for i := 0; i < nunique; i++ {
 		_, _, _ = table.InsertOrGet(values[i])
@@ -170,4 +168,75 @@ func BenchmarkBinaryMemoTableInsertOrGet(b *testing.B) {
 			_, _, _ = table.InsertOrGet(value)
 		}
 	}
+}
+
+func BenchmarkBinaryMemoTableLongKeys(b *testing.B) {
+	const nvalues = 1 << 16
+
+	for _, tc := range []struct {
+		name    string
+		nunique int
+	}{
+		{name: "low-card-256", nunique: 256},
+		{name: "high-card-10k", nunique: 10_000},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			values := make([][]byte, nvalues)
+			for i := range values {
+				values[i] = []byte(fmt.Sprintf("long-string-key-%08d", i%tc.nunique))
+			}
+
+			b.ReportAllocs()
+			b.SetBytes(int64(nvalues * len(values[0])))
+			b.ResetTimer()
+			for b.Loop() {
+				table := hashing.NewBinaryMemoTable(memory.DefaultAllocator, 0, -1)
+				for _, value := range values {
+					_, _, _ = table.InsertOrGet(value)
+				}
+				table.Release()
+			}
+		})
+	}
+}
+
+func benchmarkNumericMemoTable[T int32 | int64 | float64](b *testing.B, valueFn func(int) T) {
+	const nvalues = 1 << 16
+
+	for _, tc := range []struct {
+		name    string
+		nunique int
+	}{
+		{name: "low-card-256", nunique: 256},
+		{name: "high-card-10k", nunique: 10_000},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			values := make([]T, nvalues)
+			for i := range values {
+				values[i] = valueFn(i % tc.nunique)
+			}
+
+			b.ReportAllocs()
+			b.SetBytes(int64(nvalues) * int64(unsafe.Sizeof(T(0))))
+			b.ResetTimer()
+			for b.Loop() {
+				tbl := hashing.NewMemoTable[T](0)
+				for _, v := range values {
+					_, _, _ = tbl.InsertOrGet(v)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkInt64MemoTableInsertOrGet(b *testing.B) {
+	benchmarkNumericMemoTable(b, func(i int) int64 { return int64(i) * 1_000_003 })
+}
+
+func BenchmarkInt32MemoTableInsertOrGet(b *testing.B) {
+	benchmarkNumericMemoTable(b, func(i int) int32 { return int32(i) * 1_003 })
+}
+
+func BenchmarkFloat64MemoTableInsertOrGet(b *testing.B) {
+	benchmarkNumericMemoTable(b, func(i int) float64 { return float64(i) * 1.25 })
 }

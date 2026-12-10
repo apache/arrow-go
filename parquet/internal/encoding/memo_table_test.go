@@ -20,8 +20,6 @@ import (
 	"math"
 	"testing"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/hashing"
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
@@ -211,7 +209,7 @@ func (m *MemoTableTestSuite) TestBinaryBasics() {
 		F = "\000trailing"
 	)
 
-	table := hashing.NewBinaryMemoTable(0, -1, array.NewBinaryBuilder(memory.DefaultAllocator, arrow.BinaryTypes.Binary))
+	table := hashing.NewBinaryMemoTable(memory.DefaultAllocator, 0, -1)
 	defer table.Release()
 
 	m.Zero(table.Size())

@@ -22,7 +22,10 @@ package hashing
 import (
 	"bytes"
 	"encoding/binary"
-	"unsafe"
+	"sync/atomic"
+
+	"github.com/apache/arrow-go/v18/arrow/bitutil"
+	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
 //go:generate go run ../../arrow/_tools/tmpl/main.go -i -data=types.tmpldata xxh3_memo_table.gen.go.tmpl
@@ -112,61 +115,60 @@ const (
 // KeyNotFound is the constant returned by memo table functions when a key isn't found in the table
 const KeyNotFound = -1
 
-type BinaryBuilderIFace interface {
-	Reserve(int)
-	ReserveData(int)
-	Retain()
-	Resize(int)
-	ResizeData(int)
-	Release()
-	DataLen() int
-	Value(int) []byte
-	Len() int
-	AppendNull()
-	AppendString(string)
-	Append([]byte)
-}
-
-// BinaryMemoTable is our hashtable for binary data using the BinaryBuilder
-// to construct the actual data in an easy to pass around way with minimal copies
-// while using a hash table to keep track of the indexes into the dictionary that
-// is created as we go.
+// BinaryMemoTable is a hashtable for binary data storing dictionary payloads
+// directly in an allocator-backed buffer while tracking unique offsets and
+// insertion-order dictionary indexes.
 type BinaryMemoTable struct {
-	tbl     *HashTable[int32]
-	builder BinaryBuilderIFace
-	nullIdx int
+	refCount atomic.Int64
+	tbl      *HashTable[int32]
+	dataBuf  *memory.Buffer
+	data     []byte
+	offsets  []int
+	nullIdx  int
 }
 
-// NewBinaryMemoTable returns a hash table for Binary data, the passed in allocator will
-// be utilized for the BinaryBuilder, if nil then memory.DefaultAllocator will be used.
-// initial and valuesize can be used to pre-allocate the table to reduce allocations. With
-// initial being the initial number of entries to allocate for and valuesize being the starting
-// amount of space allocated for writing the actual binary data.
-func NewBinaryMemoTable(initial, valuesize int, bldr BinaryBuilderIFace) *BinaryMemoTable {
-	bldr.Reserve(int(initial))
+// NewBinaryMemoTable returns a hash table for Binary data using mem for its
+// payload buffer (or memory.DefaultAllocator if mem is nil).
+// initial and valuesize can be used to pre-allocate the table and data buffer
+// to reduce allocations.
+func NewBinaryMemoTable(mem memory.Allocator, initial, valuesize int) *BinaryMemoTable {
+	if mem == nil {
+		mem = memory.DefaultAllocator
+	}
+	dataBuf := memory.NewResizableBuffer(mem)
 	datasize := valuesize
 	if datasize <= 0 {
 		datasize = initial * 4
 	}
-	bldr.ReserveData(datasize)
-	return &BinaryMemoTable{tbl: NewHashTable[int32](uint64(initial)), builder: bldr, nullIdx: KeyNotFound}
+	if datasize > 0 {
+		dataBuf.Reserve(datasize)
+	}
+	buf := dataBuf.Buf()
+	b := &BinaryMemoTable{
+		tbl:     NewHashTable[int32](uint64(initial)),
+		dataBuf: dataBuf,
+		data:    buf[:0:len(buf)],
+		offsets: make([]int, 1, max(initial, 32)+1),
+		nullIdx: KeyNotFound,
+	}
+	b.refCount.Add(1)
+	return b
 }
 
 type unimplementedtraits struct{}
 
 func (unimplementedtraits) BytesRequired(int) int { panic("unimplemented") }
 
-func (BinaryMemoTable) TypeTraits() TypeTraits {
+func (*BinaryMemoTable) TypeTraits() TypeTraits {
 	return unimplementedtraits{}
 }
 
 // Reset dumps all of the data in the table allowing it to be reutilized.
 func (s *BinaryMemoTable) Reset() {
 	s.tbl.Reset(32)
-	s.builder.Resize(0)
-	s.builder.ResizeData(0)
-	s.builder.Reserve(int(32))
-	s.builder.ReserveData(int(32) * 4)
+	s.data = s.data[:0]
+	s.offsets = s.offsets[:1]
+	s.offsets[0] = 0
 	s.nullIdx = KeyNotFound
 }
 
@@ -178,20 +180,17 @@ func (s *BinaryMemoTable) Truncate(size int) {
 		return
 	}
 
-	dataLen := 0
-	for i := 0; i < size; i++ {
-		dataLen += len(s.builder.Value(i))
-	}
-	s.builder.Resize(size)
-	s.builder.ResizeData(dataLen)
+	dataLen := s.offsets[size]
+	s.data = s.data[:dataLen]
+	s.offsets = s.offsets[:size+1]
 
-	truncated := NewHashTable[int32](uint64(size))
+	truncated := NewHashTable[int32](uint64(size)*uint64(loadFactor) + 1)
 	s.tbl.VisitEntries(func(e *entry[int32]) {
 		if e.payload.val < 0 || uint64(e.payload.val) >= uint64(size) {
 			return
 		}
-		entry, _ := truncated.Lookup(e.h, func(int32) bool { return false })
-		truncated.Insert(entry, e.h, e.payload.val, -1)
+		idx := truncated.lookupEmpty(e.h, truncated.capMask)
+		truncated.Insert(&truncated.entries[idx], e.h, e.payload.val, -1)
 	})
 	s.tbl = truncated
 	if s.nullIdx >= size {
@@ -219,7 +218,7 @@ func (s *BinaryMemoTable) Size() int {
 // helper function to easily return a byte slice for any given value
 // regardless of the type if it's a []byte, string, or fulfills the
 // ByteSlice interface.
-func (BinaryMemoTable) valAsByteSlice(val interface{}) []byte {
+func (*BinaryMemoTable) valAsByteSlice(val interface{}) []byte {
 	switch v := val.(type) {
 	case []byte:
 		return v
@@ -254,23 +253,44 @@ func binaryMemoHash(value []byte) uint64 {
 }
 
 func (b *BinaryMemoTable) lookup(h uint64, val []byte) (*entry[int32], bool) {
-	const perturbShift uint8 = 5
-
-	v := b.tbl.fixHash(h)
-	idx := v & b.tbl.capMask
-	perturb := (v >> uint64(perturbShift)) + 1
+	v := fixHash(h)
+	entries := b.tbl.entries
+	capMask := b.tbl.capMask
+	idx := v & capMask
+	perturb := (v >> perturbShift) + 1
 
 	for {
-		e := &b.tbl.entries[idx]
-		if e.h == v && (v&packedBinaryKey != 0 || bytes.Equal(val, b.builder.Value(int(e.payload.val)))) {
-			return e, true
+		e := &entries[idx]
+		if e.h == v {
+			if v&packedBinaryKey != 0 {
+				return e, true
+			}
+			pos := int(e.payload.val)
+			if bytes.Equal(val, b.data[b.offsets[pos]:b.offsets[pos+1]]) {
+				return e, true
+			}
 		}
 		if e.h == sentinel {
 			return e, false
 		}
-		idx = (idx + perturb) & b.tbl.capMask
-		perturb = (perturb >> uint64(perturbShift)) + 1
+		idx = (idx + perturb) & capMask
+		perturb = (perturb >> perturbShift) + 1
 	}
+}
+
+func (b *BinaryMemoTable) appendData(val []byte) {
+	newLen := len(b.data) + len(val)
+	if newLen > cap(b.data) {
+		b.growData(newLen)
+	}
+	b.data = append(b.data, val...)
+	b.offsets = append(b.offsets, newLen)
+}
+
+func (b *BinaryMemoTable) growData(minCap int) {
+	b.dataBuf.Reserve(bitutil.NextPowerOf2(minCap))
+	buf := b.dataBuf.Buf()
+	b.data = buf[:len(b.data):len(buf)]
 }
 
 func (b *BinaryMemoTable) Exists(val []byte) bool {
@@ -314,7 +334,7 @@ func (b *BinaryMemoTable) InsertOrGet(val []byte) (idx int, found bool, err erro
 		idx = int(p.payload.val)
 	} else {
 		idx = b.Size()
-		b.builder.Append(val)
+		b.appendData(val)
 		b.tbl.Insert(p, h, int32(idx), -1)
 	}
 	return
@@ -328,35 +348,13 @@ func (b *BinaryMemoTable) GetOrInsertNull() (idx int, found bool) {
 	if !found {
 		idx = b.Size()
 		b.nullIdx = idx
-		b.builder.AppendNull()
+		b.offsets = append(b.offsets, len(b.data))
 	}
 	return
 }
 
 func (b *BinaryMemoTable) Value(i int) []byte {
-	return b.builder.Value(i)
-}
-
-// helper function to get the offset into the builder data for a given
-// index value.
-func (b *BinaryMemoTable) findOffset(idx int) uintptr {
-	if b.builder.DataLen() == 0 {
-		// only empty strings, short circuit
-		return 0
-	}
-
-	val := b.builder.Value(idx)
-	for len(val) == 0 {
-		idx++
-		if idx >= b.builder.Len() {
-			break
-		}
-		val = b.builder.Value(idx)
-	}
-	if len(val) != 0 {
-		return uintptr(unsafe.Pointer(&val[0]))
-	}
-	return uintptr(b.builder.DataLen()) + b.findOffset(0)
+	return b.data[b.offsets[i]:b.offsets[i+1]]
 }
 
 // CopyOffsets copies the list of offsets into the passed in slice, the offsets
@@ -369,18 +367,16 @@ func (b *BinaryMemoTable) CopyOffsets(out []int32) {
 // CopyOffsetsSubset is like CopyOffsets but instead of copying all of the offsets,
 // it gets a subset of the offsets in the table starting at the index provided by "start".
 func (b *BinaryMemoTable) CopyOffsetsSubset(start int, out []int32) {
-	if b.builder.Len() <= start {
+	sz := b.Size()
+	if sz <= start {
 		return
 	}
 
-	sz := b.Size()
-	offset := 0
-	for i := start; i < sz; i++ {
-		out[i-start] = int32(offset)
-		offset += len(b.builder.Value(i))
+	base := b.offsets[start]
+	src := b.offsets[start : sz+1]
+	for i, off := range src {
+		out[i] = int32(off - base)
 	}
-
-	out[sz-start] = int32(offset)
 }
 
 // CopyLargeOffsets copies the list of offsets into the passed in slice, the offsets
@@ -393,18 +389,16 @@ func (b *BinaryMemoTable) CopyLargeOffsets(out []int64) {
 // CopyLargeOffsetsSubset is like CopyOffsets but instead of copying all of the offsets,
 // it gets a subset of the offsets in the table starting at the index provided by "start".
 func (b *BinaryMemoTable) CopyLargeOffsetsSubset(start int, out []int64) {
-	if b.builder.Len() <= start {
+	sz := b.Size()
+	if sz <= start {
 		return
 	}
 
-	sz := b.Size()
-	offset := 0
-	for i := start; i < sz; i++ {
-		out[i-start] = int64(offset)
-		offset += len(b.builder.Value(i))
+	base := b.offsets[start]
+	src := b.offsets[start : sz+1]
+	for i, off := range src {
+		out[i] = int64(off - base)
 	}
-
-	out[sz-start] = int64(offset)
 }
 
 // CopyValues copies the raw binary data bytes out, out should be a []byte
@@ -416,18 +410,10 @@ func (b *BinaryMemoTable) CopyValues(out interface{}) {
 // CopyValuesSubset copies the raw binary data bytes out starting with the value
 // at the index start, out should be a []byte with at least ValuesSize bytes allocated
 func (b *BinaryMemoTable) CopyValuesSubset(start int, out interface{}) {
-	if b.builder.Len() <= start {
+	if b.Size() <= start {
 		return
 	}
-
-	var (
-		first  = b.findOffset(0)
-		offset = b.findOffset(int(start))
-		length = b.builder.DataLen() - int(offset-first)
-	)
-
-	outval := out.([]byte)
-	copy(outval, b.builder.Value(start)[0:length])
+	copy(out.([]byte), b.data[b.offsets[start]:])
 }
 
 func (b *BinaryMemoTable) WriteOut(out []byte) {
@@ -448,45 +434,49 @@ func (b *BinaryMemoTable) CopyFixedWidthValues(start, width int, out []byte) {
 
 	null, exists := b.GetNull()
 	if !exists || null < start {
-		// nothing to skip, proceed as usual
 		b.CopyValuesSubset(start, out)
 		return
 	}
 
-	var (
-		leftOffset  = b.findOffset(start)
-		nullOffset  = b.findOffset(null)
-		leftSize    = nullOffset - leftOffset
-		rightOffset = b.findOffset(0) + uintptr(b.ValuesSize())
-	)
-
+	leftOffset := b.offsets[start]
+	nullOffset := b.offsets[null]
+	leftSize := nullOffset - leftOffset
 	if leftSize > 0 {
-		copy(out, b.builder.Value(start)[0:leftSize])
+		copy(out, b.data[leftOffset:nullOffset])
 	}
 
-	rightSize := rightOffset - nullOffset
+	rightSize := len(b.data) - nullOffset
 	if rightSize > 0 {
 		// skip the null fixed size value
-		copy(out[int(leftSize)+width:], b.builder.Value(null + 1)[0:rightSize])
+		copy(out[leftSize+width:], b.data[nullOffset:])
 	}
 }
 
 // VisitValues exists to run the visitFn on each value currently in the hash table.
 func (b *BinaryMemoTable) VisitValues(start int, visitFn func([]byte)) {
 	for i := int(start); i < b.Size(); i++ {
-		visitFn(b.builder.Value(i))
+		visitFn(b.Value(i))
 	}
 }
 
-// Release is used to tell the underlying builder that it can release the memory allocated
-// when the reference count reaches 0, this is safe to be called from multiple goroutines
-// simultaneously
-func (b *BinaryMemoTable) Release() { b.builder.Release() }
+// Release decreases the reference count and frees owned buffers when it
+// reaches 0. Safe to call from multiple goroutines simultaneously.
+func (b *BinaryMemoTable) Release() {
+	if b.refCount.Add(-1) == 0 {
+		if b.dataBuf != nil {
+			b.dataBuf.Release()
+			b.dataBuf = nil
+		}
+		b.data = nil
+		b.offsets = nil
+		b.tbl = nil
+	}
+}
 
 // Retain increases the ref count, it is safe to call it from multiple goroutines
 // simultaneously.
-func (b *BinaryMemoTable) Retain() { b.builder.Retain() }
+func (b *BinaryMemoTable) Retain() { b.refCount.Add(1) }
 
 // ValuesSize returns the current total size of all the raw bytes that have been inserted
 // into the memotable so far.
-func (b *BinaryMemoTable) ValuesSize() int { return b.builder.DataLen() }
+func (b *BinaryMemoTable) ValuesSize() int { return len(b.data) }

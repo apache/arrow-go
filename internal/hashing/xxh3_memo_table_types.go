@@ -17,7 +17,7 @@
 package hashing
 
 import (
-	"cmp"
+	"math"
 	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -50,8 +50,15 @@ type HashTable[T fixedLenMemoTypes] struct {
 	entries []entry[T]
 }
 
+func nextHashTableCap(cap uint64) uint64 {
+	if cap <= 32 {
+		return 32
+	}
+	return uint64(bitutil.NextPowerOf2(int(cap - 1)))
+}
+
 func NewHashTable[T fixedLenMemoTypes](cap uint64) *HashTable[T] {
-	initCap := uint64(bitutil.NextPowerOf2(int(max(cap, 32))))
+	initCap := nextHashTableCap(cap)
 	return &HashTable[T]{
 		cap:     initCap,
 		capMask: initCap - 1,
@@ -61,20 +68,20 @@ func NewHashTable[T fixedLenMemoTypes](cap uint64) *HashTable[T] {
 }
 
 func (h *HashTable[T]) Reset(cap uint64) {
-	h.cap = uint64(bitutil.NextPowerOf2(int(max(cap, 32))))
+	h.cap = nextHashTableCap(cap)
 	h.capMask = h.cap - 1
 	h.size = 0
 	h.entries = make([]entry[T], h.cap)
 }
 
 func (h *HashTable[T]) Truncate(size uint64) {
-	truncated := NewHashTable[T](size)
+	truncated := NewHashTable[T](size*uint64(loadFactor) + 1)
 	h.VisitEntries(func(e *entry[T]) {
 		if uint64(e.payload.memoIdx) >= size {
 			return
 		}
-		entry, _ := truncated.Lookup(e.h, func(T) bool { return false })
-		truncated.Insert(entry, e.h, e.payload.val, e.payload.memoIdx)
+		idx := truncated.lookupEmpty(e.h, truncated.capMask)
+		truncated.Insert(&truncated.entries[idx], e.h, e.payload.val, e.payload.memoIdx)
 	})
 	*h = *truncated
 }
@@ -106,48 +113,59 @@ func (h *HashTable[T]) WriteOutSubset(start int, out []byte) {
 	})
 }
 
-func (h *HashTable[T]) needUpsize() bool { return h.size*uint64(loadFactor) >= h.cap }
+const perturbShift uint64 = 5
 
-func (HashTable[T]) fixHash(v uint64) uint64 {
+func fixHash(v uint64) uint64 {
 	if v == sentinel {
 		return 42
 	}
 	return v
 }
 
-func (h *HashTable[T]) Lookup(v uint64, cmp func(T) bool) (*entry[T], bool) {
-	idx, ok := h.lookup(v, h.capMask, cmp)
-	return &h.entries[idx], ok
+func valuesEqual[T fixedLenMemoTypes](a, b T) bool {
+	if T(1)/T(2) == 0 {
+		return a == b
+	}
+	return math.Float64bits(float64(a)) == math.Float64bits(float64(b)) || (a != a && b != b)
 }
 
-func (h *HashTable[T]) lookup(v uint64, szMask uint64, cmp func(T) bool) (uint64, bool) {
-	const perturbShift uint8 = 5
+func (h *HashTable[T]) needUpsize() bool { return h.size*uint64(loadFactor) >= h.cap }
 
-	var (
-		idx     uint64
-		perturb uint64
-		e       *entry[T]
-	)
+func (h *HashTable[T]) lookupEmpty(v uint64, szMask uint64) uint64 {
+	v = fixHash(v)
+	entries := h.entries
+	idx := v & szMask
+	perturb := (v >> perturbShift) + 1
 
-	v = h.fixHash(v)
-	idx = v & szMask
-	perturb = (v >> uint64(perturbShift)) + 1
+	for entries[idx].h != sentinel {
+		idx = (idx + perturb) & szMask
+		perturb = (perturb >> perturbShift) + 1
+	}
+	return idx
+}
+
+func (h *HashTable[T]) lookupValue(v uint64, val T) (*entry[T], bool) {
+	v = fixHash(v)
+	entries := h.entries
+	capMask := h.capMask
+	idx := v & capMask
+	perturb := (v >> perturbShift) + 1
 
 	for {
-		e = &h.entries[idx]
-		if e.h == v && cmp(e.payload.val) {
-			return idx, true
+		e := &entries[idx]
+		if e.h == v && valuesEqual(e.payload.val, val) {
+			return e, true
 		}
 
 		if e.h == sentinel {
-			return idx, false
+			return e, false
 		}
 
 		// perturbation logic inspired from CPython's set/dict object
 		// the goal is that all 64 bits of unmasked hash value eventually
-		// participate int he probing sequence, to minimize clustering
-		idx = (idx + perturb) & szMask
-		perturb = (perturb >> uint64(perturbShift)) + 1
+		// participate in the probing sequence, to minimize clustering
+		idx = (idx + perturb) & capMask
+		perturb = (perturb >> perturbShift) + 1
 	}
 }
 
@@ -158,7 +176,7 @@ func (h *HashTable[T]) upsize(newcap uint64) error {
 	h.entries = make([]entry[T], newcap)
 	for _, e := range oldEntries {
 		if e.Valid() {
-			idx, _ := h.lookup(e.h, newMask, func(T) bool { return false })
+			idx := h.lookupEmpty(e.h, newMask)
 			h.entries[idx] = e
 		}
 	}
@@ -167,7 +185,7 @@ func (h *HashTable[T]) upsize(newcap uint64) error {
 }
 
 func (h *HashTable[T]) Insert(e *entry[T], v uint64, val T, memoIdx int32) error {
-	e.h = h.fixHash(v)
+	e.h = fixHash(v)
 	e.payload.val = val
 	e.payload.memoIdx = memoIdx
 	h.size++
@@ -262,15 +280,16 @@ func (t *Table[T]) WriteOutSubsetLE(start int, out []byte) {
 }
 
 func (t *Table[T]) Exists(val T) bool {
-	_, ok := t.Get(val)
+	h := hash(val)
+	_, ok := t.tbl.lookupValue(h, val)
 	return ok
 }
 
 func (t *Table[T]) Get(val any) (int, bool) {
 	z := val.(T)
 
-	h := hash(z, 0)
-	if e, ok := t.tbl.Lookup(h, func(v T) bool { return cmp.Compare(z, v) == 0 }); ok {
+	h := hash(z)
+	if e, ok := t.tbl.lookupValue(h, z); ok {
 		return int(e.payload.memoIdx), true
 	}
 	return KeyNotFound, false
@@ -281,16 +300,27 @@ func (t *Table[T]) GetOrInsert(val any) (idx int, found bool, err error) {
 }
 
 func (t *Table[T]) InsertOrGet(val T) (idx int, found bool, err error) {
-	h := hash(val, 0)
-	e, ok := t.tbl.Lookup(h, func(v T) bool { return cmp.Compare(val, v) == 0 })
-	if ok {
-		idx = int(e.payload.memoIdx)
-		found = true
-	} else {
-		idx = t.Size()
-		t.tbl.Insert(e, h, val, int32(idx))
+	h := hash(val)
+	tbl := t.tbl
+	v := fixHash(h)
+	entries := tbl.entries
+	capMask := tbl.capMask
+	slot := v & capMask
+	perturb := (v >> perturbShift) + 1
+
+	for {
+		e := &entries[slot]
+		if e.h == v && valuesEqual(e.payload.val, val) {
+			return int(e.payload.memoIdx), true, nil
+		}
+		if e.h == sentinel {
+			idx = t.Size()
+			tbl.Insert(e, h, val, int32(idx))
+			return idx, false, nil
+		}
+		slot = (slot + perturb) & capMask
+		perturb = (perturb >> perturbShift) + 1
 	}
-	return
 }
 
 func (t *Table[T]) GetOrInsertBytes(val []byte) (idx int, found bool, err error) {
