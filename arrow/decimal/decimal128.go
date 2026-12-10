@@ -59,7 +59,9 @@ func Decimal128FromU64(v uint64) Decimal128 {
 	return Decimal128{lo: v}
 }
 
-// Keep this a single composite literal. Callers that inline it then build the
+// Decimal128FromI64 returns a new signed 128-bit integer value from the provided int64.
+//
+// Keep the body a single composite literal so callers that inline it build the
 // value in place instead of copying it through stack temporaries.
 func Decimal128FromI64(v int64) Decimal128 {
 	return Decimal128{lo: uint64(v), hi: v >> 63}

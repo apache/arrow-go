@@ -30,7 +30,7 @@ type linearBitRunReader struct {
 }
 
 func (l linearBitRunReader) NextRun() bitutils.BitRun {
-	r := bitutils.BitRun{0, l.reader.Set()}
+	r := bitutils.BitRun{Len: 0, Set: l.reader.Set()}
 	for l.reader.Pos() < l.reader.Len() && l.reader.Set() == r.Set {
 		r.Len++
 		l.reader.Next()
@@ -61,7 +61,7 @@ func randomBitsBuffer(nbits, setPct int64) []byte {
 	return buf
 }
 
-func testBitRunReader(rdr linearBitRunReader) (setTotal int64) {
+func testBitRunReader(rdr interface{ NextRun() bitutils.BitRun }) (setTotal int64) {
 	for {
 		br := rdr.NextRun()
 		if br.Len == 0 {
@@ -90,17 +90,7 @@ func BenchmarkBitRunReader(b *testing.B) {
 				b.SetBytes(numBits / 8)
 				for i := 0; i < b.N; i++ {
 					rdr := bitutils.NewBitRunReader(buf, 0, numBits)
-					var setTotal int64
-					for {
-						br := rdr.NextRun()
-						if br.Len == 0 {
-							break
-						}
-						if br.Set {
-							setTotal += br.Len
-						}
-					}
-					_ = setTotal
+					testBitRunReader(&rdr)
 				}
 			})
 		})

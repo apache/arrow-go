@@ -108,7 +108,14 @@ func (r staticMessageReader) Read() (arrow.RecordBatch, error) {
 func checkParamsMatch(t *testing.T, params [][]interface{}) {
 	t.Helper()
 
-	want := []interface{}{int64(42), "hello", []byte{0x00, 0x01, 0xfe, 0xff}, nil}
+	want := []interface{}{
+		int64(42),
+		"hello",
+		[]byte{0x00, 0x01, 0xfe, 0xff},
+		nil,
+		[]byte{0x10, 0x20, 0x30},
+		[]byte{0xaa, 0xbb, 0xcc},
+	}
 	if len(params) != 1 {
 		t.Fatalf("expected 1 row of parameters, got %d", len(params))
 	}
@@ -138,6 +145,8 @@ func TestGetParamsForStatementParameterValues(t *testing.T) {
 		{Name: "str", Type: arrow.BinaryTypes.String, Nullable: true},
 		{Name: "bin", Type: arrow.BinaryTypes.Binary, Nullable: true},
 		{Name: "null", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "dict_bin", Type: &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.Binary}, Nullable: true},
+		{Name: "union_bin", Type: arrow.DenseUnionOf([]arrow.Field{{Name: "b", Type: arrow.BinaryTypes.Binary, Nullable: true}}, []arrow.UnionTypeCode{0}), Nullable: true},
 	}, nil)
 
 	bldr := array.NewRecordBuilder(mem, schema)
@@ -145,6 +154,12 @@ func TestGetParamsForStatementParameterValues(t *testing.T) {
 	bldr.Field(1).(*array.StringBuilder).Append("hello")
 	bldr.Field(2).(*array.BinaryBuilder).Append([]byte{0x00, 0x01, 0xfe, 0xff})
 	bldr.Field(3).(*array.StringBuilder).AppendNull()
+	if err := bldr.Field(4).(*array.BinaryDictionaryBuilder).Append([]byte{0x10, 0x20, 0x30}); err != nil {
+		t.Fatal(err)
+	}
+	ub := bldr.Field(5).(*array.DenseUnionBuilder)
+	ub.Append(0)
+	ub.Child(0).(*array.BinaryBuilder).Append([]byte{0xaa, 0xbb, 0xcc})
 	rec := bldr.NewRecordBatch()
 	bldr.Release()
 
