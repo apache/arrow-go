@@ -2889,6 +2889,31 @@ func (c *CastSuite) TestTimestampToTimestampSimpleTimezone() {
 		`["2023-01-01T19:25:00.123456+00:00", null, "2023-01-01T19:25:00.123456+00:00"]`)
 }
 
+func (c *CastSuite) TestTimestampToTimestampTimezoneSlicedAndChunked() {
+	to := &arrow.TimestampType{Unit: arrow.Microsecond, TimeZone: "UTC"}
+	opts := compute.SafeCastOptions(to)
+
+	arr, _, _ := array.FromJSON(c.mem, &arrow.TimestampType{Unit: arrow.Microsecond}, strings.NewReader(`[1, 2, null, 4]`))
+	defer arr.Release()
+	sliced := array.NewSlice(arr, 1, 4)
+	defer sliced.Release()
+	c.checkCastArr(sliced, to, `[2, null, 4]`, *opts)
+
+	chunked := arrow.NewChunked(arr.DataType(), []arrow.Array{arr, sliced})
+	defer chunked.Release()
+	exp, _, _ := array.FromJSON(c.mem, to, strings.NewReader(`[1, 2, null, 4, 2, null, 4]`))
+	defer exp.Release()
+	expChunked := arrow.NewChunked(to, []arrow.Array{exp})
+	defer expChunked.Release()
+
+	in := compute.NewDatum(chunked)
+	defer in.Release()
+	out, err := compute.CastDatum(context.Background(), in, opts)
+	c.Require().NoError(err)
+	defer out.Release()
+	assertDatumsEqual(c.T(), &compute.ChunkedDatum{Value: expChunked}, out, nil, nil)
+}
+
 func (c *CastSuite) TestTimestampToTimestamp() {
 	tests := []struct {
 		coarse, fine arrow.DataType
