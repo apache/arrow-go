@@ -17,6 +17,7 @@
 package encoding
 
 import (
+	"encoding/binary"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -152,6 +153,18 @@ func TestPFORDeltaBeatsWidthZeroWithExceptions(t *testing.T) {
 	require.True(t, pforIsDelta[int32](page, 0))
 	_, numExc := pforVector[int32](page, 0)
 	require.Equal(t, 1, numExc)
+}
+
+// A writer leaves slot 0 of a delta vector at zero, so an exception-free width-0
+// delta vector has a frame of zero. A reader still has to accept any frame
+// there: every difference is the frame, so value i is start + (i+1)*frame.
+func TestPFORDeltaWidthZeroWithNonzeroFrame(t *testing.T) {
+	page := pforEncodePageWith(t, slices.Repeat([]int32{5}, 8),
+		func(e *pforEncoder[int32]) { e.plan.forceDelta = true })
+	width, _ := pforVector[int32](page, 0)
+	require.Equal(t, byte(pforDeltaFlag), width, "a delta vector at width 0")
+	binary.LittleEndian.PutUint32(page[pforHeaderSize+pforOffsetSize:], 3)
+	assert.Equal(t, []int32{8, 11, 14, 17, 20, 23, 26, 29}, pforDecodePage[int32](t, page, 8))
 }
 
 func TestPFORDeltaDeclinedWhenItCostsMore(t *testing.T) {
