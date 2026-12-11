@@ -4324,3 +4324,26 @@ func BenchmarkCasting(b *testing.B) {
 		}
 	}
 }
+
+func TestCastArrayChunkedResult(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	// int32 to utf8 can't write into one preallocated output, so a small
+	// ChunkSize makes the executor return one chunk per batch.
+	execCtx := compute.DefaultExecCtx()
+	execCtx.ChunkSize = 2
+	ctx := compute.SetExecCtx(compute.WithAllocator(context.Background(), mem), execCtx)
+
+	arr, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[1, null, 3, 4, 5]`))
+	require.NoError(t, err)
+	defer arr.Release()
+	expected, _, err := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["1", null, "3", "4", "5"]`))
+	require.NoError(t, err)
+	defer expected.Release()
+
+	out, err := compute.CastToType(ctx, arr, arrow.BinaryTypes.String)
+	require.NoError(t, err)
+	defer out.Release()
+	assertArraysEqual(t, expected, out)
+}
