@@ -17,11 +17,15 @@
 package file
 
 import (
+	"bytes"
 	"fmt"
+	"slices"
 
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
+	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
+	"github.com/apache/arrow-go/v18/parquet/schema"
 )
 
 type byteArrayArrowOffset interface {
@@ -64,7 +68,57 @@ func (w *ByteArrayColumnChunkWriter) SupportsArrowOffsets() bool {
 	return supports32 || supports64
 }
 
+func (w *ByteArrayColumnChunkWriter) updateDictPageStats(dictEnc *encoding.DictByteArrayEncoder, prevIdxLen int, numNull int64) {
+	stats := w.pageStatistics.(*metadata.ByteArrayStatistics)
+	indices := dictEnc.BufferedIndices()[prevIdxLen:]
+	stats.IncNulls(numNull)
+	stats.IncNumValues(int64(len(indices)))
+	dictSize := dictEnc.NumEntries()
+	if len(indices) == 0 || dictSize <= 0 {
+		return
+	}
+
+	if words := (dictSize + 63) >> 6; len(w.dictStatsSeen) < words {
+		w.dictStatsSeen = slices.Grow(w.dictStatsSeen, words-len(w.dictStatsSeen))[:words]
+	}
+	seen := w.dictStatsSeen
+	unsigned := w.descr.SortOrder() == schema.SortUNSIGNED
+
+	var minVal, maxVal []byte
+	for _, idx := range indices {
+		u := uint(idx)
+		wordIdx := u >> 6
+		bit := uint64(1) << (u & 63)
+		if seen[wordIdx]&bit != 0 {
+			continue
+		}
+		seen[wordIdx] |= bit
+		value := dictEnc.DictValue(int(idx))
+		if unsigned {
+			if minVal == nil {
+				minVal = value
+				maxVal = value
+			} else if bytes.Compare(value, minVal) < 0 {
+				minVal = value
+			} else if bytes.Compare(value, maxVal) > 0 {
+				maxVal = value
+			}
+		} else {
+			stats.SetMinMax(value, value)
+		}
+	}
+	if minVal != nil {
+		stats.SetMinMax(minVal, maxVal)
+	}
+}
+
 func writeArrowValues[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, values []byte, offsets []T, numNulls int64) {
+	dictEnc, isDict := w.currentEncoder.(*encoding.DictByteArrayEncoder)
+	var prevIdxLen int
+	if isDict && w.pageStatistics != nil {
+		prevIdxLen = len(dictEnc.BufferedIndices())
+	}
+
 	switch offsets := any(offsets).(type) {
 	case []int32:
 		enc, ok := w.currentEncoder.(byteArrayArrowEncoder32)
@@ -75,7 +129,7 @@ func writeArrowValues[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, val
 		if w.geoStatistics != nil {
 			metadata.UpdateGeoStatisticsFromArrowOffsets(w.geoStatistics, values, offsets, nil, 0)
 		}
-		if w.pageStatistics != nil {
+		if w.pageStatistics != nil && !isDict {
 			w.pageStatistics.(*metadata.ByteArrayStatistics).UpdateFromArrowOffsets(values, offsets, numNulls)
 		}
 		if w.bloomFilter != nil && w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
@@ -90,12 +144,16 @@ func writeArrowValues[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, val
 		if w.geoStatistics != nil {
 			metadata.UpdateGeoStatisticsFromArrowOffsets(w.geoStatistics, values, offsets, nil, 0)
 		}
-		if w.pageStatistics != nil {
+		if w.pageStatistics != nil && !isDict {
 			w.pageStatistics.(*metadata.ByteArrayStatistics).UpdateFromArrowOffsets64(values, offsets, numNulls)
 		}
 		if w.bloomFilter != nil && w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 			metadata.InsertArrowOffsetHashes64(w.bloomFilter, values, offsets)
 		}
+	}
+
+	if isDict && w.pageStatistics != nil {
+		w.updateDictPageStats(dictEnc, prevIdxLen, numNulls)
 	}
 }
 
@@ -103,6 +161,11 @@ func writeArrowValuesSpaced[T byteArrayArrowOffset](w *ByteArrayColumnChunkWrite
 	numSpaced := int64(0)
 	if len(offsets) > 0 {
 		numSpaced = int64(len(offsets) - 1)
+	}
+	dictEnc, isDict := w.currentEncoder.(*encoding.DictByteArrayEncoder)
+	var prevIdxLen int
+	if isDict && w.pageStatistics != nil {
+		prevIdxLen = len(dictEnc.BufferedIndices())
 	}
 
 	switch offsets := any(offsets).(type) {
@@ -119,7 +182,7 @@ func writeArrowValuesSpaced[T byteArrayArrowOffset](w *ByteArrayColumnChunkWrite
 		if w.geoStatistics != nil {
 			metadata.UpdateGeoStatisticsFromArrowOffsets(w.geoStatistics, values, offsets, validBits, validBitsOffset)
 		}
-		if w.pageStatistics != nil {
+		if w.pageStatistics != nil && !isDict {
 			stats := w.pageStatistics.(*metadata.ByteArrayStatistics)
 			stats.UpdateFromArrowOffsetsSpaced(values, offsets, validBits, validBitsOffset, numSpaced-numRead)
 			stats.IncNulls(numValues - numSpaced)
@@ -140,7 +203,7 @@ func writeArrowValuesSpaced[T byteArrayArrowOffset](w *ByteArrayColumnChunkWrite
 		if w.geoStatistics != nil {
 			metadata.UpdateGeoStatisticsFromArrowOffsets(w.geoStatistics, values, offsets, validBits, validBitsOffset)
 		}
-		if w.pageStatistics != nil {
+		if w.pageStatistics != nil && !isDict {
 			stats := w.pageStatistics.(*metadata.ByteArrayStatistics)
 			stats.UpdateFromArrowOffsetsSpaced64(values, offsets, validBits, validBitsOffset, numSpaced-numRead)
 			stats.IncNulls(numValues - numSpaced)
@@ -148,6 +211,10 @@ func writeArrowValuesSpaced[T byteArrayArrowOffset](w *ByteArrayColumnChunkWrite
 		if w.bloomFilter != nil && w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 			metadata.InsertSpacedArrowOffsetHashes64(w.bloomFilter, numRead, values, offsets, validBits, validBitsOffset)
 		}
+	}
+
+	if isDict && w.pageStatistics != nil {
+		w.updateDictPageStats(dictEnc, prevIdxLen, numValues-numRead)
 	}
 }
 

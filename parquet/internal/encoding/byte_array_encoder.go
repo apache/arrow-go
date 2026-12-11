@@ -221,3 +221,21 @@ func (enc *DictByteArrayEncoder) PutDictionary(values arrow.Array) error {
 	enc.preservedDict = values
 	return nil
 }
+
+// BufferedIndices returns the dictionary indices currently buffered for the
+// unflushed data page. The returned slice is owned by the encoder and must
+// not be modified.
+func (enc *DictByteArrayEncoder) BufferedIndices() []int32 {
+	return enc.idxValues
+}
+
+// DictValue returns the byte slice stored at dictionary index i.
+// The returned slice aliases the memo table's storage and is valid until
+// the encoder is modified, reset, or released.
+func (enc *DictByteArrayEncoder) DictValue(i int) []byte {
+	v := enc.memo.(*hashing.BinaryMemoTable).Value(i)
+	if v == nil {
+		return []byte{}
+	}
+	return v
+}

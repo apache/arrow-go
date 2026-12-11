@@ -119,6 +119,7 @@ type columnWriter struct {
 
 	pageStatistics  metadata.TypedStatistics
 	chunkStatistics metadata.TypedStatistics
+	dictStatsSeen   []uint64
 
 	// geoStatistics holds the bounding box stats for GEOMETRY
 	// columns, and is nil for all other columns. Since Geospatial
@@ -817,6 +818,7 @@ func (w *columnWriter) resetPageStatistics() {
 	if w.chunkStatistics != nil {
 		w.chunkStatistics.Merge(w.pageStatistics)
 		w.pageStatistics.Reset()
+		clear(w.dictStatsSeen)
 	}
 }
 
@@ -920,6 +922,7 @@ func (w *columnWriter) release() {
 		p.Release()
 	}
 	w.pages = nil
+	w.dictStatsSeen = nil
 	if p, ok := w.pager.(interface{ release() }); ok {
 		p.release()
 	}

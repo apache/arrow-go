@@ -488,6 +488,78 @@ func (s *ByteArrayStatistics) less(a, b parquet.ByteArray) bool {
 	return signedByteLess([]byte(a), []byte(b))
 }
 
+func byteArrayMinMax(values []parquet.ByteArray, order schema.SortOrder) (minVal, maxVal parquet.ByteArray) {
+	if order == schema.SortUNSIGNED {
+		for _, v := range values {
+			if v == nil {
+				continue
+			}
+			if minVal == nil {
+				minVal = v
+				maxVal = v
+			} else if bytes.Compare(v, minVal) < 0 {
+				minVal = v
+			} else if bytes.Compare(v, maxVal) > 0 {
+				maxVal = v
+			}
+		}
+		return minVal, maxVal
+	}
+
+	for _, v := range values {
+		if v == nil {
+			continue
+		}
+		if minVal == nil {
+			minVal = v
+			maxVal = v
+		} else if signedByteLess(v, minVal) {
+			minVal = v
+		} else if signedByteLess(maxVal, v) {
+			maxVal = v
+		}
+	}
+	return minVal, maxVal
+}
+
+func byteArrayMinMaxSpaced(values []parquet.ByteArray, validBits []byte, validBitsOffset int64, bitSetReader *bitutils.SetBitRunReader, order schema.SortOrder) (minVal, maxVal parquet.ByteArray) {
+	if *bitSetReader == nil {
+		*bitSetReader = bitutils.NewSetBitRunReader(validBits, validBitsOffset, int64(len(values)))
+	} else {
+		(*bitSetReader).Reset(validBits, validBitsOffset, int64(len(values)))
+	}
+
+	unsigned := order == schema.SortUNSIGNED
+	for {
+		run := (*bitSetReader).NextRun()
+		if run.Length == 0 {
+			break
+		}
+		runMin, runMax := byteArrayMinMax(values[int(run.Pos):int(run.Pos+run.Length)], order)
+		if runMin == nil {
+			continue
+		}
+		if minVal == nil {
+			minVal, maxVal = runMin, runMax
+		} else if unsigned {
+			if bytes.Compare(runMin, minVal) < 0 {
+				minVal = runMin
+			}
+			if bytes.Compare(runMax, maxVal) > 0 {
+				maxVal = runMax
+			}
+		} else {
+			if signedByteLess(runMin, minVal) {
+				minVal = runMin
+			}
+			if signedByteLess(maxVal, runMax) {
+				maxVal = runMax
+			}
+		}
+	}
+	return minVal, maxVal
+}
+
 func (s *FixedLenByteArrayStatistics) less(a, b parquet.FixedLenByteArray) bool {
 	if s.order == schema.SortUNSIGNED {
 		return bytes.Compare(a, b) == -1
