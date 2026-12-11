@@ -743,16 +743,6 @@ func TestInvalidMetadata(t *testing.T) {
 			metadata: []byte{0x41, 0x00, 0x00, 0x05, 0x00},
 			errMsg:   "first offset must be zero",
 		},
-		{
-			name:     "sorted flag set with unsorted keys",
-			metadata: []byte{0x11, 0x02, 0x00, 0x01, 0x02, 'b', 'a'},
-			errMsg:   "not strictly sorted and unique",
-		},
-		{
-			name:     "sorted flag set with duplicate keys",
-			metadata: []byte{0x11, 0x02, 0x00, 0x01, 0x02, 'a', 'a'},
-			errMsg:   "not strictly sorted and unique",
-		},
 	}
 
 	for _, tt := range tests {
@@ -1319,6 +1309,50 @@ func TestMetadataEmptyMultiByteOffsetValid(t *testing.T) {
 func TestMetadataZeroValueSizeBytes(t *testing.T) {
 	var zero variant.Metadata
 	assert.Equal(t, 0, zero.SizeBytes())
+	assert.False(t, zero.SortedAndUnique())
+}
+
+func TestMetadataInconsistentSortedFlagFallsBackToLinearIdFor(t *testing.T) {
+	t.Run("sorted_flag_with_unsorted_keys", func(t *testing.T) {
+		raw := []byte{0x11, 0x02, 0x00, 0x01, 0x02, 'b', 'a'}
+		rawCopy := bytes.Clone(raw)
+
+		m, err := variant.NewMetadata(raw)
+		require.NoError(t, err)
+		assert.False(t, m.SortedAndUnique())
+		assert.Equal(t, rawCopy, m.Bytes(), "raw metadata bytes must not be mutated")
+		assert.Equal(t, []uint32{0}, m.IdFor("b"))
+		assert.Equal(t, []uint32{1}, m.IdFor("a"))
+
+		cloned := m.Clone()
+		assert.False(t, cloned.SortedAndUnique())
+		assert.Equal(t, []uint32{0}, cloned.IdFor("b"))
+		assert.Equal(t, []uint32{1}, cloned.IdFor("a"))
+	})
+
+	t.Run("sorted_flag_with_duplicate_keys_legacy_compat", func(t *testing.T) {
+		// Payloads written by earlier arrow-go releases via NewBuilderFromMeta on
+		// duplicate keys could have sorted_strings=1 with ["a", "a"]. NewMetadata
+		// must keep reading them while falling back to linear IdFor.
+		raw := []byte{0x11, 0x02, 0x00, 0x01, 0x02, 'a', 'a'}
+		m, err := variant.NewMetadata(raw)
+		require.NoError(t, err)
+		assert.False(t, m.SortedAndUnique())
+		assert.Equal(t, []uint32{0, 1}, m.IdFor("a"))
+
+		// Object value referencing duplicate dictionary ID 1 must still decode cleanly.
+		var b variant.Builder
+		start := b.Offset()
+		fields := []variant.FieldEntry{{Key: "a", ID: 1, Offset: 0}}
+		require.NoError(t, b.AppendInt(7))
+		require.NoError(t, b.FinishObject(start, fields))
+		v, err := variant.New(raw, b.BuildWithoutMeta())
+		require.NoError(t, err)
+		obj := v.Value().(variant.ObjectValue)
+		f, err := obj.ValueByKey("a")
+		require.NoError(t, err)
+		assert.Equal(t, int8(7), f.Value.Value())
+	})
 }
 
 func TestBuilderFromMetaDuplicateKeysAndIsolation(t *testing.T) {

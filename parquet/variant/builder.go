@@ -874,8 +874,9 @@ func (b *Builder) Build() (Value, error) {
 	meta := make([]byte, metadataSize)
 
 	meta[0] = supportedVersion | ((offsetSize - 1) << 6)
-	if nkeys > 0 && isStrictlySortedKeys(b.dictKeys) {
-		meta[0] |= 1 << 4
+	sortedUnique := nkeys > 0 && isStrictlySortedKeys(b.dictKeys)
+	if sortedUnique {
+		meta[0] |= sortedStrMask
 	}
 	writeOffset(meta[1:], nkeys, offsetSize)
 
@@ -889,8 +890,9 @@ func (b *Builder) Build() (Value, error) {
 	return Value{
 		value: b.buf.Bytes(),
 		meta: Metadata{
-			data: meta,
-			keys: b.dictKeys,
+			data:         meta,
+			keys:         b.dictKeys,
+			sortedUnique: sortedUnique,
 		},
 	}, nil
 }

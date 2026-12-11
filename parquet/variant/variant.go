@@ -146,8 +146,9 @@ var (
 // Metadata represents the dictionary part of a variant value, which stores
 // the keys used in object values.
 type Metadata struct {
-	data []byte
-	keys [][]byte
+	data         []byte
+	keys         [][]byte
+	sortedUnique bool
 }
 
 // NewMetadata creates a Metadata instance from a raw byte slice.
@@ -168,7 +169,7 @@ func NewMetadata(data []byte) (Metadata, error) {
 
 // Clone creates a deep copy of the metadata.
 func (m *Metadata) Clone() Metadata {
-	clone := Metadata{data: bytes.Clone(m.data)}
+	clone := Metadata{data: bytes.Clone(m.data), sortedUnique: m.sortedUnique}
 	if len(clone.data) > 0 && len(m.keys) > 0 {
 		if err := clone.loadDictionary(clone.OffsetSize()); err == nil {
 			return clone
@@ -202,12 +203,13 @@ func (m *Metadata) loadDictionary(offsetSz uint8) error {
 		return fmt.Errorf("%w: first offset must be zero: %d", ErrInvalidMetadata, first)
 	}
 
+	sortedAndUnique := m.data[0]&sortedStrMask != 0
 	if dictSize == 0 {
 		m.keys = nil
+		m.sortedUnique = sortedAndUnique
 		return nil
 	}
 
-	sortedAndUnique := m.SortedAndUnique()
 	m.keys = make([][]byte, dictSize)
 	offsetStart := uint32(0)
 	for i := range dictSize {
@@ -224,12 +226,16 @@ func (m *Metadata) loadDictionary(offsetSz uint8) error {
 
 		m.keys[i] = m.data[valuesStart+uint64(offsetStart) : valuesStart+uint64(end)]
 		if sortedAndUnique && i > 0 && bytes.Compare(m.keys[i-1], m.keys[i]) >= 0 {
-			return fmt.Errorf("%w: dictionary keys are not strictly sorted and unique at index %d",
-				ErrInvalidMetadata, i)
+			// Ignore an inconsistent sorted_strings hint rather than failing
+			// NewMetadata so files written by earlier releases (e.g., duplicate
+			// keys via NewBuilderFromMeta) remain readable and fall back to a
+			// linear IdFor scan.
+			sortedAndUnique = false
 		}
 		offsetStart = end
 	}
 
+	m.sortedUnique = sortedAndUnique
 	return nil
 }
 
@@ -239,8 +245,9 @@ func (m Metadata) Bytes() []byte { return m.data }
 // Version returns the metadata format version.
 func (m Metadata) Version() uint8 { return m.data[0] & versionMask }
 
-// SortedAndUnique returns whether the keys in the metadata dictionary are sorted and unique.
-func (m Metadata) SortedAndUnique() bool { return m.data[0]&sortedStrMask != 0 }
+// SortedAndUnique returns whether the keys in the metadata dictionary are
+// marked sorted_strings=1 and verified to be strictly sorted and unique.
+func (m Metadata) SortedAndUnique() bool { return m.sortedUnique }
 
 // OffsetSize returns the size in bytes used to store offsets in the metadata.
 func (m Metadata) OffsetSize() uint8 {
