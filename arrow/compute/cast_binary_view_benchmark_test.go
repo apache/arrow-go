@@ -70,3 +70,33 @@ func BenchmarkBinaryViewToBinaryMaterialization(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkBinaryToViewCast(b *testing.B) {
+	const count = 64 * 1024
+	for _, payloadSize := range []int{8, 32, 256} {
+		for _, nullEvery := range []int{0, 10} {
+			name := strings.Repeat("x", payloadSize)
+			values := make([]string, count)
+			valid := make([]bool, count)
+			for i := range values {
+				values[i] = name
+				valid[i] = nullEvery == 0 || i%nullEvery != 0
+			}
+			b.Run(fmt.Sprintf("bytes=%d/null-every=%d", payloadSize, nullEvery), func(b *testing.B) {
+				input := newCastBufferTestInput(memory.DefaultAllocator, arrow.BinaryTypes.String, values, valid)
+				defer input.Release()
+				b.SetBytes(int64(count * payloadSize))
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					out, err := compute.CastArray(context.Background(), input,
+						compute.SafeCastOptions(arrow.BinaryTypes.StringView))
+					if err != nil {
+						b.Fatal(err)
+					}
+					out.Release()
+				}
+			})
+		}
+	}
+}
