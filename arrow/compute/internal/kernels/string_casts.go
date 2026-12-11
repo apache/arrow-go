@@ -289,7 +289,7 @@ func boolToStringCastExec(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 		var total int64
 		bitutils.VisitBitBlocks(input.Buffers[0].Buf, input.Offset, input.Len,
 			func(pos int64) {
-				if bitutil.BitIsSet(input.Buffers[1].Buf, int(pos)) {
+				if bitutil.BitIsSet(input.Buffers[1].Buf, int(input.Offset+pos)) {
 					total += 4
 				} else {
 					total += 5
@@ -302,7 +302,7 @@ func boolToStringCastExec(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 
 	bitutils.VisitBitBlocks(input.Buffers[0].Buf, input.Offset, input.Len,
 		func(pos int64) {
-			bldr.Append(strconv.FormatBool(bitutil.BitIsSet(input.Buffers[1].Buf, int(pos))))
+			bldr.Append(strconv.FormatBool(bitutil.BitIsSet(input.Buffers[1].Buf, int(input.Offset+pos))))
 		}, func() { bldr.AppendNull() })
 
 	arr := bldr.NewArray()

@@ -156,11 +156,13 @@ func ScalarUnaryNotNullBinaryArg[OutT arrow.FixedWidthType, OffsetT int32 | int6
 
 // ScalarUnaryBoolArg is like ScalarUnary except it specifically expects a
 // function that takes a byte slice since booleans arrays are represented
-// as a bitmap.
-func ScalarUnaryBoolArg[OutT arrow.FixedWidthType](op func(*exec.KernelCtx, []byte, []OutT) error) exec.ArrayKernelExec {
+// as a bitmap. The function is also passed the bit offset of the first
+// input value in that bitmap, which is not zero when the input is sliced.
+func ScalarUnaryBoolArg[OutT arrow.FixedWidthType](op func(*exec.KernelCtx, []byte, int64, []OutT) error) exec.ArrayKernelExec {
 	return func(ctx *exec.KernelCtx, input *exec.ExecSpan, out *exec.ExecResult) error {
+		arg0 := &input.Values[0].Array
 		outData := exec.GetSpanValues[OutT](out, 1)
-		return op(ctx, input.Values[0].Array.Buffers[1].Buf, outData)
+		return op(ctx, arg0.Buffers[1].Buf, arg0.Offset, outData)
 	}
 }
 
