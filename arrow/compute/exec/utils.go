@@ -286,6 +286,7 @@ func NewFSBIter(arr *ArraySpan) ArrayIter[[]byte] {
 	return &FSBIter{
 		Data:  arr.Buffers[1].Buf,
 		Width: arr.Type.(arrow.FixedWidthDataType).Bytes(),
+		Pos:   arr.Offset,
 	}
 }
 

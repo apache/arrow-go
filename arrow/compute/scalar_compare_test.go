@@ -1233,6 +1233,70 @@ func (c *CompareFixedSizeBinary) TestArrayArray() {
 	}
 }
 
+// TestSlicedInput compares arrays that don't start at the beginning of their buffers,
+// as slices and as the chunks matched up with an array of another chunk layout.
+func (c *CompareFixedSizeBinary) TestSlicedInput() {
+	ty := &arrow.FixedSizeBinaryType{ByteWidth: 3}
+	fromJSON := func(dt arrow.DataType, str string) arrow.Array {
+		arr, _, err := array.FromJSON(c.mem, dt, strings.NewReader(str))
+		c.Require().NoError(err)
+		return arr
+	}
+
+	// base64 for ["abd", "aba", "abc", "abd", null] and ["aba", "abd", "abd", "abc", "aba", "abc"]
+	lhs := fromJSON(ty, `["YWJk", "YWJh", "YWJj", "YWJk", null]`)
+	defer lhs.Release()
+	rhs := fromJSON(ty, `["YWJh", "YWJk", "YWJk", "YWJj", "YWJh", "YWJj"]`)
+	defer rhs.Release()
+
+	// ["aba", "abc", "abd", null] and ["abd", "abc", "aba", "abc"]
+	lhsSlice, rhsSlice := array.NewSlice(lhs, 1, 5), array.NewSlice(rhs, 2, 6)
+	defer lhsSlice.Release()
+	defer rhsSlice.Release()
+	abc, err := scalar.MakeScalarParam([]byte("abc"), ty)
+	c.Require().NoError(err)
+
+	// [["aba"], ["abc", "abd", null]]
+	chunk0, chunk1 := array.NewSlice(lhs, 1, 2), array.NewSlice(lhs, 2, 5)
+	defer chunk0.Release()
+	defer chunk1.Release()
+	lhsChunked := arrow.NewChunked(ty, []arrow.Array{chunk0, chunk1})
+	defer lhsChunked.Release()
+
+	for _, tc := range []struct {
+		op                           kernels.CompareOperator
+		arrArr, arrScalar, scalarArr string
+	}{
+		{kernels.CmpEQ, `[false, true, false, null]`, `[false, true, false, null]`, `[false, true, false, true]`},
+		{kernels.CmpNE, `[true, false, true, null]`, `[true, false, true, null]`, `[true, false, true, false]`},
+		{kernels.CmpLT, `[true, false, false, null]`, `[true, false, false, null]`, `[true, false, false, false]`},
+		{kernels.CmpLE, `[true, true, false, null]`, `[true, true, false, null]`, `[true, true, false, true]`},
+		{kernels.CmpGT, `[false, false, true, null]`, `[false, false, true, null]`, `[false, false, true, false]`},
+		{kernels.CmpGE, `[false, true, true, null]`, `[false, true, true, null]`, `[false, true, true, true]`},
+	} {
+		c.Run(tc.op.String(), func() {
+			lhsDatum := compute.NewDatumWithoutOwning(lhsSlice)
+			rhsDatum := compute.NewDatumWithoutOwning(rhsSlice)
+
+			arrArr := fromJSON(arrow.FixedWidthTypes.Boolean, tc.arrArr)
+			defer arrArr.Release()
+			c.validateCompareDatum(tc.op, lhsDatum, rhsDatum, compute.NewDatumWithoutOwning(arrArr))
+
+			arrScalar := fromJSON(arrow.FixedWidthTypes.Boolean, tc.arrScalar)
+			defer arrScalar.Release()
+			c.validateCompareDatum(tc.op, lhsDatum, compute.NewDatumWithoutOwning(abc), compute.NewDatumWithoutOwning(arrScalar))
+
+			scalarArr := fromJSON(arrow.FixedWidthTypes.Boolean, tc.scalarArr)
+			defer scalarArr.Release()
+			c.validateCompareDatum(tc.op, compute.NewDatumWithoutOwning(abc), rhsDatum, compute.NewDatumWithoutOwning(scalarArr))
+
+			chunked := arrow.NewChunked(arrow.FixedWidthTypes.Boolean, []arrow.Array{arrArr})
+			defer chunked.Release()
+			c.validateCompareDatum(tc.op, compute.NewDatumWithoutOwning(lhsChunked), rhsDatum, compute.NewDatumWithoutOwning(chunked))
+		})
+	}
+}
+
 type CompareStringSuite struct {
 	CompareSuite
 }
