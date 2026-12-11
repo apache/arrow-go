@@ -51,8 +51,8 @@ type Builder struct {
 func NewBuilderFromMeta(m Metadata) *Builder {
 	b := new(Builder)
 
-	b.dictKeys = m.keys
-	b.dict = make(map[string]uint32)
+	b.dictKeys = slices.Clone(m.keys)
+	b.dict = make(map[string]uint32, len(m.keys))
 	for i, key := range m.keys {
 		b.dict[string(key)] = uint32(i)
 		b.totalDictSize += len(key)
@@ -705,11 +705,11 @@ func (b *Builder) FinishObject(start int, fields []FieldEntry) error {
 		// maintain a list of distinct keys in-place
 		for i := 1; i < sz; i++ {
 			maxID = max(maxID, fields[i].ID)
-			if fields[i].ID == fields[i-1].ID {
+			if fields[i].Key == fields[distinctPos].Key {
 				// found a duplicate key. keep the
 				// field with a greater offset
 				if fields[distinctPos].Offset < fields[i].Offset {
-					fields[distinctPos].Offset = fields[i].Offset
+					fields[distinctPos] = fields[i]
 				}
 			} else {
 				// found distinct key, add field to the list
@@ -833,6 +833,15 @@ func (b *Builder) BuildWithoutMeta() []byte {
 	return b.buf.Bytes()
 }
 
+func isStrictlySortedKeys(keys [][]byte) bool {
+	for i := 1; i < len(keys); i++ {
+		if bytes.Compare(keys[i-1], keys[i]) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // Build creates a Variant Value from the builder's current state.
 // The returned Value includes both the value data and the metadata (dictionary).
 //
@@ -865,8 +874,9 @@ func (b *Builder) Build() (Value, error) {
 	meta := make([]byte, metadataSize)
 
 	meta[0] = supportedVersion | ((offsetSize - 1) << 6)
-	if nkeys > 0 && slices.IsSortedFunc(b.dictKeys, bytes.Compare) {
-		meta[0] |= 1 << 4
+	sortedUnique := nkeys > 0 && isStrictlySortedKeys(b.dictKeys)
+	if sortedUnique {
+		meta[0] |= sortedStrMask
 	}
 	writeOffset(meta[1:], nkeys, offsetSize)
 
@@ -880,8 +890,9 @@ func (b *Builder) Build() (Value, error) {
 	return Value{
 		value: b.buf.Bytes(),
 		meta: Metadata{
-			data: meta,
-			keys: b.dictKeys,
+			data:         meta,
+			keys:         b.dictKeys,
+			sortedUnique: sortedUnique,
 		},
 	}, nil
 }

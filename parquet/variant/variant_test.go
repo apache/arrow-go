@@ -723,6 +723,26 @@ func TestInvalidMetadata(t *testing.T) {
 			metadata: []byte{0x01, 0x01, 0x00, 0x05},
 			errMsg:   "string data out of range",
 		},
+		{
+			name:     "empty dictionary truncated two-byte offset table",
+			metadata: []byte{0x41, 0x00, 0x00},
+			errMsg:   "offset table out of range",
+		},
+		{
+			name:     "empty dictionary truncated four-byte offset table",
+			metadata: []byte{0xC1, 0x00, 0x00, 0x00, 0x00},
+			errMsg:   "offset table out of range",
+		},
+		{
+			name:     "empty dictionary nonzero first offset",
+			metadata: []byte{0x01, 0x00, 0x05},
+			errMsg:   "first offset must be zero",
+		},
+		{
+			name:     "empty dictionary nonzero two-byte first offset",
+			metadata: []byte{0x41, 0x00, 0x00, 0x05, 0x00},
+			errMsg:   "first offset must be zero",
+		},
 	}
 
 	for _, tt := range tests {
@@ -1252,4 +1272,164 @@ func TestMarshalJSONEmptyArrays(t *testing.T) {
 			assert.JSONEq(t, input, string(out))
 		})
 	}
+}
+
+func TestMetadataEmptyMultiByteOffsetValid(t *testing.T) {
+	nullVal := []byte{primitiveHeader(variant.PrimitiveNull)}
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+	}{
+		{name: "offset_size_1", raw: []byte{0x01, 0x00, 0x00}},
+		{name: "offset_size_2", raw: []byte{0x41, 0x00, 0x00, 0x00, 0x00}},
+		{name: "offset_size_3", raw: []byte{0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+		{name: "offset_size_4", raw: []byte{0xC1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := variant.NewMetadata(tc.raw)
+			require.NoError(t, err)
+			assert.EqualValues(t, 0, m.DictionarySize())
+			assert.Equal(t, len(tc.raw), m.SizeBytes())
+
+			// Concatenated metadata+value splitting via SizeBytes must preserve exact boundaries.
+			concat := append(append([]byte(nil), tc.raw...), nullVal...)
+			parsed, err := variant.NewMetadata(concat)
+			require.NoError(t, err)
+			split := parsed.SizeBytes()
+			assert.Equal(t, tc.raw, concat[:split])
+			assert.Equal(t, nullVal, concat[split:])
+
+			v, err := variant.New(concat[:split], concat[split:])
+			require.NoError(t, err)
+			assert.Equal(t, variant.Null, v.Type())
+		})
+	}
+}
+
+func TestMetadataZeroValueSizeBytes(t *testing.T) {
+	var zero variant.Metadata
+	assert.Equal(t, 0, zero.SizeBytes())
+	assert.False(t, zero.SortedAndUnique())
+}
+
+func TestMetadataInconsistentSortedFlagFallsBackToLinearIdFor(t *testing.T) {
+	t.Run("sorted_flag_with_unsorted_keys", func(t *testing.T) {
+		raw := []byte{0x11, 0x02, 0x00, 0x01, 0x02, 'b', 'a'}
+		rawCopy := bytes.Clone(raw)
+
+		m, err := variant.NewMetadata(raw)
+		require.NoError(t, err)
+		assert.False(t, m.SortedAndUnique())
+		assert.Equal(t, rawCopy, m.Bytes(), "raw metadata bytes must not be mutated")
+		assert.Equal(t, []uint32{0}, m.IdFor("b"))
+		assert.Equal(t, []uint32{1}, m.IdFor("a"))
+
+		cloned := m.Clone()
+		assert.False(t, cloned.SortedAndUnique())
+		assert.Equal(t, []uint32{0}, cloned.IdFor("b"))
+		assert.Equal(t, []uint32{1}, cloned.IdFor("a"))
+	})
+
+	t.Run("sorted_flag_with_duplicate_keys_legacy_compat", func(t *testing.T) {
+		// Payloads written by earlier arrow-go releases via NewBuilderFromMeta on
+		// duplicate keys could have sorted_strings=1 with ["a", "a"]. NewMetadata
+		// must keep reading them while falling back to linear IdFor.
+		raw := []byte{0x11, 0x02, 0x00, 0x01, 0x02, 'a', 'a'}
+		m, err := variant.NewMetadata(raw)
+		require.NoError(t, err)
+		assert.False(t, m.SortedAndUnique())
+		assert.Equal(t, []uint32{0, 1}, m.IdFor("a"))
+
+		// Object value referencing duplicate dictionary ID 1 must still decode cleanly.
+		var b variant.Builder
+		start := b.Offset()
+		fields := []variant.FieldEntry{{Key: "a", ID: 1, Offset: 0}}
+		require.NoError(t, b.AppendInt(7))
+		require.NoError(t, b.FinishObject(start, fields))
+		v, err := variant.New(raw, b.BuildWithoutMeta())
+		require.NoError(t, err)
+		obj := v.Value().(variant.ObjectValue)
+		f, err := obj.ValueByKey("a")
+		require.NoError(t, err)
+		assert.Equal(t, int8(7), f.Value.Value())
+	})
+}
+
+func TestBuilderFromMetaDuplicateKeysAndIsolation(t *testing.T) {
+	// Valid unsorted metadata (sorted_strings=0) containing duplicate key "a" at IDs 0 and 1.
+	dupMetaBytes := []byte{0x01, 0x02, 0x00, 0x01, 0x02, 'a', 'a'}
+	meta, err := variant.NewMetadata(dupMetaBytes)
+	require.NoError(t, err)
+	assert.False(t, meta.SortedAndUnique())
+	assert.Equal(t, []uint32{0, 1}, meta.IdFor("a"))
+
+	// Building from non-unique metadata must NOT set sorted_strings=1.
+	b := variant.NewBuilderFromMeta(meta)
+	require.NoError(t, b.AppendNull())
+	v, err := b.Build()
+	require.NoError(t, err)
+	assert.False(t, v.Metadata().SortedAndUnique(), "duplicate dictionary keys must not set sorted_strings")
+	parsedMeta, err := variant.NewMetadata(v.Metadata().Bytes())
+	require.NoError(t, err)
+	assert.Equal(t, []uint32{0, 1}, parsedMeta.IdFor("a"))
+
+	// Resetting and reusing a builder seeded from existing metadata must not mutate source metadata.
+	b.Reset()
+	require.NoError(t, b.AppendInt(42))
+	reused, err := b.Build()
+	require.NoError(t, err)
+	assert.Equal(t, int8(42), reused.Value())
+	k0, err := meta.KeyAt(0)
+	require.NoError(t, err)
+	k1, err := meta.KeyAt(1)
+	require.NoError(t, err)
+	assert.Equal(t, "a", k0)
+	assert.Equal(t, "a", k1)
+
+	// FinishObject with allowDuplicates=true must deduplicate identical keys across distinct IDs
+	// in both ID orders, preserving the greater offset's value and ID.
+	for _, tc := range []struct {
+		name      string
+		firstID   uint32
+		secondID  uint32
+		firstVal  int64
+		secondVal int64
+	}{
+		{name: "ascending_ids", firstID: 0, secondID: 1, firstVal: 1, secondVal: 2},
+		{name: "descending_ids", firstID: 1, secondID: 0, firstVal: 1, secondVal: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b2 := variant.NewBuilderFromMeta(meta)
+			b2.SetAllowDuplicates(true)
+			start := b2.Offset()
+			fields := []variant.FieldEntry{{Key: "a", ID: tc.firstID, Offset: b2.Offset() - start}}
+			require.NoError(t, b2.AppendInt(tc.firstVal))
+			fields = append(fields, variant.FieldEntry{Key: "a", ID: tc.secondID, Offset: b2.Offset() - start})
+			require.NoError(t, b2.AppendInt(tc.secondVal))
+			require.NoError(t, b2.FinishObject(start, fields))
+
+			objVal, err := b2.Build()
+			require.NoError(t, err)
+			rt, err := variant.New(objVal.Metadata().Bytes(), objVal.Bytes())
+			require.NoError(t, err)
+			obj := rt.Value().(variant.ObjectValue)
+			assert.EqualValues(t, 1, obj.NumElements())
+			f, err := obj.ValueByKey("a")
+			require.NoError(t, err)
+			assert.Equal(t, int8(tc.secondVal), f.Value.Value())
+		})
+	}
+
+	// FinishObject with allowDuplicates=false must reject duplicate keys even with distinct IDs.
+	t.Run("disallow_duplicates_distinct_ids", func(t *testing.T) {
+		b3 := variant.NewBuilderFromMeta(meta)
+		start := b3.Offset()
+		fields := []variant.FieldEntry{{Key: "a", ID: 0, Offset: b3.Offset() - start}}
+		require.NoError(t, b3.AppendInt(1))
+		fields = append(fields, variant.FieldEntry{Key: "a", ID: 1, Offset: b3.Offset() - start})
+		require.NoError(t, b3.AppendInt(2))
+		err := b3.FinishObject(start, fields)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "disallowed duplicate key")
+	})
 }
