@@ -404,6 +404,11 @@ func (c *CastSuite) TestCanCast() {
 	canCast(arrow.Null, []arrow.DataType{types.NewSmallintType()})
 
 	canCast(arrow.FixedWidthTypes.Float16, []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView})
+	for _, from := range append([]arrow.DataType{arrow.FixedWidthTypes.Boolean,
+		arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString,
+		&arrow.Decimal128Type{Precision: 5, Scale: 2}, &arrow.Decimal256Type{Precision: 5, Scale: 2}}, numericTypes...) {
+		canCast(from, []arrow.DataType{arrow.FixedWidthTypes.Float16})
+	}
 	canCast(arrow.FixedWidthTypes.Date32, []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString})
 	canCast(arrow.FixedWidthTypes.Date64, []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString})
 	canCast(arrow.FixedWidthTypes.Timestamp_ns, []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString})
@@ -816,6 +821,38 @@ func (c *CastSuite) TestFloat16ToFloating() {
 	for _, to := range []arrow.DataType{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64} {
 		c.checkCast(arrow.FixedWidthTypes.Float16, to, `[1.5, null, 0.0, -1.5, 5.5]`, `[1.5, null, 0.0, -1.5, 5.5]`)
 	}
+}
+
+func (c *CastSuite) TestCastToFloat16() {
+	f16 := arrow.FixedWidthTypes.Float16
+
+	for _, from := range integerTypes {
+		c.checkCast(from, f16, `[0, null, 1, 127]`, `[0, null, 1, 127]`)
+	}
+	for _, from := range []arrow.DataType{arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64} {
+		c.checkCast(from, f16, `[-2048, 2048]`, `[-2048, 2048]`)
+	}
+	// integers past 2^11 aren't all exactly representable in float16
+	for _, from := range []arrow.DataType{
+		arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Uint16, arrow.PrimitiveTypes.Int32,
+		arrow.PrimitiveTypes.Uint32, arrow.PrimitiveTypes.Int64, arrow.PrimitiveTypes.Uint64,
+	} {
+		c.checkCastFails(from, `[1, null, 2049]`, compute.SafeCastOptions(f16))
+		opts := compute.SafeCastOptions(f16)
+		opts.AllowFloatTruncate = true
+		c.checkCastOpts(from, f16, `[1, null, 2049]`, `[1, null, 2048]`, *opts)
+	}
+
+	for _, from := range floatingTypes {
+		c.checkCast(from, f16, `[1.5, null, 0.0, -1.5, 5.5]`, `[1.5, null, 0.0, -1.5, 5.5]`)
+	}
+	c.checkCast(arrow.FixedWidthTypes.Boolean, f16, `[true, null, false]`, `[1, null, 0]`)
+	for _, from := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString} {
+		c.checkCast(from, f16, `["1.5", null, "-2", "0.25"]`, `[1.5, null, -2, 0.25]`)
+		c.checkCastFails(from, `["1.5", "abc"]`, compute.SafeCastOptions(f16))
+	}
+	c.checkCast(&arrow.Decimal128Type{Precision: 5, Scale: 2}, f16, `["1.50", null, "-3.25"]`, `[1.5, null, -3.25]`)
+	c.checkCast(&arrow.Decimal256Type{Precision: 5, Scale: 2}, f16, `["1.50", null, "-3.25"]`, `[1.5, null, -3.25]`)
 }
 
 func (c *CastSuite) TestIntToFloating() {
