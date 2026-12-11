@@ -552,14 +552,14 @@ func CastDecimalToFloating[OutT constraints.Float](ctx *exec.KernelCtx, batch *e
 	return executor(ctx, batch, out)
 }
 
-func boolToNum[T numeric](_ *exec.KernelCtx, in []byte, out []T) error {
+func boolToNum[T numeric](_ *exec.KernelCtx, in []byte, inOffset int64, out []T) error {
 	var (
 		zero T
 		one  = T(1)
 	)
 
 	for i := range out {
-		if bitutil.BitIsSet(in, i) {
+		if bitutil.BitIsSet(in, int(inOffset)+i) {
 			out[i] = one
 		} else {
 			out[i] = zero
@@ -568,14 +568,14 @@ func boolToNum[T numeric](_ *exec.KernelCtx, in []byte, out []T) error {
 	return nil
 }
 
-func boolToFloat16(_ *exec.KernelCtx, in []byte, out []float16.Num) error {
+func boolToFloat16(_ *exec.KernelCtx, in []byte, inOffset int64, out []float16.Num) error {
 	var (
 		zero float16.Num
 		one  = float16.New(1)
 	)
 
 	for i := range out {
-		if bitutil.BitIsSet(in, i) {
+		if bitutil.BitIsSet(in, int(inOffset)+i) {
 			out[i] = one
 		} else {
 			out[i] = zero

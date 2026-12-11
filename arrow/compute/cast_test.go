@@ -3596,6 +3596,41 @@ func (c *CastSuite) TestBooleanToNumber() {
 	}
 }
 
+func (c *CastSuite) TestBooleanSliced() {
+	// Every value before the slices is true, so a cast which reads the value
+	// bitmap from bit 0 instead of from the slice offset turns the false
+	// value at index 9 into a true one. Offset 9 starts the slice in the
+	// second byte of the bitmap.
+	arr, _, _ := array.FromJSON(c.mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(
+		`[true, true, true, true, true, true, true, true, true, false, null, true]`))
+	defer arr.Release()
+
+	tests := []struct {
+		offset  int64
+		numbers string
+		text    string
+	}{
+		{3, `[1, 1, 1, 1, 1, 1, 0, null, 1]`,
+			`["true", "true", "true", "true", "true", "true", "false", null, "true"]`},
+		{9, `[0, null, 1]`, `["false", null, "true"]`},
+	}
+	for _, tt := range tests {
+		sliced := array.NewSlice(arr, tt.offset, int64(arr.Len()))
+		defer sliced.Release()
+
+		for _, dt := range numericTypes {
+			c.Run(fmt.Sprintf("%s/offset=%d", dt, tt.offset), func() {
+				c.checkCastArr(sliced, dt, tt.numbers, *compute.DefaultCastOptions(true))
+			})
+		}
+		for _, dt := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView} {
+			c.Run(fmt.Sprintf("%s/offset=%d", dt, tt.offset), func() {
+				c.checkCastArr(sliced, dt, tt.text, *compute.DefaultCastOptions(true))
+			})
+		}
+	}
+}
+
 func (c *CastSuite) TestIdentityCasts() {
 	c.checkCastSelfZeroCopy(arrow.FixedWidthTypes.Boolean, `[false, true, null, false]`)
 
