@@ -240,7 +240,10 @@ func (f *Reader) parseMetaData() error {
 		if err != nil {
 			return err
 		}
-		algo := fileCryptoMetadata.EncryptionAlgorithm()
+		algo, err := fileCryptoMetadata.EncryptionAlgorithmChecked()
+		if err != nil {
+			return err
+		}
 		fileAad, err := f.handleAadPrefix(fileDecryptProps, &algo)
 		if err != nil {
 			return err
@@ -292,7 +295,10 @@ func (f *Reader) handleAadPrefix(fileDecrypt *parquet.FileDecryptionProperties, 
 
 func (f *Reader) parseMetaDataEncryptedFilePlaintextFooter(decryptProps *parquet.FileDecryptionProperties, data []byte) error {
 	if decryptProps != nil {
-		algo := f.metadata.EncryptionAlgorithm()
+		algo, err := f.metadata.EncryptionAlgorithmChecked()
+		if err != nil {
+			return err
+		}
 		fileAad, err := f.handleAadPrefix(decryptProps, &algo)
 		if err != nil {
 			return err

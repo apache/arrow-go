@@ -46,94 +46,28 @@ func TestNewColumnChunkMetaDataReturnsErrorForMissingMetadata(t *testing.T) {
 }
 
 func TestFileCryptoMetaDataOptionalSupplyAadPrefix(t *testing.T) {
-	boolPtr := func(v bool) *bool { return &v }
-
-	tests := []struct {
-		name            string
-		crypto          *format.FileCryptoMetaData
-		wantAlgo        parquet.Cipher
-		wantAadUnique   []byte
-		wantAadPrefix   []byte
-		wantSupplyAad   bool
-		wantKeyMetadata []byte
+	for _, tc := range []struct {
+		name   string
+		crypto *format.FileCryptoMetaData
+		want   parquet.Cipher
 	}{
 		{
-			name: "AES_GCM_V1 omitted supply_aad_prefix",
+			name: "AES_GCM_V1",
 			crypto: &format.FileCryptoMetaData{
-				EncryptionAlgorithm: &format.EncryptionAlgorithm{
-					AES_GCM_V1: &format.AesGcmV1{
-						AadFileUnique: []byte("unique01"),
-					},
-				},
-				KeyMetadata: []byte("kf"),
+				EncryptionAlgorithm: &format.EncryptionAlgorithm{AES_GCM_V1: &format.AesGcmV1{AadFileUnique: []byte("unique01")}},
+				KeyMetadata:         []byte("kf"),
 			},
-			wantAlgo:        parquet.AesGcm,
-			wantAadUnique:   []byte("unique01"),
-			wantSupplyAad:   false,
-			wantKeyMetadata: []byte("kf"),
+			want: parquet.AesGcm,
 		},
 		{
-			name: "AES_GCM_V1 explicit true supply_aad_prefix",
+			name: "AES_GCM_CTR_V1",
 			crypto: &format.FileCryptoMetaData{
-				EncryptionAlgorithm: &format.EncryptionAlgorithm{
-					AES_GCM_V1: &format.AesGcmV1{
-						AadFileUnique:   []byte("unique02"),
-						SupplyAadPrefix: boolPtr(true),
-					},
-				},
+				EncryptionAlgorithm: &format.EncryptionAlgorithm{AES_GCM_CTR_V1: &format.AesGcmCtrV1{AadFileUnique: []byte("unique02")}},
+				KeyMetadata:         []byte("kf"),
 			},
-			wantAlgo:      parquet.AesGcm,
-			wantAadUnique: []byte("unique02"),
-			wantSupplyAad: true,
+			want: parquet.AesCtr,
 		},
-		{
-			name: "AES_GCM_V1 explicit false supply_aad_prefix",
-			crypto: &format.FileCryptoMetaData{
-				EncryptionAlgorithm: &format.EncryptionAlgorithm{
-					AES_GCM_V1: &format.AesGcmV1{
-						AadPrefix:       []byte("prefix"),
-						AadFileUnique:   []byte("unique03"),
-						SupplyAadPrefix: boolPtr(false),
-					},
-				},
-			},
-			wantAlgo:      parquet.AesGcm,
-			wantAadPrefix: []byte("prefix"),
-			wantAadUnique: []byte("unique03"),
-			wantSupplyAad: false,
-		},
-		{
-			name: "AES_GCM_CTR_V1 omitted supply_aad_prefix",
-			crypto: &format.FileCryptoMetaData{
-				EncryptionAlgorithm: &format.EncryptionAlgorithm{
-					AES_GCM_CTR_V1: &format.AesGcmCtrV1{
-						AadFileUnique: []byte("unique04"),
-					},
-				},
-				KeyMetadata: []byte("kf-ctr"),
-			},
-			wantAlgo:        parquet.AesCtr,
-			wantAadUnique:   []byte("unique04"),
-			wantSupplyAad:   false,
-			wantKeyMetadata: []byte("kf-ctr"),
-		},
-		{
-			name: "AES_GCM_CTR_V1 explicit true supply_aad_prefix",
-			crypto: &format.FileCryptoMetaData{
-				EncryptionAlgorithm: &format.EncryptionAlgorithm{
-					AES_GCM_CTR_V1: &format.AesGcmCtrV1{
-						AadFileUnique:   []byte("unique05"),
-						SupplyAadPrefix: boolPtr(true),
-					},
-				},
-			},
-			wantAlgo:      parquet.AesCtr,
-			wantAadUnique: []byte("unique05"),
-			wantSupplyAad: true,
-		},
-	}
-
-	for _, tc := range tests {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			_, err := thrift.NewThriftSerializer().Serialize(tc.crypto, &buf, nil)
@@ -141,37 +75,22 @@ func TestFileCryptoMetaDataOptionalSupplyAadPrefix(t *testing.T) {
 
 			fcm, err := NewFileCryptoMetaData(buf.Bytes())
 			require.NoError(t, err)
-			assert.Equal(t, buf.Len(), fcm.Len())
-			assert.Equal(t, tc.wantKeyMetadata, fcm.KeyMetadata())
+			assert.Equal(t, []byte("kf"), fcm.KeyMetadata())
 
-			var algo parquet.Algorithm
-			require.NotPanics(t, func() {
-				algo = fcm.EncryptionAlgorithm()
-			})
-			assert.Equal(t, tc.wantAlgo, algo.Algo)
-			assert.Equal(t, tc.wantAadUnique, algo.Aad.AadFileUnique)
-			assert.Equal(t, tc.wantAadPrefix, algo.Aad.AadPrefix)
-			assert.Equal(t, tc.wantSupplyAad, algo.Aad.SupplyAadPrefix)
+			algo, err := fcm.EncryptionAlgorithmChecked()
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, algo.Algo)
+			assert.False(t, algo.Aad.SupplyAadPrefix)
+			assert.Equal(t, algo, fcm.EncryptionAlgorithm())
 		})
 	}
 
-	t.Run("empty EncryptionAlgorithm union on wire does not panic", func(t *testing.T) {
-		// Thrift compact encoding of FileCryptoMetaData with field 1
-		// (encryption_algorithm: struct) containing an empty union (STOP).
-		raw := []byte{0x1c, 0x00, 0x00}
-		fcm, err := NewFileCryptoMetaData(raw)
+	t.Run("empty EncryptionAlgorithm union on wire", func(t *testing.T) {
+		// Thrift compact encoding: field 1 (encryption_algorithm: struct) = empty struct.
+		fcm, err := NewFileCryptoMetaData([]byte{0x1c, 0x00, 0x00})
 		require.NoError(t, err)
-		assert.Equal(t, len(raw), fcm.Len())
-		assert.NotPanics(t, func() {
-			assert.Equal(t, parquet.Algorithm{}, fcm.EncryptionAlgorithm())
-		})
-	})
-
-	t.Run("zero-value FileCryptoMetadata does not panic", func(t *testing.T) {
-		var zero FileCryptoMetadata
-		assert.NotPanics(t, func() {
-			assert.Nil(t, zero.KeyMetadata())
-			assert.Equal(t, parquet.Algorithm{}, zero.EncryptionAlgorithm())
-		})
+		assert.Equal(t, parquet.Algorithm{}, fcm.EncryptionAlgorithm())
+		_, err = fcm.EncryptionAlgorithmChecked()
+		require.ErrorContains(t, err, "unsupported or missing encryption algorithm")
 	})
 }

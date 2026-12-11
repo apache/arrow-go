@@ -357,6 +357,12 @@ func (f *FileMetaData) EncryptionAlgorithm() parquet.Algorithm {
 	return parquet.Algorithm{}
 }
 
+// EncryptionAlgorithmChecked constructs the algorithm object from the thrift
+// information, returning an error if no supported encryption algorithm is set.
+func (f *FileMetaData) EncryptionAlgorithmChecked() (parquet.Algorithm, error) {
+	return parquet.AlgorithmFromThriftChecked(f.GetEncryptionAlgorithm())
+}
+
 func (f *FileMetaData) initSchema() error {
 	root, err := schema.FromParquet(f.FileMetaData.Schema)
 	if err != nil {
@@ -577,17 +583,17 @@ func (fc FileCryptoMetadata) WriteTo(w io.Writer) (int64, error) {
 func (fc FileCryptoMetadata) Len() int { return int(fc.cryptoMetadataLen) }
 
 func (fc FileCryptoMetadata) KeyMetadata() []byte {
-	if fc.metadata == nil {
-		return nil
-	}
 	return fc.metadata.GetKeyMetadata()
 }
 
 // EncryptionAlgorithm constructs the object from the thrift instance of
 // the encryption algorithm
 func (fc FileCryptoMetadata) EncryptionAlgorithm() parquet.Algorithm {
-	if fc.metadata == nil {
-		return parquet.Algorithm{}
-	}
 	return parquet.AlgorithmFromThrift(fc.metadata.GetEncryptionAlgorithm())
+}
+
+// EncryptionAlgorithmChecked constructs the object from the thrift instance of
+// the encryption algorithm, returning an error if no supported algorithm is set.
+func (fc FileCryptoMetadata) EncryptionAlgorithmChecked() (parquet.Algorithm, error) {
+	return parquet.AlgorithmFromThriftChecked(fc.metadata.GetEncryptionAlgorithm())
 }

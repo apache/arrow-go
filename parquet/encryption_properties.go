@@ -18,6 +18,7 @@ package parquet
 
 import (
 	"crypto/rand"
+	"errors"
 	"unicode/utf8"
 
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
@@ -477,24 +478,31 @@ func (e Algorithm) ToThrift() *format.EncryptionAlgorithm {
 
 // AlgorithmFromThrift converts the thrift object to the Algorithm struct for easier usage.
 func AlgorithmFromThrift(enc *format.EncryptionAlgorithm) (ret Algorithm) {
+	ret, _ = AlgorithmFromThriftChecked(enc)
+	return
+}
+
+// AlgorithmFromThriftChecked converts the thrift object to the Algorithm struct,
+// returning an error if enc is nil or has no supported algorithm variant set.
+func AlgorithmFromThriftChecked(enc *format.EncryptionAlgorithm) (ret Algorithm, err error) {
 	if enc == nil {
-		return
+		return Algorithm{}, errors.New("parquet: unsupported or missing encryption algorithm")
 	}
 	if enc.IsSetAES_GCM_V1() {
 		ret.Algo = AesGcm
 		ret.Aad.AadFileUnique = enc.AES_GCM_V1.GetAadFileUnique()
 		ret.Aad.AadPrefix = enc.AES_GCM_V1.GetAadPrefix()
 		ret.Aad.SupplyAadPrefix = enc.AES_GCM_V1.GetSupplyAadPrefix()
-		return
+		return ret, nil
 	}
 	if enc.IsSetAES_GCM_CTR_V1() {
 		ret.Algo = AesCtr
 		ret.Aad.AadFileUnique = enc.AES_GCM_CTR_V1.GetAadFileUnique()
 		ret.Aad.AadPrefix = enc.AES_GCM_CTR_V1.GetAadPrefix()
 		ret.Aad.SupplyAadPrefix = enc.AES_GCM_CTR_V1.GetSupplyAadPrefix()
-		return
+		return ret, nil
 	}
-	return
+	return Algorithm{}, errors.New("parquet: unsupported or missing encryption algorithm")
 }
 
 // FileEncryptionProperties describe how to encrypt a parquet file when writing data.
