@@ -197,7 +197,7 @@ type ArrowReadProperties struct {
 	// when Parallel is true. Ignored when Parallel is false.
 	// When <= 0, concurrency is uncapped (one goroutine per column/field).
 	// When == 1, reads take the serial path without spawning goroutines.
-	// At each fan-out level the budget is divided across active sibling workers
+	// At each fan-out level the budget is divided across sibling workers
 	// so nested structs can use leftover concurrency without exceeding MaxConcurrency.
 	// When PreBuffer is enabled, pre-buffering I/O is governed separately by CacheOptions.MaxConcurrency.
 	MaxConcurrency int

@@ -106,6 +106,10 @@ func (e *encoder) Bytes() []byte { return e.sink.Bytes() }
 func (e *encoder) Reset() { e.sink.Reset(0) }
 
 const (
+	// minDictIdxCap avoids repeated index-buffer growth on small batches, at the
+	// cost of reserving 32 KiB (8,192 indices via bitutil.NextPowerOf2) per
+	// dictionary column on first write, which can matter on wide schemas,
+	// especially with non-Go allocators that bypass dictIdxBufferPool.
 	minDictIdxCap           = 4096
 	maxPooledIdxBufferBytes = 4 << 20
 )

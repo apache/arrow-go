@@ -424,7 +424,7 @@ func (d *Dictionary) setData(data *Data) {
 }
 
 // Dictionary returns the values array that makes up the dictionary for this
-// array.
+// array. It returns nil for an empty dictionary array with no dictionary data.
 func (d *Dictionary) Dictionary() arrow.Array {
 	if d.dictDone.Load() {
 		return d.dict

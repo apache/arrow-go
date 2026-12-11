@@ -253,9 +253,9 @@ func readExactAt(r io.ReaderAt, offset, length int64) ([]byte, error) {
 // PreBuffer is called again.
 //
 // Calling PreBuffer replaces any existing plan on the reader (and clears it
-// when rowGroups or columns is empty). Any existing reader using this Reader
-// falls back to per-column reads for row groups or columns not in the active
-// plan.
+// when rowGroups or columns is empty). RowGroupReader instances already created
+// from this Reader read row groups or columns outside the active plan directly,
+// one column at a time.
 func (f *Reader) PreBuffer(rowGroups, columns []int, opts parquet.CacheOptions) error {
 	norm, err := normalizeCacheOptions(opts)
 	if err != nil {

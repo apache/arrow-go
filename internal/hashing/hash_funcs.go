@@ -25,6 +25,7 @@ import (
 )
 
 func hash[T fixedLenMemoTypes](val T) uint64 {
+	// Compile-time integer vs. float check, constant-folded per type (integer 1/2 == 0, float 1/2 == 0.5).
 	if T(1)/T(2) != 0 {
 		return hashFloat(float64(val))
 	}
