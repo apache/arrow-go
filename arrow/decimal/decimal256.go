@@ -213,10 +213,15 @@ func fromFloatLiteral256(v string, prec, scale int32) (n Decimal256, err error) 
 }
 
 func Decimal256FromFloat32(v float32, prec, scale int32) (Decimal256, error) {
-	debug.Assert(prec > 0 && prec <= 76, "invalid precision for converting to decimal256")
-
-	if math.IsInf(float64(v), 0) {
-		return Decimal256{}, fmt.Errorf("cannot convert %f to decimal256", v)
+	if prec <= 0 || prec > maxPrecision256 {
+		return Decimal256{}, fmt.Errorf("invalid precision %d for converting float to decimal256", prec)
+	}
+	f64 := float64(v)
+	if math.IsNaN(f64) || math.IsInf(f64, 0) {
+		return Decimal256{}, fmt.Errorf("cannot convert %f to decimal256", f64)
+	}
+	if v == 0 {
+		return Decimal256{}, nil
 	}
 
 	if v < 0 {
@@ -230,10 +235,14 @@ func Decimal256FromFloat32(v float32, prec, scale int32) (Decimal256, error) {
 }
 
 func Decimal256FromFloat(v float64, prec, scale int32) (Decimal256, error) {
-	debug.Assert(prec > 0 && prec <= 76, "invalid precision for converting to decimal256")
-
-	if math.IsInf(v, 0) {
+	if prec <= 0 || prec > maxPrecision256 {
+		return Decimal256{}, fmt.Errorf("invalid precision %d for converting float to decimal256", prec)
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return Decimal256{}, fmt.Errorf("cannot convert %f to decimal256", v)
+	}
+	if v == 0 {
+		return Decimal256{}, nil
 	}
 
 	if v < 0 {
@@ -324,8 +333,7 @@ var scaleMultipliersBig256 = func() (out [len(scaleMultipliers256)]*big.Int) {
 }()
 
 func fromPositiveFloat64_256(v float64, prec, scale int32) (Decimal256, error) {
-	// a negative precision keeps the float64 path below, as before
-	if scale >= 0 && scale <= int32(MaxScale[Decimal256]()) && prec >= 0 {
+	if scale >= 0 && scale <= int32(MaxScale[Decimal256]()) {
 		// Round the exact product v*10^scale to nearest even. Multiplying in
 		// float64 can lose coefficient digits before rounding.
 		if hi, lo, ok := roundScaledFloat64(v, scale); ok {
