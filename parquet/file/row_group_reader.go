@@ -210,9 +210,14 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 		return pr, pr.init(col.Compression(), &ctx)
 	}
 
-	// column encrypted with it's own key
-	columnKeyMeta := cryptoMetadata.GetENCRYPTION_WITH_COLUMN_KEY().KeyMetadata
-	columnPath := cryptoMetadata.GetENCRYPTION_WITH_COLUMN_KEY().PathInSchema
+	if !cryptoMetadata.IsSetENCRYPTION_WITH_COLUMN_KEY() {
+		return nil, errors.New("parquet: column crypto metadata has neither footer key nor column key encryption set")
+	}
+
+	// column encrypted with its own key
+	colKey := cryptoMetadata.GetENCRYPTION_WITH_COLUMN_KEY()
+	columnKeyMeta := colKey.GetKeyMetadata()
+	columnPath := colKey.GetPathInSchema()
 
 	metaDecryptor, err := r.fileDecryptor.GetColumnMetaDecryptor(parquet.ColumnPath(columnPath).String(), string(columnKeyMeta), "")
 	if err != nil {

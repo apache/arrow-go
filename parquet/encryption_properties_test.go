@@ -21,7 +21,9 @@ import (
 
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
+	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -214,4 +216,91 @@ func TestUsingExplicitFooterAndColumnKeys(t *testing.T) {
 	assert.Equal(t, FooterEncryptionKey, props.FooterKey())
 	assert.Equal(t, ColumnEncryptionKey1, props.ColumnKey(colPath1))
 	assert.Equal(t, ColumnEncryptionKey2, props.ColumnKey(colPath2))
+}
+
+func TestAlgorithmFromThriftOptionalSupplyAadPrefix(t *testing.T) {
+	t.Parallel()
+
+	boolPtr := func(v bool) *bool { return &v }
+
+	tests := []struct {
+		name           string
+		enc            *format.EncryptionAlgorithm
+		wantAlgo       parquet.Cipher
+		wantAadPrefix  []byte
+		wantAadUnique  []byte
+		wantSupplyAad  bool
+		wantCheckedErr bool
+	}{
+		{
+			name:          "AES_GCM_V1 omitted supply_aad_prefix",
+			enc:           &format.EncryptionAlgorithm{AES_GCM_V1: &format.AesGcmV1{AadFileUnique: []byte("unique01")}},
+			wantAlgo:      parquet.AesGcm,
+			wantAadUnique: []byte("unique01"),
+		},
+		{
+			name:          "AES_GCM_V1 explicit false",
+			enc:           &format.EncryptionAlgorithm{AES_GCM_V1: &format.AesGcmV1{AadPrefix: []byte("prefix"), AadFileUnique: []byte("unique02"), SupplyAadPrefix: boolPtr(false)}},
+			wantAlgo:      parquet.AesGcm,
+			wantAadPrefix: []byte("prefix"),
+			wantAadUnique: []byte("unique02"),
+		},
+		{
+			name:          "AES_GCM_V1 explicit true",
+			enc:           &format.EncryptionAlgorithm{AES_GCM_V1: &format.AesGcmV1{AadPrefix: []byte("prefix"), AadFileUnique: []byte("unique03"), SupplyAadPrefix: boolPtr(true)}},
+			wantAlgo:      parquet.AesGcm,
+			wantAadPrefix: []byte("prefix"),
+			wantAadUnique: []byte("unique03"),
+			wantSupplyAad: true,
+		},
+		{
+			name:          "AES_GCM_CTR_V1 omitted supply_aad_prefix",
+			enc:           &format.EncryptionAlgorithm{AES_GCM_CTR_V1: &format.AesGcmCtrV1{AadFileUnique: []byte("unique04")}},
+			wantAlgo:      parquet.AesCtr,
+			wantAadUnique: []byte("unique04"),
+		},
+		{
+			name:          "AES_GCM_CTR_V1 explicit false",
+			enc:           &format.EncryptionAlgorithm{AES_GCM_CTR_V1: &format.AesGcmCtrV1{AadPrefix: []byte("ctr-prefix"), AadFileUnique: []byte("unique05"), SupplyAadPrefix: boolPtr(false)}},
+			wantAlgo:      parquet.AesCtr,
+			wantAadPrefix: []byte("ctr-prefix"),
+			wantAadUnique: []byte("unique05"),
+		},
+		{
+			name:          "AES_GCM_CTR_V1 explicit true",
+			enc:           &format.EncryptionAlgorithm{AES_GCM_CTR_V1: &format.AesGcmCtrV1{AadPrefix: []byte("ctr-prefix"), AadFileUnique: []byte("unique06"), SupplyAadPrefix: boolPtr(true)}},
+			wantAlgo:      parquet.AesCtr,
+			wantAadPrefix: []byte("ctr-prefix"),
+			wantAadUnique: []byte("unique06"),
+			wantSupplyAad: true,
+		},
+		{
+			name:           "nil",
+			enc:            nil,
+			wantCheckedErr: true,
+		},
+		{
+			name:           "empty union",
+			enc:            &format.EncryptionAlgorithm{},
+			wantCheckedErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			alg := parquet.AlgorithmFromThrift(tc.enc)
+			assert.Equal(t, tc.wantAlgo, alg.Algo)
+			assert.Equal(t, tc.wantAadPrefix, alg.Aad.AadPrefix)
+			assert.Equal(t, tc.wantAadUnique, alg.Aad.AadFileUnique)
+			assert.Equal(t, tc.wantSupplyAad, alg.Aad.SupplyAadPrefix)
+
+			checked, err := parquet.AlgorithmFromThriftChecked(tc.enc)
+			if tc.wantCheckedErr {
+				require.ErrorContains(t, err, "unsupported or missing encryption algorithm")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, alg, checked)
+		})
+	}
 }
