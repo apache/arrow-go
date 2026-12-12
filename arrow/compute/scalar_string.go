@@ -85,6 +85,11 @@ func (fn *unaryStringFunc) DispatchBest(vals ...arrow.DataType) (exec.Kernel, er
 }
 
 var (
+	binaryLengthDoc = FunctionDoc{
+		Summary:     "Compute string lengths in bytes",
+		Description: "For each binary or string value, emit its length in bytes.\nNull values emit null.",
+		ArgNames:    []string{"strings"},
+	}
 	utf8LengthDoc = FunctionDoc{
 		Summary:     "Compute UTF8 string lengths",
 		Description: "For each string in \"strings\", emit its length in UTF8 characters.\nNull values emit null.",
@@ -112,6 +117,8 @@ func RegisterScalarString(reg FunctionRegistry) {
 			kernels.GetMatchSubstringKernels(false)},
 		{&unaryStringFunc{*NewScalarFunction("ends_with", Unary(), endsWithDoc)},
 			kernels.GetMatchSubstringKernels(true)},
+		{&unaryStringFunc{*NewScalarFunction("binary_length", Unary(), binaryLengthDoc)},
+			kernels.GetBinaryLengthKernels()},
 		{&unaryStringFunc{*NewScalarFunction("utf8_length", Unary(), utf8LengthDoc)},
 			kernels.GetUtf8LengthKernels()},
 		{&unaryStringFunc{*NewScalarFunction("utf8_upper", Unary(), utf8UpperDoc)},
@@ -166,4 +173,12 @@ func Utf8Upper(ctx context.Context, input Datum) (Datum, error) {
 // to their value type, and extension inputs use their storage type.
 func Utf8Lower(ctx context.Context, input Datum) (Datum, error) {
 	return CallFunction(ctx, "utf8_lower", nil, input)
+}
+
+// BinaryLength returns the length in bytes of each regular, large, or view
+// binary or string value in input. Null values produce null. The result is int64 for large binary and
+// string input, and int32 otherwise. Dictionary inputs are decoded to their
+// value type, and extension inputs use their storage type.
+func BinaryLength(ctx context.Context, input Datum) (Datum, error) {
+	return CallFunction(ctx, "binary_length", nil, input)
 }

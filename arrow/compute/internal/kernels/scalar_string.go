@@ -560,3 +560,44 @@ func GetUtf8CaseKernels(mapRune utf8CodePointMapper) []exec.ScalarKernel {
 	}
 	return kernels
 }
+
+func binaryLength[T int32 | int64](_ *exec.KernelCtx, v []byte, _ *error) T {
+	return T(len(v))
+}
+
+func binaryLengthView(_ *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
+	arg := &in.Values[0].Array
+	views := arrow.ViewHeaderTraits.CastFromBytes(arg.Buffers[1].Buf)[arg.Offset:]
+	outVals := exec.GetSpanValues[int32](out, 1)
+	var i int
+	bitutils.VisitBitBlocks(arg.Buffers[0].Buf, arg.Offset, arg.Len,
+		func(pos int64) {
+			outVals[i] = int32(views[pos].Len())
+			i++
+		}, func() { i++ })
+	return nil
+}
+
+// GetBinaryLengthKernels returns byte-length kernels for binary, string and
+// view types. Output width follows the input's offset width; views use int32.
+func GetBinaryLengthKernels() []exec.ScalarKernel {
+	types := append(slices.Clip(baseBinaryTypes), arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.StringView)
+	kernels := make([]exec.ScalarKernel, 0, len(types))
+	for _, ty := range types {
+		outType := arrow.PrimitiveTypes.Int32
+		ex := ScalarUnaryNotNullBinaryArg[int32, int32](binaryLength[int32])
+		switch ty.ID() {
+		case arrow.BINARY_VIEW, arrow.STRING_VIEW:
+			ex = binaryLengthView
+		case arrow.LARGE_BINARY, arrow.LARGE_STRING:
+			outType = arrow.PrimitiveTypes.Int64
+			ex = ScalarUnaryNotNullBinaryArg[int64, int64](binaryLength[int64])
+		}
+		k := exec.NewScalarKernel([]exec.InputType{exec.NewExactInput(ty)},
+			exec.NewOutputType(outType), ex, nil)
+		k.NullHandling = exec.NullIntersection
+		k.MemAlloc = exec.MemPrealloc
+		kernels = append(kernels, k)
+	}
+	return kernels
+}
