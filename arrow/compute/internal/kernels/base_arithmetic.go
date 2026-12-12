@@ -735,6 +735,20 @@ func SubtractDate32(op ArithmeticOp) exec.ArrayKernelExec {
 	panic("invalid op for subtractDate32")
 }
 
+// SubtractTime32 returns a kernel for time32 - time32 that writes the
+// difference straight into the int64 duration output. The difference of
+// two int32 values always fits in an int64, so the checked variant cannot
+// overflow.
+func SubtractTime32(op ArithmeticOp) exec.ArrayKernelExec {
+	switch op {
+	case OpSub, OpSubChecked:
+		return ScalarBinary(getGoArithmeticBinary(func(a, b arrow.Time32, _ *error) arrow.Duration {
+			return arrow.Duration(a) - arrow.Duration(b)
+		}))
+	}
+	panic("invalid op for subtractTime32")
+}
+
 type decOps[T dec.Decimal128 | dec.Decimal256] struct {
 	Add  func(T, T) T
 	Sub  func(T, T) T
