@@ -2465,6 +2465,58 @@ func (s *ScalarBinaryTemporalArithmeticSuite) TestTemporalAddSub() {
 	}
 }
 
+func (s *ScalarBinaryTemporalArithmeticSuite) TestTime32SubtractChunked() {
+	// each chunk after the first is written at an offset into the
+	// shared output, and must not overwrite the earlier chunks
+	for _, tt := range []struct {
+		dt, exp arrow.DataType
+	}{
+		{arrow.FixedWidthTypes.Time32s, arrow.FixedWidthTypes.Duration_s},
+		{arrow.FixedWidthTypes.Time32ms, arrow.FixedWidthTypes.Duration_ms},
+	} {
+		s.Run(tt.dt.String(), func() {
+			c1 := s.getArr(tt.dt, `[36000, 39600]`)
+			defer c1.Release()
+			c2 := s.getArr(tt.dt, `[43200, null, 50400]`)
+			defer c2.Release()
+			left := arrow.NewChunked(tt.dt, []arrow.Array{c1, c2})
+			defer left.Release()
+
+			right := s.getArr(tt.dt, `[32400, 32400, 32400, 32400, 0]`)
+			defer right.Release()
+			rightScalar := scalar.NewTime32Scalar(32400, tt.dt)
+
+			expArr := s.getArr(tt.exp, `[3600, 7200, 10800, null, 50400]`)
+			defer expArr.Release()
+			expected := arrow.NewChunked(tt.exp, []arrow.Array{expArr})
+			defer expected.Release()
+
+			expScalarArr := s.getArr(tt.exp, `[3600, 7200, 10800, null, 18000]`)
+			defer expScalarArr.Release()
+			expectedScalar := arrow.NewChunked(tt.exp, []arrow.Array{expScalarArr})
+			defer expectedScalar.Release()
+
+			for _, checked := range []bool{true, false} {
+				s.Run(fmt.Sprintf("checked=%t", checked), func() {
+					opts := compute.ArithmeticOptions{NoCheckOverflow: !checked}
+
+					result, err := compute.Subtract(s.ctx, opts,
+						&compute.ChunkedDatum{Value: left}, &compute.ArrayDatum{Value: right.Data()})
+					s.Require().NoError(err)
+					defer result.Release()
+					assertDatumsEqual(s.T(), &compute.ChunkedDatum{Value: expected}, result, nil, nil)
+
+					result, err = compute.Subtract(s.ctx, opts,
+						&compute.ChunkedDatum{Value: left}, &compute.ScalarDatum{Value: rightScalar})
+					s.Require().NoError(err)
+					defer result.Release()
+					assertDatumsEqual(s.T(), &compute.ChunkedDatum{Value: expectedScalar}, result, nil, nil)
+				})
+			}
+		})
+	}
+}
+
 func TestUnaryDispatchBest(t *testing.T) {
 	for _, fn := range []string{"abs"} {
 		for _, suffix := range []string{"", "_unchecked"} {
