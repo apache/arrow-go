@@ -77,6 +77,15 @@ func TestNullArray(t *testing.T) {
 		t.Fatalf("invalid number of nulls: got=%d, want=%d", got, want)
 	}
 
+	slice := array.NewSlice(arr3, 2, 5)
+	defer slice.Release()
+	for _, arr := range []arrow.Array{arr1, arr3, slice} {
+		assert.Equal(t, arr.Len(), arr.NullN())
+		for i := range arr.Len() {
+			assert.True(t, arr.IsNull(i))
+			assert.False(t, arr.IsValid(i))
+		}
+	}
 }
 
 func TestNullStringRoundTrip(t *testing.T) {
