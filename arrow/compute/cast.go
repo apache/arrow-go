@@ -935,6 +935,12 @@ func CastArray(ctx context.Context, val arrow.Array, opts *CastOptions) (arrow.A
 	}
 
 	defer out.Release()
+	// The executor returns a chunked result when it splits the input into
+	// several batches (ExecCtx.ChunkSize) for a kernel that can't write into
+	// one preallocated output.
+	if chunked, ok := out.(*ChunkedDatum); ok {
+		return array.Concatenate(chunked.Value.Chunks(), exec.GetAllocator(ctx))
+	}
 	return out.(*ArrayDatum).MakeArray(), nil
 }
 
