@@ -723,6 +723,9 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 		if err != nil {
 			return nil, err
 		}
+		if storageReader == nil {
+			return nil, nil
+		}
 
 		return &ColumnReader{&extensionReader{colReaderImpl: storageReader, fieldWithExt: arrowField}}, nil
 	case arrow.STRUCT:
