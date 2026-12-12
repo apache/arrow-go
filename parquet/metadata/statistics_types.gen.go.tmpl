@@ -38,8 +38,10 @@ type {{.Name}}Statistics struct {
   statistics
   min {{.name}}
   max {{.name}}
+{{- if and (ne .name "int32") (ne .name "int64")}}
 
   bitSetReader bitutils.SetBitRunReader
+{{- end}}
 }
 
 // New{{.Name}}Statistics constructs an appropriate stat object type using the
@@ -263,6 +265,15 @@ func (s *{{.Name}}Statistics) getMinMaxSpaced(values []{{.name}}, validBits []by
 {{- if eq .Name "ByteArray"}}
   return byteArrayMinMaxSpaced(values, validBits, validBitsOffset, &s.bitSetReader, s.order)
 }
+{{- else if or (eq .name "int32") (eq .name "int64")}}
+  if s.order == schema.SortSIGNED {
+    return minMaxOrderedSpaced(values, validBits, validBitsOffset, s.defaultMin(), s.defaultMax())
+  }
+  umin, umax := minMaxOrderedSpaced(
+    arrow.U{{.name}}Traits.CastFromBytes(arrow.{{.Name}}Traits.CastToBytes(values)),
+    validBits, validBitsOffset, u{{.name}}(s.defaultMin()), u{{.name}}(s.defaultMax()))
+  return {{.name}}(umin), {{.name}}(umax)
+}
 {{- else}}
 {{- if or (eq .name "float32") (eq .name "float64") (eq .Name "Float16") }}
   defMin := s.defaultMin()
@@ -272,31 +283,6 @@ func (s *{{.Name}}Statistics) getMinMaxSpaced(values []{{.name}}, validBits []by
 {{- else}}
   min = s.defaultMin()
   max = s.defaultMax()
-{{- end}}
-
-{{- if or (eq .name "int32") (eq .name "int64")}}
-  var fn func([]{{.name}})
-  if s.order == schema.SortSIGNED {
-    fn = func(v []{{.name}}) {
-      localMin, localMax := shared_utils.GetMinMax{{.Name}}(v)
-      if min > localMin { 
-        min = localMin
-      }
-      if max < localMax {
-        max = localMax
-      }
-    }
-  } else {
-    fn = func(v []{{.name}}) {
-      umin, umax := shared_utils.GetMinMaxU{{.name}}(arrow.U{{.name}}Traits.CastFromBytes(arrow.{{.Name}}Traits.CastToBytes(v)))
-      if u{{.name}}(min) > umin {
-        min = {{.name}}(umin)
-      }
-      if u{{.name}}(max) < umax {
-        max = {{.name}}(umax)
-      }      
-    }
-  }
 {{- end}}
 
   if s.bitSetReader == nil {
@@ -310,9 +296,6 @@ func (s *{{.Name}}Statistics) getMinMaxSpaced(values []{{.name}}, validBits []by
     if run.Length == 0 {
       break
     }
-{{- if or (eq .name "int32") (eq .name "int64")}}
-    fn(values[int(run.Pos):int(run.Pos+run.Length)])    
-{{- else}}
     for _, v := range values[int(run.Pos):int(run.Pos+run.Length)] {
 {{- if or (eq .name "float32") (eq .name "float64") (eq .Name "Float16") }}
       min = s.minval(min, s.coalesce(v, defMin))
@@ -322,7 +305,6 @@ func (s *{{.Name}}Statistics) getMinMaxSpaced(values []{{.name}}, validBits []by
       max = s.maxval(max, v)
 {{- end }}
     }
-{{- end}}
   }
   return
 }
@@ -558,13 +540,13 @@ func (s *{{.Name}}Statistics) getMinMaxFromBitmap(bitmap []byte, bitmapOffset in
 // serialized during Close, so aliasing them would leave dangling references.
 {{- end}}
 func (s *{{.Name}}Statistics) SetMinMax(argMin, argMax {{.name}}) {
-  maybeMinMax := s.cleanStat([2]{{.name}}{argMin, argMax})
-  if maybeMinMax == nil {
+  minMax, ok := s.cleanStat([2]{{.name}}{argMin, argMax})
+  if !ok {
     return
   }
 
-  min := (*maybeMinMax)[0]
-  max := (*maybeMinMax)[1]
+  min := minMax[0]
+  max := minMax[1]
 
   if !s.hasMinMax {
     s.hasMinMax = true

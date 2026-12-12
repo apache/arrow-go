@@ -1175,3 +1175,223 @@ func TestByteArrayUpdateFromArrowSlicedWithNulls(t *testing.T) {
 	assert.Equal(t, int64(1), stats.NullCount())
 	assert.Equal(t, int64(2), stats.NumValues())
 }
+
+func TestOrderedSpacedBitmapOffsetsAndTailPadding(t *testing.T) {
+	mem := memory.DefaultAllocator
+	offsets := []int{0, 1, 7, 63, 64, 65, 127, 131}
+	lengths := []int{0, 1, 7, 8, 63, 64, 65, 128, 130}
+
+	for _, signed := range []bool{true, false} {
+		n32 := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("i32", parquet.Repetitions.Optional,
+			schema.NewIntLogicalType(32, signed), parquet.Types.Int32, -1, -1))
+		descr32 := schema.NewColumn(n32, 1, 0)
+		n64 := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("i64", parquet.Repetitions.Optional,
+			schema.NewIntLogicalType(64, signed), parquet.Types.Int64, -1, -1))
+		descr64 := schema.NewColumn(n64, 1, 0)
+
+		for _, off := range offsets {
+			for _, length := range lengths {
+				// Tight exact-length bitmap so any OOB 8-byte read panics immediately.
+				totalBytes := int(bitutil.BytesForBits(int64(off + length)))
+				totalBits := totalBytes * 8
+				bitmap := make([]byte, totalBytes)
+				// Set all head/tail padding bits within the allocated bytes to 1.
+				for b := 0; b < totalBits; b++ {
+					if b < off || b >= off+length {
+						bitutil.SetBit(bitmap, b)
+					}
+				}
+
+				vals32 := make([]int32, length)
+				vals64 := make([]int64, length)
+				var (
+					wantMin32 int32
+					wantMax32 int32
+					wantMin64 int64
+					wantMax64 int64
+					hasValid  bool
+					numNull   int64
+				)
+				for i := 0; i < length; i++ {
+					v32 := int32((i*37)%200 - 100)
+					v64 := int64(v32) * 1000
+					if i == length/2 {
+						v32 = -1
+						v64 = -1
+					}
+					vals32[i] = v32
+					vals64[i] = v64
+
+					valid := i == 0 || i == length-1 || i%3 != 0
+					if valid {
+						bitutil.SetBit(bitmap, off+i)
+						if !hasValid {
+							wantMin32, wantMax32 = v32, v32
+							wantMin64, wantMax64 = v64, v64
+							hasValid = true
+						} else if signed {
+							wantMin32 = min(wantMin32, v32)
+							wantMax32 = max(wantMax32, v32)
+							wantMin64 = min(wantMin64, v64)
+							wantMax64 = max(wantMax64, v64)
+						} else {
+							if uint32(v32) < uint32(wantMin32) {
+								wantMin32 = v32
+							}
+							if uint32(v32) > uint32(wantMax32) {
+								wantMax32 = v32
+							}
+							if uint64(v64) < uint64(wantMin64) {
+								wantMin64 = v64
+							}
+							if uint64(v64) > uint64(wantMax64) {
+								wantMax64 = v64
+							}
+						}
+					} else {
+						vals32[i] = math.MinInt32
+						vals64[i] = math.MinInt64
+						numNull++
+					}
+				}
+
+				wantValid := int64(length) - numNull
+				s32 := metadata.NewStatistics(descr32, mem).(*metadata.Int32Statistics)
+				s32.UpdateSpaced(vals32, bitmap, int64(off), numNull)
+				require.Equal(t, hasValid, s32.HasMinMax(), "i32 signed=%v off=%d len=%d", signed, off, length)
+				require.Equal(t, wantValid, s32.NumValues())
+				require.Equal(t, numNull, s32.NullCount())
+				if hasValid {
+					require.Equal(t, wantMin32, s32.Min(), "i32 signed=%v off=%d len=%d", signed, off, length)
+					require.Equal(t, wantMax32, s32.Max(), "i32 signed=%v off=%d len=%d", signed, off, length)
+				}
+
+				s64 := metadata.NewStatistics(descr64, mem).(*metadata.Int64Statistics)
+				s64.UpdateSpaced(vals64, bitmap, int64(off), numNull)
+				require.Equal(t, hasValid, s64.HasMinMax(), "i64 signed=%v off=%d len=%d", signed, off, length)
+				require.Equal(t, wantValid, s64.NumValues())
+				require.Equal(t, numNull, s64.NullCount())
+				if hasValid {
+					require.Equal(t, wantMin64, s64.Min(), "i64 signed=%v off=%d len=%d", signed, off, length)
+					require.Equal(t, wantMax64, s64.Max(), "i64 signed=%v off=%d len=%d", signed, off, length)
+				}
+			}
+		}
+
+		// All-null and single-valid edge cases with tight bitmaps.
+		for _, validIdx := range []int{-1, 0, 32, 65} {
+			const off = 65
+			const length = 66
+			totalBytes := int(bitutil.BytesForBits(int64(off + length)))
+			bitmap := make([]byte, totalBytes)
+			for b := 0; b < totalBytes*8; b++ {
+				if b < off || b >= off+length {
+					bitutil.SetBit(bitmap, b)
+				}
+			}
+			vals32 := make([]int32, length)
+			vals64 := make([]int64, length)
+			for i := range vals32 {
+				vals32[i] = math.MinInt32
+				vals64[i] = math.MinInt64
+			}
+			var numNull int64 = length
+			if validIdx >= 0 {
+				bitutil.SetBit(bitmap, off+validIdx)
+				vals32[validIdx] = 42
+				vals64[validIdx] = -42
+				numNull--
+			}
+
+			s32 := metadata.NewStatistics(descr32, mem).(*metadata.Int32Statistics)
+			s32.UpdateSpaced(vals32, bitmap, off, numNull)
+			require.Equal(t, validIdx >= 0, s32.HasMinMax())
+			if validIdx >= 0 {
+				assert.Equal(t, int32(42), s32.Min())
+				assert.Equal(t, int32(42), s32.Max())
+			}
+
+			s64 := metadata.NewStatistics(descr64, mem).(*metadata.Int64Statistics)
+			s64.UpdateSpaced(vals64, bitmap, off, numNull)
+			require.Equal(t, validIdx >= 0, s64.HasMinMax())
+			if validIdx >= 0 {
+				assert.Equal(t, int64(-42), s64.Min())
+				assert.Equal(t, int64(-42), s64.Max())
+			}
+		}
+	}
+}
+
+func TestStatisticsUpdateFromArrowZeroAllocs(t *testing.T) {
+	mem := memory.DefaultAllocator
+	const n = 256
+
+	i32Bldr := array.NewInt32Builder(mem)
+	defer i32Bldr.Release()
+	i64Bldr := array.NewInt64Builder(mem)
+	defer i64Bldr.Release()
+	f64DenseBldr := array.NewFloat64Builder(mem)
+	defer f64DenseBldr.Release()
+	f64SpacedBldr := array.NewFloat64Builder(mem)
+	defer f64SpacedBldr.Release()
+	for i := 0; i < n; i++ {
+		f64DenseBldr.Append(float64(i) * 0.5)
+		if i%5 == 0 {
+			i32Bldr.AppendNull()
+			i64Bldr.AppendNull()
+			f64SpacedBldr.AppendNull()
+		} else {
+			i32Bldr.Append(int32(i - 128))
+			i64Bldr.Append(int64(i - 128))
+			f64SpacedBldr.Append(float64(i) * 0.5)
+		}
+	}
+	i32Arr := i32Bldr.NewArray()
+	defer i32Arr.Release()
+	i64Arr := i64Bldr.NewArray()
+	defer i64Arr.Release()
+	f64DenseArr := f64DenseBldr.NewArray()
+	defer f64DenseArr.Release()
+	f64SpacedArr := f64SpacedBldr.NewArray()
+	defer f64SpacedArr.Release()
+
+	cases := []struct {
+		name  string
+		stats metadata.TypedStatistics
+		arr   arrow.Array
+	}{
+		{
+			name:  "Int32 spaced",
+			stats: metadata.NewStatistics(schema.NewColumn(schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1), 1, 0), mem),
+			arr:   i32Arr,
+		},
+		{
+			name:  "Int64 spaced",
+			stats: metadata.NewStatistics(schema.NewColumn(schema.NewInt64Node("i64", parquet.Repetitions.Optional, -1), 1, 0), mem),
+			arr:   i64Arr,
+		},
+		{
+			name:  "Float64 dense",
+			stats: metadata.NewStatistics(schema.NewColumn(schema.NewFloat64Node("f64", parquet.Repetitions.Required, -1), 0, 0), mem),
+			arr:   f64DenseArr,
+		},
+		{
+			name:  "Float64 spaced",
+			stats: metadata.NewStatistics(schema.NewColumn(schema.NewFloat64Node("f64", parquet.Repetitions.Optional, -1), 1, 0), mem),
+			arr:   f64SpacedArr,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, tc.stats.UpdateFromArrow(tc.arr, true))
+			allocs := testing.AllocsPerRun(50, func() {
+				tc.stats.Reset()
+				if err := tc.stats.UpdateFromArrow(tc.arr, true); err != nil {
+					t.Fatal(err)
+				}
+			})
+			assert.Zero(t, allocs)
+		})
+	}
+}

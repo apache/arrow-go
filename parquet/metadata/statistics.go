@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/bits"
 	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -572,10 +573,18 @@ func (Float16Statistics) less(a, b parquet.FixedLenByteArray) bool {
 	return float16.FromLEBytes(a).Less(float16.FromLEBytes(b))
 }
 
-func (BooleanStatistics) cleanStat(minMax minmaxPairBoolean) *minmaxPairBoolean { return &minMax }
-func (Int32Statistics) cleanStat(minMax minmaxPairInt32) *minmaxPairInt32       { return &minMax }
-func (Int64Statistics) cleanStat(minMax minmaxPairInt64) *minmaxPairInt64       { return &minMax }
-func (Int96Statistics) cleanStat(minMax minmaxPairInt96) *minmaxPairInt96       { return &minMax }
+func (BooleanStatistics) cleanStat(minMax minmaxPairBoolean) (minmaxPairBoolean, bool) {
+	return minMax, true
+}
+func (Int32Statistics) cleanStat(minMax minmaxPairInt32) (minmaxPairInt32, bool) {
+	return minMax, true
+}
+func (Int64Statistics) cleanStat(minMax minmaxPairInt64) (minmaxPairInt64, bool) {
+	return minMax, true
+}
+func (Int96Statistics) cleanStat(minMax minmaxPairInt96) (minmaxPairInt96, bool) {
+	return minMax, true
+}
 
 // in the case of floating point types, the following rules are applied as per parquet-mr:
 // - if any of min/max is NaN, return nothing
@@ -584,13 +593,13 @@ func (Int96Statistics) cleanStat(minMax minmaxPairInt96) *minmaxPairInt96       
 //
 // https://issues.apache.org/jira/browse/PARQUET-1222 tracks the official documenting of
 // a well-defined order for floats and doubles.
-func (Float32Statistics) cleanStat(minMax minmaxPairFloat32) *minmaxPairFloat32 {
+func (Float32Statistics) cleanStat(minMax minmaxPairFloat32) (minmaxPairFloat32, bool) {
 	if math.IsNaN(float64(minMax[0])) || math.IsNaN(float64(minMax[1])) {
-		return nil
+		return minmaxPairFloat32{}, false
 	}
 
 	if minMax[0] > minMax[1] {
-		return nil
+		return minmaxPairFloat32{}, false
 	}
 
 	var zero float32 = 0
@@ -602,16 +611,16 @@ func (Float32Statistics) cleanStat(minMax minmaxPairFloat32) *minmaxPairFloat32 
 		minMax[1] = -minMax[1]
 	}
 
-	return &minMax
+	return minMax, true
 }
 
-func (Float64Statistics) cleanStat(minMax minmaxPairFloat64) *minmaxPairFloat64 {
+func (Float64Statistics) cleanStat(minMax minmaxPairFloat64) (minmaxPairFloat64, bool) {
 	if math.IsNaN(minMax[0]) || math.IsNaN(minMax[1]) {
-		return nil
+		return minmaxPairFloat64{}, false
 	}
 
 	if minMax[0] > minMax[1] {
-		return nil
+		return minmaxPairFloat64{}, false
 	}
 
 	var zero float64 = 0
@@ -623,19 +632,19 @@ func (Float64Statistics) cleanStat(minMax minmaxPairFloat64) *minmaxPairFloat64 
 		minMax[1] = -minMax[1]
 	}
 
-	return &minMax
+	return minMax, true
 }
 
-func (Float16Statistics) cleanStat(minMax minmaxPairFloat16) *minmaxPairFloat16 {
+func (Float16Statistics) cleanStat(minMax minmaxPairFloat16) (minmaxPairFloat16, bool) {
 	min := float16.FromLEBytes(minMax[0][:])
 	max := float16.FromLEBytes(minMax[1][:])
 
 	if min.IsNaN() || max.IsNaN() {
-		return nil
+		return minmaxPairFloat16{}, false
 	}
 
 	if min.Greater(max) {
-		return nil
+		return minmaxPairFloat16{}, false
 	}
 
 	zero := float16.New(0)
@@ -646,21 +655,106 @@ func (Float16Statistics) cleanStat(minMax minmaxPairFloat16) *minmaxPairFloat16 
 		minMax[1] = max.Negate().ToLEBytes()
 	}
 
-	return &minMax
+	return minMax, true
 }
 
-func (ByteArrayStatistics) cleanStat(minMax minmaxPairByteArray) *minmaxPairByteArray {
+func (ByteArrayStatistics) cleanStat(minMax minmaxPairByteArray) (minmaxPairByteArray, bool) {
 	if minMax[0] == nil || minMax[1] == nil {
-		return nil
+		return minmaxPairByteArray{}, false
 	}
-	return &minMax
+	return minMax, true
 }
 
-func (FixedLenByteArrayStatistics) cleanStat(minMax minmaxPairFixedLenByteArray) *minmaxPairFixedLenByteArray {
+func (FixedLenByteArrayStatistics) cleanStat(minMax minmaxPairFixedLenByteArray) (minmaxPairFixedLenByteArray, bool) {
 	if minMax[0] == nil || minMax[1] == nil {
-		return nil
+		return minmaxPairFixedLenByteArray{}, false
 	}
-	return &minMax
+	return minMax, true
+}
+
+func minMaxOrderedSpaced[T int32 | int64 | uint32 | uint64](values []T, validBits []byte, validBitsOffset int64, defMin, defMax T) (minv, maxv T) {
+	minv, maxv = defMin, defMax
+	n := len(values)
+	if n == 0 {
+		return minv, maxv
+	}
+
+	byteOffset := int(validBitsOffset >> 3)
+	bitOffset := uint(validBitsOffset & 7)
+	pos := 0
+
+	if bitOffset != 0 {
+		avail := 8 - int(bitOffset)
+		if avail > n {
+			avail = n
+		}
+		word := uint64(validBits[byteOffset]>>bitOffset) & ((uint64(1) << uint(avail)) - 1)
+		for word != 0 {
+			tz := bits.TrailingZeros64(word)
+			v := values[tz]
+			if v < minv {
+				minv = v
+			}
+			if v > maxv {
+				maxv = v
+			}
+			word &= word - 1
+		}
+		pos = avail
+		byteOffset++
+	}
+
+	for n-pos >= 64 {
+		word := binary.LittleEndian.Uint64(validBits[byteOffset:])
+		base := values[pos : pos+64]
+		if word == ^uint64(0) {
+			for _, v := range base {
+				if v < minv {
+					minv = v
+				}
+				if v > maxv {
+					maxv = v
+				}
+			}
+		} else {
+			for word != 0 {
+				tz := bits.TrailingZeros64(word)
+				v := base[tz]
+				if v < minv {
+					minv = v
+				}
+				if v > maxv {
+					maxv = v
+				}
+				word &= word - 1
+			}
+		}
+		pos += 64
+		byteOffset += 8
+	}
+
+	if rem := n - pos; rem > 0 {
+		var word uint64
+		remBytes := (rem + 7) >> 3
+		for i := 0; i < remBytes; i++ {
+			word |= uint64(validBits[byteOffset+i]) << (uint(i) * 8)
+		}
+		word &= (uint64(1) << uint(rem)) - 1
+		base := values[pos:]
+		for word != 0 {
+			tz := bits.TrailingZeros64(word)
+			v := base[tz]
+			if v < minv {
+				minv = v
+			}
+			if v > maxv {
+				maxv = v
+			}
+			word &= word - 1
+		}
+	}
+
+	return minv, maxv
 }
 
 func fixedStatByteWidth(typ parquet.Type) (int, bool) {
