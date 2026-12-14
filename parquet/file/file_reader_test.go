@@ -1292,3 +1292,111 @@ func TestEncryptedFileCipherAndAAD(t *testing.T) {
 		}
 	}
 }
+
+func TestEncryptedFileReaderOmittedSupplyAadPrefix(t *testing.T) {
+	const footerKey = "0123456789abcdef"
+	values := []int32{1, 2, 3, 4}
+	sc, err := schema.NewGroupNode("schema", parquet.Repetitions.Required,
+		schema.FieldList{schema.NewInt32Node("value", parquet.Repetitions.Required, -1)}, -1)
+	require.NoError(t, err)
+
+	writeParquet := func(t *testing.T, opts ...parquet.WriterProperty) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		w, err := file.NewParquetWriterWithError(&buf, sc, file.WithWriterProps(parquet.NewWriterProperties(opts...)))
+		require.NoError(t, err)
+		rg, err := w.AppendRowGroupChecked()
+		require.NoError(t, err)
+		col, err := rg.NextColumn()
+		require.NoError(t, err)
+		_, err = col.(*file.Int32ColumnChunkWriter).WriteBatch(values, nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, rg.Close())
+		require.NoError(t, w.Close())
+		return buf.Bytes()
+	}
+
+	rewriteFooter := func(raw []byte, fn func([]byte) []byte) []byte {
+		n := int(binary.LittleEndian.Uint32(raw[len(raw)-8 : len(raw)-4]))
+		start := len(raw) - 8 - n
+		nf := fn(raw[start : len(raw)-8])
+		out := append(bytes.Clone(raw[:start]), nf...)
+		out = binary.LittleEndian.AppendUint32(out, uint32(len(nf)))
+		return append(out, raw[len(raw)-4:]...)
+	}
+
+	readProps := func() *parquet.ReaderProperties {
+		p := parquet.NewReaderProperties(memory.DefaultAllocator)
+		p.FileDecryptProps = parquet.NewFileDecryptionProperties(parquet.WithFooterKey(footerKey))
+		return p
+	}
+
+	var gcmRaw []byte
+	for _, tc := range []struct {
+		name string
+		alg  parquet.Cipher
+	}{{"GCM", parquet.AesGcm}, {"CTR", parquet.AesCtr}} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := writeParquet(t, parquet.WithEncryptionProperties(parquet.NewFileEncryptionProperties(footerKey, parquet.WithAlg(tc.alg))))
+			if tc.alg == parquet.AesGcm {
+				gcmRaw = raw
+			}
+			rewritten := rewriteFooter(raw, func(footer []byte) []byte {
+				cm := format.NewFileCryptoMetaData()
+				remain, err := thrift.DeserializeThrift(cm, footer)
+				require.NoError(t, err)
+				if cm.EncryptionAlgorithm.IsSetAES_GCM_V1() {
+					cm.EncryptionAlgorithm.AES_GCM_V1.SupplyAadPrefix = nil
+				} else if cm.EncryptionAlgorithm.IsSetAES_GCM_CTR_V1() {
+					cm.EncryptionAlgorithm.AES_GCM_CTR_V1.SupplyAadPrefix = nil
+				}
+				var buf bytes.Buffer
+				_, err = thrift.NewThriftSerializer().Serialize(cm, &buf, nil)
+				require.NoError(t, err)
+				return append(buf.Bytes(), footer[len(footer)-int(remain):]...)
+			})
+
+			rdr, err := file.NewParquetReader(bytes.NewReader(rewritten), file.WithReadProps(readProps()))
+			require.NoError(t, err)
+			defer rdr.Close()
+			col, err := rdr.RowGroup(0).Column(0)
+			require.NoError(t, err)
+			defer col.Close()
+			got := make([]int32, len(values))
+			_, count, err := col.(*file.Int32ColumnChunkReader).ReadBatch(int64(len(values)), got, nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, len(values), count)
+			assert.Equal(t, values, got)
+		})
+	}
+
+	t.Run("encrypted footer unknown algorithm", func(t *testing.T) {
+		// Minimal PARE file whose FileCryptoMetaData has unknown EncryptionAlgorithm field 3.
+		raw := []byte{'P', 'A', 'R', 'E', 0x1c, 0x3c, 0x00, 0x00, 0x00, 5, 0, 0, 0, 'P', 'A', 'R', 'E'}
+		_, err := file.NewParquetReader(bytes.NewReader(raw), file.WithReadProps(readProps()))
+		require.ErrorContains(t, err, "unsupported or missing encryption algorithm")
+	})
+
+	t.Run("plaintext footer unknown algorithm", func(t *testing.T) {
+		rewritten := rewriteFooter(writeParquet(t), func(footer []byte) []byte {
+			// Replace FileMetaData STOP with field 8 (encryption_algorithm) = { field 3: {} }.
+			return append(bytes.Clone(footer[:len(footer)-1]), 0x0c, 0x10, 0x3c, 0x00, 0x00, 0x00)
+		})
+		_, err := file.NewParquetReader(bytes.NewReader(rewritten), file.WithReadProps(readProps()))
+		require.ErrorContains(t, err, "unsupported or missing encryption algorithm")
+
+		rdr, err := file.NewParquetReader(bytes.NewReader(rewritten))
+		require.NoError(t, err)
+		require.NoError(t, rdr.Close())
+	})
+
+	t.Run("empty column crypto metadata", func(t *testing.T) {
+		rdr, err := file.NewParquetReader(bytes.NewReader(gcmRaw), file.WithReadProps(readProps()))
+		require.NoError(t, err)
+		defer rdr.Close()
+		rdr.MetaData().RowGroups[0].Columns[0].CryptoMetadata = &format.ColumnCryptoMetaData{}
+		col, err := rdr.RowGroup(0).Column(0)
+		require.ErrorContains(t, err, "neither footer key nor column key")
+		assert.Nil(t, col)
+	})
+}
