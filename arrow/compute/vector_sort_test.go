@@ -20,6 +20,7 @@ package compute_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -1169,15 +1170,69 @@ func TestSortTableChunked(t *testing.T) {
 
 		require.Equal(t, int64(3), result.NumRows())
 
-		col1Data := result.Column(0).Data().Chunk(0).(*array.Int32)
-		col2Data := result.Column(1).Data().Chunk(0).(*array.String)
-		col3Data := result.Column(2).Data().Chunk(0).(*array.Int32)
-
-		for i := range 3 {
-			assert.Equal(t, expectedCol1[i], col1Data.Value(i), "col1 at %d", i)
-			assert.Equal(t, expectedCol2[i], col2Data.Value(i), "col2 at %d", i)
-			assert.Equal(t, expectedCol3[i], col3Data.Value(i), "col3 at %d", i)
+		var gotCol1 []int32
+		for _, chunk := range result.Column(0).Data().Chunks() {
+			gotCol1 = append(gotCol1, chunk.(*array.Int32).Int32Values()...)
 		}
+		var gotCol2 []string
+		for _, chunk := range result.Column(1).Data().Chunks() {
+			s := chunk.(*array.String)
+			for i := range s.Len() {
+				gotCol2 = append(gotCol2, s.Value(i))
+			}
+		}
+		var gotCol3 []int32
+		for _, chunk := range result.Column(2).Data().Chunks() {
+			gotCol3 = append(gotCol3, chunk.(*array.Int32).Int32Values()...)
+		}
+
+		assert.Equal(t, expectedCol1, gotCol1)
+		assert.Equal(t, expectedCol2, gotCol2)
+		assert.Equal(t, expectedCol3, gotCol3)
+	})
+
+	t.Run("UnsortedAlignedMultiChunkMultiColumn", func(t *testing.T) {
+		multiSchema := arrow.NewSchema([]arrow.Field{
+			{Name: "col1", Type: arrow.PrimitiveTypes.Int32},
+			{Name: "col2", Type: arrow.BinaryTypes.String},
+			{Name: "col3", Type: arrow.PrimitiveTypes.Int32},
+		}, nil)
+
+		r1, _, err := array.RecordFromJSON(mem, multiSchema, strings.NewReader(`[
+			{"col1": 2, "col2": "a", "col3": 30},
+			{"col1": 1, "col2": "a", "col3": 10}
+		]`))
+		require.NoError(t, err)
+		defer r1.Release()
+
+		r2, _, err := array.RecordFromJSON(mem, multiSchema, strings.NewReader(`[
+			{"col1": 1, "col2": "b", "col3": 20}
+		]`))
+		require.NoError(t, err)
+		defer r2.Release()
+
+		tbl := array.NewTableFromRecords(multiSchema, []arrow.RecordBatch{r1, r2})
+		defer tbl.Release()
+
+		keys := []kernels.SortKey{
+			{ColumnIndex: 0, Order: kernels.Ascending, NullPlacement: kernels.NullsAtEnd},
+			{ColumnIndex: 1, Order: kernels.Descending, NullPlacement: kernels.NullsAtStart},
+		}
+		result, err := compute.SortTable(ctx, tbl, keys)
+		require.NoError(t, err)
+		defer result.Release()
+
+		expectedRec, _, err := array.RecordFromJSON(mem, multiSchema, strings.NewReader(`[
+			{"col1": 1, "col2": "b", "col3": 20},
+			{"col1": 1, "col2": "a", "col3": 10},
+			{"col1": 2, "col2": "a", "col3": 30}
+		]`))
+		require.NoError(t, err)
+		defer expectedRec.Release()
+		expectedTbl := array.NewTableFromRecords(multiSchema, []arrow.RecordBatch{expectedRec})
+		defer expectedTbl.Release()
+
+		assert.True(t, array.TableEqual(expectedTbl, result))
 	})
 
 	t.Run("MisalignedChunksMultiColumnLexicographic", func(t *testing.T) {
@@ -2048,4 +2103,427 @@ func TestSortIndicesFloatDefaultOrderingUnchanged(t *testing.T) {
 	defer idx.Release()
 	assert.Equal(t, []string{"null", "NaN", "-NaN", "+Inf", "1", "0", "-0", "0", "-0", "-2", "-Inf"},
 		labelsAt(arr, idx.(*array.Uint64).Uint64Values()))
+}
+
+func assertSameBuffers(t *testing.T, expected, actual arrow.Array, requireNonNil bool) {
+	t.Helper()
+	expBufs := expected.Data().Buffers()
+	actBufs := actual.Data().Buffers()
+	require.Equal(t, len(expBufs), len(actBufs))
+	nonNil := 0
+	for i := range expBufs {
+		if expBufs[i] != nil {
+			nonNil++
+		}
+		assert.Same(t, expBufs[i], actBufs[i], "buffer %d should be shared zero-copy", i)
+	}
+	if requireNonNil {
+		assert.Greater(t, nonNil, 0, "expected at least one non-nil buffer")
+	}
+}
+
+func assertDifferentBuffers(t *testing.T, orig, sorted arrow.Array) {
+	t.Helper()
+	origBufs := orig.Data().Buffers()
+	sortedBufs := sorted.Data().Buffers()
+	require.Equal(t, len(origBufs), len(sortedBufs))
+	for i := range origBufs {
+		if origBufs[i] != nil && sortedBufs[i] != nil {
+			assert.NotSame(t, origBufs[i], sortedBufs[i], "buffer %d should not be shared", i)
+		}
+	}
+}
+
+func TestSortRecordBatchIdentityFastPath(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "k1", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		{Name: "k2", Type: arrow.BinaryTypes.String, Nullable: true},
+	}, nil)
+
+	ascEnd := []kernels.SortKey{{ColumnIndex: 0, Order: kernels.Ascending, NullPlacement: kernels.NullsAtEnd}}
+
+	cases := []struct {
+		name     string
+		inJSON   string
+		wantJSON string
+		keys     []kernels.SortKey
+		identity bool
+	}{
+		{
+			name:     "AlreadySortedAscending",
+			inJSON:   `[{"k1":1,"k2":"d"},{"k1":2,"k2":"c"},{"k1":3,"k2":"b"},{"k1":4,"k2":"a"}]`,
+			wantJSON: `[{"k1":1,"k2":"d"},{"k1":2,"k2":"c"},{"k1":3,"k2":"b"},{"k1":4,"k2":"a"}]`,
+			keys:     ascEnd,
+			identity: true,
+		},
+		{
+			name:     "AlreadySortedDescending",
+			inJSON:   `[{"k1":40,"k2":"a"},{"k1":30,"k2":"b"},{"k1":20,"k2":"c"},{"k1":10,"k2":"d"}]`,
+			wantJSON: `[{"k1":40,"k2":"a"},{"k1":30,"k2":"b"},{"k1":20,"k2":"c"},{"k1":10,"k2":"d"}]`,
+			keys:     []kernels.SortKey{{ColumnIndex: 0, Order: kernels.Descending, NullPlacement: kernels.NullsAtEnd}},
+			identity: true,
+		},
+		{
+			name:     "AlreadySortedMultiKey",
+			inJSON:   `[{"k1":1,"k2":"z"},{"k1":1,"k2":"a"},{"k1":2,"k2":"y"},{"k1":2,"k2":"b"}]`,
+			wantJSON: `[{"k1":1,"k2":"z"},{"k1":1,"k2":"a"},{"k1":2,"k2":"y"},{"k1":2,"k2":"b"}]`,
+			keys: []kernels.SortKey{
+				{ColumnIndex: 0, Order: kernels.Ascending, NullPlacement: kernels.NullsAtEnd},
+				{ColumnIndex: 1, Order: kernels.Descending, NullPlacement: kernels.NullsAtEnd},
+			},
+			identity: true,
+		},
+		{
+			name:     "AlreadySortedNullsAtStart",
+			inJSON:   `[{"k1":null,"k2":"a"},{"k1":1,"k2":"b"},{"k1":2,"k2":"c"},{"k1":3,"k2":"d"}]`,
+			wantJSON: `[{"k1":null,"k2":"a"},{"k1":1,"k2":"b"},{"k1":2,"k2":"c"},{"k1":3,"k2":"d"}]`,
+			keys:     []kernels.SortKey{{ColumnIndex: 0, Order: kernels.Ascending, NullPlacement: kernels.NullsAtStart}},
+			identity: true,
+		},
+		{
+			name:     "AlreadySortedNullsAtEnd",
+			inJSON:   `[{"k1":1,"k2":"a"},{"k1":2,"k2":"b"},{"k1":3,"k2":"c"},{"k1":null,"k2":"d"}]`,
+			wantJSON: `[{"k1":1,"k2":"a"},{"k1":2,"k2":"b"},{"k1":3,"k2":"c"},{"k1":null,"k2":"d"}]`,
+			keys:     ascEnd,
+			identity: true,
+		},
+		{
+			name:     "EmptyBatch",
+			inJSON:   `[]`,
+			wantJSON: `[]`,
+			keys:     ascEnd,
+			identity: true,
+		},
+		{
+			name:     "SingleRowBatch",
+			inJSON:   `[{"k1":42,"k2":"only"}]`,
+			wantJSON: `[{"k1":42,"k2":"only"}]`,
+			keys:     ascEnd,
+			identity: true,
+		},
+		{
+			name:     "UnsortedCopies",
+			inJSON:   `[{"k1":3,"k2":"c"},{"k1":1,"k2":"a"},{"k1":2,"k2":"b"}]`,
+			wantJSON: `[{"k1":1,"k2":"a"},{"k1":2,"k2":"b"},{"k1":3,"k2":"c"}]`,
+			keys:     ascEnd,
+			identity: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			ctx := compute.WithAllocator(context.Background(), mem)
+
+			batch, _, err := array.RecordFromJSON(mem, schema, strings.NewReader(tc.inJSON))
+			require.NoError(t, err)
+			batchReleased := false
+			defer func() {
+				if !batchReleased {
+					batch.Release()
+				}
+			}()
+
+			sorted, err := compute.SortRecordBatch(ctx, batch, tc.keys)
+			require.NoError(t, err)
+			defer sorted.Release()
+
+			if tc.identity {
+				assert.Same(t, batch, sorted)
+				for i := range int(batch.NumCols()) {
+					assertSameBuffers(t, batch.Column(i), sorted.Column(i), batch.NumRows() > 0)
+				}
+			} else {
+				assert.NotSame(t, batch, sorted)
+				for i := range int(batch.NumCols()) {
+					assertDifferentBuffers(t, batch.Column(i), sorted.Column(i))
+				}
+			}
+
+			// Release input before reading output to verify Retain/Release ownership.
+			batch.Release()
+			batchReleased = true
+			if sorted.NumRows() > 0 {
+				assert.Greater(t, mem.CurrentAlloc(), 0)
+			}
+
+			expected, _, err := array.RecordFromJSON(memory.DefaultAllocator, schema, strings.NewReader(tc.wantJSON))
+			require.NoError(t, err)
+			defer expected.Release()
+			assert.True(t, array.RecordEqual(expected, sorted))
+		})
+	}
+
+	t.Run("SlicedInput", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		ctx := compute.WithAllocator(context.Background(), mem)
+
+		full, _, err := array.RecordFromJSON(mem, schema, strings.NewReader(
+			`[{"k1":10,"k2":"x"},{"k1":1,"k2":"a"},{"k1":2,"k2":"b"},{"k1":3,"k2":"c"}]`))
+		require.NoError(t, err)
+		sliced := full.NewSlice(1, 4)
+		full.Release()
+		slicedReleased := false
+		defer func() {
+			if !slicedReleased {
+				sliced.Release()
+			}
+		}()
+
+		sorted, err := compute.SortRecordBatch(ctx, sliced, ascEnd)
+		require.NoError(t, err)
+		defer sorted.Release()
+
+		assert.Same(t, sliced, sorted)
+		for i := range int(sliced.NumCols()) {
+			assertSameBuffers(t, sliced.Column(i), sorted.Column(i), true)
+		}
+
+		sliced.Release()
+		slicedReleased = true
+		assert.Greater(t, mem.CurrentAlloc(), 0)
+
+		expected, _, err := array.RecordFromJSON(memory.DefaultAllocator, schema, strings.NewReader(
+			`[{"k1":1,"k2":"a"},{"k1":2,"k2":"b"},{"k1":3,"k2":"c"}]`))
+		require.NoError(t, err)
+		defer expected.Release()
+		assert.True(t, array.RecordEqual(expected, sorted))
+	})
+
+	t.Run("CanceledContext", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		cause := errors.New("sort canceled")
+		ctx, cancel := context.WithCancelCause(compute.WithAllocator(context.Background(), mem))
+		cancel(cause)
+
+		batch, _, err := array.RecordFromJSON(mem, schema, strings.NewReader(`[{"k1":1,"k2":"a"},{"k1":2,"k2":"b"}]`))
+		require.NoError(t, err)
+		defer batch.Release()
+
+		sorted, err := compute.SortRecordBatch(ctx, batch, ascEnd)
+		assert.ErrorIs(t, err, cause)
+		assert.Nil(t, sorted)
+	})
+}
+
+func TestSortTableIdentityFastPath(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "k1", Type: arrow.PrimitiveTypes.Int32},
+		{Name: "k2", Type: arrow.BinaryTypes.String},
+	}, nil)
+
+	ascEnd := []kernels.SortKey{{ColumnIndex: 0, Order: kernels.Ascending, NullPlacement: kernels.NullsAtEnd}}
+
+	buildTable := func(t *testing.T, mem memory.Allocator, chunksJSON []string) arrow.Table {
+		t.Helper()
+		recs := make([]arrow.RecordBatch, len(chunksJSON))
+		for i, j := range chunksJSON {
+			rec, _, err := array.RecordFromJSON(mem, schema, strings.NewReader(j))
+			require.NoError(t, err)
+			recs[i] = rec
+		}
+		tbl := array.NewTableFromRecords(schema, recs)
+		for _, rec := range recs {
+			rec.Release()
+		}
+		return tbl
+	}
+
+	cases := []struct {
+		name       string
+		inChunks   []string
+		wantChunks []string
+		identity   bool
+	}{
+		{
+			name:       "AlreadySortedSingleChunk",
+			inChunks:   []string{`[{"k1":10,"k2":"a"},{"k1":20,"k2":"b"},{"k1":30,"k2":"c"}]`},
+			wantChunks: []string{`[{"k1":10,"k2":"a"},{"k1":20,"k2":"b"},{"k1":30,"k2":"c"}]`},
+			identity:   true,
+		},
+		{
+			name:       "AlreadySortedMultiChunk",
+			inChunks:   []string{`[{"k1":1,"k2":"a"},{"k1":2,"k2":"b"}]`, `[{"k1":3,"k2":"c"},{"k1":4,"k2":"d"}]`},
+			wantChunks: []string{`[{"k1":1,"k2":"a"},{"k1":2,"k2":"b"}]`, `[{"k1":3,"k2":"c"},{"k1":4,"k2":"d"}]`},
+			identity:   true,
+		},
+		{
+			name:       "EmptyTable",
+			inChunks:   []string{`[]`},
+			wantChunks: []string{`[]`},
+			identity:   true,
+		},
+		{
+			name:       "UnsortedCopies",
+			inChunks:   []string{`[{"k1":30,"k2":"c"},{"k1":10,"k2":"a"},{"k1":20,"k2":"b"}]`},
+			wantChunks: []string{`[{"k1":10,"k2":"a"},{"k1":20,"k2":"b"},{"k1":30,"k2":"c"}]`},
+			identity:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			ctx := compute.WithAllocator(context.Background(), mem)
+
+			tbl := buildTable(t, mem, tc.inChunks)
+			tblReleased := false
+			defer func() {
+				if !tblReleased {
+					tbl.Release()
+				}
+			}()
+
+			sorted, err := compute.SortTable(ctx, tbl, ascEnd)
+			require.NoError(t, err)
+			defer sorted.Release()
+
+			if tc.identity {
+				assert.Same(t, tbl, sorted)
+				for colIdx := range int(tbl.NumCols()) {
+					inChunks := tbl.Column(colIdx).Data().Chunks()
+					outChunks := sorted.Column(colIdx).Data().Chunks()
+					require.Equal(t, len(inChunks), len(outChunks))
+					for c := range inChunks {
+						assertSameBuffers(t, inChunks[c], outChunks[c], tbl.NumRows() > 0)
+					}
+				}
+			} else {
+				assert.NotSame(t, tbl, sorted)
+				for colIdx := range int(tbl.NumCols()) {
+					assertDifferentBuffers(t, tbl.Column(colIdx).Data().Chunk(0), sorted.Column(colIdx).Data().Chunk(0))
+				}
+			}
+
+			tbl.Release()
+			tblReleased = true
+			if sorted.NumRows() > 0 {
+				assert.Greater(t, mem.CurrentAlloc(), 0)
+			}
+
+			expected := buildTable(t, memory.DefaultAllocator, tc.wantChunks)
+			defer expected.Release()
+			assert.True(t, array.TableEqual(expected, sorted))
+		})
+	}
+
+	t.Run("CanceledContext", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		cause := errors.New("sort canceled")
+		ctx, cancel := context.WithCancelCause(compute.WithAllocator(context.Background(), mem))
+		cancel(cause)
+
+		tbl := buildTable(t, mem, []string{`[{"k1":1,"k2":"a"},{"k1":2,"k2":"b"}]`})
+		defer tbl.Release()
+
+		sorted, err := compute.SortTable(ctx, tbl, ascEnd)
+		assert.ErrorIs(t, err, cause)
+		assert.Nil(t, sorted)
+	})
+}
+
+func buildSortBenchBatch(mem memory.Allocator, numRows int, sorted bool) arrow.RecordBatch {
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "k", Type: arrow.PrimitiveTypes.Int64},
+		{Name: "v1", Type: arrow.PrimitiveTypes.Int64},
+		{Name: "v2", Type: arrow.PrimitiveTypes.Float64},
+	}, nil)
+
+	bk := array.NewInt64Builder(mem)
+	bv1 := array.NewInt64Builder(mem)
+	bv2 := array.NewFloat64Builder(mem)
+	for i := range numRows {
+		k := int64(i)
+		if !sorted {
+			k = int64(numRows - 1 - i)
+		}
+		bk.Append(k)
+		bv1.Append(int64(i * 2))
+		bv2.Append(float64(i) * 0.5)
+	}
+	ck := bk.NewArray()
+	cv1 := bv1.NewArray()
+	cv2 := bv2.NewArray()
+	bk.Release()
+	bv1.Release()
+	bv2.Release()
+
+	batch := array.NewRecordBatch(schema, []arrow.Array{ck, cv1, cv2}, int64(numRows))
+	ck.Release()
+	cv1.Release()
+	cv2.Release()
+	return batch
+}
+
+func BenchmarkSortRecordBatch(b *testing.B) {
+	const numRows = 100_000
+	keys := []kernels.SortKey{{ColumnIndex: 0, Order: kernels.Ascending, NullPlacement: kernels.NullsAtEnd}}
+
+	for _, tc := range []struct {
+		name   string
+		sorted bool
+	}{
+		{"AlreadySorted", true},
+		{"Unsorted", false},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			mem := memory.NewGoAllocator()
+			ctx := compute.WithAllocator(context.Background(), mem)
+			batch := buildSortBenchBatch(mem, numRows, tc.sorted)
+			defer batch.Release()
+
+			b.SetBytes(numRows * 24)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				sorted, err := compute.SortRecordBatch(ctx, batch, keys)
+				if err != nil {
+					b.Fatal(err)
+				}
+				sorted.Release()
+			}
+			b.StopTimer()
+		})
+	}
+}
+
+func BenchmarkSortTable(b *testing.B) {
+	const numRows = 100_000
+	keys := []kernels.SortKey{{ColumnIndex: 0, Order: kernels.Ascending, NullPlacement: kernels.NullsAtEnd}}
+
+	for _, tc := range []struct {
+		name   string
+		sorted bool
+	}{
+		{"AlreadySorted", true},
+		{"Unsorted", false},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			mem := memory.NewGoAllocator()
+			ctx := compute.WithAllocator(context.Background(), mem)
+			batch := buildSortBenchBatch(mem, numRows, tc.sorted)
+			tbl := array.NewTableFromRecords(batch.Schema(), []arrow.RecordBatch{batch})
+			batch.Release()
+			defer tbl.Release()
+
+			b.SetBytes(numRows * 24)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				sorted, err := compute.SortTable(ctx, tbl, keys)
+				if err != nil {
+					b.Fatal(err)
+				}
+				sorted.Release()
+			}
+			b.StopTimer()
+		})
+	}
 }
