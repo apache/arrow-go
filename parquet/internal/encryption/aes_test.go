@@ -112,14 +112,7 @@ func framedCiphertext(declared, actual int) []byte {
 func TestGetColumnMetaDecryptorRejectsEmptyCryptoMetadata(t *testing.T) {
 	props := parquet.NewFileDecryptionProperties(parquet.WithFooterKey("0123456789abcdef"))
 	fd := NewFileDecryptor(props, "file-aad", parquet.AesGcm, "", memory.DefaultAllocator)
-
-	var (
-		dec Decryptor
-		err error
-	)
-	require.NotPanics(t, func() {
-		dec, err = GetColumnMetaDecryptor(&format.ColumnCryptoMetaData{}, fd)
-	})
+	dec, err := GetColumnMetaDecryptor(&format.ColumnCryptoMetaData{}, fd)
 	require.ErrorIs(t, err, arrow.ErrInvalid)
 	assert.Nil(t, dec)
 }

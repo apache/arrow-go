@@ -240,10 +240,7 @@ func (f *Reader) parseMetaData() error {
 		if err != nil {
 			return err
 		}
-		algo, err := fileCryptoMetadata.EncryptionAlgorithmChecked()
-		if err != nil {
-			return err
-		}
+		algo := fileCryptoMetadata.EncryptionAlgorithm()
 		fileAad, err := f.handleAadPrefix(fileDecryptProps, &algo)
 		if err != nil {
 			return err
@@ -295,10 +292,11 @@ func (f *Reader) handleAadPrefix(fileDecrypt *parquet.FileDecryptionProperties, 
 
 func (f *Reader) parseMetaDataEncryptedFilePlaintextFooter(decryptProps *parquet.FileDecryptionProperties, data []byte) error {
 	if decryptProps != nil {
-		algo, err := f.metadata.EncryptionAlgorithmChecked()
-		if err != nil {
-			return err
+		enc := f.metadata.GetEncryptionAlgorithm()
+		if enc == nil || (!enc.IsSetAES_GCM_V1() && !enc.IsSetAES_GCM_CTR_V1()) {
+			return errors.New("parquet: unsupported or missing encryption algorithm")
 		}
+		algo := f.metadata.EncryptionAlgorithm()
 		fileAad, err := f.handleAadPrefix(decryptProps, &algo)
 		if err != nil {
 			return err
