@@ -42,6 +42,7 @@ type deltaBitPackDecoder[T int32 | int64] struct {
 	mem memory.Allocator
 
 	usedFirst            bool
+	dataReader           bytes.Reader
 	bitdecoder           *utils.BitReader
 	blockSize            uint64
 	currentBlockVals     uint32
@@ -77,8 +78,12 @@ func (d *deltaBitPackDecoder[T]) SetData(nvalues int, data []byte) error {
 	if err := d.decoder.SetData(nvalues, data); err != nil {
 		return err
 	}
-	// create a bit reader for our decoder's values
-	d.bitdecoder = utils.NewBitReader(bytes.NewReader(d.data))
+	d.dataReader.Reset(d.data)
+	if d.bitdecoder == nil {
+		d.bitdecoder = utils.NewBitReader(&d.dataReader)
+	} else {
+		d.bitdecoder.Reset(&d.dataReader)
+	}
 	d.currentBlockVals = 0
 	d.currentMiniBlockVals = 0
 
