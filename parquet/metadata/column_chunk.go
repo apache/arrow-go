@@ -25,6 +25,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"sync"
 
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -79,8 +80,9 @@ type ColumnChunkMetaData struct {
 	descr         *schema.Column
 	writerVersion *AppVersion
 	encodings     []parquet.Encoding
-	encodingStats []format.PageEncodingStats
-	possibleStats TypedStatistics
+	statsOnce     sync.Once
+	statsSet      bool
+	statsErr      error
 	mem           memory.Allocator
 }
 
@@ -125,11 +127,11 @@ func NewColumnChunkMetaData(column *format.ColumnChunk, descr *schema.Column, wr
 	if c.columnMeta == nil {
 		return nil, errors.New("column chunk metadata is missing")
 	}
-	for _, enc := range c.columnMeta.Encodings {
-		c.encodings = append(c.encodings, parquet.Encoding(enc))
-	}
-	for _, enc := range c.columnMeta.EncodingStats {
-		c.encodingStats = append(c.encodingStats, *enc)
+	if len(c.columnMeta.Encodings) > 0 {
+		c.encodings = make([]parquet.Encoding, len(c.columnMeta.Encodings))
+		for i, enc := range c.columnMeta.Encodings {
+			c.encodings[i] = parquet.Encoding(enc)
+		}
 	}
 	return c, nil
 }
@@ -168,10 +170,10 @@ func (c *ColumnChunkMetaData) Encodings() []parquet.Encoding { return c.encoding
 
 // EncodingStats connects the order of encodings based on the list of pages and types
 func (c *ColumnChunkMetaData) EncodingStats() []PageEncodingStats {
-	ret := make([]PageEncodingStats, len(c.encodingStats))
-	for idx := range ret {
-		ret[idx].Encoding = parquet.Encoding(c.encodingStats[idx].Encoding)
-		ret[idx].PageType = c.encodingStats[idx].PageType
+	ret := make([]PageEncodingStats, len(c.columnMeta.EncodingStats))
+	for idx, enc := range c.columnMeta.EncodingStats {
+		ret[idx].Encoding = parquet.Encoding(enc.Encoding)
+		ret[idx].PageType = enc.PageType
 	}
 	return ret
 }
@@ -240,26 +242,36 @@ func (c *ColumnChunkMetaData) BloomFilterLength() int32 {
 	return c.columnMeta.GetBloomFilterLength()
 }
 
+func (c *ColumnChunkMetaData) evalStatsSet() (bool, TypedStatistics, error) {
+	if !c.columnMeta.IsSetStatistics() || c.descr.SortOrder() == schema.SortUNKNOWN {
+		return false, nil, nil
+	}
+
+	var localStats TypedStatistics
+	c.statsOnce.Do(func() {
+		possibleStats := makeColumnStats(c.columnMeta, c.descr, c.mem)
+		encoded, err := possibleStats.Encode()
+		if err != nil {
+			c.statsErr = err
+			return
+		}
+		c.statsSet = c.writerVersion.HasCorrectStatistics(c.Type(), c.descr.LogicalType(), encoded, c.descr.SortOrder())
+		if c.statsSet {
+			localStats = possibleStats
+		}
+	})
+
+	return c.statsSet, localStats, c.statsErr
+}
+
 // StatsSet returns true only if there are statistics set in the metadata and the column
 // descriptor has a sort order that is not SortUnknown
 //
 // It also checks the writer version to ensure that it was not written by a version
 // of parquet which is known to have incorrect stat computations.
 func (c *ColumnChunkMetaData) StatsSet() (bool, error) {
-	if !c.columnMeta.IsSetStatistics() || c.descr.SortOrder() == schema.SortUNKNOWN {
-		return false, nil
-	}
-
-	if c.possibleStats == nil {
-		c.possibleStats = makeColumnStats(c.columnMeta, c.descr, c.mem)
-	}
-
-	encoded, err := c.possibleStats.Encode()
-	if err != nil {
-		return false, err
-	}
-
-	return c.writerVersion.HasCorrectStatistics(c.Type(), c.descr.LogicalType(), encoded, c.descr.SortOrder()), nil
+	ok, _, err := c.evalStatsSet()
+	return ok, err
 }
 
 // GeoStatistics returns the geospatial statistics (bounding box and geometry
@@ -286,15 +298,14 @@ func (c *ColumnChunkMetaData) Equals(other *ColumnChunkMetaData) bool {
 
 // Statistics can return nil if there are no stats in this metadata
 func (c *ColumnChunkMetaData) Statistics() (TypedStatistics, error) {
-	ok, err := c.StatsSet()
-	if err != nil {
+	ok, stats, err := c.evalStatsSet()
+	if err != nil || !ok {
 		return nil, err
 	}
-
-	if ok {
-		return c.possibleStats, nil
+	if stats != nil {
+		return stats, nil
 	}
-	return nil, nil
+	return makeColumnStats(c.columnMeta, c.descr, c.mem), nil
 }
 
 // ColumnChunkMetaDataBuilder is used during writing to construct metadata

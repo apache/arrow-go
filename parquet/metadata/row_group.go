@@ -19,6 +19,8 @@ package metadata
 import (
 	"fmt"
 	"reflect"
+	"sync"
+	"sync/atomic"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -34,6 +36,9 @@ type RowGroupMetaData struct {
 	version       *AppVersion
 	fileDecryptor encryption.FileDecryptor
 	sortCols      []parquet.SortingColumn
+
+	chunkCacheOnce sync.Once
+	chunkCache     []atomic.Pointer[ColumnChunkMetaData]
 }
 
 // NewRowGroupMetaData constructs an object from the underlying thrift objects and schema,
@@ -78,13 +83,39 @@ func (r *RowGroupMetaData) TotalCompressedSize() int64 { return r.rowGroup.GetTo
 // Ordinal is the row group number in order for the given file.
 func (r *RowGroupMetaData) Ordinal() int16 { return r.rowGroup.GetOrdinal() }
 
-// ColumnChunk returns the metadata for the requested (0-based) chunk index
+// ColumnChunk returns the metadata for the requested (0-based) chunk index.
+// For unencrypted files, returned proxies are cached and safe for concurrent
+// read-only access; direct mutation of underlying Thrift fields after loading
+// is not supported.
 func (r *RowGroupMetaData) ColumnChunk(i int) (*ColumnChunkMetaData, error) {
 	if i < 0 || i >= r.NumColumns() {
 		return nil, fmt.Errorf("%w: parquet file only has %d columns, requested metadata for column %d", arrow.ErrIndex, r.NumColumns(), i)
 	}
 
-	return NewColumnChunkMetaData(r.rowGroup.Columns[i], r.Schema.Column(i), r.version, r.rowGroup.GetOrdinal(), int16(i), r.fileDecryptor)
+	col := r.rowGroup.Columns[i]
+	if r.fileDecryptor != nil || col.IsSetCryptoMetadata() {
+		return NewColumnChunkMetaData(col, r.Schema.Column(i), r.version, r.rowGroup.GetOrdinal(), int16(i), r.fileDecryptor)
+	}
+
+	r.chunkCacheOnce.Do(func() {
+		r.chunkCache = make([]atomic.Pointer[ColumnChunkMetaData], len(r.rowGroup.Columns))
+	})
+
+	if i < len(r.chunkCache) {
+		if cached := r.chunkCache[i].Load(); cached != nil {
+			return cached, nil
+		}
+	}
+
+	c, err := NewColumnChunkMetaData(col, r.Schema.Column(i), r.version, r.rowGroup.GetOrdinal(), int16(i), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if i < len(r.chunkCache) && !r.chunkCache[i].CompareAndSwap(nil, c) {
+		return r.chunkCache[i].Load(), nil
+	}
+	return c, nil
 }
 
 // SortingColumns returns the current metadata for how columns are sorted in this row group

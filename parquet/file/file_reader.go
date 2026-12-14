@@ -341,11 +341,16 @@ func (f *Reader) NumRowGroups() int {
 
 // RowGroup returns a reader for the desired (0-based) row group
 func (f *Reader) RowGroup(i int) *RowGroupReader {
-	rg := f.metadata.RowGroups[i]
+	var rgMeta *metadata.RowGroupMetaData
+	if f.fileDecryptor == nil && f.metadata.FileDecryptor == nil && !f.metadata.IsSetEncryptionAlgorithm() {
+		rgMeta = f.metadata.RowGroup(i)
+	} else {
+		rgMeta = metadata.NewRowGroupMetaData(f.metadata.RowGroups[i], f.metadata.Schema, f.WriterVersion(), f.fileDecryptor)
+	}
 
 	return &RowGroupReader{
 		fileMetadata:    f.metadata,
-		rgMetadata:      metadata.NewRowGroupMetaData(rg, f.metadata.Schema, f.WriterVersion(), f.fileDecryptor),
+		rgMetadata:      rgMeta,
 		rgIdx:           i,
 		props:           f.props,
 		r:               f.r,
