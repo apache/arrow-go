@@ -100,12 +100,32 @@ func (lr *leafReader) IsOrHasRepeatedChild() bool { return false }
 func (lr *leafReader) LoadBatch(nrecords int64) (err error) {
 	lr.releaseOut()
 	lr.recordRdr.Reset()
-	// The binary builder was reset by GetBuilderChunks() at the end of the
-	// previous LoadBatch. Pre-allocate its data buffer now, while it's fresh.
-	lr.reserveBinaryData(nrecords)
+	if nrecords < 0 {
+		return lr.recordRdr.Reserve(nrecords)
+	}
+	if nrecords > 0 {
+		if rdr, ok := lr.recordRdr.(interface {
+			HasNext() bool
+			Err() error
+		}); ok {
+			for lr.recordRdr.HasMore() && !rdr.HasNext() {
+				if err := rdr.Err(); err != nil {
+					return err
+				}
+				if err = lr.nextRowGroup(0); err != nil {
+					return err
+				}
+			}
+		}
+		if lr.recordRdr.HasMore() {
+			// The binary builder was reset by GetBuilderChunks() at the end of the
+			// previous LoadBatch. Pre-allocate its data buffer now, while it's fresh.
+			lr.reserveBinaryData(nrecords)
 
-	if err := lr.recordRdr.Reserve(nrecords); err != nil {
-		return err
+			if err := lr.recordRdr.Reserve(nrecords); err != nil {
+				return err
+			}
+		}
 	}
 	for nrecords > 0 {
 		if !lr.recordRdr.HasMore() {

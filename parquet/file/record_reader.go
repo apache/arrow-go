@@ -19,6 +19,8 @@ package file
 import (
 	"errors"
 	"fmt"
+	"math"
+	"math/bits"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -315,6 +317,9 @@ func (pr *primitiveRecordReader) ReserveValues(extra int64, hasNullable bool) er
 		if err != nil {
 			return err
 		}
+		if capBytes > int64(math.MaxInt) {
+			return errors.New("allocation size too large (corrupt file?)")
+		}
 		if pr.useValues {
 			pr.values.ResizeNoShrink(int(capBytes))
 		}
@@ -510,20 +515,21 @@ func (rr *recordReader) ValuesWritten() int {
 func (rr *recordReader) LevelsPos() int64 { return rr.levelsPos }
 
 func updateCapacity(cap, size, extra int64) (int64, error) {
-	if extra < 0 {
+	if cap < 0 || size < 0 || extra < 0 {
 		return 0, errors.New("negative size (corrupt file?)")
 	}
+	const maxCapacity = int64(1) << (bits.UintSize - 2)
 	target, ok := utils.Add(size, extra)
-	if !ok {
-		return 0, errors.New("allocation size too large (corrupt file?)")
-	}
-	if target >= (1 << 62) {
+	if !ok || target >= maxCapacity {
 		return 0, errors.New("allocation size too large (corrupt file?)")
 	}
 	if cap >= target {
 		return cap, nil
 	}
-	return int64(bitutil.NextPowerOf2(int(target))), nil
+	if cap == 0 {
+		return target, nil
+	}
+	return int64(bitutil.NextPowerOf2(int(target - 1))), nil
 }
 
 func (rr *recordReader) Reserve(cap int64) error {
@@ -544,13 +550,13 @@ func (rr *recordReader) reserveLevels(extra int64) error {
 		}
 
 		if newCap > rr.levelsCap {
-			capBytes, ok := utils.Mul(int(newCap), arrow.Int16SizeBytes)
-			if !ok {
+			capBytes, ok := utils.Mul64(newCap, int64(arrow.Int16SizeBytes))
+			if !ok || capBytes > int64(math.MaxInt) {
 				return fmt.Errorf("allocation size too large (corrupt file?)")
 			}
-			rr.defLevels.ResizeNoShrink(capBytes)
+			rr.defLevels.ResizeNoShrink(int(capBytes))
 			if rr.Descriptor().MaxRepetitionLevel() > 0 {
-				rr.repLevels.ResizeNoShrink(capBytes)
+				rr.repLevels.ResizeNoShrink(int(capBytes))
 			}
 			rr.levelsCap = newCap
 		}
@@ -656,11 +662,6 @@ func (rr *recordReader) delimitRecords(numRecords int64) (recordsRead, valsToRea
 }
 
 func (rr *recordReader) ReadRecordData(numRecords int64) (int64, error) {
-	possibleNum := utils.Max(numRecords, rr.levelsWritten-rr.levelsPos)
-	if err := rr.reserveValues(possibleNum); err != nil {
-		return 0, err
-	}
-
 	var (
 		startPos     = rr.levelsPos
 		valuesToRead int64
@@ -683,6 +684,16 @@ func (rr *recordReader) ReadRecordData(numRecords int64) (int64, error) {
 		rr.levelsPos += recordsRead
 	} else {
 		recordsRead, valuesToRead = numRecords, numRecords
+	}
+
+	var toReserve int64
+	if rr.Descriptor().MaxDefinitionLevel() > 0 {
+		toReserve = rr.levelsPos - startPos
+	} else {
+		toReserve = numRecords
+	}
+	if err := rr.reserveValues(toReserve); err != nil {
+		return 0, err
 	}
 
 	if rr.leafInfo.HasNullableValues() {
