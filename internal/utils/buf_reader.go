@@ -101,6 +101,33 @@ func (r *byteReader) Discard(n int) (int, error) {
 	return n, err
 }
 
+// NextBytes advances the reader by n bytes and returns a read-only view of the
+// underlying slice clipped to capacity n. Short reads advance to EOF and return
+// (nil, io.EOF) when already at or past EOF, or (nil, io.ErrUnexpectedEOF)
+// when fewer than n bytes remain.
+func (r *byteReader) NextBytes(n int) ([]byte, error) {
+	if n < 0 {
+		return nil, fmt.Errorf("arrow/bytereader: %w", bufio.ErrNegativeCount)
+	}
+	if n == 0 {
+		pos := min(r.pos, len(r.buf))
+		return r.buf[pos:pos:pos], nil
+	}
+	available := len(r.buf) - r.pos
+	if available < n {
+		if available <= 0 {
+			return nil, io.EOF
+		}
+		_, _ = r.Seek(int64(available), io.SeekCurrent)
+		return nil, io.ErrUnexpectedEOF
+	}
+	start := r.pos
+	if _, err := r.Seek(int64(n), io.SeekCurrent); err != nil {
+		return nil, err
+	}
+	return r.buf[start : start+n : start+n], nil
+}
+
 // Outer returns the byteReader itself, since it has already implemented Reader interface.
 func (r *byteReader) Outer() Reader {
 	return r

@@ -206,3 +206,19 @@ func GetCodec(typ Compression) (Codec, error) {
 	}
 	return ret, nil
 }
+
+// IsNoCodec reports whether c is the built-in uncompressed passthrough codec.
+func IsNoCodec(c Codec) bool {
+	_, ok := c.(nocodec)
+	return ok
+}
+
+// IsBuiltInCodec reports whether c is one of the built-in codecs provided by this package.
+func IsBuiltInCodec(c Codec) bool {
+	switch c.(type) {
+	case nocodec, snappyCodec, zstdCodec, gzipCodec, brotliCodec, lz4RawCodec:
+		return true
+	default:
+		return false
+	}
+}

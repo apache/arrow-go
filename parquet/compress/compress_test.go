@@ -98,6 +98,30 @@ func TestDecodeRecoversLegacyCodecPanic(t *testing.T) {
 	assert.EqualError(t, err, "invalid block")
 }
 
+func TestIsNoCodec(t *testing.T) {
+	uncomp, err := compress.GetCodec(compress.Codecs.Uncompressed)
+	assert.NoError(t, err)
+	assert.True(t, compress.IsNoCodec(uncomp))
+	assert.True(t, compress.IsBuiltInCodec(uncomp))
+	assert.False(t, compress.IsNoCodec(nil))
+	assert.False(t, compress.IsBuiltInCodec(nil))
+	assert.False(t, compress.IsNoCodec(panickingCodec{Codec: uncomp}))
+	assert.False(t, compress.IsBuiltInCodec(panickingCodec{Codec: uncomp}))
+
+	for _, c := range []compress.Compression{
+		compress.Codecs.Snappy,
+		compress.Codecs.Gzip,
+		compress.Codecs.Brotli,
+		compress.Codecs.Zstd,
+		compress.Codecs.Lz4Raw,
+	} {
+		codec, err := compress.GetCodec(c)
+		assert.NoError(t, err)
+		assert.False(t, compress.IsNoCodec(codec), c.String())
+		assert.True(t, compress.IsBuiltInCodec(codec), c.String())
+	}
+}
+
 func TestCompressDataOneShot(t *testing.T) {
 	tests := []struct {
 		c compress.Compression
