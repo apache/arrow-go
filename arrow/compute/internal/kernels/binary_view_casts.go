@@ -19,8 +19,10 @@
 package kernels
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"unicode/utf8"
 	"unsafe"
 
@@ -109,31 +111,6 @@ func ValidateUTF8ViewData(data arrow.ArrayData) error {
 		})
 }
 
-func unsafeStringBytes(s string) []byte {
-	if len(s) == 0 {
-		return nil
-	}
-	return unsafe.Slice(unsafe.StringData(s), len(s))
-}
-
-func binaryLikeValueAccessor(arr arrow.Array) (func(int) []byte, error) {
-	switch a := arr.(type) {
-	case *array.Binary:
-		return a.Value, nil
-	case *array.LargeBinary:
-		return a.Value, nil
-	case *array.String:
-		return func(i int) []byte { return unsafeStringBytes(a.Value(i)) }, nil
-	case *array.LargeString:
-		return func(i int) []byte { return unsafeStringBytes(a.Value(i)) }, nil
-	case *array.FixedSizeBinary:
-		return a.Value, nil
-	default:
-		return nil, fmt.Errorf("%w: unsupported binary-like type: %s",
-			arrow.ErrNotImplemented, arr.DataType())
-	}
-}
-
 func copyValidityBitmap(mem memory.Allocator, validity []byte, offset, n int) *memory.Buffer {
 	out := memory.NewResizableBuffer(mem)
 	out.Resize(int(bitutil.BytesForBits(int64(n))))
@@ -145,61 +122,408 @@ func copyValidityBitmap(mem memory.Allocator, validity []byte, offset, n int) *m
 	return out
 }
 
-// castValidity copies the logical validity bits into a zero-offset bitmap.
-// A null-free result needs no bitmap, even when the source has one.
-func castValidity(input *exec.ArraySpan, mem memory.Allocator) (*memory.Buffer, int) {
-	nulls := int(input.UpdateNullCount())
-	if nulls == 0 {
-		return nil, 0
+// ValidateValidityBitmap checks offset/length bounds, bitmap length, and null
+// count consistency. When nulls == 0 or buf is empty, it returns a nil slice.
+func ValidateValidityBitmap(buf []byte, off, length, cachedNulls int) ([]byte, int, error) {
+	if off < 0 || length < 0 || off > math.MaxInt-length {
+		return nil, 0, fmt.Errorf("%w: invalid validity offset %d or length %d", arrow.ErrInvalid, off, length)
 	}
-	return copyValidityBitmap(mem, input.Buffers[0].Buf, int(input.Offset), int(input.Len)), nulls
+	if len(buf) == 0 {
+		if cachedNulls > 0 || cachedNulls < array.UnknownNullCount {
+			return nil, 0, fmt.Errorf("%w: null count %d invalid without validity bitmap", arrow.ErrInvalid, cachedNulls)
+		}
+		return nil, 0, nil
+	}
+	needBytes := (uint64(off) + uint64(length) + 7) >> 3
+	if uint64(len(buf)) < needBytes {
+		return nil, 0, fmt.Errorf("%w: validity bitmap too small for offset %d and length %d", arrow.ErrInvalid, off, length)
+	}
+	nulls := cachedNulls
+	if nulls == array.UnknownNullCount {
+		nulls = length - bitutil.CountSetBits(buf, off, length)
+	}
+	if nulls < 0 || nulls > length {
+		return nil, 0, fmt.Errorf("%w: null count %d out of range for length %d", arrow.ErrInvalid, nulls, length)
+	}
+	if nulls == 0 {
+		return nil, 0, nil
+	}
+	return buf, nulls, nil
 }
 
-// makeBinaryViewCastData writes headers and out-of-line data in two contiguous
-// buffers. Keeping all overflow bytes together is required by ArraySpan's
-// fixed three-buffer representation.
-func makeBinaryViewCastData(input *exec.ArraySpan, dt arrow.DataType, arr arrow.Array,
-	value func(int) []byte, outOfLineBytes int, mem memory.Allocator) arrow.ArrayData {
-	nullBitmap, nulls := castValidity(input, mem)
-	if nullBitmap != nil {
-		defer nullBitmap.Release()
+// sliceOrReuseBuffer returns a zero-copy view of [minOff, maxEnd) in buf.
+// When owned is true, the caller must release the returned buffer after use.
+func sliceOrReuseBuffer(buf *memory.Buffer, values []byte, minOff, maxEnd int64) (dataBuf *memory.Buffer, owned bool) {
+	if buf == nil {
+		return memory.NewBufferBytes(values[minOff:maxEnd]), false
 	}
+	if minOff == 0 && int(maxEnd) == buf.Len() {
+		return buf, false
+	}
+	return memory.SliceBuffer(buf, int(minOff), int(maxEnd-minOff)), true
+}
 
-	n := int(input.Len)
+// MaxViewHeaderCount leaves headroom for Buffer.Reserve's 64-byte rounding and
+// GoAllocator's 64-byte alignment padding so 32-bit int allocations cannot overflow.
+const MaxViewHeaderCount = (math.MaxInt - 127) / arrow.ViewHeaderSizeBytes
+
+// AllocViewHeaders allocates a zeroed buffer sized for n ViewHeaders.
+func AllocViewHeaders(n int, mem memory.Allocator) (*memory.Buffer, []arrow.ViewHeader, error) {
+	if n < 0 || n > MaxViewHeaderCount {
+		return nil, nil, fmt.Errorf("%w: view header count %d overflows buffer size", arrow.ErrInvalid, n)
+	}
 	headersBuf := memory.NewResizableBuffer(mem)
-	defer headersBuf.Release()
 	headersBuf.Resize(arrow.ViewHeaderTraits.BytesRequired(n))
 	// Null slots and unused inline bytes must not retain stale data.
 	clear(headersBuf.Bytes())
-	headers := arrow.ViewHeaderTraits.CastFromBytes(headersBuf.Bytes())
+	return headersBuf, arrow.ViewHeaderTraits.CastFromBytes(headersBuf.Bytes()), nil
+}
 
-	var dataBuf *memory.Buffer
-	var data []byte
-	if outOfLineBytes != 0 {
-		dataBuf = memory.NewResizableBuffer(mem)
-		defer dataBuf.Release()
-		dataBuf.Resize(outOfLineBytes)
-		data = dataBuf.Bytes()
+func errOffsetRangeOutOfBounds(off, end, valuesLen int64) error {
+	return fmt.Errorf("%w: offset range [%d, %d) out of bounds for values buffer of length %d",
+		arrow.ErrInvalid, off, end, valuesLen)
+}
+
+// ErrViewOutOfLineLimit is returned when out-of-line bytes exceed the
+// single overflow buffer limit (math.MaxInt32) of exec.ArraySpan.
+var ErrViewOutOfLineLimit = fmt.Errorf("%w: view out-of-line payload exceeds single-buffer limit", arrow.ErrInvalid)
+
+// ErrViewNeedsCopy is returned by CastBinaryToViewDataNoCopy when out-of-line
+// bytes span more than math.MaxInt32 and cannot be windowed zero-copy.
+var ErrViewNeedsCopy = errors.New("view out-of-line payload requires copy")
+
+func errOutOfLineLimit(inType, outType arrow.DataType, bytes int64) error {
+	return fmt.Errorf("cast from %s to %s: %w (%d bytes > %d bytes)",
+		inType, outType, ErrViewOutOfLineLimit, bytes, math.MaxInt32)
+}
+
+func checkedSpanOffsets[OffsetT int32 | int64](input *exec.ArraySpan) ([]OffsetT, error) {
+	if input.Offset < 0 || input.Len < 0 {
+		return nil, fmt.Errorf("%w: negative span offset (%d) or length (%d)", arrow.ErrInvalid, input.Offset, input.Len)
 	}
+	hi, needBytes := bits.Mul64(uint64(input.Offset)+uint64(input.Len)+1, uint64(unsafe.Sizeof(OffsetT(0))))
+	if hi != 0 || needBytes > uint64(len(input.Buffers[1].Buf)) {
+		return nil, fmt.Errorf("%w: offset buffer too short: need %d bytes, have %d",
+			arrow.ErrInvalid, needBytes, len(input.Buffers[1].Buf))
+	}
+	return exec.GetSpanOffsets[OffsetT](input, 1), nil
+}
 
+// copyOutOfLineFallback materializes out-of-line values into a single newly
+// allocated buffer when their source span exceeds math.MaxInt32.
+func copyOutOfLineFallback(mem memory.Allocator, inType, outType arrow.DataType,
+	outOfLineBytes int64, headers []arrow.ViewHeader, validity []byte,
+	start, end int, valueAt func(int) []byte) (*memory.Buffer, bool, error) {
+	if outOfLineBytes > math.MaxInt32 {
+		return nil, false, errOutOfLineLimit(inType, outType, outOfLineBytes)
+	}
+	dataBuf := memory.NewResizableBuffer(mem)
+	dataBuf.Resize(int(outOfLineBytes))
+	dst := dataBuf.Bytes()
 	pos := 0
-	for i := range headers {
-		if nulls != 0 && arr.IsNull(i) {
+	for i := start; i < end; i++ {
+		if validity != nil && bitutil.BitIsNotSet(validity, i) {
 			continue
 		}
-		v := value(i)
+		v := valueAt(i)
 		headers[i].SetBytes(v)
 		if !headers[i].IsInline() {
 			headers[i].SetIndexOffset(0, int32(pos))
-			pos += copy(data[pos:], v)
+			pos += copy(dst[pos:], v)
 		}
+	}
+	return dataBuf, true, nil
+}
+
+// castBinaryOffsetsToView handles single-pass zero-copy conversion when every
+// valid offset fits in int32 (all 32-bit binary/string inputs, and 64-bit
+// inputs whose values buffer is <= math.MaxInt32 bytes).
+func castBinaryOffsetsToView[OffsetT int32 | int64](input *exec.ArraySpan, headers []arrow.ViewHeader, validity []byte, validateUTF8 bool) (*memory.Buffer, bool, error) {
+	offsets, err := checkedSpanOffsets[OffsetT](input)
+	if err != nil {
+		return nil, false, err
+	}
+	values := input.Buffers[2].Buf
+	valuesLen := int64(len(values))
+	hasOutOfLine := false
+	for i := 0; i < len(headers); i++ {
+		if validity != nil && bitutil.BitIsNotSet(validity, i) {
+			continue
+		}
+		off, end := int64(offsets[i]), int64(offsets[i+1])
+		if off < 0 || end < off || end > valuesLen {
+			return nil, false, errOffsetRangeOutOfBounds(off, end, valuesLen)
+		}
+		v := values[off:end]
+		if validateUTF8 && !utf8.Valid(v) {
+			return nil, false, fmt.Errorf("%w: invalid UTF8 bytes: %x", arrow.ErrInvalid, v)
+		}
+		headers[i].SetBytes(v)
+		if !headers[i].IsInline() {
+			headers[i].SetIndexOffset(0, int32(off))
+			hasOutOfLine = true
+		}
+	}
+	if !hasOutOfLine {
+		return nil, false, nil
+	}
+	valuesBuf := input.Buffers[2].Owner
+	if valuesBuf == nil {
+		valuesBuf = memory.NewBufferBytes(values)
+	}
+	return valuesBuf, false, nil
+}
+
+func castBinary64LargeToView(input *exec.ArraySpan, outType arrow.DataType, mem memory.Allocator,
+	headers []arrow.ViewHeader, validity []byte, validateUTF8, allowCopy bool) (*memory.Buffer, bool, error) {
+	offsets, err := checkedSpanOffsets[int64](input)
+	if err != nil {
+		return nil, false, err
+	}
+	values := input.Buffers[2].Buf
+	valuesLen := int64(len(values))
+
+	var (
+		minOff         int64 = math.MaxInt64
+		maxEnd         int64
+		outOfLineBytes int64
+		hasOutOfLine   bool
+	)
+	for i := 0; i < len(headers); i++ {
+		if validity != nil && bitutil.BitIsNotSet(validity, i) {
+			continue
+		}
+		off, end := offsets[i], offsets[i+1]
+		if off < 0 || end < off || end > valuesLen {
+			return nil, false, errOffsetRangeOutOfBounds(off, end, valuesLen)
+		}
+		vlen := end - off
+		if vlen > math.MaxInt32 {
+			return nil, false, errOutOfLineLimit(input.Type, outType, vlen)
+		}
+		if validateUTF8 && !utf8.Valid(values[off:end]) {
+			return nil, false, fmt.Errorf("%w: invalid UTF8 bytes: %x", arrow.ErrInvalid, values[off:end])
+		}
+		if !arrow.IsViewInline(int(vlen)) {
+			if off < minOff {
+				minOff = off
+			}
+			if end > maxEnd {
+				maxEnd = end
+			}
+			hasOutOfLine = true
+			// Saturate past MaxInt32 so crafted overlapping offsets cannot wrap int64.
+			if outOfLineBytes <= math.MaxInt32 {
+				outOfLineBytes += vlen
+			}
+		}
+	}
+
+	if !hasOutOfLine || maxEnd-minOff <= math.MaxInt32 {
+		var (
+			dataBuf *memory.Buffer
+			owned   bool
+		)
+		if hasOutOfLine {
+			dataBuf, owned = sliceOrReuseBuffer(input.Buffers[2].Owner, values, minOff, maxEnd)
+		}
+		for i := 0; i < len(headers); i++ {
+			if validity != nil && bitutil.BitIsNotSet(validity, i) {
+				continue
+			}
+			off, end := offsets[i], offsets[i+1]
+			headers[i].SetBytes(values[off:end])
+			if !headers[i].IsInline() {
+				headers[i].SetIndexOffset(0, int32(off-minOff))
+			}
+		}
+		return dataBuf, owned, nil
+	}
+
+	if !allowCopy {
+		return nil, false, ErrViewNeedsCopy
+	}
+	return copyOutOfLineFallback(mem, input.Type, outType, outOfLineBytes, headers, validity, 0, len(headers),
+		func(i int) []byte { return values[offsets[i]:offsets[i+1]] })
+}
+
+func castFixedSizeBinaryToView(input *exec.ArraySpan, outType arrow.DataType, mem memory.Allocator,
+	headers []arrow.ViewHeader, validity []byte, validateUTF8, allowCopy bool) (*memory.Buffer, bool, error) {
+	byteWidth := input.Type.(*arrow.FixedSizeBinaryType).ByteWidth
+	if byteWidth < 0 || input.Offset < 0 {
+		return nil, false, fmt.Errorf("%w: negative byte width (%d) or offset (%d)", arrow.ErrInvalid, byteWidth, input.Offset)
+	}
+	if int64(byteWidth) > math.MaxInt32 {
+		return nil, false, errOutOfLineLimit(input.Type, outType, int64(byteWidth))
+	}
+
+	n := len(headers)
+	firstValid, lastValid := 0, n-1
+	if validity != nil {
+		for firstValid < n && bitutil.BitIsNotSet(validity, firstValid) {
+			firstValid++
+		}
+		for lastValid >= firstValid && bitutil.BitIsNotSet(validity, lastValid) {
+			lastValid--
+		}
+	}
+	if firstValid > lastValid {
+		return nil, false, nil
+	}
+
+	values := input.Buffers[1].Buf
+	widthU := uint64(byteWidth)
+	hi1, minOffU := bits.Mul64(uint64(input.Offset)+uint64(firstValid), widthU)
+	hi2, maxEndU := bits.Mul64(uint64(input.Offset)+uint64(lastValid)+1, widthU)
+	if hi1 != 0 || hi2 != 0 || minOffU > math.MaxInt64 || maxEndU > math.MaxInt64 {
+		return nil, false, fmt.Errorf("%w: fixed-size binary byte range overflows int64", arrow.ErrInvalid)
+	}
+	if maxEndU > uint64(len(values)) {
+		return nil, false, errOffsetRangeOutOfBounds(int64(minOffU), int64(maxEndU), int64(len(values)))
+	}
+	minOff, maxEnd := int64(minOffU), int64(maxEndU)
+	width := int64(byteWidth)
+
+	if validateUTF8 {
+		for i := firstValid; i <= lastValid; i++ {
+			if validity != nil && bitutil.BitIsNotSet(validity, i) {
+				continue
+			}
+			off := (input.Offset + int64(i)) * width
+			v := values[off : off+width]
+			if !utf8.Valid(v) {
+				return nil, false, fmt.Errorf("%w: invalid UTF8 bytes: %x", arrow.ErrInvalid, v)
+			}
+		}
+	}
+
+	isOutOfLine := !arrow.IsViewInline(byteWidth)
+	if !isOutOfLine || maxEnd-minOff <= math.MaxInt32 {
+		var (
+			dataBuf *memory.Buffer
+			owned   bool
+		)
+		if isOutOfLine {
+			dataBuf, owned = sliceOrReuseBuffer(input.Buffers[1].Owner, values, minOff, maxEnd)
+		}
+		for i := firstValid; i <= lastValid; i++ {
+			if validity != nil && bitutil.BitIsNotSet(validity, i) {
+				continue
+			}
+			off := (input.Offset + int64(i)) * width
+			headers[i].SetBytes(values[off : off+width])
+			if isOutOfLine {
+				headers[i].SetIndexOffset(0, int32(off-minOff))
+			}
+		}
+		return dataBuf, owned, nil
+	}
+
+	if !allowCopy {
+		return nil, false, ErrViewNeedsCopy
+	}
+	validCount := n
+	if validity != nil {
+		validCount = bitutil.CountSetBits(validity, firstValid, lastValid-firstValid+1)
+	}
+	hi, totalU := bits.Mul64(uint64(validCount), widthU)
+	var outOfLineBytes int64
+	if hi != 0 || totalU > math.MaxInt64 {
+		outOfLineBytes = math.MaxInt64
+	} else {
+		outOfLineBytes = int64(totalU)
+	}
+	return copyOutOfLineFallback(mem, input.Type, outType, outOfLineBytes, headers, validity, firstValid, lastValid+1,
+		func(i int) []byte {
+			off := (input.Offset + int64(i)) * width
+			return values[off : off+width]
+		})
+}
+
+// CastBinaryToViewData converts a Binary, LargeBinary, String, LargeString, or
+// FixedSizeBinary span into a BinaryView or StringView ArrayData, referencing
+// the input's values buffer zero-copy whenever out-of-line data fits within a
+// single math.MaxInt32 span.
+func CastBinaryToViewData(mem memory.Allocator, input *exec.ArraySpan, outType arrow.DataType, allowInvalidUTF8 bool) (arrow.ArrayData, error) {
+	return castBinaryToViewData(mem, input, outType, allowInvalidUTF8, true)
+}
+
+// CastBinaryToViewDataNoCopy is like CastBinaryToViewData, except it returns
+// ErrViewNeedsCopy instead of copying payload bytes when out-of-line data
+// spans more than math.MaxInt32 bytes.
+func CastBinaryToViewDataNoCopy(mem memory.Allocator, input *exec.ArraySpan, outType arrow.DataType, allowInvalidUTF8 bool) (arrow.ArrayData, error) {
+	return castBinaryToViewData(mem, input, outType, allowInvalidUTF8, false)
+}
+
+func castBinaryToViewData(mem memory.Allocator, input *exec.ArraySpan, outType arrow.DataType, allowInvalidUTF8, allowCopy bool) (arrow.ArrayData, error) {
+	if input.Offset < 0 || input.Len < 0 ||
+		input.Offset > int64(math.MaxInt) || input.Len > int64(math.MaxInt) ||
+		input.Len > int64(MaxViewHeaderCount) {
+		return nil, fmt.Errorf("%w: invalid span offset (%d) or length (%d)", arrow.ErrInvalid, input.Offset, input.Len)
+	}
+	if input.Nulls < int64(array.UnknownNullCount) || input.Nulls > input.Len {
+		return nil, fmt.Errorf("%w: null count %d out of range for length %d", arrow.ErrInvalid, input.Nulls, input.Len)
+	}
+
+	off, n := int(input.Offset), int(input.Len)
+	srcValidity, nulls, err := ValidateValidityBitmap(input.Buffers[0].Buf, off, n, int(input.Nulls))
+	if err != nil {
+		return nil, err
+	}
+
+	var nullBitmap *memory.Buffer
+	if nulls > 0 {
+		nullBitmap = copyValidityBitmap(mem, srcValidity, off, n)
+		defer nullBitmap.Release()
+	}
+
+	headersBuf, headers, err := AllocViewHeaders(n, mem)
+	if err != nil {
+		return nil, err
+	}
+	defer headersBuf.Release()
+
+	if n == 0 || nulls == n {
+		return array.NewData(outType, n, []*memory.Buffer{nullBitmap, headersBuf}, nil, nulls, 0), nil
+	}
+
+	var validity []byte
+	if nulls != 0 {
+		validity = nullBitmap.Bytes()
+	}
+	validateUTF8 := ShouldValidateUTF8(input.Type, outType.(arrow.BinaryDataType), allowInvalidUTF8)
+
+	var (
+		dataBuf *memory.Buffer
+		owned   bool
+	)
+	switch input.Type.ID() {
+	case arrow.BINARY, arrow.STRING:
+		dataBuf, owned, err = castBinaryOffsetsToView[int32](input, headers, validity, validateUTF8)
+	case arrow.LARGE_BINARY, arrow.LARGE_STRING:
+		if len(input.Buffers[2].Buf) <= math.MaxInt32 {
+			dataBuf, owned, err = castBinaryOffsetsToView[int64](input, headers, validity, validateUTF8)
+		} else {
+			dataBuf, owned, err = castBinary64LargeToView(input, outType, mem, headers, validity, validateUTF8, allowCopy)
+		}
+	case arrow.FIXED_SIZE_BINARY:
+		dataBuf, owned, err = castFixedSizeBinaryToView(input, outType, mem, headers, validity, validateUTF8, allowCopy)
+	default:
+		return nil, fmt.Errorf("%w: unsupported input type for cast to %s: %s",
+			arrow.ErrNotImplemented, outType, input.Type)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if owned {
+		defer dataBuf.Release()
 	}
 
 	buffers := []*memory.Buffer{nullBitmap, headersBuf}
 	if dataBuf != nil {
 		buffers = append(buffers, dataBuf)
 	}
-	return array.NewData(dt, n, buffers, nil, nulls, 0)
+	return array.NewData(outType, n, buffers, nil, nulls, 0), nil
 }
 
 // CastViewToBinaryData materializes a BinaryView or StringView ArrayData
@@ -322,10 +646,8 @@ func CastViewToBinaryData[OffsetT int32 | int64](mem memory.Allocator, data arro
 // SumOutOfLineBytes returns the total non-inline payload (in bytes) that
 // would be written to a view array's overflow buffer when iterating n
 // positions with the given predicates, and arrow.ErrInvalid if the total
-// exceeds the single-overflow-buffer limit (math.MaxInt32). Used both by
-// the binary-to-view cast kernel here and by the cast meta function's
-// view-coalescing helpers (where the closures translate dictionary or
-// chunk positions into value-level lookups).
+// exceeds the single-overflow-buffer limit (math.MaxInt32). Used by the
+// cast meta function's view-coalescing helper.
 func SumOutOfLineBytes(n int, isNull func(int) bool, valueLen func(int) int) (int64, error) {
 	var total int64
 	for i := 0; i < n; i++ {
@@ -351,45 +673,10 @@ func SumOutOfLineBytes(n int, isNull func(int) bool, valueLen func(int) int) (in
 // CastOptions.AllowInvalidUtf8 is set.
 func CastBinaryToBinaryView(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
 	opts := ctx.State.(CastState)
-	input := &batch.Values[0].Array
-	outputType := out.Type.(arrow.BinaryDataType)
-
-	if ShouldValidateUTF8(input.Type, outputType, opts.AllowInvalidUtf8) {
-		switch input.Type.ID() {
-		case arrow.BINARY:
-			if err := validateUtf8[int32](input); err != nil {
-				return err
-			}
-		case arrow.LARGE_BINARY:
-			if err := validateUtf8[int64](input); err != nil {
-				return err
-			}
-		case arrow.FIXED_SIZE_BINARY:
-			if err := validateUtf8Fsb(input); err != nil {
-				return err
-			}
-		}
-	}
-
-	arr := input.MakeArray()
-	defer arr.Release()
-
-	getVal, err := binaryLikeValueAccessor(arr)
+	result, err := CastBinaryToViewData(exec.GetAllocator(ctx.Ctx), &batch.Values[0].Array, out.Type, opts.AllowInvalidUtf8)
 	if err != nil {
-		return fmt.Errorf("%w: unsupported input type for cast to %s: %s",
-			arrow.ErrNotImplemented, out.Type, input.Type)
+		return err
 	}
-
-	// ArraySpan has only one overflow data buffer, so reject casts that
-	// cannot fit the complete out-of-line payload into that buffer.
-	outOfLineTotal, err := SumOutOfLineBytes(arr.Len(), arr.IsNull,
-		func(i int) int { return len(getVal(i)) })
-	if err != nil {
-		return fmt.Errorf("cast from %s to %s: %w", input.Type, out.Type, err)
-	}
-
-	result := makeBinaryViewCastData(input, out.Type, arr, getVal,
-		int(outOfLineTotal), exec.GetAllocator(ctx.Ctx))
 	defer result.Release()
 	out.TakeOwnership(result)
 	return nil
