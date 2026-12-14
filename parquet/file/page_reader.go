@@ -44,7 +44,8 @@ import (
 type PageReader interface {
 	// Set the maximum Page header size allowed to be read
 	SetMaxPageHeaderSize(int)
-	// Return the current page, or nil if there are no more
+	// Return the current page, or nil if there are no more. The page and its data
+	// are borrowed until the reader advances, seeks, resets or closes.
 	Page() Page
 	// Fetch the next page, returns false if there are no more pages
 	Next() bool
@@ -452,6 +453,7 @@ type serializedPageReader struct {
 	dataPageBuffer   *memory.Buffer
 	dictPageBuffer   *memory.Buffer
 	cachedDict       cachedDictPage
+	bufferPool       chan pageReaderBuffers
 	err              error
 	closed           bool
 
@@ -463,6 +465,10 @@ type serializedPageReader struct {
 
 var errPageReaderClosed = errors.New("parquet: page reader is closed")
 
+type pageReaderBuffers struct {
+	decompress, data *memory.Buffer
+}
+
 func (p *serializedPageReader) Close() error {
 	if p.closed {
 		return nil
@@ -473,21 +479,40 @@ func (p *serializedPageReader) Close() error {
 		p.curPage.Release()
 		p.curPage = nil
 	}
-	if p.decompressBuffer != nil {
-		p.decompressBuffer.Release()
-		p.dictPageBuffer.Release()
-		p.dataPageBuffer.Release()
-		p.decompressBuffer, p.dictPageBuffer, p.dataPageBuffer = nil, nil, nil
-	}
 	p.cachedDict = cachedDictPage{}
+	if p.decompressBuffer != nil {
+		// Four pairs of 1 MiB buffers cap the cached capacity at 8 MiB per file.
+		// Pages that exceed the default 1 MiB page target can leave larger
+		// scratch buffers, which are released here.
+		const maxCachedBufferSize = 1 << 20
+		buffers := pageReaderBuffers{p.decompressBuffer, p.dataPageBuffer}
+		p.dictPageBuffer.Release()
+		p.decompressBuffer, p.dictPageBuffer, p.dataPageBuffer = nil, nil, nil
+
+		if buffers.decompress.Cap() <= maxCachedBufferSize && buffers.data.Cap() <= maxCachedBufferSize {
+			select {
+			case p.bufferPool <- buffers:
+				return nil
+			default:
+			}
+		}
+		buffers.decompress.Release()
+		buffers.data.Release()
+	}
 	return nil
 }
 
-// allocBuffers creates the reader's three resizable buffers, on first use or
-// after Close released them.
+// allocBuffers sets up the reader's three resizable buffers, on first use or
+// after Close released them, reusing a cached scratch pair when available.
 func (p *serializedPageReader) allocBuffers() {
-	p.decompressBuffer = memory.NewResizableBuffer(p.mem)
-	p.dataPageBuffer = memory.NewResizableBuffer(p.mem)
+	select {
+	case buffers := <-p.bufferPool:
+		p.decompressBuffer, p.dataPageBuffer = buffers.decompress, buffers.data
+	default:
+		p.decompressBuffer = memory.NewResizableBuffer(p.mem)
+		p.dataPageBuffer = memory.NewResizableBuffer(p.mem)
+	}
+	// GetDictionaryPage returns a page independently of the reader's current page.
 	p.dictPageBuffer = memory.NewResizableBuffer(p.mem)
 	p.decompressBuffer.ResizeNoShrink(defaultPageHeaderSize)
 }
@@ -496,12 +521,11 @@ func (p *serializedPageReader) init(compressType compress.Compression, ctx *Cryp
 	if p.mem == nil {
 		p.mem = memory.NewGoAllocator()
 	}
-	p.allocBuffers()
-
 	codec, err := compress.GetCodec(compressType)
 	if err != nil {
 		return err
 	}
+	p.allocBuffers()
 	p.codec = codec
 	if _, ok := codec.(compress.StreamingCodec); !ok {
 		// A codec registered via compress.RegisterCodec need not implement
@@ -578,6 +602,7 @@ func (p *serializedPageReader) Reset(r parquet.BufferedReader, nrows int64, comp
 		return
 	}
 	if ctx != nil {
+		p.bufferPool = nil
 		p.cryptoCtx = *ctx
 		p.chunkStartsWithDict = ctx.StartDecryptWithDictionaryPage
 		p.initDecryption()

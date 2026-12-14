@@ -48,6 +48,7 @@ type RowGroupReader struct {
 	pageIndexReader   *metadata.PageIndexReader
 	rgPageIndexReader func() (*metadata.RowGroupPageIndexReader, error)
 	bufferPool        *sync.Pool
+	pageBuffers       chan pageReaderBuffers
 }
 
 // MetaData returns the metadata of the current Row Group
@@ -156,6 +157,7 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 	cryptoMetadata := col.CryptoMetadata()
 	if cryptoMetadata == nil {
 		pr := &serializedPageReader{
+			bufferPool:              r.pageBuffers,
 			r:                       stream,
 			chunk:                   col,
 			colIdx:                  i,
