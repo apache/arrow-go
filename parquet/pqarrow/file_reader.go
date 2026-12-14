@@ -724,8 +724,11 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 		if err != nil {
 			return nil, err
 		}
+		if storageReader == nil {
+			return nil, nil
+		}
 
-		if storageReader != nil && rctx.filterLeaves && !arrow.TypeEqual(storageReader.Field().Type, storageField.Type) {
+		if rctx.filterLeaves && !arrow.TypeEqual(storageReader.Field().Type, storageField.Type) {
 			storageReader.Release()
 			return nil, fmt.Errorf("%w: reading field %q as extension %q requires its complete storage type; select all storage columns",
 				arrow.ErrInvalid, arrowField.Name, extType.ExtensionName())

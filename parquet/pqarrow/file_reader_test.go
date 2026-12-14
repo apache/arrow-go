@@ -269,6 +269,13 @@ func TestPartialVariantProjection(t *testing.T) {
 	reader, err := pqarrow.NewFileReader(pq, pqarrow.ArrowReadProperties{}, mem)
 	require.NoError(t, err)
 
+	t.Run("all leaves", func(t *testing.T) {
+		table, err := reader.ReadRowGroups(context.Background(), []int{0, 1}, []int{0})
+		require.NoError(t, err)
+		defer table.Release()
+		require.True(t, arrow.TypeEqual(schema.Field(0).Type, table.Column(0).DataType()))
+	})
+
 	for i, name := range []string{"metadata", "value"} {
 		t.Run(name, func(t *testing.T) {
 			col, err := reader.GetFieldReader(context.Background(), 0, map[int]bool{i: true}, []int{0})

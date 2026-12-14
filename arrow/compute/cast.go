@@ -796,6 +796,11 @@ func getBooleanCasts() []*castFunction {
 		}
 	}
 
+	if err := fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
+		kns[0].Signature.OutType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc); err != nil {
+		panic(err)
+	}
+
 	return []*castFunction{fn}
 }
 

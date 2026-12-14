@@ -359,7 +359,7 @@ func (c *CastSuite) TestCanCast() {
 	canCast(arrow.FixedWidthTypes.Boolean, []arrow.DataType{arrow.FixedWidthTypes.Boolean})
 	canCast(arrow.FixedWidthTypes.Boolean, numericTypes)
 	canCast(arrow.FixedWidthTypes.Boolean, []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString})
-	cannotCast(&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.FixedWidthTypes.Boolean}, []arrow.DataType{arrow.FixedWidthTypes.Boolean})
+	canCast(&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.FixedWidthTypes.Boolean}, []arrow.DataType{arrow.FixedWidthTypes.Boolean})
 
 	cannotCast(arrow.FixedWidthTypes.Boolean, []arrow.DataType{arrow.Null})
 	cannotCast(arrow.FixedWidthTypes.Boolean, []arrow.DataType{arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary})
@@ -4135,6 +4135,11 @@ func (c *CastSuite) TestFromDictionary() {
 
 	dictionaries := []arrow.Array{}
 
+	bools, _, err := array.FromJSON(c.mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(`[true, false, true, false, null]`))
+	c.Require().NoError(err)
+	defer bools.Release()
+	dictionaries = append(dictionaries, bools)
+
 	for _, ty := range numericTypes {
 		a, _, _ := array.FromJSON(c.mem, ty, strings.NewReader(`[23, 12, 45, 12, null]`))
 		defer a.Release()
@@ -4162,7 +4167,6 @@ func (c *CastSuite) TestFromDictionary() {
 			expected.Release()
 			exp.Release()
 			dictArr.Release()
-			return
 		}
 	}
 }

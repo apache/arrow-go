@@ -720,23 +720,7 @@ func RegisterScalarArithmetic(reg FunctionRegistry) {
 		// time32 - time32 = duration
 		for _, unit := range []arrow.TimeUnit{arrow.Second, arrow.Millisecond} {
 			inType := exec.NewMatchedInput(exec.Time32TypeUnit(unit))
-			internalEx := kernels.ArithmeticExecSameType(arrow.TIME32, o.op)
-			ex := func(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
-				if err := internalEx(ctx, batch, out); err != nil {
-					return err
-				}
-				// the allocated space is for duration (an int64) but we
-				// wrote the time32 - time32 as if the output was time32
-				// so a quick copy in reverse expands the int32s to int64.
-				rawData := arrow.GetData[int32](out.Buffers[1].Buf)
-				outData := arrow.GetData[int64](out.Buffers[1].Buf)
-
-				for i := out.Len - 1; i >= 0; i-- {
-					outData[i] = int64(rawData[i])
-				}
-				return nil
-			}
-
+			ex := kernels.SubtractTime32(o.op)
 			err := fn.AddNewKernel([]exec.InputType{inType, inType},
 				exec.NewOutputType(&arrow.DurationType{Unit: unit}), ex, nil)
 			if err != nil {
