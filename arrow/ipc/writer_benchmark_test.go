@@ -118,52 +118,42 @@ func BenchmarkWriterZstd(b *testing.B) {
 
 func BenchmarkIPCWriteSlicedBitmaps(b *testing.B) {
 	const (
-		numIntCols  = 4
-		numBoolCols = 4
+		numCols     = 4
 		sliceOffset = 512
 		sliceLen    = 65536
 		totalRows   = sliceOffset + sliceLen + 512
 	)
-
 	mem := memory.DefaultAllocator
-	fields := make([]arrow.Field, 0, numIntCols+numBoolCols)
-	cols := make([]arrow.Array, 0, numIntCols+numBoolCols)
-
-	for c := range numIntCols {
-		fields = append(fields, arrow.Field{Name: fmt.Sprintf("int%d", c), Type: arrow.PrimitiveTypes.Int32, Nullable: true})
-		bldr := array.NewInt32Builder(mem)
+	fields := make([]arrow.Field, 0, numCols*2)
+	cols := make([]arrow.Array, 0, numCols*2)
+	for c := range numCols {
+		fields = append(fields,
+			arrow.Field{Name: fmt.Sprintf("int%d", c), Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+			arrow.Field{Name: fmt.Sprintf("bool%d", c), Type: arrow.FixedWidthTypes.Boolean, Nullable: true},
+		)
+		ib, bb := array.NewInt32Builder(mem), array.NewBooleanBuilder(mem)
 		for i := range totalRows {
 			if i%7 == 0 {
-				bldr.AppendNull()
+				ib.AppendNull()
 			} else {
-				bldr.Append(int32(i))
+				ib.Append(int32(i))
 			}
-		}
-		cols = append(cols, bldr.NewArray())
-		bldr.Release()
-	}
-
-	for c := range numBoolCols {
-		fields = append(fields, arrow.Field{Name: fmt.Sprintf("bool%d", c), Type: arrow.FixedWidthTypes.Boolean, Nullable: true})
-		bldr := array.NewBooleanBuilder(mem)
-		for i := range totalRows {
 			if i%11 == 0 {
-				bldr.AppendNull()
+				bb.AppendNull()
 			} else {
-				bldr.Append(i%3 != 0)
+				bb.Append(i%3 != 0)
 			}
 		}
-		cols = append(cols, bldr.NewArray())
-		bldr.Release()
+		cols = append(cols, ib.NewArray(), bb.NewArray())
+		ib.Release()
+		bb.Release()
 	}
 
-	schema := arrow.NewSchema(fields, nil)
-	batch := array.NewRecordBatch(schema, cols, totalRows)
+	batch := array.NewRecordBatch(arrow.NewSchema(fields, nil), cols, totalRows)
 	for _, col := range cols {
 		col.Release()
 	}
 	defer batch.Release()
-
 	sliced := batch.NewSlice(sliceOffset, sliceOffset+sliceLen)
 	defer sliced.Release()
 
@@ -172,10 +162,8 @@ func BenchmarkIPCWriteSlicedBitmaps(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	// Bitmap bytes: 1 validity per int col + 2 (validity + values) per bool col.
-	bitmapBytes := int64((numIntCols + 2*numBoolCols) * (sliceLen / 8))
 	b.ReportAllocs()
-	b.SetBytes(bitmapBytes)
+	b.SetBytes(int64(3*numCols) * (sliceLen / 8))
 	for b.Loop() {
 		if err := writer.Write(sliced); err != nil {
 			b.Fatal(err)
