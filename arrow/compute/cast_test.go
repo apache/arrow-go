@@ -2171,11 +2171,11 @@ func (c *CastSuite) TestBinaryLikeToBinaryViewLargePayload() {
 	}
 }
 
-// TestMultiBufferViewInputCoalesced verifies that a BinaryView/StringView
-// input whose payload already spans multiple builder blocks (>32KB) must
-// be coalesced into a single-buffer view before entering compute, since
-// exec.ArraySpan's fixed [3]BufferSpan cannot carry multi-buffer views.
-func (c *CastSuite) TestMultiBufferViewInputCoalesced() {
+// TestMultiBufferViewInput verifies casting BinaryView/StringView inputs whose
+// payload spans multiple builder blocks (>32KB). View-to-binary casts
+// materialize directly from all variadic data buffers, while
+// BinaryView<->StringView preserves the multi-buffer layout zero-copy.
+func (c *CastSuite) TestMultiBufferViewInput() {
 	const (
 		perValue = 200
 		count    = 500 // ~100KB of non-inline payload, forces multi-buffer view
@@ -2250,9 +2250,14 @@ func (c *CastSuite) TestMultiBufferViewInputCoalesced() {
 
 		sv := got.(*array.StringView)
 		c.Equal(count, sv.Len())
-		c.LessOrEqualf(len(got.Data().Buffers()), 3,
-			"coalesced output must fit in ArraySpan's 3 buffers, got %d",
-			len(got.Data().Buffers()))
+		c.Equal(len(in.Data().Buffers()), len(got.Data().Buffers()))
+		c.Greater(len(got.Data().Buffers()), 3)
+		for i := range in.Data().Buffers() {
+			c.Same(in.Data().Buffers()[i], got.Data().Buffers()[i])
+		}
+		for i := 0; i < sv.Len(); i++ {
+			c.Equalf(longStr, sv.Value(i), "row %d mismatch", i)
+		}
 	})
 }
 
@@ -2363,11 +2368,9 @@ func (c *CastSuite) TestNumericToStringViewLargePayload() {
 	})
 }
 
-// TestChunkedMultiBufferViewInputCoalesced verifies that a *ChunkedDatum
-// whose chunks are multi-buffer view arrays must also be coalesced by
-// the cast meta function before dispatch; otherwise executor.SetMembers
-// on the second chunk panics.
-func (c *CastSuite) TestChunkedMultiBufferViewInputCoalesced() {
+// TestChunkedMultiBufferViewInput verifies casting a *ChunkedDatum whose
+// chunks are multi-buffer view arrays directly into String without coalescing.
+func (c *CastSuite) TestChunkedMultiBufferViewInput() {
 	const (
 		perValue = 200
 		count    = 500 // ~100KB non-inline payload per chunk
