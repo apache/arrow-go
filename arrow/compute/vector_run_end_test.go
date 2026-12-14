@@ -148,6 +148,43 @@ func (suite *RunEndEncodeDecodeSuite) TestEncodeWithOffset() {
 	assertDatumsEqual(suite.T(), &compute.ArrayDatum{Value: expectedOffset}, result, nil, nil)
 }
 
+func (suite *RunEndEncodeDecodeSuite) TestEncodeWithoutValidityBitmap() {
+	// skip chunked examples for ease of testing
+	expected, ok := suite.expected.(*compute.ArrayDatum)
+	if !ok {
+		suite.T().SkipNow()
+	}
+
+	input := suite.input.(*compute.ArrayDatum)
+	if input.Len() == 0 || input.NullN() != 0 {
+		suite.T().SkipNow()
+	}
+
+	// arrays with no nulls may omit the validity bitmap entirely, as
+	// arrays read from IPC or produced by Concatenate often do
+	buffers := append([]*memory.Buffer{nil}, input.Value.Buffers()[1:]...)
+	noValidity := array.NewData(input.Type(), int(input.Len()), buffers,
+		input.Value.Children(), 0, input.Value.Offset())
+	defer noValidity.Release()
+
+	for _, offset := range []int64{0, 1} {
+		suite.Run(fmt.Sprintf("offset=%d", offset), func() {
+			in := array.NewSliceData(noValidity, offset, int64(noValidity.Len()))
+			defer in.Release()
+			want := array.NewSliceData(expected.Value, offset, expected.Len())
+			defer want.Release()
+
+			result, err := compute.RunEndEncode(suite.ctx,
+				compute.RunEndEncodeOptions{RunEndType: suite.runEndType},
+				&compute.ArrayDatum{Value: in})
+			suite.Require().NoError(err)
+			defer result.Release()
+
+			assertDatumsEqual(suite.T(), &compute.ArrayDatum{Value: want}, result, nil, nil)
+		})
+	}
+}
+
 func (suite *RunEndEncodeDecodeSuite) TestDecodeWithOffset() {
 	// skip chunked examples for ease of testing
 	expected, ok := suite.expected.(*compute.ArrayDatum)
