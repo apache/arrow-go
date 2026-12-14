@@ -165,6 +165,39 @@ func TestFloat16MarshalJSON(t *testing.T) {
 	assert.JSONEq(t, jsonstr, string(expected_json))
 }
 
+func TestFloat16NestedMarshalJSON(t *testing.T) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(t, 0)
+
+	bldr := array.NewFloat16Builder(pool)
+	defer bldr.Release()
+
+	bldr.Append(float16.New(1.5))
+	bldr.Append(float16.NaN())
+	bldr.Append(float16.Inf())
+	bldr.Append(float16.Inf().Negate())
+	bldr.AppendNull()
+
+	arr := bldr.NewFloat16Array()
+	defer arr.Release()
+
+	assert.Equal(t, float32(1.5), arr.GetOneForMarshal(0))
+	assert.Equal(t, "NaN", arr.GetOneForMarshal(1))
+	assert.Equal(t, "+Inf", arr.GetOneForMarshal(2))
+	assert.Equal(t, "-Inf", arr.GetOneForMarshal(3))
+	assert.Nil(t, arr.GetOneForMarshal(4))
+
+	// struct, list and record marshaling call GetOneForMarshal on the
+	// child array rather than its MarshalJSON
+	st, err := array.NewStructArray([]arrow.Array{arr}, []string{"f"})
+	assert.NoError(t, err)
+	defer st.Release()
+
+	out, err := json.Marshal(st)
+	assert.NoError(t, err)
+	assert.JSONEq(t, `[{"f": 1.5}, {"f": "NaN"}, {"f": "+Inf"}, {"f": "-Inf"}, {"f": null}]`, string(out))
+}
+
 func TestFloat32MarshalJSON(t *testing.T) {
 	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer pool.AssertSize(t, 0)
