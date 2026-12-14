@@ -115,3 +115,73 @@ func BenchmarkWriterZstd(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkIPCWriteSlicedBitmaps(b *testing.B) {
+	const (
+		numIntCols  = 4
+		numBoolCols = 4
+		sliceOffset = 512
+		sliceLen    = 65536
+		totalRows   = sliceOffset + sliceLen + 512
+	)
+
+	mem := memory.DefaultAllocator
+	fields := make([]arrow.Field, 0, numIntCols+numBoolCols)
+	cols := make([]arrow.Array, 0, numIntCols+numBoolCols)
+
+	for c := range numIntCols {
+		fields = append(fields, arrow.Field{Name: fmt.Sprintf("int%d", c), Type: arrow.PrimitiveTypes.Int32, Nullable: true})
+		bldr := array.NewInt32Builder(mem)
+		for i := range totalRows {
+			if i%7 == 0 {
+				bldr.AppendNull()
+			} else {
+				bldr.Append(int32(i))
+			}
+		}
+		cols = append(cols, bldr.NewArray())
+		bldr.Release()
+	}
+
+	for c := range numBoolCols {
+		fields = append(fields, arrow.Field{Name: fmt.Sprintf("bool%d", c), Type: arrow.FixedWidthTypes.Boolean, Nullable: true})
+		bldr := array.NewBooleanBuilder(mem)
+		for i := range totalRows {
+			if i%11 == 0 {
+				bldr.AppendNull()
+			} else {
+				bldr.Append(i%3 != 0)
+			}
+		}
+		cols = append(cols, bldr.NewArray())
+		bldr.Release()
+	}
+
+	schema := arrow.NewSchema(fields, nil)
+	batch := array.NewRecordBatch(schema, cols, totalRows)
+	for _, col := range cols {
+		col.Release()
+	}
+	defer batch.Release()
+
+	sliced := batch.NewSlice(sliceOffset, sliceOffset+sliceLen)
+	defer sliced.Release()
+
+	writer := NewWriter(io.Discard, WithSchema(sliced.Schema()))
+	if err := writer.Write(sliced); err != nil {
+		b.Fatal(err)
+	}
+
+	// Bitmap bytes: 1 validity per int col + 2 (validity + values) per bool col.
+	bitmapBytes := int64((numIntCols + 2*numBoolCols) * (sliceLen / 8))
+	b.ReportAllocs()
+	b.SetBytes(bitmapBytes)
+	for b.Loop() {
+		if err := writer.Write(sliced); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		b.Fatal(err)
+	}
+}
