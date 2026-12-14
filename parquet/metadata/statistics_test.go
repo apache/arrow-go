@@ -18,6 +18,7 @@ package metadata_test
 
 import (
 	"math"
+	"math/rand/v2"
 	"reflect"
 	"testing"
 
@@ -1176,10 +1177,96 @@ func TestByteArrayUpdateFromArrowSlicedWithNulls(t *testing.T) {
 	assert.Equal(t, int64(2), stats.NumValues())
 }
 
-func TestOrderedSpacedBitmapOffsetsAndTailPadding(t *testing.T) {
+func checkOrderedSpacedOracle(
+	t *testing.T,
+	signed bool,
+	descr32, descr64 *schema.Column,
+	off, length int,
+	isValid func(int) bool,
+	valAt func(int) (int32, int64),
+) {
+	t.Helper()
 	mem := memory.DefaultAllocator
+
+	// Tight exact-length bitmap with padding bits set to 1 so any OOB read or
+	// unmasked padding bit fails immediately.
+	totalBytes := int(bitutil.BytesForBits(int64(off + length)))
+	bitmap := make([]byte, totalBytes)
+	for b := 0; b < totalBytes*8; b++ {
+		if b < off || b >= off+length {
+			bitutil.SetBit(bitmap, b)
+		}
+	}
+
+	vals32 := make([]int32, length)
+	vals64 := make([]int64, length)
+	var (
+		wantMin32, wantMax32 int32
+		wantMin64, wantMax64 int64
+		hasValid             bool
+		numNull              int64
+	)
+	for i := range length {
+		if isValid(i) {
+			bitutil.SetBit(bitmap, off+i)
+			v32, v64 := valAt(i)
+			vals32[i], vals64[i] = v32, v64
+			if !hasValid {
+				wantMin32, wantMax32 = v32, v32
+				wantMin64, wantMax64 = v64, v64
+				hasValid = true
+			} else if signed {
+				wantMin32, wantMax32 = min(wantMin32, v32), max(wantMax32, v32)
+				wantMin64, wantMax64 = min(wantMin64, v64), max(wantMax64, v64)
+			} else {
+				wantMin32 = int32(min(uint32(wantMin32), uint32(v32)))
+				wantMax32 = int32(max(uint32(wantMax32), uint32(v32)))
+				wantMin64 = int64(min(uint64(wantMin64), uint64(v64)))
+				wantMax64 = int64(max(uint64(wantMax64), uint64(v64)))
+			}
+		} else {
+			if signed {
+				if i%2 == 0 {
+					vals32[i], vals64[i] = math.MinInt32, math.MinInt64
+				} else {
+					vals32[i], vals64[i] = math.MaxInt32, math.MaxInt64
+				}
+			} else if i%2 == 0 {
+				vals32[i], vals64[i] = 0, 0
+			} else {
+				vals32[i], vals64[i] = -1, -1
+			}
+			numNull++
+		}
+	}
+
+	wantValid := int64(length) - numNull
+	s32 := metadata.NewStatistics(descr32, mem).(*metadata.Int32Statistics)
+	s32.UpdateSpaced(vals32, bitmap, int64(off), numNull)
+	require.Equal(t, hasValid, s32.HasMinMax(), "i32 signed=%v off=%d len=%d", signed, off, length)
+	require.Equal(t, wantValid, s32.NumValues())
+	require.Equal(t, numNull, s32.NullCount())
+	if hasValid {
+		require.Equal(t, wantMin32, s32.Min(), "i32 signed=%v off=%d len=%d", signed, off, length)
+		require.Equal(t, wantMax32, s32.Max(), "i32 signed=%v off=%d len=%d", signed, off, length)
+	}
+
+	s64 := metadata.NewStatistics(descr64, mem).(*metadata.Int64Statistics)
+	s64.UpdateSpaced(vals64, bitmap, int64(off), numNull)
+	require.Equal(t, hasValid, s64.HasMinMax(), "i64 signed=%v off=%d len=%d", signed, off, length)
+	require.Equal(t, wantValid, s64.NumValues())
+	require.Equal(t, numNull, s64.NullCount())
+	if hasValid {
+		require.Equal(t, wantMin64, s64.Min(), "i64 signed=%v off=%d len=%d", signed, off, length)
+		require.Equal(t, wantMax64, s64.Max(), "i64 signed=%v off=%d len=%d", signed, off, length)
+	}
+}
+
+func TestOrderedSpacedBitmapOffsetsAndTailPadding(t *testing.T) {
 	offsets := []int{0, 1, 7, 63, 64, 65, 127, 131}
 	lengths := []int{0, 1, 7, 8, 63, 64, 65, 128, 130}
+	rng := rand.New(rand.NewPCG(1785, 42))
+	densities := []float64{0, 0.01, 0.05, 0.1, 0.5, 0.9, 0.99, 1.0}
 
 	for _, signed := range []bool{true, false} {
 		n32 := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("i32", parquet.Repetitions.Optional,
@@ -1191,133 +1278,42 @@ func TestOrderedSpacedBitmapOffsetsAndTailPadding(t *testing.T) {
 
 		for _, off := range offsets {
 			for _, length := range lengths {
-				// Tight exact-length bitmap so any OOB 8-byte read panics immediately.
-				totalBytes := int(bitutil.BytesForBits(int64(off + length)))
-				totalBits := totalBytes * 8
-				bitmap := make([]byte, totalBytes)
-				// Set all head/tail padding bits within the allocated bytes to 1.
-				for b := 0; b < totalBits; b++ {
-					if b < off || b >= off+length {
-						bitutil.SetBit(bitmap, b)
-					}
-				}
-
-				vals32 := make([]int32, length)
-				vals64 := make([]int64, length)
-				var (
-					wantMin32 int32
-					wantMax32 int32
-					wantMin64 int64
-					wantMax64 int64
-					hasValid  bool
-					numNull   int64
-				)
-				for i := 0; i < length; i++ {
-					v32 := int32((i*37)%200 - 100)
-					v64 := int64(v32) * 1000
-					if i == length/2 {
-						v32 = -1
-						v64 = -1
-					}
-					vals32[i] = v32
-					vals64[i] = v64
-
-					valid := i == 0 || i == length-1 || i%3 != 0
-					if valid {
-						bitutil.SetBit(bitmap, off+i)
-						if !hasValid {
-							wantMin32, wantMax32 = v32, v32
-							wantMin64, wantMax64 = v64, v64
-							hasValid = true
-						} else if signed {
-							wantMin32 = min(wantMin32, v32)
-							wantMax32 = max(wantMax32, v32)
-							wantMin64 = min(wantMin64, v64)
-							wantMax64 = max(wantMax64, v64)
-						} else {
-							if uint32(v32) < uint32(wantMin32) {
-								wantMin32 = v32
-							}
-							if uint32(v32) > uint32(wantMax32) {
-								wantMax32 = v32
-							}
-							if uint64(v64) < uint64(wantMin64) {
-								wantMin64 = v64
-							}
-							if uint64(v64) > uint64(wantMax64) {
-								wantMax64 = v64
-							}
+				checkOrderedSpacedOracle(t, signed, descr32, descr64, off, length,
+					func(i int) bool { return i == 0 || i == length-1 || i%3 != 0 },
+					func(i int) (int32, int64) {
+						if i == length/2 {
+							return -1, -1
 						}
-					} else {
-						vals32[i] = math.MinInt32
-						vals64[i] = math.MinInt64
-						numNull++
-					}
-				}
-
-				wantValid := int64(length) - numNull
-				s32 := metadata.NewStatistics(descr32, mem).(*metadata.Int32Statistics)
-				s32.UpdateSpaced(vals32, bitmap, int64(off), numNull)
-				require.Equal(t, hasValid, s32.HasMinMax(), "i32 signed=%v off=%d len=%d", signed, off, length)
-				require.Equal(t, wantValid, s32.NumValues())
-				require.Equal(t, numNull, s32.NullCount())
-				if hasValid {
-					require.Equal(t, wantMin32, s32.Min(), "i32 signed=%v off=%d len=%d", signed, off, length)
-					require.Equal(t, wantMax32, s32.Max(), "i32 signed=%v off=%d len=%d", signed, off, length)
-				}
-
-				s64 := metadata.NewStatistics(descr64, mem).(*metadata.Int64Statistics)
-				s64.UpdateSpaced(vals64, bitmap, int64(off), numNull)
-				require.Equal(t, hasValid, s64.HasMinMax(), "i64 signed=%v off=%d len=%d", signed, off, length)
-				require.Equal(t, wantValid, s64.NumValues())
-				require.Equal(t, numNull, s64.NullCount())
-				if hasValid {
-					require.Equal(t, wantMin64, s64.Min(), "i64 signed=%v off=%d len=%d", signed, off, length)
-					require.Equal(t, wantMax64, s64.Max(), "i64 signed=%v off=%d len=%d", signed, off, length)
-				}
+						v32 := int32((i*37)%200 - 100)
+						return v32, int64(v32) * 1000
+					},
+				)
 			}
 		}
 
-		// All-null and single-valid edge cases with tight bitmaps.
 		for _, validIdx := range []int{-1, 0, 32, 65} {
-			const off = 65
-			const length = 66
-			totalBytes := int(bitutil.BytesForBits(int64(off + length)))
-			bitmap := make([]byte, totalBytes)
-			for b := 0; b < totalBytes*8; b++ {
-				if b < off || b >= off+length {
-					bitutil.SetBit(bitmap, b)
-				}
-			}
-			vals32 := make([]int32, length)
-			vals64 := make([]int64, length)
-			for i := range vals32 {
-				vals32[i] = math.MinInt32
-				vals64[i] = math.MinInt64
-			}
-			var numNull int64 = length
-			if validIdx >= 0 {
-				bitutil.SetBit(bitmap, off+validIdx)
-				vals32[validIdx] = 42
-				vals64[validIdx] = -42
-				numNull--
-			}
+			checkOrderedSpacedOracle(t, signed, descr32, descr64, 65, 66,
+				func(i int) bool { return i == validIdx },
+				func(int) (int32, int64) { return 42, -42 },
+			)
+		}
 
-			s32 := metadata.NewStatistics(descr32, mem).(*metadata.Int32Statistics)
-			s32.UpdateSpaced(vals32, bitmap, off, numNull)
-			require.Equal(t, validIdx >= 0, s32.HasMinMax())
-			if validIdx >= 0 {
-				assert.Equal(t, int32(42), s32.Min())
-				assert.Equal(t, int32(42), s32.Max())
+		randVal := func(int) (int32, int64) { return int32(rng.Uint32()), int64(rng.Uint64()) }
+		for _, off := range []int{0, 3, 7, 13, 64} {
+			for _, runLen := range []int{1, 15, 16, 17, 63, 64, 65, 128, 257} {
+				checkOrderedSpacedOracle(t, signed, descr32, descr64, off, runLen,
+					func(int) bool { return true }, randVal)
+				checkOrderedSpacedOracle(t, signed, descr32, descr64, off, runLen+128,
+					func(i int) bool { return i >= 63 && i < 63+runLen }, randVal)
 			}
+		}
 
-			s64 := metadata.NewStatistics(descr64, mem).(*metadata.Int64Statistics)
-			s64.UpdateSpaced(vals64, bitmap, off, numNull)
-			require.Equal(t, validIdx >= 0, s64.HasMinMax())
-			if validIdx >= 0 {
-				assert.Equal(t, int64(-42), s64.Min())
-				assert.Equal(t, int64(-42), s64.Max())
-			}
+		for range 1000 {
+			off := rng.IntN(68)
+			length := rng.IntN(520)
+			p := densities[rng.IntN(len(densities))]
+			checkOrderedSpacedOracle(t, signed, descr32, descr64, off, length,
+				func(int) bool { return rng.Float64() < p }, randVal)
 		}
 	}
 }
@@ -1330,12 +1326,19 @@ func TestStatisticsUpdateFromArrowZeroAllocs(t *testing.T) {
 	defer i32Bldr.Release()
 	i64Bldr := array.NewInt64Builder(mem)
 	defer i64Bldr.Release()
+	i64LowNullBldr := array.NewInt64Builder(mem)
+	defer i64LowNullBldr.Release()
 	f64DenseBldr := array.NewFloat64Builder(mem)
 	defer f64DenseBldr.Release()
 	f64SpacedBldr := array.NewFloat64Builder(mem)
 	defer f64SpacedBldr.Release()
 	for i := 0; i < n; i++ {
 		f64DenseBldr.Append(float64(i) * 0.5)
+		if i%64 == 0 {
+			i64LowNullBldr.AppendNull()
+		} else {
+			i64LowNullBldr.Append(int64(i - 128))
+		}
 		if i%5 == 0 {
 			i32Bldr.AppendNull()
 			i64Bldr.AppendNull()
@@ -1350,6 +1353,8 @@ func TestStatisticsUpdateFromArrowZeroAllocs(t *testing.T) {
 	defer i32Arr.Release()
 	i64Arr := i64Bldr.NewArray()
 	defer i64Arr.Release()
+	i64LowNullArr := i64LowNullBldr.NewArray()
+	defer i64LowNullArr.Release()
 	f64DenseArr := f64DenseBldr.NewArray()
 	defer f64DenseArr.Release()
 	f64SpacedArr := f64SpacedBldr.NewArray()
@@ -1369,6 +1374,11 @@ func TestStatisticsUpdateFromArrowZeroAllocs(t *testing.T) {
 			name:  "Int64 spaced",
 			stats: metadata.NewStatistics(schema.NewColumn(schema.NewInt64Node("i64", parquet.Repetitions.Optional, -1), 1, 0), mem),
 			arr:   i64Arr,
+		},
+		{
+			name:  "Int64 low-null SIMD",
+			stats: metadata.NewStatistics(schema.NewColumn(schema.NewInt64Node("i64", parquet.Repetitions.Optional, -1), 1, 0), mem),
+			arr:   i64LowNullArr,
 		},
 		{
 			name:  "Float64 dense",

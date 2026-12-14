@@ -44,57 +44,79 @@ func BenchmarkStatisticsUpdateSpaced(b *testing.B) {
 	const numValues = 8192
 	mem := memory.DefaultAllocator
 
-	makeBitmap := func(nullEvery int) ([]byte, int64) {
+	makeBitmap := func(isValid func(int) bool) ([]byte, int64) {
 		bm := make([]byte, bitutil.BytesForBits(numValues))
 		var numNull int64
 		for i := 0; i < numValues; i++ {
-			if i%nullEvery == 0 {
-				numNull++
-			} else {
+			if isValid(i) {
 				bitutil.SetBit(bm, i)
+			} else {
+				numNull++
 			}
 		}
 		return bm, numNull
 	}
 
-	b.Run("Int64/Spaced10pct", func(b *testing.B) {
-		vals := make([]int64, numValues)
-		for i := range vals {
-			vals[i] = int64(i*17 - numValues*8)
-		}
-		bm, numNull := makeBitmap(10)
-		descr := schema.NewColumn(schema.NewInt64Node("i64", parquet.Repetitions.Optional, -1), 1, 0)
-		stats := metadata.NewStatistics(descr, mem).(*metadata.Int64Statistics)
-		b.ReportAllocs()
-		b.ResetTimer()
-		for range b.N {
-			stats.Reset()
-			stats.UpdateSpaced(vals, bm, 0, numNull)
-		}
-	})
+	i64Vals := make([]int64, numValues)
+	for i := range i64Vals {
+		i64Vals[i] = int64(i*17 - numValues*8)
+	}
+	i64Descr := schema.NewColumn(schema.NewInt64Node("i64", parquet.Repetitions.Optional, -1), 1, 0)
+	i64Cases := []struct {
+		name    string
+		isValid func(int) bool
+	}{
+		{"AllValid", func(int) bool { return true }},
+		{"Spaced1pct", func(i int) bool { return i%100 != 0 }},
+		{"Runs512", func(i int) bool { return (i/512)%2 == 0 }},
+		{"Spaced10pct", func(i int) bool { return i%10 != 0 }},
+		{"Spaced90pct", func(i int) bool { return i%10 == 0 }},
+	}
+	for _, tc := range i64Cases {
+		b.Run("Int64/"+tc.name, func(b *testing.B) {
+			bm, numNull := makeBitmap(tc.isValid)
+			stats := metadata.NewStatistics(i64Descr, mem).(*metadata.Int64Statistics)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				stats.Reset()
+				stats.UpdateSpaced(i64Vals, bm, 0, numNull)
+			}
+		})
+	}
 
-	b.Run("Int32/Spaced50pct", func(b *testing.B) {
-		vals := make([]int32, numValues)
-		for i := range vals {
-			vals[i] = int32(i*13 - numValues*6)
-		}
-		bm, numNull := makeBitmap(2)
-		descr := schema.NewColumn(schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1), 1, 0)
-		stats := metadata.NewStatistics(descr, mem).(*metadata.Int32Statistics)
-		b.ReportAllocs()
-		b.ResetTimer()
-		for range b.N {
-			stats.Reset()
-			stats.UpdateSpaced(vals, bm, 0, numNull)
-		}
-	})
+	i32Vals := make([]int32, numValues)
+	for i := range i32Vals {
+		i32Vals[i] = int32(i*13 - numValues*6)
+	}
+	i32Descr := schema.NewColumn(schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1), 1, 0)
+	i32Cases := []struct {
+		name    string
+		isValid func(int) bool
+	}{
+		{"AllValid", func(int) bool { return true }},
+		{"Spaced1pct", func(i int) bool { return i%100 != 0 }},
+		{"Spaced50pct", func(i int) bool { return i%2 != 0 }},
+	}
+	for _, tc := range i32Cases {
+		b.Run("Int32/"+tc.name, func(b *testing.B) {
+			bm, numNull := makeBitmap(tc.isValid)
+			stats := metadata.NewStatistics(i32Descr, mem).(*metadata.Int32Statistics)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				stats.Reset()
+				stats.UpdateSpaced(i32Vals, bm, 0, numNull)
+			}
+		})
+	}
 
 	b.Run("Float64/Spaced10pct", func(b *testing.B) {
 		vals := make([]float64, numValues)
 		for i := range vals {
 			vals[i] = float64(i)*0.25 - 1000.0
 		}
-		bm, numNull := makeBitmap(10)
+		bm, numNull := makeBitmap(func(i int) bool { return i%10 != 0 })
 		descr := schema.NewColumn(schema.NewFloat64Node("f64", parquet.Repetitions.Optional, -1), 1, 0)
 		stats := metadata.NewStatistics(descr, mem).(*metadata.Float64Statistics)
 		stats.UpdateSpaced(vals, bm, 0, numNull)

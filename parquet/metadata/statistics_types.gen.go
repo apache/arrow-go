@@ -165,11 +165,11 @@ func (s *Int32Statistics) getMinMax(values []int32) (min, max int32) {
 
 func (s *Int32Statistics) getMinMaxSpaced(values []int32, validBits []byte, validBitsOffset int64) (min, max int32) {
 	if s.order == schema.SortSIGNED {
-		return minMaxOrderedSpaced(values, validBits, validBitsOffset, s.defaultMin(), s.defaultMax())
+		return minMaxOrderedSpaced(values, validBits, validBitsOffset, s.defaultMin(), s.defaultMax(), shared_utils.GetMinMaxInt32)
 	}
 	umin, umax := minMaxOrderedSpaced(
 		arrow.Uint32Traits.CastFromBytes(arrow.Int32Traits.CastToBytes(values)),
-		validBits, validBitsOffset, uint32(s.defaultMin()), uint32(s.defaultMax()))
+		validBits, validBitsOffset, uint32(s.defaultMin()), uint32(s.defaultMax()), shared_utils.GetMinMaxUint32)
 	return int32(umin), int32(umax)
 }
 
@@ -441,11 +441,11 @@ func (s *Int64Statistics) getMinMax(values []int64) (min, max int64) {
 
 func (s *Int64Statistics) getMinMaxSpaced(values []int64, validBits []byte, validBitsOffset int64) (min, max int64) {
 	if s.order == schema.SortSIGNED {
-		return minMaxOrderedSpaced(values, validBits, validBitsOffset, s.defaultMin(), s.defaultMax())
+		return minMaxOrderedSpaced(values, validBits, validBitsOffset, s.defaultMin(), s.defaultMax(), shared_utils.GetMinMaxInt64)
 	}
 	umin, umax := minMaxOrderedSpaced(
 		arrow.Uint64Traits.CastFromBytes(arrow.Int64Traits.CastToBytes(values)),
-		validBits, validBitsOffset, uint64(s.defaultMin()), uint64(s.defaultMax()))
+		validBits, validBitsOffset, uint64(s.defaultMin()), uint64(s.defaultMax()), shared_utils.GetMinMaxUint64)
 	return int64(umin), int64(umax)
 }
 

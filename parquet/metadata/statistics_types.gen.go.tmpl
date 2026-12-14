@@ -267,11 +267,11 @@ func (s *{{.Name}}Statistics) getMinMaxSpaced(values []{{.name}}, validBits []by
 }
 {{- else if or (eq .name "int32") (eq .name "int64")}}
   if s.order == schema.SortSIGNED {
-    return minMaxOrderedSpaced(values, validBits, validBitsOffset, s.defaultMin(), s.defaultMax())
+    return minMaxOrderedSpaced(values, validBits, validBitsOffset, s.defaultMin(), s.defaultMax(), shared_utils.GetMinMax{{.Name}})
   }
   umin, umax := minMaxOrderedSpaced(
     arrow.U{{.name}}Traits.CastFromBytes(arrow.{{.Name}}Traits.CastToBytes(values)),
-    validBits, validBitsOffset, u{{.name}}(s.defaultMin()), u{{.name}}(s.defaultMax()))
+    validBits, validBitsOffset, u{{.name}}(s.defaultMin()), u{{.name}}(s.defaultMax()), shared_utils.GetMinMaxU{{.name}})
   return {{.name}}(umin), {{.name}}(umax)
 }
 {{- else}}

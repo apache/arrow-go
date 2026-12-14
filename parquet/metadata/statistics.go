@@ -672,62 +672,98 @@ func (FixedLenByteArrayStatistics) cleanStat(minMax minmaxPairFixedLenByteArray)
 	return minMax, true
 }
 
-func minMaxOrderedSpaced[T int32 | int64 | uint32 | uint64](values []T, validBits []byte, validBitsOffset int64, defMin, defMax T) (minv, maxv T) {
+// minMaxOrderedSpaced computes the min and max of valid elements in values.
+// Contiguous runs of valid elements (including runs spanning consecutive
+// all-ones bitmap words) are handed to minMaxRun so SIMD kernels accelerate
+// dense and low-null columns, while short runs and sparse/mixed words stay
+// inline to avoid per-run call overhead.
+func minMaxOrderedSpaced[T int32 | int64 | uint32 | uint64](
+	values []T, validBits []byte, validBitsOffset int64, defMin, defMax T, minMaxRun func([]T) (T, T),
+) (minv, maxv T) {
+	const simdRunMinLen = 16
+
 	minv, maxv = defMin, defMax
 	n := len(values)
 	if n == 0 {
 		return minv, maxv
 	}
 
+	flushRun := func(start, end int) {
+		if end-start >= simdRunMinLen {
+			localMin, localMax := minMaxRun(values[start:end])
+			minv = min(minv, localMin)
+			maxv = max(maxv, localMax)
+			return
+		}
+		for _, v := range values[start:end] {
+			minv = min(minv, v)
+			maxv = max(maxv, v)
+		}
+	}
+
+	scanWord := func(word uint64, base []T) {
+		for word != 0 {
+			tz := bits.TrailingZeros64(word)
+			v := base[tz]
+			minv = min(minv, v)
+			maxv = max(maxv, v)
+			word &= word - 1
+		}
+	}
+
 	byteOffset := int(validBitsOffset >> 3)
 	bitOffset := uint(validBitsOffset & 7)
 	pos := 0
+	runStart := -1
+
+	flushLead := func(word uint64) uint64 {
+		if runStart < 0 {
+			runStart = pos
+		}
+		leadOnes := bits.TrailingZeros64(^word)
+		flushRun(runStart, pos+leadOnes)
+		runStart = -1
+		return word &^ ((uint64(1) << uint(leadOnes)) - 1)
+	}
 
 	if bitOffset != 0 {
-		avail := 8 - int(bitOffset)
-		if avail > n {
-			avail = n
-		}
+		avail := min(8-int(bitOffset), n)
 		word := uint64(validBits[byteOffset]>>bitOffset) & ((uint64(1) << uint(avail)) - 1)
-		for word != 0 {
-			tz := bits.TrailingZeros64(word)
-			v := values[tz]
-			if v < minv {
-				minv = v
-			}
-			if v > maxv {
-				maxv = v
-			}
-			word &= word - 1
-		}
+		scanWord(word, values[:avail])
 		pos = avail
 		byteOffset++
 	}
 
 	for n-pos >= 64 {
 		word := binary.LittleEndian.Uint64(validBits[byteOffset:])
-		base := values[pos : pos+64]
 		if word == ^uint64(0) {
-			for _, v := range base {
-				if v < minv {
-					minv = v
-				}
-				if v > maxv {
-					maxv = v
-				}
+			if runStart < 0 {
+				runStart = pos
 			}
-		} else {
-			for word != 0 {
-				tz := bits.TrailingZeros64(word)
-				v := base[tz]
-				if v < minv {
-					minv = v
-				}
-				if v > maxv {
-					maxv = v
-				}
-				word &= word - 1
+			pos += 64
+			byteOffset += 8
+			continue
+		}
+		if word == 0 {
+			if runStart >= 0 {
+				flushRun(runStart, pos)
+				runStart = -1
 			}
+			pos += 64
+			byteOffset += 8
+			continue
+		}
+
+		if runStart >= 0 || word&1 != 0 {
+			word = flushLead(word)
+		}
+		if int64(word) < 0 {
+			trailOnes := bits.LeadingZeros64(^word)
+			runStart = pos + 64 - trailOnes
+			word &= (uint64(1) << uint(64-trailOnes)) - 1
+		}
+		if word != 0 {
+			scanWord(word, values[pos:pos+64])
 		}
 		pos += 64
 		byteOffset += 8
@@ -736,22 +772,16 @@ func minMaxOrderedSpaced[T int32 | int64 | uint32 | uint64](values []T, validBit
 	if rem := n - pos; rem > 0 {
 		var word uint64
 		remBytes := (rem + 7) >> 3
-		for i := 0; i < remBytes; i++ {
+		for i := range remBytes {
 			word |= uint64(validBits[byteOffset+i]) << (uint(i) * 8)
 		}
 		word &= (uint64(1) << uint(rem)) - 1
-		base := values[pos:]
-		for word != 0 {
-			tz := bits.TrailingZeros64(word)
-			v := base[tz]
-			if v < minv {
-				minv = v
-			}
-			if v > maxv {
-				maxv = v
-			}
-			word &= word - 1
+		if runStart >= 0 || word&1 != 0 {
+			word = flushLead(word)
 		}
+		scanWord(word, values[pos:])
+	} else if runStart >= 0 {
+		flushRun(runStart, pos)
 	}
 
 	return minv, maxv
