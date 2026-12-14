@@ -23,6 +23,7 @@ import (
 	"fmt"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	"github.com/apache/arrow-go/v18/arrow/compute/internal/kernels"
 )
@@ -330,19 +331,13 @@ func isIdentitySortIndices(d Datum, expectedRows int64) bool {
 	if !ok || arrDatum.Value == nil {
 		return false
 	}
-	data := arrDatum.Value
-	if data.DataType().ID() != arrow.UINT64 || data.NullN() != 0 || int64(data.Len()) != expectedRows {
+	arr := arrDatum.MakeArray()
+	defer arr.Release()
+	u64, ok := arr.(*array.Uint64)
+	if !ok || u64.NullN() != 0 || int64(u64.Len()) != expectedRows {
 		return false
 	}
-	if data.Len() == 0 {
-		return true
-	}
-	bufs := data.Buffers()
-	if len(bufs) < 2 || bufs[1] == nil {
-		return false
-	}
-	vals := arrow.Uint64Traits.CastFromBytes(bufs[1].Bytes())[data.Offset() : data.Offset()+data.Len()]
-	for i, v := range vals {
+	for i, v := range u64.Uint64Values() {
 		if v != uint64(i) {
 			return false
 		}
