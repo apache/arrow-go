@@ -914,6 +914,8 @@ func FilterTable(ctx context.Context, tbl arrow.Table, filter Datum, opts *Filte
 		filterSpan.SetMembers(filterChunk.Data())
 		indices, err := kernels.GetTakeIndices(mem, &filterSpan, opts.NullSelection)
 		if err != nil {
+			cancel()
+			_ = eg.Wait()
 			return nil, err
 		}
 		defer indices.Release()
