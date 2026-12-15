@@ -148,6 +148,25 @@ func TestByteArrayStatisticsSizeLimitUpdatePaths(t *testing.T) {
 	signed := metadata.NewStatisticsWithSizeLimit(schema.NewColumn(node, 0, 0), mem, 1).(*metadata.ByteArrayStatistics)
 	signed.Update([]parquet.ByteArray{{1, 0}, {2}}, 0)
 	require.Equal(t, parquet.ByteArray{1, 0}, signed.Max())
+	// Equivalent signed values can have different encodings: min keeps the last
+	// encoding, while max keeps the first.
+	for _, values := range [][2]parquet.ByteArray{
+		{{0, 1}, {1}},
+		{{1}, {0, 1}},
+		{{255, 128}, {128}},
+		{{128}, {255, 128}},
+	} {
+		signed.Reset()
+		signed.Update([]parquet.ByteArray{values[0]}, 0)
+		signed.Update([]parquet.ByteArray{values[1]}, 0)
+		require.Equal(t, values[1], signed.Min())
+		require.Equal(t, values[0], signed.Max())
+		encoded, err := signed.Encode()
+		require.NoError(t, err)
+		encoded.ApplyStatSizeLimits(1)
+		require.Equal(t, len(values[1]) <= 1, encoded.HasMin)
+		require.Equal(t, len(values[0]) <= 1, encoded.HasMax)
+	}
 }
 
 func FuzzByteArrayStatisticsSizeLimit(f *testing.F) {

@@ -256,7 +256,7 @@ func (s *ByteArrayStatistics) setMinMax(min parquet.ByteArray, minClipped bool, 
 			maxClipped = true
 		}
 	}
-	if !s.hasMinMax || s.lessStat(min, minClipped, s.min, s.minClipped) {
+	if !s.hasMinMax || !s.lessStat(s.min, s.minClipped, min, minClipped) {
 		s.min = append(s.min[:0], min...)
 		s.minClipped = minClipped
 	}
