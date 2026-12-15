@@ -321,6 +321,11 @@ type ColumnChunkMetaDataBuilder struct {
 	compressedSize   int64
 	uncompressedSize int64
 	fileOffset       int64
+
+	// encryptedMeta is the full column metadata that was serialized into
+	// EncryptedColumnMetadata, kept so the bloom filter location can be added
+	// to it once the bloom filters are written.
+	encryptedMeta *format.ColumnMetaData
 }
 
 func NewColumnChunkMetaDataBuilder(props *parquet.WriterProperties, column *schema.Column) *ColumnChunkMetaDataBuilder {
@@ -513,14 +518,11 @@ func (c *ColumnChunkMetaDataBuilder) PopulateCryptoData(encryptor encryption.Enc
 			// Serialize and encrypt ColumnMetadata separately
 			// Thrift-serialize the ColumnMetaData structure,
 			// encrypt it with the column key, and write to encrypted_column_metadata
-			serializer := thrift.NewThriftSerializer()
-			data, err := serializer.Write(context.Background(), c.chunk.MetaData)
-			if err != nil {
+			fullMeta := *c.chunk.MetaData
+			c.encryptedMeta = &fullMeta
+			if err := c.encryptColumnMetadata(encryptor); err != nil {
 				return err
 			}
-			var buf bytes.Buffer
-			encryptor.Encrypt(&buf, data)
-			c.chunk.EncryptedColumnMetadata = buf.Bytes()
 
 			if encryptedFooter {
 				c.compressedSize = c.chunk.MetaData.GetTotalCompressedSize()
@@ -535,6 +537,37 @@ func (c *ColumnChunkMetaDataBuilder) PopulateCryptoData(encryptor encryption.Enc
 		}
 	}
 	return nil
+}
+
+func (c *ColumnChunkMetaDataBuilder) encryptColumnMetadata(encryptor encryption.Encryptor) error {
+	serializer := thrift.NewThriftSerializer()
+	data, err := serializer.Write(context.Background(), c.encryptedMeta)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	encryptor.Encrypt(&buf, data)
+	c.chunk.EncryptedColumnMetadata = buf.Bytes()
+	return nil
+}
+
+// setBloomFilterLocation records the offset and length of the column's bloom
+// filter. If the column metadata is encrypted separately, it is encrypted again
+// with the given encryptor so the encrypted copy includes the location.
+func (c *ColumnChunkMetaDataBuilder) setBloomFilterLocation(offset int64, length int32, encryptor encryption.Encryptor) error {
+	if c.chunk.MetaData != nil {
+		c.chunk.MetaData.BloomFilterOffset = &offset
+		c.chunk.MetaData.BloomFilterLength = &length
+	}
+	if c.encryptedMeta == nil {
+		return nil
+	}
+	if encryptor == nil {
+		return fmt.Errorf("parquet: missing metadata encryptor for column %q", c.column.Path())
+	}
+	c.encryptedMeta.BloomFilterOffset = &offset
+	c.encryptedMeta.BloomFilterLength = &length
+	return c.encryptColumnMetadata(encryptor)
 }
 
 // WriteTo will always return 0 as the int64 since the thrift writer library

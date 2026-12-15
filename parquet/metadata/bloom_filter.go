@@ -965,7 +965,6 @@ func (f *FileBloomFilterBuilder) WriteTo(w utils.WriterTell) error {
 			}
 
 			offset := w.Tell()
-			col.chunk.MetaData.BloomFilterOffset = &offset
 			var encryptor encryption.Encryptor
 			if f.Encryptor != nil {
 				encryptor = f.Encryptor.GetColumnMetaEncryptor(colPath)
@@ -998,7 +997,14 @@ func (f *FileBloomFilterBuilder) WriteTo(w utils.WriterTell) error {
 			}
 
 			dataWritten := int32(w.Tell() - offset)
-			col.chunk.MetaData.BloomFilterLength = &dataWritten
+			if encryptor != nil {
+				encryptor.UpdateAad(encryption.CreateModuleAad(
+					encryptor.FileAad(), encryption.ColumnMetaModule,
+					int16(rg), int16(c), encryption.NonPageOrdinal))
+			}
+			if err := col.setBloomFilterLocation(offset, dataWritten, encryptor); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
