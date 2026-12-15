@@ -599,6 +599,49 @@ func (c *CastSuite) TestNumericToBoolFloat32SpecialValues() {
 	checkCast(c.T(), sliced, expected, *compute.DefaultCastOptions(true))
 }
 
+func (c *CastSuite) TestNumericToBoolChunked() {
+	// The executor writes all chunks into one preallocated output, so each
+	// chunk after the first starts at a non-zero output offset. The chunk
+	// lengths put those offsets at bits 3, 8 and 19, and the last chunk is
+	// long enough to take the SIMD path at a non-byte-aligned offset.
+	chunks := []string{
+		`[1, 0, 2]`,
+		`[0, null, 5, 5, 0]`,
+		`[1, 1, 0, null, 1, 0, 1, 1, 1, 0, 1]`,
+		`[0, 1, 1, 1, 0, 0, 1, null, 1, 0]`,
+	}
+	expected, _, _ := array.FromJSON(c.mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(`[
+		true, false, true,
+		false, null, true, true, false,
+		true, true, false, null, true, false, true, true, true, false, true,
+		false, true, true, true, false, false, true, null, true, false]`))
+	defer expected.Release()
+	expChunked := arrow.NewChunked(arrow.FixedWidthTypes.Boolean, []arrow.Array{expected})
+	defer expChunked.Release()
+
+	for _, dt := range numericTypes {
+		c.Run(dt.String(), func() {
+			arrs := make([]arrow.Array, len(chunks))
+			for i, chunk := range chunks {
+				arr, _, err := array.FromJSON(c.mem, dt, strings.NewReader(chunk))
+				c.Require().NoError(err)
+				defer arr.Release()
+				arrs[i] = arr
+			}
+			chunked := arrow.NewChunked(dt, arrs)
+			defer chunked.Release()
+
+			in := compute.NewDatum(chunked)
+			defer in.Release()
+			out, err := compute.CastDatum(context.Background(), in,
+				compute.SafeCastOptions(arrow.FixedWidthTypes.Boolean))
+			c.Require().NoError(err)
+			defer out.Release()
+			assertDatumsEqual(c.T(), &compute.ChunkedDatum{Value: expChunked}, out, nil, nil)
+		})
+	}
+}
+
 func (c *CastSuite) StringToBool() {
 	for _, dt := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString} {
 		c.checkCast(dt, arrow.FixedWidthTypes.Boolean,
