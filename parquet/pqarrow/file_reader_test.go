@@ -1523,7 +1523,8 @@ func TestNestedTwoLevelListLevels(t *testing.T) {
 			})
 			var buf bytes.Buffer
 			w := file.NewParquetWriter(&buf, root)
-			rg := w.AppendRowGroup()
+			rg, err := w.AppendRowGroupChecked()
+			require.NoError(t, err)
 			col, err := rg.NextColumn()
 			require.NoError(t, err)
 			_, err = col.(*file.Int32ColumnChunkWriter).WriteBatch([]int32{1, 2, 3},
