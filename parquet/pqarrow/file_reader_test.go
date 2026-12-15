@@ -1473,3 +1473,23 @@ func TestReadEncryptedFileWithMissingColumnKey(t *testing.T) {
 	_, err = fr.ReadRowGroups(context.Background(), []int{1}, []int{0})
 	assert.ErrorContains(t, err, `hidden column, no decryption key available for encrypted column "b"`)
 }
+
+func TestNestedTwoLevelList(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	rdr, err := file.OpenParquetFile(filepath.Join(getDataDir(), "old_list_structure.parquet"), false)
+	require.NoError(t, err)
+	defer rdr.Close()
+	fr, err := pqarrow.NewFileReader(rdr, pqarrow.ArrowReadProperties{}, mem)
+	require.NoError(t, err)
+	tbl, err := fr.ReadTable(context.Background())
+	require.NoError(t, err)
+	defer tbl.Release()
+
+	col := tbl.Column(0)
+	require.EqualValues(t, 1, col.Len())
+	data, err := col.Data().Chunk(0).MarshalJSON()
+	require.NoError(t, err)
+	require.JSONEq(t, `[[[1, 2], [3, 4]]]`, string(data))
+}
