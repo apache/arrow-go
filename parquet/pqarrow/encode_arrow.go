@@ -530,40 +530,49 @@ func checkFiniteVectorValues(values arrow.Array, logical schema.LogicalType) err
 	if values.NullN() > 0 {
 		return fmt.Errorf("%w: contains a null element", arrow.ErrInvalid)
 	}
+	finite := true
 	switch typed := values.(type) {
 	case *array.FixedSizeBinary:
 		// A custom extension can use binary storage with a FLOAT16 annotation.
-		if _, ok := logical.(schema.Float16LogicalType); ok {
-			if typed.DataType().(*arrow.FixedSizeBinaryType).ByteWidth != arrow.Float16SizeBytes {
-				return fmt.Errorf("%w: FLOAT16 elements must be two bytes wide", arrow.ErrInvalid)
-			}
-			for i := range typed.Len() {
-				value := float16.FromBits(binary.LittleEndian.Uint16(typed.Value(i)))
-				if value.IsNaN() || value.IsInf() {
-					return fmt.Errorf("%w: contains a non-finite element", arrow.ErrInvalid)
-				}
+		if _, ok := logical.(schema.Float16LogicalType); !ok {
+			break
+		}
+		if typed.DataType().(*arrow.FixedSizeBinaryType).ByteWidth != arrow.Float16SizeBytes {
+			return fmt.Errorf("%w: FLOAT16 elements must be two bytes wide", arrow.ErrInvalid)
+		}
+		for i := range typed.Len() {
+			value := float16.FromBits(binary.LittleEndian.Uint16(typed.Value(i)))
+			if value.IsNaN() || value.IsInf() {
+				finite = false
+				break
 			}
 		}
 	case *array.Float16:
 		for _, value := range typed.Values() {
 			if value.IsNaN() || value.IsInf() {
-				return fmt.Errorf("%w: contains a non-finite element", arrow.ErrInvalid)
+				finite = false
+				break
 			}
 		}
 	case *array.Float32:
-		for _, value := range typed.Values() {
-			if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
-				return fmt.Errorf("%w: contains a non-finite element", arrow.ErrInvalid)
-			}
-		}
+		finite = allFinite(typed.Values())
 	case *array.Float64:
-		for _, value := range typed.Values() {
-			if math.IsNaN(value) || math.IsInf(value, 0) {
-				return fmt.Errorf("%w: contains a non-finite element", arrow.ErrInvalid)
-			}
-		}
+		finite = allFinite(typed.Values())
+	}
+	if !finite {
+		return fmt.Errorf("%w: contains a non-finite element", arrow.ErrInvalid)
 	}
 	return nil
+}
+
+func allFinite[T float32 | float64](values []T) bool {
+	for _, value := range values {
+		f := float64(value)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return false
+		}
+	}
+	return true
 }
 
 type binaryarr interface {
