@@ -543,9 +543,9 @@ func (eq equalOption) f16(f1, f2 float16.Num) bool {
 	v2 := float64(f2.Float32())
 	switch {
 	case eq.nansEq:
-		return math.Abs(v1-v2) <= eq.atol || (math.IsNaN(v1) && math.IsNaN(v2))
+		return v1 == v2 || math.Abs(v1-v2) <= eq.atol || (math.IsNaN(v1) && math.IsNaN(v2))
 	default:
-		return math.Abs(v1-v2) <= eq.atol
+		return v1 == v2 || math.Abs(v1-v2) <= eq.atol
 	}
 }
 
