@@ -44,19 +44,46 @@ func TestPageReaderScratchCacheLimit(t *testing.T) {
 		cachedPairs    int
 	}{
 		{"at the limit", limit, limit, 1},
+		{"lazy data buffer only", 0, limit, 1},
 		{"oversized decompress buffer", limit + 1, limit, 0},
 		{"oversized data buffer", limit, limit + 1, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			pool := make(chan pageReaderBuffers, 1)
-			p := &serializedPageReader{mem: memory.NewGoAllocator(), bufferPool: pool}
-			p.allocBuffers()
-			p.decompressBuffer.ResizeNoShrink(tt.decompressSize)
-			p.dataPageBuffer.ResizeNoShrink(tt.dataSize)
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+
+			p := &serializedPageReader{mem: mem, bufferPool: pool}
+			if tt.decompressSize > 0 {
+				p.resizeScratch(&p.decompressBuffer, tt.decompressSize)
+			}
+			if tt.dataSize > 0 {
+				p.resizeScratch(&p.dataPageBuffer, tt.dataSize)
+			}
 
 			require.NoError(t, p.Close())
 			require.Len(t, pool, tt.cachedPairs)
+
+			if tt.cachedPairs > 0 {
+				// Verify a second reader reuses the pooled pair (including partial/nil pairs) cleanly.
+				p2 := &serializedPageReader{mem: mem, bufferPool: pool}
+				if tt.dataSize > 0 {
+					buf := p2.resizeScratch(&p2.dataPageBuffer, 64)
+					require.Len(t, buf, 64)
+					require.GreaterOrEqual(t, p2.dataPageBuffer.Cap(), tt.dataSize)
+				}
+				if tt.decompressSize > 0 {
+					buf := p2.resizeScratch(&p2.decompressBuffer, 64)
+					require.Len(t, buf, 64)
+					require.GreaterOrEqual(t, p2.decompressBuffer.Cap(), tt.decompressSize)
+				} else {
+					require.Nil(t, p2.decompressBuffer)
+				}
+				// Clear bufferPool so Close releases the buffers back to mem.
+				p2.bufferPool = nil
+				require.NoError(t, p2.Close())
+			}
 		})
 	}
 }

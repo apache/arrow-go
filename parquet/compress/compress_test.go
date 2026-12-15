@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/apache/arrow-go/v18/parquet/compress"
+	internalcompress "github.com/apache/arrow-go/v18/parquet/internal/compress"
 	"github.com/klauspost/compress/gzip"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
@@ -96,6 +97,30 @@ func TestDecodeReturnsMalformedInputErrors(t *testing.T) {
 func TestDecodeRecoversLegacyCodecPanic(t *testing.T) {
 	_, err := compress.Decode(panickingCodec{}, nil, nil)
 	assert.EqualError(t, err, "invalid block")
+}
+
+func TestInternalCodecHooks(t *testing.T) {
+	uncomp, err := compress.GetCodec(compress.Codecs.Uncompressed)
+	assert.NoError(t, err)
+	assert.True(t, internalcompress.IsNoCodec(uncomp))
+	assert.True(t, internalcompress.PreservesDecodeSrc(uncomp))
+	assert.False(t, internalcompress.IsNoCodec(nil))
+	assert.False(t, internalcompress.PreservesDecodeSrc(nil))
+	assert.False(t, internalcompress.IsNoCodec(panickingCodec{Codec: uncomp}))
+	assert.False(t, internalcompress.PreservesDecodeSrc(panickingCodec{Codec: uncomp}))
+
+	for _, c := range []compress.Compression{
+		compress.Codecs.Snappy,
+		compress.Codecs.Gzip,
+		compress.Codecs.Brotli,
+		compress.Codecs.Zstd,
+		compress.Codecs.Lz4Raw,
+	} {
+		codec, err := compress.GetCodec(c)
+		assert.NoError(t, err)
+		assert.False(t, internalcompress.IsNoCodec(codec), c.String())
+		assert.True(t, internalcompress.PreservesDecodeSrc(codec), c.String())
+	}
 }
 
 func TestCompressDataOneShot(t *testing.T) {
