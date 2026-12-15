@@ -767,7 +767,11 @@ func populateListField(n *schema.GroupNode, currentLevels file.LevelInfo, ctx *s
 
 	repeatedAncestorDef := currentLevels.IncrementRepeated()
 	if listNode.Type() == schema.Group {
-		// Resolve 3-level encoding
+		// In a nested two-level encoding, a repeated single-child group
+		// annotated as LIST represents the inner list. This annotation
+		// takes precedence over the array and <name>_tuple naming rules.
+		//
+		// Otherwise, resolve 3-level encoding
 		//
 		// required/optional group name=whatever {
 		//   repeated group name=list {
@@ -793,10 +797,8 @@ func populateListField(n *schema.GroupNode, currentLevels file.LevelInfo, ctx *s
 		//   If the name is array or ends in _tuple, this should be a list of struct
 		//   even for single child elements.
 		listGroup := listNode.(*schema.GroupNode)
-		if listGroup.LogicalType().Equals(schema.NewListLogicalType()) {
-			// In nested two-level lists the repeated group is itself a LIST,
-			// even when named array or <name>_tuple. Its repetition has
-			// already been counted by IncrementRepeated above.
+		if listGroup.NumFields() == 1 && listGroup.LogicalType().Equals(schema.NewListLogicalType()) {
+			// IncrementRepeated above already counted this group.
 			if err := populateListField(listGroup, currentLevels, ctx, out, &out.Children[0]); err != nil {
 				return err
 			}

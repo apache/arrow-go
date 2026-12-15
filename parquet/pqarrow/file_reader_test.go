@@ -37,6 +37,7 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/compress"
 	"github.com/apache/arrow-go/v18/parquet/file"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
+	"github.com/apache/arrow-go/v18/parquet/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1492,4 +1493,57 @@ func TestNestedTwoLevelList(t *testing.T) {
 	data, err := col.Data().Chunk(0).MarshalJSON()
 	require.NoError(t, err)
 	require.JSONEq(t, `[[[1, 2], [3, 4]]]`, string(data))
+}
+
+func nestedListSchema(name string, fields schema.FieldList) *schema.GroupNode {
+	inner := schema.MustGroup(schema.NewGroupNodeLogical(name, parquet.Repetitions.Repeated, fields, schema.NewListLogicalType(), -1))
+	outer := schema.MustGroup(schema.NewGroupNodeLogical("a", parquet.Repetitions.Optional, schema.FieldList{inner}, schema.NewListLogicalType(), -1))
+	return schema.MustGroup(schema.NewGroupNode("root", parquet.Repetitions.Required, schema.FieldList{outer}, -1))
+}
+
+func TestNestedTwoLevelListStructFallback(t *testing.T) {
+	root := nestedListSchema("array", schema.FieldList{
+		schema.NewInt32Node("x", parquet.Repetitions.Required, -1),
+		schema.NewInt32Node("y", parquet.Repetitions.Required, -1),
+	})
+	sc, err := pqarrow.FromParquet(schema.NewSchema(root), nil, nil)
+	require.NoError(t, err)
+	list := sc.Field(0).Type.(*arrow.ListType)
+	require.True(t, arrow.TypeEqual(arrow.StructOf(
+		arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Int32},
+		arrow.Field{Name: "y", Type: arrow.PrimitiveTypes.Int32},
+	), list.Elem()))
+}
+
+func TestNestedTwoLevelListLevels(t *testing.T) {
+	for _, name := range []string{"array", "a_tuple", "inner"} {
+		t.Run(name, func(t *testing.T) {
+			root := nestedListSchema(name, schema.FieldList{
+				schema.NewInt32Node("item", parquet.Repetitions.Repeated, -1),
+			})
+			var buf bytes.Buffer
+			w := file.NewParquetWriter(&buf, root)
+			rg := w.AppendRowGroup()
+			col, err := rg.NextColumn()
+			require.NoError(t, err)
+			_, err = col.(*file.Int32ColumnChunkWriter).WriteBatch([]int32{1, 2, 3},
+				[]int16{3, 3, 3, 0, 1, 2}, []int16{0, 2, 1, 0, 0, 0})
+			require.NoError(t, err)
+			require.NoError(t, col.Close())
+			require.NoError(t, rg.Close())
+			require.NoError(t, w.Close())
+
+			rdr, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()))
+			require.NoError(t, err)
+			defer rdr.Close()
+			fr, err := pqarrow.NewFileReader(rdr, pqarrow.ArrowReadProperties{}, memory.DefaultAllocator)
+			require.NoError(t, err)
+			tbl, err := fr.ReadTable(context.Background())
+			require.NoError(t, err)
+			defer tbl.Release()
+			data, err := tbl.Column(0).Data().Chunk(0).MarshalJSON()
+			require.NoError(t, err)
+			require.JSONEq(t, `[[[1,2],[3]],null,[],[[]]]`, string(data))
+		})
+	}
 }
