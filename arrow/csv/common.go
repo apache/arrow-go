@@ -302,7 +302,7 @@ func readTypeSupported(dt arrow.DataType) bool {
 	case *arrow.TimestampType:
 	case *arrow.Date32Type, *arrow.Date64Type:
 	case *arrow.Time32Type, *arrow.Time64Type:
-	case *arrow.Decimal128Type, *arrow.Decimal256Type:
+	case *arrow.Decimal32Type, *arrow.Decimal64Type, *arrow.Decimal128Type, *arrow.Decimal256Type:
 	case *arrow.MapType:
 		return false
 	case arrow.ListLikeType:
