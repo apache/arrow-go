@@ -246,6 +246,28 @@ func (w *Writer) transformColToStringArr(typ arrow.DataType, col arrow.Array, st
 				res[i] = w.nullValue
 			}
 		}
+	case *arrow.Decimal32Type:
+		fieldType := typ.(*arrow.Decimal32Type)
+		scale := fieldType.Scale
+		arr := col.(*array.Decimal32)
+		for i := 0; i < arr.Len(); i++ {
+			if arr.IsValid(i) {
+				res[i] = arr.Value(i).ToString(scale)
+			} else {
+				res[i] = w.nullValue
+			}
+		}
+	case *arrow.Decimal64Type:
+		fieldType := typ.(*arrow.Decimal64Type)
+		scale := fieldType.Scale
+		arr := col.(*array.Decimal64)
+		for i := 0; i < arr.Len(); i++ {
+			if arr.IsValid(i) {
+				res[i] = arr.Value(i).ToString(scale)
+			} else {
+				res[i] = w.nullValue
+			}
+		}
 	case *arrow.Decimal256Type:
 		fieldType := typ.(*arrow.Decimal256Type)
 		scale := fieldType.Scale

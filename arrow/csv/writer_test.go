@@ -34,6 +34,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/csv"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
@@ -1009,6 +1010,47 @@ func TestCSVWriterReaderTimestampRoundTrip(t *testing.T) {
 			require.NoError(t, reader.Err())
 			got := reader.RecordBatch().Column(0).(*array.Timestamp)
 			assert.Equal(t, tc.value, got.Value(0))
+		})
+	}
+}
+
+func TestCSVWriterReaderDecimal32And64RoundTrip(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "decimal32", Type: &arrow.Decimal32Type{Precision: 9, Scale: 2}},
+		{Name: "decimal64", Type: &arrow.Decimal64Type{Precision: 18, Scale: 2}},
+	}, nil)
+	builder := array.NewRecordBuilder(mem, schema)
+	defer builder.Release()
+	for i := 0; i < 12; i++ {
+		if i == 2 || i == 10 {
+			builder.Field(0).AppendNull()
+			builder.Field(1).AppendNull()
+			continue
+		}
+		builder.Field(0).(*array.Decimal32Builder).Append(decimal.Decimal32(i * 123))
+		builder.Field(1).(*array.Decimal64Builder).Append(decimal.Decimal64(i * 123456))
+	}
+	full := builder.NewRecordBatch()
+	defer full.Release()
+
+	for _, offset := range []int64{1, 3, 9} {
+		t.Run(fmt.Sprintf("offset_%d", offset), func(t *testing.T) {
+			want := full.NewSlice(offset, offset+2)
+			defer want.Release()
+
+			var output bytes.Buffer
+			writer := csv.NewWriter(&output, schema)
+			require.NoError(t, writer.Write(want))
+			require.NoError(t, writer.Flush())
+
+			reader := csv.NewReader(strings.NewReader(output.String()), schema, csv.WithAllocator(mem), csv.WithChunk(2), csv.WithNullReader(false))
+			defer reader.Release()
+			require.True(t, reader.Next())
+			require.NoError(t, reader.Err())
+			assert.Truef(t, array.RecordEqual(want, reader.RecordBatch()), "csv %q, want %s, got %s", output.String(), want, reader.RecordBatch())
 		})
 	}
 }
