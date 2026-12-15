@@ -348,7 +348,7 @@ func (t FiniteVectorLogicalType) String() string {
 }
 
 func (t FiniteVectorLogicalType) MarshalJSON() ([]byte, error) {
-	return json.Marshal(map[string]any{"Type": "FiniteVector", "num_elements": t.numElements})
+	return json.Marshal(map[string]any{"Type": "FiniteVector", "numElements": t.numElements})
 }
 
 func (t FiniteVectorLogicalType) toThrift() *format.LogicalType {
