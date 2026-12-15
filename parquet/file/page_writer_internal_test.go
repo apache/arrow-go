@@ -24,9 +24,13 @@ import (
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	shared_utils "github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/compress"
+	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
+	"github.com/apache/arrow-go/v18/parquet/internal/utils"
+	"github.com/apache/arrow-go/v18/parquet/schema"
 	"github.com/stretchr/testify/require"
 )
 
@@ -168,4 +172,147 @@ func TestSerializedPageWriterEncryptionRejectsMoreThanMaxInt16Pages(t *testing.T
 	_, err = writer.WriteDataPage(page)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "encrypted parquet files cannot have more than 32767 pages per chunk")
+}
+
+// failingFlushEncoder fails its first FlushValues call and works afterwards,
+// so only a kept error can make a later Close fail.
+type failingFlushEncoder struct {
+	encoding.Int32Encoder
+	failed bool
+}
+
+func (e *failingFlushEncoder) FlushValues() (encoding.Buffer, error) {
+	if !e.failed {
+		e.failed = true
+		return nil, errors.New("flush values failed")
+	}
+	return e.Int32Encoder.FlushValues()
+}
+
+// A FlushCurrentPage failure other than a page write must also stay on the
+// column, so Close does not finish a chunk that is missing data.
+func TestWriteBatchFlushErrorIsKeptForClose(t *testing.T) {
+	sc, err := schema.NewGroupNode("schema", parquet.Repetitions.Required,
+		schema.FieldList{schema.NewInt32Node("col", parquet.Repetitions.Required, -1)}, -1)
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	props := parquet.NewWriterProperties(parquet.WithDictionaryDefault(false), parquet.WithDataPageSize(1))
+	writer := NewParquetWriter(&buf, sc, WithWriterProps(props))
+	rg := writer.AppendRowGroup()
+	col, err := rg.NextColumn()
+	require.NoError(t, err)
+	w := col.(*Int32ColumnChunkWriter)
+	w.currentEncoder = &failingFlushEncoder{Int32Encoder: w.currentEncoder.(encoding.Int32Encoder)}
+
+	_, err = w.WriteBatch([]int32{1, 2, 3}, nil, nil)
+	require.ErrorContains(t, err, "flush values failed")
+	failedSize := buf.Len()
+	for i := 0; i < 2; i++ {
+		require.ErrorContains(t, w.Close(), "flush values failed", "column close %d", i)
+		require.ErrorContains(t, rg.Close(), "flush values failed", "row group close %d", i)
+		require.ErrorContains(t, writer.Close(), "flush values failed", "file close %d", i)
+	}
+	require.Equal(t, failedSize, buf.Len(), "close must not append a footer")
+	_, readErr := NewParquetReader(bytes.NewReader(buf.Bytes()))
+	require.Error(t, readErr, "failed writes must not produce a readable footer")
+}
+
+// The exported FlushCurrentPage keeps its failure too.
+func TestExplicitFlushCurrentPageErrorIsKeptForClose(t *testing.T) {
+	sc, err := schema.NewGroupNode("schema", parquet.Repetitions.Required,
+		schema.FieldList{schema.NewInt32Node("col", parquet.Repetitions.Required, -1)}, -1)
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	props := parquet.NewWriterProperties(parquet.WithDictionaryDefault(false))
+	writer := NewParquetWriter(&buf, sc, WithWriterProps(props))
+	rg := writer.AppendRowGroup()
+	col, err := rg.NextColumn()
+	require.NoError(t, err)
+	w := col.(*Int32ColumnChunkWriter)
+	_, err = w.WriteBatch([]int32{1, 2, 3}, nil, nil)
+	require.NoError(t, err)
+	w.currentEncoder = &failingFlushEncoder{Int32Encoder: w.currentEncoder.(encoding.Int32Encoder)}
+
+	require.ErrorContains(t, w.FlushCurrentPage(), "flush values failed")
+	failedSize := buf.Len()
+	require.ErrorContains(t, w.Close(), "flush values failed")
+	require.ErrorContains(t, writer.Close(), "flush values failed")
+	require.Equal(t, failedSize, buf.Len(), "close must not append a footer")
+}
+
+func TestSerializedPageWriterCompressedDictionaryPageWithAndWithoutEncryption(t *testing.T) {
+	payload := bytes.Repeat([]byte("dictionary-entry-value-0123456789"), 256)
+
+	for _, encrypted := range []bool{false, true} {
+		name := "unencrypted"
+		if encrypted {
+			name = "encrypted"
+		}
+		t.Run(name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+
+			var (
+				metaEnc, dataEnc encryption.Encryptor
+				fileDec          encryption.FileDecryptor
+			)
+			if encrypted {
+				const key = "0123456789012345"
+				encProps := parquet.NewFileEncryptionProperties(key)
+				fileEnc := encryption.NewFileEncryptor(encProps, mem)
+				metaEnc = fileEnc.GetColumnMetaEncryptor("col")
+				dataEnc = fileEnc.GetColumnDataEncryptor("col")
+
+				decProps := parquet.NewFileDecryptionProperties(parquet.WithFooterKey(key))
+				fileDec = encryption.NewFileDecryptor(decProps, encProps.FileAad(), encProps.Algorithm().Algo, "", mem)
+			}
+
+			var out1, out2 bytes.Buffer
+			sink1 := &utils.TellWrapper{Writer: &out1}
+			writer, err := NewPageWriter(sink1, compress.Codecs.Zstd,
+				compress.DefaultCompressionLevel, nil, 0, 0, mem, false, metaEnc, dataEnc)
+			require.NoError(t, err)
+
+			buf := memory.NewBufferBytes(payload)
+			defer buf.Release()
+			page := NewDictionaryPage(buf, 256, parquet.Encodings.Plain)
+
+			n1, err := writer.WriteDictionaryPage(page)
+			require.NoError(t, err)
+			require.Equal(t, int(n1), out1.Len())
+
+			sink2 := &utils.TellWrapper{Writer: &out2}
+			require.NoError(t, writer.Reset(sink2, compress.Codecs.Zstd,
+				compress.DefaultCompressionLevel, nil, 0, 1, metaEnc, dataEnc))
+			n2, err := writer.WriteDictionaryPage(page)
+			require.NoError(t, err)
+			require.Equal(t, int(n2), out2.Len())
+			if !encrypted {
+				require.Equal(t, out1.Bytes(), out2.Bytes())
+			}
+
+			for colOrd, raw := range [][]byte{out1.Bytes(), out2.Bytes()} {
+				var ctx *CryptoContext
+				if encrypted {
+					ctx = &CryptoContext{
+						StartDecryptWithDictionaryPage: true,
+						RowGroupOrdinal:                0,
+						ColumnOrdinal:                  int16(colOrd),
+						MetaDecryptor:                  fileDec.GetFooterDecryptorForColumnMeta(""),
+						DataDecryptor:                  fileDec.GetFooterDecryptorForColumnData(""),
+					}
+				}
+				pr, err := NewPageReader(shared_utils.NewByteReader(raw), 256, compress.Codecs.Zstd, mem, ctx)
+				require.NoError(t, err)
+				require.True(t, pr.Next())
+				got, ok := pr.Page().(*DictionaryPage)
+				require.True(t, ok)
+				require.Equal(t, int32(256), got.NumValues())
+				require.Equal(t, payload, got.Data())
+				require.False(t, pr.Next())
+				require.NoError(t, pr.Err())
+				require.NoError(t, pr.Close())
+			}
+		})
+	}
 }

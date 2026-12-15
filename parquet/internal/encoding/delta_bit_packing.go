@@ -23,6 +23,7 @@ import (
 	"io"
 	"math"
 	"math/bits"
+	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -41,6 +42,7 @@ type deltaBitPackDecoder[T int32 | int64] struct {
 	mem memory.Allocator
 
 	usedFirst            bool
+	dataReader           bytes.Reader
 	bitdecoder           *utils.BitReader
 	blockSize            uint64
 	currentBlockVals     uint32
@@ -76,8 +78,12 @@ func (d *deltaBitPackDecoder[T]) SetData(nvalues int, data []byte) error {
 	if err := d.decoder.SetData(nvalues, data); err != nil {
 		return err
 	}
-	// create a bit reader for our decoder's values
-	d.bitdecoder = utils.NewBitReader(bytes.NewReader(d.data))
+	d.dataReader.Reset(d.data)
+	if d.bitdecoder == nil {
+		d.bitdecoder = utils.NewBitReader(&d.dataReader)
+	} else {
+		d.bitdecoder.Reset(&d.dataReader)
+	}
 	d.currentBlockVals = 0
 	d.currentMiniBlockVals = 0
 
@@ -528,13 +534,14 @@ func (enc *deltaBitPackEncoder[T]) Reset() {
 	enc.deltas = enc.deltas[:0]
 }
 
-// EstimatedDataEncodedSize returns the current amount of data actually flushed out and written
+// EstimatedDataEncodedSize returns the estimated byte size of flushed blocks
+// plus unflushed values buffered in the current block.
 func (enc *deltaBitPackEncoder[T]) EstimatedDataEncodedSize() int64 {
-	if enc.bitWriter == nil {
+	if enc.bitWriter == nil || enc.totalVals == 0 {
 		return 0
 	}
 
-	return int64(enc.bitWriter.Written())
+	return int64(enc.bitWriter.Written()) + int64(unsafe.Sizeof(T(0)))*int64(1+len(enc.deltas))
 }
 
 func (enc *deltaBitPackEncoder[T]) Release() {

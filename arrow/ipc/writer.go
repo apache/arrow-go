@@ -1004,17 +1004,20 @@ func getZeroBasedListViewOffsets[OffsetT int32 | int64](mem memory.Allocator, ar
 
 	valueOffsets = memory.NewResizableBuffer(mem)
 	valueOffsets.Resize(requiredBytes)
+
+	data := arr.Data()
+	offsets := arrow.GetData[OffsetT](data.Buffers()[1].Bytes())[data.Offset() : data.Offset()+arr.Len()]
+	sizes := arrow.GetData[OffsetT](data.Buffers()[2].Bytes())[data.Offset() : data.Offset()+arr.Len()]
 	if arr.Len() > 0 {
-		// max value of int32/int64 based on type
-		minOffset = (^OffsetT(0)) << ((8 * unsafe.Sizeof(minOffset)) - 1)
-		for i := 0; i < arr.Len(); i++ {
-			start, end := arr.ValueOffsets(i)
-			minOffset = utils.Min(minOffset, OffsetT(start))
-			maxEnd = utils.Max(maxEnd, OffsetT(end))
+		// as Arrow C++ does, include null and empty views so that every
+		// rebased offset stays within the sliced values
+		minOffset, maxEnd = offsets[0], offsets[0]+sizes[0]
+		for i := 1; i < len(offsets); i++ {
+			minOffset = min(minOffset, offsets[i])
+			maxEnd = max(maxEnd, offsets[i]+sizes[i])
 		}
 	}
 
-	offsets := arrow.GetData[OffsetT](arr.Data().Buffers()[1].Bytes())[arr.Data().Offset():]
 	destOffset := arrow.GetData[OffsetT](valueOffsets.Bytes())
 	for i := 0; i < arr.Len(); i++ {
 		destOffset[i] = offsets[i] - minOffset
@@ -1124,7 +1127,12 @@ func newTruncatedBitmap(mem memory.Allocator, offset, length int64, input *memor
 	minLength := paddedLength(bitutil.BytesForBits(length), kArrowAlignment)
 	switch {
 	case offset != 0 || minLength < int64(input.Len()):
-		// with a sliced array / non-zero offset, we must copy the bitmap
+		if offset >= 0 && length > 0 && offset%8 == 0 && length%(kArrowAlignment*8) == 0 {
+			start := offset / 8
+			if start+minLength <= int64(input.Len()) {
+				return memory.SliceBuffer(input, int(start), int(minLength))
+			}
+		}
 		buf := memory.NewResizableBuffer(mem)
 		buf.Resize(int(minLength))
 		bitutil.CopyBitmap(input.Bytes(), int(offset), int(length), buf.Bytes(), 0)
@@ -1142,7 +1150,8 @@ func getTruncatedBuffer(offset, length int64, byteWidth int32, buf *memory.Buffe
 
 	paddedLen := paddedLength(length*int64(byteWidth), kArrowAlignment)
 	if offset != 0 || paddedLen < int64(buf.Len()) {
-		return memory.SliceBuffer(buf, int(offset*int64(byteWidth)), int(min(paddedLen, int64(buf.Len()))))
+		start := offset * int64(byteWidth)
+		return memory.SliceBuffer(buf, int(start), int(min(paddedLen, int64(buf.Len())-start)))
 	}
 	buf.Retain()
 	return buf

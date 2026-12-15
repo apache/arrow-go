@@ -19,7 +19,9 @@ package encoding
 import (
 	"encoding/binary"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
+	"github.com/apache/arrow-go/v18/internal/hashing"
 	"github.com/apache/arrow-go/v18/parquet"
 )
 
@@ -76,6 +78,68 @@ func (enc *PlainByteArrayEncoder) PutArrowSpaced(values []byte, offsets []int32,
 
 func (enc *PlainByteArrayEncoder) PutArrowSpaced64(values []byte, offsets []int64, validBits []byte, validBitsOffset int64) {
 	putArrowPlainSpaced(enc.sink, values, offsets, validBits, validBitsOffset)
+}
+
+func putArrowDictionary[T arrowByteArrayOffset](enc *DictByteArrayEncoder, values []byte, offsets []T) {
+	if len(offsets) < 2 {
+		return
+	}
+
+	numValues := len(offsets) - 1
+	startIdx := len(enc.idxValues)
+	enc.expandBuffer(startIdx + numValues)
+	idxOut := enc.idxValues[startIdx : startIdx+numValues]
+
+	memo := enc.memo.(*hashing.BinaryMemoTable)
+	dictSize := enc.dictEncodedSize
+	start := offsets[0]
+	for i, end := range offsets[1:] {
+		val := values[start:end]
+		start = end
+		memoIdx, found, err := memo.InsertOrGet(val)
+		if err != nil {
+			panic(err)
+		}
+		if !found {
+			dictSize += len(val) + arrow.Uint32SizeBytes
+		}
+		idxOut[i] = int32(memoIdx)
+	}
+	if enc.trackReferences {
+		enc.recordDictionaryReferences(idxOut)
+	}
+	enc.dictEncodedSize = dictSize
+	enc.idxValues = enc.idxValues[:startIdx+numValues]
+	enc.AddRawSize(int64(offsets[numValues]) - int64(offsets[0]) + int64(numValues)*int64(arrow.Uint32SizeBytes))
+}
+
+func putArrowDictionarySpaced[T arrowByteArrayOffset](enc *DictByteArrayEncoder, values []byte, offsets []T, validBits []byte, validBitsOffset int64) {
+	if len(offsets) < 2 {
+		return
+	}
+	if validBits == nil {
+		putArrowDictionary(enc, values, offsets)
+		return
+	}
+	bitutils.VisitSetBitRunsNoErr(validBits, validBitsOffset, int64(len(offsets)-1), func(pos, length int64) {
+		putArrowDictionary(enc, values, offsets[pos:pos+length+1])
+	})
+}
+
+func (enc *DictByteArrayEncoder) PutArrow(values []byte, offsets []int32) {
+	putArrowDictionary(enc, values, offsets)
+}
+
+func (enc *DictByteArrayEncoder) PutArrow64(values []byte, offsets []int64) {
+	putArrowDictionary(enc, values, offsets)
+}
+
+func (enc *DictByteArrayEncoder) PutArrowSpaced(values []byte, offsets []int32, validBits []byte, validBitsOffset int64) {
+	putArrowDictionarySpaced(enc, values, offsets, validBits, validBitsOffset)
+}
+
+func (enc *DictByteArrayEncoder) PutArrowSpaced64(values []byte, offsets []int64, validBits []byte, validBitsOffset int64) {
+	putArrowDictionarySpaced(enc, values, offsets, validBits, validBitsOffset)
 }
 
 func putArrowDeltaLength[T arrowByteArrayOffset](enc *DeltaLengthByteArrayEncoder, values []byte, offsets []T, validBits []byte, validBitsOffset int64) {

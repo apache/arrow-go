@@ -155,7 +155,7 @@ jobs:
   macos:
     name: ARM64 macOS 15 Go ${{ matrix.go }}
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -168,7 +168,7 @@ jobs:
         with:
           submodules: recursive
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6.2.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.2.0
         with:
           go-version: ${{ matrix.go }}
           cache: true
@@ -182,7 +182,7 @@ jobs:
   macos-cgo:
     name: ARM64 macOS 15 Go ${{ matrix.go }} - CGO
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -197,13 +197,18 @@ jobs:
         with:
           submodules: recursive
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6.2.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.2.0
         with:
           go-version: ${{ matrix.go }}
           cache: true
           cache-dependency-path: go.sum
       - name: Brew Install Arrow
         run: brew install apache-arrow
+      # Go does not rebuild cgo packages when pkg-config output changes, and
+      # Homebrew's flags contain a versioned Cellar path. A build cache restored
+      # from before a formula update would link against a path that is gone.
+      - name: Drop restored Go build cache
+        run: go clean -cache
       - name: Setup PKG_CONFIG_PATH
         run: |
           echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig:$PKG_CONFIG_PATH" >> $GITHUB_ENV
@@ -229,7 +234,7 @@ jobs:
         with:
           submodules: recursive
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6.2.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.2.0
         with:
           go-version: ${{ matrix.go }}
           cache: true
@@ -241,15 +246,16 @@ jobs:
         shell: bash
         run: ci/scripts/test.sh $(pwd)
   windows-mingw:
-    name: AMD64 Windows MinGW ${{ matrix.mingw-n-bits }} CGO
+    name: AMD64 Windows ${{ matrix.msystem }} CGO
     runs-on: windows-2022
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        mingw-n-bits:
-          #- 32 runtime handling for CGO needs 64-bit currently
-          - 64
+        msystem:
+          # MSYS2 builds its arrow package only for the UCRT64 and Clang
+          # environments, not for MINGW64 or MINGW32.
+          - UCRT64
     env:
       ARROW_GO_TESTCGO: "1"
       MINGW_LINT: "1"
@@ -268,7 +274,7 @@ jobs:
           submodules: recursive
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW${{ matrix.mingw-n-bits }}
+          msystem: ${{ matrix.msystem }}
           update: true
       - name: Setup MSYS2
         shell: msys2 {0}
@@ -284,7 +290,7 @@ jobs:
           echo "CGO_LDFLAGS=-g -O2 -L$(cygpath --windows ${MINGW_PREFIX}/lib) -L$(cygpath --windows ${MINGW_PREFIX}/bin)" >> $GITHUB_ENV
           echo "MINGW_PREFIX=$(cygpath --windows ${MINGW_PREFIX})" >> $GITHUB_ENV
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6.2.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.2.0
         with:
           go-version: "${{ env.GO_VERSION }}"
           cache: true
@@ -308,7 +314,7 @@ jobs:
         run: |
           (. .env && echo "GO_VERSION=${GO}") >> $GITHUB_ENV
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6.2.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.2.0
         with:
           go-version: "${{ env.GO_VERSION }}"
           cache: true
@@ -317,7 +323,7 @@ jobs:
         run: GOARCH=386 go build ./...
       - name: Test
         # WIP refactor, only tests in the specified dirs have been fixed
-        run: GOARCH=386 go test ./parquet/file/... ./arrow/decimal/... ./arrow/decimal128/... ./arrow/decimal256/...
+        run: GOARCH=386 go test ./parquet/file/... ./arrow/array/... ./arrow/decimal/... ./arrow/decimal128/... ./arrow/decimal256/... ./arrow/scalar/...
   tinygo:
     name: TinyGo
     runs-on: ubuntu-latest

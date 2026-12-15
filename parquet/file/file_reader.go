@@ -56,7 +56,10 @@ type Reader struct {
 	pageIndexReader   *metadata.PageIndexReader
 	bloomFilterReader *metadata.BloomFilterReader
 
-	bufferPool sync.Pool
+	bufferPool  sync.Pool
+	pageBuffers chan pageReaderBuffers
+
+	chunkCache *chunkCache
 }
 
 type ReadOption func(*Reader)
@@ -114,7 +117,10 @@ func newParquetReaderFromFile(source readerAtSeekerCloser, opts ...ReadOption) (
 // If no read properties are provided then the default ReaderProperties will be used. The WithMetadata
 // option can be used to provide a FileMetaData object rather than reading the file metadata from the file.
 func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, error) {
-	f := &Reader{r: r}
+	f := &Reader{
+		r:          r,
+		chunkCache: &chunkCache{},
+	}
 	for _, o := range opts {
 		o(f)
 	}
@@ -122,7 +128,6 @@ func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, er
 	if f.props == nil {
 		f.props = parquet.NewReaderProperties(memory.NewGoAllocator())
 	}
-
 	f.bufferPool = sync.Pool{
 		New: func() interface{} {
 			buf := memory.NewResizableBuffer(f.props.Allocator())
@@ -137,6 +142,11 @@ func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, er
 		if err := f.parseMetaData(); err != nil {
 			return nil, err
 		}
+	}
+	// Page readers can return buffers after Reader.Close. Cached buffers rely
+	// on the Go garbage collector for cleanup, so this requires the Go allocator.
+	if _, ok := f.props.Allocator().(*memory.GoAllocator); ok && f.fileDecryptor == nil && f.NumRowGroups() > 1 {
+		f.pageBuffers = make(chan pageReaderBuffers, 4)
 	}
 
 	f.pageIndexReader = &metadata.PageIndexReader{
@@ -160,6 +170,8 @@ func (f *Reader) BufferPool() *sync.Pool {
 // Close will close the current reader, and if the underlying reader being used
 // is an `io.Closer` then Close will be called on it too.
 func (f *Reader) Close() error {
+	f.chunkCache.clear()
+
 	if r, ok := f.r.(io.Closer); ok {
 		return r.Close()
 	}
@@ -285,6 +297,10 @@ func (f *Reader) handleAadPrefix(fileDecrypt *parquet.FileDecryptionProperties, 
 
 func (f *Reader) parseMetaDataEncryptedFilePlaintextFooter(decryptProps *parquet.FileDecryptionProperties, data []byte) error {
 	if decryptProps != nil {
+		enc := f.metadata.GetEncryptionAlgorithm()
+		if enc == nil || (!enc.IsSetAES_GCM_V1() && !enc.IsSetAES_GCM_CTR_V1()) {
+			return errors.New("parquet: unsupported or missing encryption algorithm")
+		}
 		algo := f.metadata.EncryptionAlgorithm()
 		fileAad, err := f.handleAadPrefix(decryptProps, &algo)
 		if err != nil {
@@ -325,15 +341,23 @@ func (f *Reader) NumRowGroups() int {
 
 // RowGroup returns a reader for the desired (0-based) row group
 func (f *Reader) RowGroup(i int) *RowGroupReader {
-	rg := f.metadata.RowGroups[i]
+	var rgMeta *metadata.RowGroupMetaData
+	if f.fileDecryptor == nil && f.metadata.FileDecryptor == nil && !f.metadata.IsSetEncryptionAlgorithm() {
+		rgMeta = f.metadata.RowGroup(i)
+	} else {
+		rgMeta = metadata.NewRowGroupMetaData(f.metadata.RowGroups[i], f.metadata.Schema, f.WriterVersion(), f.fileDecryptor)
+	}
 
 	return &RowGroupReader{
 		fileMetadata:    f.metadata,
-		rgMetadata:      metadata.NewRowGroupMetaData(rg, f.metadata.Schema, f.WriterVersion(), f.fileDecryptor),
+		rgMetadata:      rgMeta,
+		rgIdx:           i,
 		props:           f.props,
 		r:               f.r,
 		fileDecryptor:   f.fileDecryptor,
+		chunkCache:      f.chunkCache,
 		bufferPool:      &f.bufferPool,
+		pageBuffers:     f.pageBuffers,
 		pageIndexReader: f.pageIndexReader,
 		// don't pre-emptively initialize the row group page index reader
 		// do it on demand, but ensure that it is goroutine safe.

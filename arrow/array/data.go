@@ -30,7 +30,7 @@ import (
 type Data struct {
 	refCount atomic.Int64
 	dtype    arrow.DataType
-	nulls    int
+	nulls    atomic.Int64
 	offset   int
 	length   int
 
@@ -57,12 +57,12 @@ func NewData(dtype arrow.DataType, length int, buffers []*memory.Buffer, childDa
 
 	d := &Data{
 		dtype:     dtype,
-		nulls:     nulls,
 		length:    length,
 		offset:    offset,
 		buffers:   buffers,
 		childData: childData,
 	}
+	d.nulls.Store(int64(nulls))
 	d.refCount.Add(1)
 	return d
 }
@@ -85,7 +85,7 @@ func (d *Data) Copy() *Data {
 	children := make([]arrow.ArrayData, len(d.childData))
 	copy(children, d.childData)
 
-	data := NewData(d.dtype, d.length, bufs, children, d.nulls, d.offset)
+	data := NewData(d.dtype, d.length, bufs, children, d.NullN(), d.offset)
 	data.SetDictionary(d.dictionary)
 	return data
 }
@@ -127,7 +127,7 @@ func (d *Data) Reset(dtype arrow.DataType, length int, buffers []*memory.Buffer,
 
 	d.dtype = dtype
 	d.length = length
-	d.nulls = nulls
+	d.nulls.Store(int64(nulls))
 	d.offset = offset
 }
 
@@ -166,10 +166,10 @@ func (d *Data) Release() {
 // DataType returns the DataType of the data.
 func (d *Data) DataType() arrow.DataType { return d.dtype }
 
-func (d *Data) SetNullN(n int) { d.nulls = n }
+func (d *Data) SetNullN(n int) { d.nulls.Store(int64(n)) }
 
 // NullN returns the number of nulls.
-func (d *Data) NullN() int { return d.nulls }
+func (d *Data) NullN() int { return int(d.nulls.Load()) }
 
 // Len returns the length.
 func (d *Data) Len() int { return d.length }
@@ -261,20 +261,21 @@ func NewSliceData(data arrow.ArrayData, i, j int64) arrow.ArrayData {
 		data.(*Data).dictionary.Retain()
 	}
 
+	nulls := UnknownNullCount
+	if data.NullN() == 0 {
+		nulls = 0
+	}
+
 	o := &Data{
 		dtype:      data.DataType(),
-		nulls:      UnknownNullCount,
 		length:     int(j - i),
 		offset:     data.Offset() + int(i),
 		buffers:    data.Buffers(),
 		childData:  data.Children(),
 		dictionary: data.(*Data).dictionary,
 	}
+	o.nulls.Store(int64(nulls))
 	o.refCount.Add(1)
-
-	if data.NullN() == 0 {
-		o.nulls = 0
-	}
 
 	return o
 }

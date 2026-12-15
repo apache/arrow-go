@@ -31,8 +31,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
-	"github.com/apache/arrow-go/v18/arrow/decimal256"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/encoded"
 	"github.com/apache/arrow-go/v18/arrow/endian"
 	"github.com/apache/arrow-go/v18/arrow/float16"
@@ -59,6 +58,8 @@ type Scalar interface {
 	ValidateFull() error
 	// Cast the value to the desired DataType (returns an error if unable to do so)
 	// should take semantics into account and modify the value accordingly.
+	// The caller owns the result and must release it if it is Releasable,
+	// including when the result is the receiver.
 	CastTo(arrow.DataType) (Scalar, error)
 
 	// internal only functions for delegation
@@ -276,7 +277,7 @@ func NewFloat16Scalar(val float16.Num) *Float16 {
 
 type Decimal128 struct {
 	scalar
-	Value decimal128.Num
+	Value decimal.Decimal128
 }
 
 func (s *Decimal128) Data() []byte {
@@ -320,7 +321,7 @@ func (s *Decimal128) CastTo(to arrow.DataType) (Scalar, error) {
 		return NewDecimal128Scalar(newVal, to), nil
 	case arrow.DECIMAL256:
 		to := to.(*arrow.Decimal256Type)
-		newVal, err := decimal256.FromDecimal128(s.Value).Rescale(dt.Scale, to.Scale)
+		newVal, err := decimal.Decimal256FromDecimal128(s.Value).Rescale(dt.Scale, to.Scale)
 		if err != nil {
 			return nil, err
 		}
@@ -339,13 +340,13 @@ func (s *Decimal128) CastTo(to arrow.DataType) (Scalar, error) {
 	return nil, fmt.Errorf("cannot cast non-nil decimal128 scalar to type %s", to)
 }
 
-func NewDecimal128Scalar(val decimal128.Num, typ arrow.DataType) *Decimal128 {
+func NewDecimal128Scalar(val decimal.Decimal128, typ arrow.DataType) *Decimal128 {
 	return &Decimal128{scalar{typ, true}, val}
 }
 
 type Decimal256 struct {
 	scalar
-	Value decimal256.Num
+	Value decimal.Decimal256
 }
 
 func (s *Decimal256) Data() []byte {
@@ -398,7 +399,7 @@ func (s *Decimal256) CastTo(to arrow.DataType) (Scalar, error) {
 	return nil, fmt.Errorf("cannot cast non-nil decimal256 scalar to type %s", to)
 }
 
-func NewDecimal256Scalar(val decimal256.Num, typ arrow.DataType) *Decimal256 {
+func NewDecimal256Scalar(val decimal.Decimal256, typ arrow.DataType) *Decimal256 {
 	return &Decimal256{scalar{typ, true}, val}
 }
 
@@ -471,6 +472,7 @@ func (s *Extension) CastTo(to arrow.DataType) (Scalar, error) {
 	}
 
 	if arrow.TypeEqual(s.Type, to) {
+		s.Retain()
 		return s, nil
 	}
 
@@ -578,6 +580,8 @@ func init() {
 		arrow.RUN_END_ENCODED: func(dt arrow.DataType) Scalar { return &RunEndEncoded{scalar: scalar{dt, false}} },
 		arrow.BINARY_VIEW:     func(dt arrow.DataType) Scalar { return &BinaryView{&Binary{scalar: scalar{dt, false}}} },
 		arrow.STRING_VIEW:     func(dt arrow.DataType) Scalar { return &StringView{&String{&Binary{scalar: scalar{dt, false}}}} },
+		arrow.LIST_VIEW:       func(dt arrow.DataType) Scalar { return &ListView{&List{scalar: scalar{dt, false}}} },
+		arrow.LARGE_LIST_VIEW: func(dt arrow.DataType) Scalar { return &LargeListView{&List{scalar: scalar{dt, false}}} },
 		// invalid data types to fill out array size 2^6 - 1
 		63: invalidScalarType,
 	}
@@ -677,6 +681,16 @@ func GetScalar(arr arrow.Array, idx int) (Scalar, error) {
 		slice := array.NewSlice(arr.ListValues(), start, end)
 		defer slice.Release()
 		return NewLargeListScalar(slice), nil
+	case *array.ListView:
+		start, end := arr.ValueOffsets(idx)
+		slice := array.NewSlice(arr.ListValues(), start, end)
+		defer slice.Release()
+		return NewListViewScalarWithType(slice, arr.DataType()), nil
+	case *array.LargeListView:
+		start, end := arr.ValueOffsets(idx)
+		slice := array.NewSlice(arr.ListValues(), start, end)
+		defer slice.Release()
+		return NewLargeListViewScalarWithType(slice, arr.DataType()), nil
 	case *array.Map:
 		start, end := arr.ValueOffsets(idx)
 		slice := array.NewSlice(arr.ListValues(), start, end)
@@ -800,13 +814,14 @@ func MakeArrayOfNull(dt arrow.DataType, length int, mem memory.Allocator) arrow.
 }
 
 // MakeArrayFromScalar returns an array filled with the scalar value repeated length times.
-// Not yet implemented for nested types such as Struct, List, extension and so on.
 func MakeArrayFromScalar(sc Scalar, length int, mem memory.Allocator) (arrow.Array, error) {
 	if length < 0 {
 		return nil, fmt.Errorf("%w: array length must be non-negative, got %d", arrow.ErrInvalid, length)
 	}
 
-	if length == 0 || !sc.IsValid() {
+	// Null union scalars still carry a type code, so only other types
+	// shortcut to an all null array.
+	if length == 0 || (!sc.IsValid() && !arrow.IsUnion(sc.DataType().ID())) {
 		return MakeArrayOfNull(sc.DataType(), length, mem), nil
 	}
 
@@ -896,11 +911,11 @@ func MakeArrayFromScalar(sc Scalar, length int, mem memory.Allocator) (arrow.Arr
 		}()
 		return array.MakeFromData(data), nil
 	case *Decimal128:
-		data := finishFixedWidth(arrow.Decimal128Traits.CastToBytes([]decimal128.Num{s.Value}))
+		data := finishFixedWidth(arrow.Decimal128Traits.CastToBytes([]decimal.Decimal128{s.Value}))
 		defer data.Release()
 		return array.MakeFromData(data), nil
 	case *Decimal256:
-		data := finishFixedWidth(arrow.Decimal256Traits.CastToBytes([]decimal256.Num{s.Value}))
+		data := finishFixedWidth(arrow.Decimal256Traits.CastToBytes([]decimal.Decimal256{s.Value}))
 		defer data.Release()
 		return array.MakeFromData(data), nil
 	case *Dictionary:
@@ -927,10 +942,11 @@ func MakeArrayFromScalar(sc Scalar, length int, mem memory.Allocator) (arrow.Arr
 		data := finishFixedWidth(s.Data())
 		defer data.Release()
 		return array.MakeFromData(data), nil
-	case *List:
+	case *List, *LargeList:
+		value := s.(ListScalar).GetList()
 		values := make([]arrow.Array, length)
 		for i := range values {
-			values[i] = s.Value
+			values[i] = value
 		}
 
 		valueArray, err := array.Concatenate(values, mem)
@@ -939,9 +955,37 @@ func MakeArrayFromScalar(sc Scalar, length int, mem memory.Allocator) (arrow.Arr
 		}
 		defer valueArray.Release()
 
-		offsetsBuf := createOffsets(int64(s.Value.Len()))
+		offsetsBuf := createOffsets(int64(value.Len()))
 		defer offsetsBuf.Release()
 		data := array.NewData(s.DataType(), length, []*memory.Buffer{nil, offsetsBuf}, []arrow.ArrayData{valueArray.Data()}, 0, 0)
+		defer data.Release()
+		return array.MakeFromData(data), nil
+	case *ListView, *LargeListView:
+		if err := s.Validate(); err != nil {
+			return nil, err
+		}
+		value := s.(ListScalar).GetList()
+		valueArray, err := array.Concatenate([]arrow.Array{value}, mem)
+		if err != nil {
+			return nil, err
+		}
+		defer valueArray.Release()
+
+		// Every element has offset 0 and the same size, so they all
+		// view the one copy of the values.
+		offsetTraits := sc.DataType().(arrow.OffsetsDataType).OffsetTypeTraits()
+		offsetsBuf := createBuffer(make([]byte, offsetTraits.BytesRequired(1)))
+		defer offsetsBuf.Release()
+		var size []byte
+		if offsetTraits.BytesRequired(1) == arrow.Int64SizeBytes {
+			size = arrow.Int64Traits.CastToBytes([]int64{int64(value.Len())})
+		} else {
+			size = arrow.Int32Traits.CastToBytes([]int32{int32(value.Len())})
+		}
+		sizesBuf := createBuffer(size)
+		defer sizesBuf.Release()
+
+		data := array.NewData(s.DataType(), length, []*memory.Buffer{nil, offsetsBuf, sizesBuf}, []arrow.ArrayData{valueArray.Data()}, 0, 0)
 		defer data.Release()
 		return array.MakeFromData(data), nil
 	case *FixedSizeList:
@@ -1003,6 +1047,86 @@ func MakeArrayFromScalar(sc Scalar, length int, mem memory.Allocator) (arrow.Arr
 			data.Release()
 		}()
 		return array.MakeFromData(data), nil
+	case *SparseUnion:
+		if err := s.Validate(); err != nil {
+			return nil, err
+		}
+		dt := s.DataType().(*arrow.SparseUnionType)
+		childID := dt.ChildIDs()[s.TypeCode]
+
+		children := make([]arrow.ArrayData, dt.NumFields())
+		for i, f := range dt.Fields() {
+			var child arrow.Array
+			if i == childID && s.Valid {
+				var err error
+				if child, err = MakeArrayFromScalar(s.Value[i], length, mem); err != nil {
+					return nil, err
+				}
+			} else {
+				child = MakeArrayOfNull(f.Type, length, mem)
+			}
+			defer child.Release()
+			children[i] = child.Data()
+		}
+
+		typeCodes := createBuffer([]byte{byte(s.TypeCode)})
+		defer typeCodes.Release()
+		data := array.NewData(dt, length, []*memory.Buffer{nil, typeCodes}, children, 0, 0)
+		defer data.Release()
+		return array.MakeFromData(data), nil
+	case *DenseUnion:
+		if err := s.Validate(); err != nil {
+			return nil, err
+		}
+		dt := s.DataType().(*arrow.DenseUnionType)
+		childID := dt.ChildIDs()[s.TypeCode]
+
+		// Every element points at the one value in the child for the type
+		// code, and the other children are empty.
+		children := make([]arrow.ArrayData, dt.NumFields())
+		for i, f := range dt.Fields() {
+			var child arrow.Array
+			switch {
+			case i != childID:
+				child = MakeArrayOfNull(f.Type, 0, mem)
+			case s.Valid:
+				var err error
+				if child, err = MakeArrayFromScalar(s.Value, 1, mem); err != nil {
+					return nil, err
+				}
+			default:
+				child = MakeArrayOfNull(f.Type, 1, mem)
+			}
+			defer child.Release()
+			children[i] = child.Data()
+		}
+
+		typeCodes := createBuffer([]byte{byte(s.TypeCode)})
+		defer typeCodes.Release()
+		offsets := createBuffer(make([]byte, arrow.Int32SizeBytes))
+		defer offsets.Release()
+		data := array.NewData(dt, length, []*memory.Buffer{nil, typeCodes, offsets}, children, 0, 0)
+		defer data.Release()
+		return array.MakeFromData(data), nil
+	case *Extension:
+		if err := s.Validate(); err != nil {
+			return nil, err
+		}
+		dt, ok := s.DataType().(arrow.ExtensionType)
+		if !ok {
+			return nil, fmt.Errorf("%w: extension scalar has non extension type %s", arrow.ErrInvalid, s.DataType())
+		}
+		if !arrow.TypeEqual(dt.StorageType(), s.Value.DataType()) {
+			return nil, fmt.Errorf("%w: %s scalar has storage value of type %s, want %s",
+				arrow.ErrInvalid, dt, s.Value.DataType(), dt.StorageType())
+		}
+
+		storage, err := MakeArrayFromScalar(s.Value, length, mem)
+		if err != nil {
+			return nil, err
+		}
+		defer storage.Release()
+		return array.NewExtensionArrayWithStorage(dt, storage), nil
 	case *RunEndEncoded:
 		dt := s.DataType().(*arrow.RunEndEncodedType)
 
@@ -1089,11 +1213,11 @@ func Hash(seed maphash.Seed, s Scalar) uint64 {
 			binary.Write(&h, endian.Native, uint64(v))
 		case float16.Num:
 			binary.Write(&h, endian.Native, v.Uint16())
-		case decimal128.Num:
+		case decimal.Decimal128:
 			binary.Write(&h, endian.Native, v.LowBits())
 			hash()
 			binary.Write(&h, endian.Native, uint64(v.HighBits()))
-		case decimal256.Num:
+		case decimal.Decimal256:
 			arr := v.Array()
 			binary.Write(&h, endian.Native, arr[3])
 			hash()

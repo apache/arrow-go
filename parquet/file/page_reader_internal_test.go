@@ -35,6 +35,59 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPageReaderScratchCacheLimit(t *testing.T) {
+	const limit = 1 << 20
+	tests := []struct {
+		name           string
+		decompressSize int
+		dataSize       int
+		cachedPairs    int
+	}{
+		{"at the limit", limit, limit, 1},
+		{"lazy data buffer only", 0, limit, 1},
+		{"oversized decompress buffer", limit + 1, limit, 0},
+		{"oversized data buffer", limit, limit + 1, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pool := make(chan pageReaderBuffers, 1)
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+
+			p := &serializedPageReader{mem: mem, bufferPool: pool}
+			if tt.decompressSize > 0 {
+				p.resizeScratch(&p.decompressBuffer, tt.decompressSize)
+			}
+			if tt.dataSize > 0 {
+				p.resizeScratch(&p.dataPageBuffer, tt.dataSize)
+			}
+
+			require.NoError(t, p.Close())
+			require.Len(t, pool, tt.cachedPairs)
+
+			if tt.cachedPairs > 0 {
+				// Verify a second reader reuses the pooled pair (including partial/nil pairs) cleanly.
+				p2 := &serializedPageReader{mem: mem, bufferPool: pool}
+				if tt.dataSize > 0 {
+					buf := p2.resizeScratch(&p2.dataPageBuffer, 64)
+					require.Len(t, buf, 64)
+					require.GreaterOrEqual(t, p2.dataPageBuffer.Cap(), tt.dataSize)
+				}
+				if tt.decompressSize > 0 {
+					buf := p2.resizeScratch(&p2.decompressBuffer, 64)
+					require.Len(t, buf, 64)
+					require.GreaterOrEqual(t, p2.decompressBuffer.Cap(), tt.decompressSize)
+				} else {
+					require.Nil(t, p2.decompressBuffer)
+				}
+				// Clear bufferPool so Close releases the buffers back to mem.
+				p2.bufferPool = nil
+				require.NoError(t, p2.Close())
+			}
+		})
+	}
+}
+
 func TestPageReaderRejectsOversizedPages(t *testing.T) {
 	p := &serializedPageReader{
 		maxCompressedPageSize:   64,
@@ -90,6 +143,33 @@ func TestReadLevelDataBitPacked(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, data, out.Bytes())
 	out.Release()
+}
+
+func TestCountRowsV1ReusesDecoderAcrossEncodings(t *testing.T) {
+	p := &serializedPageReader{maxRepLevel: 1}
+
+	// maxRep 1 -> bitWidth 1. The same reader counts records from RLE and
+	// bit-packed level regions in turn; each SetData has to reset the
+	// decoder the previous page left behind.
+	tests := []struct {
+		name string
+		enc  format.Encoding
+		data []byte
+		rows int64
+	}{
+		// RLE runs carry a 4-byte length prefix; the run header is
+		// len<<1: [0,0,0,0,1,1,1,1]
+		{"rle", format.Encoding_RLE, []byte{4, 0, 0, 0, 8, 0, 8, 1}, 4},
+		// bit-packed has no prefix; all-zero levels are 8 record starts
+		{"bit-packed", format.Encoding_BIT_PACKED, []byte{0b00000000}, 8},
+		// [1,1,1,1,1,1,1,0]: one record, the tail of the previous one
+		{"rle again", format.Encoding_RLE, []byte{4, 0, 0, 0, 14, 1, 2, 0}, 1},
+	}
+	for _, tt := range tests {
+		rows, err := p.countRowsV1(tt.data, tt.enc, 8)
+		require.NoError(t, err, tt.name)
+		require.Equal(t, tt.rows, rows, tt.name)
+	}
 }
 
 // parquet-mr zero-pads every encrypted thrift module out to its buffer size, so a
@@ -233,7 +313,7 @@ func TestEncryptedChunkWithoutDictionaryIsNotProbed(t *testing.T) {
 }
 
 // A seek to row 0 of an encrypted chunk with no dictionary page offset still
-// hands the dictionary page to the column reader, because no probe can supply it.
+// loads the dictionary before decoding the first data page.
 func TestSeekToRowZeroOnEncryptedChunkStartingWithDictionaryPage(t *testing.T) {
 	// RLE_DICTIONARY indices 0,1,1,0,0,0,1,0 at bit width 1
 	indices := []byte{1, 3, 0x46}
@@ -245,6 +325,76 @@ func TestSeekToRowZeroOnEncryptedChunkStartingWithDictionaryPage(t *testing.T) {
 	_, n, err := cr.ReadBatch(8, vals, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, []int32{10, 20, 20, 10, 10, 10, 20, 10}, vals[:n])
+}
+
+// A seek goes back to the dictionary page, whose header takes the dictionary AAD
+// again, whether or not the chunk records a dictionary page offset.
+func TestReseekOnEncryptedChunkWithSharedPageOffset(t *testing.T) {
+	// RLE_DICTIONARY indices 0,1,1,0,0,0,1,0 at bit width 1
+	indices := []byte{1, 3, 0x46}
+	want := []int32{10, 20, 20, 10, 10, 10, 20, 10}
+
+	for _, tc := range []struct {
+		name                               string
+		baseOffset, dataOffset, dictOffset int64
+	}{
+		{"SharedPageOffset", 1, 1, 1},
+		{"NoDictionaryOffset", 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := encryptedChunk(t, true, 8, dictPageSpec(10, 20), dataPageSpec(8, format.Encoding_RLE_DICTIONARY, indices))
+			p.baseOffset, p.dataOffset, p.dictOffset = tc.baseOffset, tc.dataOffset, tc.dictOffset
+			cr := requiredInt32Column(t, p)
+			t.Cleanup(func() { require.NoError(t, cr.Close()) })
+
+			vals := make([]int32, 8)
+			_, n, err := cr.ReadBatch(8, vals, nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, want, vals[:n])
+
+			require.NoError(t, cr.SeekToRow(0))
+			_, n, err = cr.ReadBatch(8, vals, nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, want, vals[:n])
+		})
+	}
+}
+
+// A seek to row 0 that receives the dictionary page of an encrypted chunk has no
+// probe to fall back on, so a chunk without a data page ends the seek.
+func TestSeekToRowZeroOnEncryptedChunkWithoutDataPage(t *testing.T) {
+	// an RLE run of 8 int32 zeros, which the int32 decoder does not support
+	rleValues := []byte{16, 0, 0, 0, 0}
+	tests := []struct {
+		name    string
+		pages   []pageSpec
+		want    string
+		notWant string
+	}{
+		{"chunk ends after the dictionary page",
+			[]pageSpec{dictPageSpec(10, 20)},
+			"seek found no data page for row index 0", ""},
+		{"data page fails to decode",
+			[]pageSpec{dictPageSpec(10, 20), dataPageSpec(8, format.Encoding_RLE, rleValues)},
+			"RLE encoding only supports BOOLEAN, got INT32", "seek found no data page"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cr := requiredInt32Column(t, encryptedChunk(t, true, 8, tt.pages...))
+
+			err := cr.SeekToRow(0)
+			require.ErrorContains(t, err, tt.want)
+			require.NotErrorIs(t, err, errSeekRowOutOfRange)
+			if tt.notWant != "" {
+				require.NotContains(t, err.Error(), tt.notWant)
+			}
+			require.False(t, cr.HasNext())
+
+			total, _, err2 := cr.ReadBatch(8, make([]int32, 8), nil, nil)
+			require.Zero(t, total)
+			require.Equal(t, err, err2)
+		})
+	}
 }
 
 type countingReader struct {
@@ -267,17 +417,30 @@ func (c countingBufferedReader) Outer() utils.Reader { return c.outer }
 
 func unencryptedChunkReader(t *testing.T, nrows int64, chunk []byte) (*serializedPageReader, *int) {
 	t.Helper()
+	return unencryptedChunkReaderAlloc(t, nrows, chunk, memory.DefaultAllocator)
+}
+
+// unencryptedChunkReaderAlloc is unencryptedChunkReader with the allocator the
+// reader allocates from, so a test can check that allocator for leaks.
+func unencryptedChunkReaderAlloc(t *testing.T, nrows int64, chunk []byte, mem memory.Allocator) (*serializedPageReader, *int) {
+	t.Helper()
 	read := new(int)
 	br := utils.NewByteReader(chunk)
 	p, err := NewPageReader(countingBufferedReader{br, countingReader{br, read}}, nrows,
-		compress.Codecs.Uncompressed, memory.DefaultAllocator, nil)
+		compress.Codecs.Uncompressed, mem, nil)
 	require.NoError(t, err)
 	return p.(*serializedPageReader), read
 }
 
 func serializePage(t *testing.T, pg pageSpec) []byte {
+	return serializePageWithSizes(t, pg, int32(len(pg.body)), int32(len(pg.body)))
+}
+
+// serializePageWithSizes writes a page whose header declares sizes that need not
+// match its body, as a corrupt file may.
+func serializePageWithSizes(t *testing.T, pg pageSpec, compressed, uncompressed int32) []byte {
 	t.Helper()
-	pg.hdr.CompressedPageSize, pg.hdr.UncompressedPageSize = int32(len(pg.body)), int32(len(pg.body))
+	pg.hdr.CompressedPageSize, pg.hdr.UncompressedPageSize = compressed, uncompressed
 	hdrBytes, err := thrift.NewThriftSerializer().Write(context.Background(), pg.hdr)
 	require.NoError(t, err)
 	return append(hdrBytes, pg.body...)
@@ -324,4 +487,106 @@ func TestGetDictionaryPageWithoutRecordedOffsetReadsOnlyTheDictionary(t *testing
 	require.NotNil(t, got)
 	require.EqualValues(t, dictValues, got.NumValues())
 	require.Less(t, *read, 2*len(dict), "read %d of %d chunk bytes for a %d byte dictionary page", *read, len(chunk), len(dict))
+}
+
+func TestSeekToRowDictionaryAtDataPageOffsetReadsDictionaryOnce(t *testing.T) {
+	// RLE_DICTIONARY indices 0,1,1,0,0,0,1,0 at bit width 1
+	indices := []byte{1, 3, 0x46}
+	chunk := append(
+		serializePage(t, dictPageSpec(10, 20)),
+		serializePage(t, dataPageSpec(8, format.Encoding_RLE_DICTIONARY, indices))...,
+	)
+
+	p, outerRead := unencryptedChunkReader(t, 8, chunk)
+	cr := requiredInt32Column(t, p)
+	t.Cleanup(func() { require.NoError(t, cr.Close()) })
+
+	require.NoError(t, cr.SeekToRow(0))
+	vals := make([]int32, 8)
+	_, n, err := cr.ReadBatch(8, vals, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, []int32{10, 20, 20, 10, 10, 10, 20, 10}, vals[:n])
+	require.Zero(t, *outerRead, "dictionary page was re-read from the chunk stream after seek already decoded it")
+}
+
+// A dictionary page that fails to decode must invalidate the cached dictionary,
+// or a later GetDictionaryPage reports the resized dictionary buffer under the
+// header of the page that did decode.
+func TestNextFailedDictionaryPageInvalidatesCachedDictionary(t *testing.T) {
+	first := serializePage(t, dictPageSpec(10, 20))
+	// The second page claims 16 uncompressed bytes but carries 8, which the reader
+	// rejects after resizing and partly overwriting the dictionary buffer.
+	second := dictPageSpec(4, 5)
+	chunk := append(first, serializePageWithSizes(t, second, int32(len(second.body)), 16)...)
+
+	p, _ := unencryptedChunkReader(t, 8, chunk)
+	require.True(t, p.Next())
+
+	require.False(t, p.Next())
+	require.ErrorContains(t, p.err, "uncompressed dictionary page")
+
+	// The cache is repopulated by re-reading the chunk, not from the buffer that the
+	// failed page resized.
+	dict, err := p.GetDictionaryPage()
+	require.NoError(t, err)
+	require.EqualValues(t, 2, dict.NumValues())
+	require.Equal(t, []byte{10, 0, 0, 0, 20, 0, 0, 0}, dict.Data())
+}
+
+// Close releases the dictionary buffer and clears the cache, so a closed reader
+// returns errPageReaderClosed from GetDictionaryPage and Next instead of a page
+// that no longer carries its values.
+func TestCloseInvalidatesCachedDictionary(t *testing.T) {
+	indices := []byte{1, 3, 0x46}
+	chunk := append(
+		serializePage(t, dictPageSpec(10, 20)),
+		serializePage(t, dataPageSpec(8, format.Encoding_RLE_DICTIONARY, indices))...,
+	)
+
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	p, _ := unencryptedChunkReaderAlloc(t, 8, chunk, mem)
+	require.True(t, p.Next())
+	dict, err := p.GetDictionaryPage()
+	require.NoError(t, err)
+	require.Equal(t, []byte{10, 0, 0, 0, 20, 0, 0, 0}, dict.Data())
+
+	require.NoError(t, p.Close())
+	dict, err = p.GetDictionaryPage()
+	require.ErrorIs(t, err, errPageReaderClosed)
+	require.Nil(t, dict)
+	require.False(t, p.Next())
+	require.ErrorIs(t, p.Err(), errPageReaderClosed)
+}
+
+// A second Close must not release the buffers again, which the assert build
+// reports as too many releases.
+func TestCloseTwiceReleasesBuffersOnce(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	p, _ := unencryptedChunkReaderAlloc(t, 0, nil, mem)
+
+	require.NoError(t, p.Close())
+	require.NoError(t, p.Close())
+}
+
+// Reset re-creates the buffers Close released, so a closed reader reads again.
+func TestResetReusesClosedPageReader(t *testing.T) {
+	indices := []byte{1, 3, 0x46}
+	chunk := append(
+		serializePage(t, dictPageSpec(10, 20)),
+		serializePage(t, dataPageSpec(8, format.Encoding_RLE_DICTIONARY, indices))...,
+	)
+
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	p, _ := unencryptedChunkReaderAlloc(t, 8, chunk, mem)
+	require.NoError(t, p.Close())
+
+	p.Reset(utils.NewByteReader(chunk), 8, compress.Codecs.Uncompressed, nil)
+	require.True(t, p.Next())
+	dict, err := p.GetDictionaryPage()
+	require.NoError(t, err)
+	require.Equal(t, []byte{10, 0, 0, 0, 20, 0, 0, 0}, dict.Data())
+	require.NoError(t, p.Close())
 }

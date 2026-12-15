@@ -106,31 +106,62 @@ func (enc *DictByteArrayEncoder) WriteDict(out []byte) {
 // PutByteArray adds a single byte array to buffer, updating the dictionary
 // and encoded size if it's a new value
 func (enc *DictByteArrayEncoder) PutByteArray(in parquet.ByteArray) {
-	memoIdx, found, err := enc.memo.(BinaryMemoTable).InsertOrGet(in)
+	enc.expandBuffer(len(enc.idxValues) + 1)
+	enc.putByteArray(enc.memo.(BinaryMemoTable), in)
+}
+
+func (enc *DictByteArrayEncoder) putByteArray(memo BinaryMemoTable, in parquet.ByteArray) {
+	memoIdx, found, err := memo.InsertOrGet(in)
 	if err != nil {
 		panic(err)
 	}
+	encodedSize := in.Len() + arrow.Uint32SizeBytes
 	if !found {
-		enc.dictEncodedSize += in.Len() + arrow.Uint32SizeBytes
+		enc.dictEncodedSize += encodedSize
 	}
-	enc.addIndex(memoIdx)
-	enc.AddRawSize(int64(in.Len() + arrow.Uint32SizeBytes))
+	index := int32(memoIdx)
+	enc.idxValues = append(enc.idxValues, index)
+	enc.recordDictionaryReference(index)
+	enc.AddRawSize(int64(encodedSize))
 }
 
 // Put takes a slice of ByteArrays to add and encode.
 func (enc *DictByteArrayEncoder) Put(in []parquet.ByteArray) {
-	for _, val := range in {
-		enc.PutByteArray(val)
+	if len(in) == 0 {
+		return
 	}
+
+	startIdx := len(enc.idxValues)
+	enc.expandBuffer(startIdx + len(in))
+	idxOut := enc.idxValues[startIdx : startIdx+len(in)]
+
+	memo := enc.memo.(*hashing.BinaryMemoTable)
+	dictSize := enc.dictEncodedSize
+	var rawSize int64
+	for i, val := range in {
+		memoIdx, found, err := memo.InsertOrGet(val)
+		if err != nil {
+			panic(err)
+		}
+		encodedSize := len(val) + arrow.Uint32SizeBytes
+		if !found {
+			dictSize += encodedSize
+		}
+		idxOut[i] = int32(memoIdx)
+		rawSize += int64(encodedSize)
+	}
+	if enc.trackReferences {
+		enc.recordDictionaryReferences(idxOut)
+	}
+	enc.dictEncodedSize = dictSize
+	enc.idxValues = enc.idxValues[:startIdx+len(in)]
+	enc.AddRawSize(rawSize)
 }
 
 // PutSpaced like with the non-dict encoder leaves out the values where the validBits bitmap is 0
 func (enc *DictByteArrayEncoder) PutSpaced(in []parquet.ByteArray, validBits []byte, validBitsOffset int64) {
-	bitutils.VisitSetBitRuns(validBits, validBitsOffset, int64(len(in)), func(pos, length int64) error {
-		for i := int64(0); i < length; i++ {
-			enc.PutByteArray(in[i+pos])
-		}
-		return nil
+	bitutils.VisitSetBitRunsNoErr(validBits, validBitsOffset, int64(len(in)), func(pos, length int64) {
+		enc.Put(in[pos : pos+length])
 	})
 }
 
@@ -189,4 +220,22 @@ func (enc *DictByteArrayEncoder) PutDictionary(values arrow.Array) error {
 	values.Retain()
 	enc.preservedDict = values
 	return nil
+}
+
+// BufferedIndices returns the dictionary indices currently buffered for the
+// unflushed data page. The returned slice is owned by the encoder and must
+// not be modified.
+func (enc *DictByteArrayEncoder) BufferedIndices() []int32 {
+	return enc.idxValues
+}
+
+// DictValue returns the byte slice stored at dictionary index i.
+// The returned slice aliases the memo table's storage and is valid until
+// the encoder is modified, reset, or released.
+func (enc *DictByteArrayEncoder) DictValue(i int) []byte {
+	v := enc.memo.(*hashing.BinaryMemoTable).Value(i)
+	if v == nil {
+		return []byte{}
+	}
+	return v
 }

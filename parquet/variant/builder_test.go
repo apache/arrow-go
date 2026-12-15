@@ -18,6 +18,7 @@ package variant_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -784,6 +785,51 @@ func TestAppendReset(t *testing.T) {
 	assert.JSONEq(t, `{"key": "value"}`, string(out3))
 }
 
+func TestBuilderResetClearsTotalDictSize(t *testing.T) {
+	var b variant.Builder
+
+	longKey := strings.Repeat("k", 300)
+	require.NoError(t, b.Append(map[string]any{longKey: 1}))
+	v1, err := b.Build()
+	require.NoError(t, err)
+	require.Greater(t, v1.Metadata().OffsetSize(), uint8(1))
+	v1Len := len(v1.Metadata().Bytes())
+
+	// After Reset, building a primitive must produce compact empty metadata
+	// with no trailing padding or inflated offset width from prior builds.
+	b.Reset()
+	require.NoError(t, b.AppendInt(42))
+	v2, err := b.Build()
+	require.NoError(t, err)
+
+	m2 := v2.Metadata()
+	assert.Equal(t, uint8(1), m2.OffsetSize())
+	assert.Equal(t, variant.EmptyMetadataBytes[:], m2.Bytes())
+	assert.Equal(t, len(m2.Bytes()), m2.SizeBytes())
+
+	// Building an object with a short key after Reset must also use 1-byte offsets
+	// and exact-length metadata bytes.
+	b.Reset()
+	require.NoError(t, b.Append(map[string]any{"a": 7}))
+	v3, err := b.Build()
+	require.NoError(t, err)
+
+	m3 := v3.Metadata()
+	assert.Equal(t, uint8(1), m3.OffsetSize())
+	assert.Equal(t, len(m3.Bytes()), m3.SizeBytes())
+
+	// Repeated resets with the same key must keep metadata length constant
+	// instead of accumulating totalDictSize across builds.
+	for range 5 {
+		b.Reset()
+		require.NoError(t, b.Append(map[string]any{longKey: 1}))
+		v, err := b.Build()
+		require.NoError(t, err)
+		assert.Equal(t, v1Len, len(v.Metadata().Bytes()))
+		assert.Equal(t, len(v.Metadata().Bytes()), v.Metadata().SizeBytes())
+	}
+}
+
 func TestBuilderFromJSON(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -855,4 +901,55 @@ func TestBuilderJSONErrors(t *testing.T) {
 			assert.ErrorContains(t, err, "failed to parse JSON")
 		})
 	}
+}
+
+func TestParseJSONDecimalPrecisionBounds(t *testing.T) {
+	t.Run("max_decimal16_precision_preserved", func(t *testing.T) {
+		for _, input := range []string{
+			"99999999999999999999999999999999999999",
+			"-99999999999999999999999999999999999999",
+			"0.00000000000000000000000000000000000001",
+			"0.99999999999999999999999999999999999999",
+		} {
+			t.Run(input, func(t *testing.T) {
+				v, err := variant.ParseJSON(input, false)
+				require.NoError(t, err)
+				assert.Equal(t, variant.Decimal16, v.Type())
+				_, err = variant.NewWithMetadata(v.Metadata(), v.Bytes())
+				require.NoError(t, err)
+			})
+		}
+	})
+
+	t.Run("over_decimal16_precision_falls_back_to_double", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			input string
+			want  float64
+		}{
+			{"10_to_38", "100000000000000000000000000000000000000", 1e38},
+			{"max_int128", "170141183460469231731687303715884105727", 170141183460469231731687303715884105727.0},
+			{"min_neg_int128_plus_1", "-170141183460469231731687303715884105727", -170141183460469231731687303715884105727.0},
+			{"one_with_38_frac_zeros", "1.00000000000000000000000000000000000000", 1.0},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				v, err := variant.ParseJSON(tt.input, false)
+				require.NoError(t, err)
+				assert.Equal(t, variant.Double, v.Type())
+				assert.Equal(t, tt.want, v.Value())
+
+				_, err = variant.NewWithMetadata(v.Metadata(), v.Bytes())
+				require.NoError(t, err)
+			})
+		}
+
+		obj, err := variant.ParseJSONBytes([]byte(`{"n": 100000000000000000000000000000000000000}`), false)
+		require.NoError(t, err)
+		field, err := obj.Value().(variant.ObjectValue).ValueByKey("n")
+		require.NoError(t, err)
+		assert.Equal(t, variant.Double, field.Value.Type())
+		assert.Equal(t, 1e38, field.Value.Value())
+	})
 }

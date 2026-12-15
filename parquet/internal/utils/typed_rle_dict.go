@@ -33,9 +33,6 @@ func getspaced[T parquet.ColumnTypes | uint64](r *RleDecoder, dc DictionaryConve
 	read := 0
 	remain := batchSize - nullCount
 
-	const bufferSize = 1024
-	var indexbuffer [bufferSize]IndexType
-
 	// assume no bits to start
 	bitReader := bitutils.NewBitRunReader(validBits, validBitsOffset, int64(batchSize))
 	validRun := bitReader.NextRun()
@@ -61,7 +58,7 @@ func getspaced[T parquet.ColumnTypes | uint64](r *RleDecoder, dc DictionaryConve
 		var batch int
 		switch {
 		case r.repCount > 0:
-			batch, remain, validRun = r.consumeRepeatCounts(read, batchSize, remain, validRun, bitReader)
+			batch, remain, validRun = r.consumeRepeatCounts(read, batchSize, remain, validRun, &bitReader)
 			current := IndexType(r.curVal)
 			if !dc.IsValidSingle(current) {
 				return read, nil
@@ -73,7 +70,7 @@ func getspaced[T parquet.ColumnTypes | uint64](r *RleDecoder, dc DictionaryConve
 				skipped int
 				err     error
 			)
-			litread, skipped, validRun, err = consumeLiterals(r, dc, vals, remain, indexbuffer[:], validRun, bitReader)
+			litread, skipped, validRun, err = consumeLiterals(r, dc, vals, remain, r.indexScratch(), validRun, &bitReader)
 			if err != nil {
 				return read, err
 			}
@@ -87,7 +84,7 @@ func getspaced[T parquet.ColumnTypes | uint64](r *RleDecoder, dc DictionaryConve
 	return read, nil
 }
 
-func consumeLiterals[T parquet.ColumnTypes | uint64](r *RleDecoder, dc DictionaryConverter[T], vals []T, remain int, buf []IndexType, run bitutils.BitRun, bitRdr bitutils.BitRunReader) (int, int, bitutils.BitRun, error) {
+func consumeLiterals[T parquet.ColumnTypes | uint64](r *RleDecoder, dc DictionaryConverter[T], vals []T, remain int, buf []IndexType, run bitutils.BitRun, bitRdr *bitutils.BitRunReader) (int, int, bitutils.BitRun, error) {
 	batch := min(remain, int(r.litCount), len(buf))
 	buf = buf[:batch]
 
@@ -142,9 +139,8 @@ func NewTypedRleDecoder[T parquet.ColumnTypes | uint64](data *bytes.Reader, widt
 
 func (r *TypedRleDecoder[T]) GetBatchWithDict(dc DictionaryConverter[T], vals []T) (int, error) {
 	var (
-		read        = 0
-		size        = len(vals)
-		indexbuffer [1024]IndexType
+		read = 0
+		size = len(vals)
 	)
 
 	for read < size {
@@ -164,7 +160,8 @@ func (r *TypedRleDecoder[T]) GetBatchWithDict(dc DictionaryConverter[T], vals []
 			read += batch
 			vals = vals[batch:]
 		case r.litCount > 0:
-			litbatch := min(remain, int(r.litCount), 1024)
+			indexbuffer := r.indexScratch()
+			litbatch := min(remain, int(r.litCount), len(indexbuffer))
 			buf := indexbuffer[:litbatch]
 			n, err := r.r.GetBatchIndex(uint(r.bitWidth), buf)
 			if err != nil {

@@ -20,18 +20,18 @@ package scalar
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
-	"github.com/apache/arrow-go/v18/arrow/decimal256"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"golang.org/x/exp/constraints"
 )
 
 type primitives interface {
-	bool | float16.Num | decimal128.Num |
-		decimal256.Num | constraints.Integer | constraints.Float |
+	bool | float16.Num | decimal.Decimal128 |
+		decimal.Decimal256 | constraints.Integer | constraints.Float |
 		arrow.DayTimeInterval | arrow.MonthInterval | arrow.MonthDayNanoInterval
 }
 
@@ -181,28 +181,59 @@ func appendToBldr(bldr array.Builder, scalars []Scalar) error {
 	case *array.BinaryViewBuilder:
 		appendBinary(bldr, scalars)
 	case array.ListLikeBuilder:
-		var numChildren int
+		limit := math.MaxInt
+		existingLen := bldr.ValueBuilder().Len()
+		switch b := bldr.(type) {
+		case *array.ListBuilder, *array.ListViewBuilder:
+			limit = math.MaxInt32
+		case *array.MapBuilder:
+			limit = math.MaxInt32
+			existingLen = max(existingLen, b.KeyBuilder().Len(), b.ItemBuilder().Len())
+		}
+		if existingLen > limit {
+			return fmt.Errorf("%w: list child length exceeds maximum %d", arrow.ErrInvalid, limit)
+		}
+		remaining := limit - existingLen
+		numChildren := 0
 		for _, s := range scalars {
 			if !s.IsValid() {
 				continue
 			}
-			numChildren += s.(ListScalar).GetList().Len()
+			n := s.(ListScalar).GetList().Len()
+			if n > remaining {
+				return fmt.Errorf("%w: list child length exceeds maximum %d", arrow.ErrInvalid, limit)
+			}
+			remaining -= n
+			numChildren += n
 		}
 		bldr.ValueBuilder().Reserve(numChildren)
+
+		// List-view builders do not support Append and need the size up front.
+		appendList := func(int) { bldr.Append(true) }
+		switch b := bldr.(type) {
+		case *array.ListViewBuilder:
+			appendList = func(n int) { b.AppendWithSize(true, n) }
+		case *array.LargeListViewBuilder:
+			appendList = func(n int) { b.AppendWithSize(true, n) }
+		}
 
 		for _, s := range scalars {
 			if !s.IsValid() {
 				bldr.AppendNull()
 				continue
 			}
-			bldr.Append(true)
 			list := s.(ListScalar).GetList()
+			appendList(list.Len())
 			for i := 0; i < list.Len(); i++ {
 				sc, err := GetScalar(list, i)
 				if err != nil {
 					return err
 				}
-				if err := Append(bldr.ValueBuilder(), sc); err != nil {
+				err = Append(bldr.ValueBuilder(), sc)
+				if r, ok := sc.(Releasable); ok {
+					r.Release()
+				}
+				if err != nil {
 					return err
 				}
 			}

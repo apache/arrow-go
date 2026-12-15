@@ -53,21 +53,6 @@ var (
 				return NewDatum(d[0]), nil
 			}
 
-			// Coalesce multi-buffer view inputs. exec.ArraySpan's fixed
-			// [3]BufferSpan cannot carry BinaryView/StringView arrays with
-			// more than one overflow data buffer, so SetMembers would panic
-			// before any kernel runs. Rebuild such inputs with a single data
-			// buffer up front.
-			coalescedDatum, err := coalesceMultiBufferViewDatum(ctx, d[0])
-			if err != nil {
-				return nil, err
-			}
-			if coalescedDatum != nil {
-				defer coalescedDatum.Release()
-				d = append([]Datum(nil), d...)
-				d[0] = coalescedDatum
-			}
-
 			fn, err := getCastFunction(castOpts.ToType)
 			if err != nil {
 				return nil, fmt.Errorf("%w from %s", err, d[0].(ArrayLikeDatum).Type())
@@ -671,7 +656,7 @@ func CastStruct(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult)
 	for outFieldIndex, idx := range fieldsToSelect {
 		values := input.Children[idx].MakeArray()
 		defer values.Release()
-		values = array.NewSlice(values, input.Offset, input.Len)
+		values = array.NewSlice(values, input.Offset, input.Offset+input.Len)
 		defer values.Release()
 
 		inField, outField := inType.Field(idx), outType.Field(outFieldIndex)
@@ -705,6 +690,13 @@ func addStructToStructCast(fn *castFunction) error {
 		kernels.OutputTargetType, CastStruct, nil)
 	kernel.NullHandling = exec.NullComputedNoPrealloc
 	return fn.AddTypeCast(arrow.STRUCT, kernel)
+}
+
+func addDictionaryUnpackCast(fn *castFunction, outType exec.OutputType) {
+	if err := fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
+		outType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc); err != nil {
+		panic(err)
+	}
 }
 
 func addCastFuncs(fn []*castFunction) {
@@ -796,6 +788,8 @@ func getBooleanCasts() []*castFunction {
 		}
 	}
 
+	addDictionaryUnpackCast(fn, kns[0].Signature.OutType)
+
 	return []*castFunction{fn}
 }
 
@@ -808,8 +802,7 @@ func getTemporalCasts() []*castFunction {
 				panic(err)
 			}
 		}
-		fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
-			kernels[0].Signature.OutType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc)
+		addDictionaryUnpackCast(fn, kernels[0].Signature.OutType)
 		output = append(output, fn)
 	}
 
@@ -834,8 +827,7 @@ func getNumericCasts() []*castFunction {
 			}
 		}
 
-		fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
-			kns[0].Signature.OutType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc)
+		addDictionaryUnpackCast(fn, kns[0].Signature.OutType)
 
 		return fn
 	}
@@ -899,8 +891,7 @@ func getBinaryLikeCasts() []*castFunction {
 			}
 		}
 
-		fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
-			kns[0].Signature.OutType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc)
+		addDictionaryUnpackCast(fn, kns[0].Signature.OutType)
 
 		out = append(out, fn)
 	}

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -379,6 +380,26 @@ func TestStringMakeScalar(t *testing.T) {
 	assertParseScalar(t, arrow.BinaryTypes.String, "three", scalar.NewStringScalar("three"))
 }
 
+func TestParseLargeStringAndLargeBinary(t *testing.T) {
+	assertParseScalar(t, arrow.BinaryTypes.LargeString, "three", scalar.NewLargeStringScalar("three"))
+	buf := memory.NewBufferBytes([]byte("three"))
+	defer buf.Release()
+	assertParseScalar(t, arrow.BinaryTypes.LargeBinary, "three", scalar.NewLargeBinaryScalar(buf))
+
+	got, err := scalar.NewStringScalar("three").CastTo(arrow.BinaryTypes.LargeString)
+	require.NoError(t, err)
+	assert.IsType(t, &scalar.LargeString{}, got)
+	assertScalarsEqual(t, scalar.NewLargeStringScalar("three"), got)
+
+	got, err = scalar.NewStringScalar("three").CastTo(arrow.BinaryTypes.LargeBinary)
+	require.NoError(t, err)
+	assert.IsType(t, &scalar.LargeBinary{}, got)
+
+	got, err = scalar.NewLargeStringScalar("three").CastTo(arrow.BinaryTypes.LargeString)
+	require.NoError(t, err)
+	assertScalarsEqual(t, scalar.NewLargeStringScalar("three"), got)
+}
+
 func TestStringScalarValidateErrors(t *testing.T) {
 	sc := scalar.NewStringScalar("xxx")
 	sc.Valid = false
@@ -525,7 +546,7 @@ func TestTimeScalarsMakeScalar(t *testing.T) {
 	assertMakeScalarParam(t, scalar.NewTime64Scalar(arrow.Time64(1), typ3), typ3, arrow.Time64(1))
 	assertMakeScalarParam(t, scalar.NewTime64Scalar(arrow.Time64(1), typ4), typ4, arrow.Time64(1))
 
-	tententen := 60*(60*(10)+10) + 10
+	tententen := int64(60*(60*(10)+10) + 10)
 	assertParseScalar(t, typ1, "10:10:10", scalar.NewTime32Scalar(arrow.Time32(tententen), typ1))
 	assert.Equal(t, "10:10:10", scalar.NewTime32Scalar(arrow.Time32(tententen), typ1).String())
 
@@ -1300,6 +1321,10 @@ func (l *ListScalarSuite) TestValidateErrors() {
 		s.Valid = false
 	case *scalar.FixedSizeList:
 		s.Valid = false
+	case *scalar.ListView:
+		s.Valid = false
+	case *scalar.LargeListView:
+		s.Valid = false
 	}
 	l.Error(s.Validate())
 
@@ -1308,6 +1333,10 @@ func (l *ListScalarSuite) TestValidateErrors() {
 	case *scalar.List:
 		s.Value = nil
 	case *scalar.FixedSizeList:
+		s.Value = nil
+	case *scalar.ListView:
+		s.Value = nil
+	case *scalar.LargeListView:
 		s.Value = nil
 	}
 	l.Error(s.Validate())
@@ -1325,6 +1354,10 @@ func (l *ListScalarSuite) TestValidateErrors() {
 		s.Value = arr
 	case *scalar.FixedSizeList:
 		s.Value = arr
+	case *scalar.ListView:
+		s.Value = arr
+	case *scalar.LargeListView:
+		s.Value = arr
 	}
 	l.Error(s.Validate())
 }
@@ -1334,6 +1367,10 @@ func TestListScalars(t *testing.T) {
 	ls.typ = arrow.ListOf(arrow.PrimitiveTypes.Int16)
 	suite.Run(t, ls)
 	ls.typ = arrow.FixedSizeListOf(3, arrow.PrimitiveTypes.Int16)
+	suite.Run(t, ls)
+	ls.typ = arrow.ListViewOf(arrow.PrimitiveTypes.Int16)
+	suite.Run(t, ls)
+	ls.typ = arrow.LargeListViewOf(arrow.PrimitiveTypes.Int16)
 	suite.Run(t, ls)
 }
 
@@ -1436,7 +1473,7 @@ func TestListScalarHashUsesLogicalValues(t *testing.T) {
 	})
 }
 
-func TestListScalarHashSupportsChildArraysWithoutScalars(t *testing.T) {
+func TestListScalarHashSupportsChildListViews(t *testing.T) {
 	seed := maphash.MakeSeed()
 	tests := []struct {
 		name      string
@@ -1482,6 +1519,226 @@ func TestListScalarHashSupportsChildArraysWithoutScalars(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestListViewScalars(t *testing.T) {
+	i32 := arrow.PrimitiveTypes.Int32
+	fromJSON := func(t *testing.T, mem memory.Allocator, dt arrow.DataType, data string) arrow.Array {
+		arr, _, err := array.FromJSON(mem, dt, strings.NewReader(data))
+		require.NoError(t, err)
+		return arr
+	}
+	// The offsets are out of order and two lists overlap. The last list is null.
+	outOfOrder := func(mem memory.Allocator, large bool) arrow.Array {
+		values := []int32{10, 11, 12, 13, 14, 15}
+		valid := []bool{true, true, true, true, false}
+		if large {
+			b := array.NewLargeListViewBuilder(mem, i32)
+			defer b.Release()
+			b.ValueBuilder().(*array.Int32Builder).AppendValues(values, nil)
+			b.AppendValuesWithSizes([]int64{4, 0, 2, 0, 5}, []int64{2, 1, 2, 3, 0}, valid)
+			return b.NewArray()
+		}
+		b := array.NewListViewBuilder(mem, i32)
+		defer b.Release()
+		b.ValueBuilder().(*array.Int32Builder).AppendValues(values, nil)
+		b.AppendValuesWithSizes([]int32{4, 0, 2, 0, 5}, []int32{2, 1, 2, 3, 0}, valid)
+		return b.NewArray()
+	}
+	slice := func(arr arrow.Array) arrow.Array {
+		defer arr.Release()
+		return array.NewSlice(arr, 1, 5)
+	}
+	jsonView := func(dt arrow.DataType, data string) func(memory.Allocator) arrow.Array {
+		return func(mem memory.Allocator) arrow.Array {
+			return fromJSON(t, mem, dt, data)
+		}
+	}
+	const nullable, nonNullable = `[[1, 2, null], null, [], [3]]`, `[[1, 2], null, [], [3]]`
+	named := arrow.Field{Name: "element", Type: i32}
+
+	tests := []struct {
+		name  string
+		build func(memory.Allocator) arrow.Array
+		// want holds each element as the JSON of its values, or "" when it is null.
+		want []string
+	}{
+		{"list_view", jsonView(arrow.ListViewOf(i32), nullable), []string{`[1, 2, null]`, ``, `[]`, `[3]`}},
+		{"large_list_view", jsonView(arrow.LargeListViewOf(i32), nullable), []string{`[1, 2, null]`, ``, `[]`, `[3]`}},
+		{"list_view with a named non-nullable element", jsonView(arrow.ListViewOfField(named), nonNullable), []string{`[1, 2]`, ``, `[]`, `[3]`}},
+		{"large_list_view with a named non-nullable element", jsonView(arrow.LargeListViewOfField(named), nonNullable), []string{`[1, 2]`, ``, `[]`, `[3]`}},
+		{"sliced list_view", func(mem memory.Allocator) arrow.Array { return slice(outOfOrder(mem, false)) },
+			[]string{`[10]`, `[12, 13]`, `[10, 11, 12]`, ``}},
+		{"sliced large_list_view", func(mem memory.Allocator) arrow.Array { return slice(outOfOrder(mem, true)) },
+			[]string{`[10]`, `[12, 13]`, `[10, 11, 12]`, ``}},
+	}
+
+	scalarsOf := func(t *testing.T, arr arrow.Array) []scalar.Scalar {
+		scalars := make([]scalar.Scalar, arr.Len())
+		for i := range scalars {
+			sc, err := scalar.GetScalar(arr, i)
+			require.NoError(t, err, "index %d", i)
+			scalars[i] = sc
+			require.NoError(t, sc.ValidateFull(), "index %d", i)
+			assert.True(t, arrow.TypeEqual(arr.DataType(), sc.DataType()))
+		}
+		return scalars
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Run("round trip", func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+				defer mem.AssertSize(t, 0)
+				arr := tc.build(mem)
+				defer arr.Release()
+				require.NoError(t, array.ValidateFull(arr))
+				require.Equal(t, len(tc.want), arr.Len())
+				elemType := arr.DataType().(arrow.ListLikeType).Elem()
+
+				scalars := scalarsOf(t, arr)
+				for i, sc := range scalars {
+					defer releaseScalar(sc)
+					if tc.want[i] == "" {
+						assert.False(t, sc.IsValid(), "index %d", i)
+						assertScalarsEqual(t, scalar.MakeNullScalar(arr.DataType()), sc)
+						continue
+					}
+					require.True(t, sc.IsValid(), "index %d", i)
+					expected := fromJSON(t, mem, elemType, tc.want[i])
+					assert.Truef(t, array.Equal(expected, sc.(scalar.ListScalar).GetList()),
+						"index %d: expected %s, got %s", i, expected, sc.(scalar.ListScalar).GetList())
+					expected.Release()
+				}
+
+				for i, sc := range scalars {
+					if !sc.IsValid() {
+						continue
+					}
+					for _, length := range []int{1, 3} {
+						out, err := scalar.MakeArrayFromScalar(sc, length, mem)
+						require.NoError(t, err, "index %d length %d", i, length)
+						require.NoError(t, array.ValidateFull(out), "index %d length %d", i, length)
+						assert.Equal(t, length, out.Len())
+						assert.True(t, arrow.TypeEqual(arr.DataType(), out.DataType()))
+						for j := 0; j < length; j++ {
+							got, err := scalar.GetScalar(out, j)
+							require.NoError(t, err)
+							assertScalarsEqual(t, sc, got)
+							releaseScalar(got)
+						}
+						if length == 1 {
+							expected := array.NewSlice(arr, int64(i), int64(i+1))
+							assert.Truef(t, array.Equal(expected, out), "index %d: expected %s, got %s", i, expected, out)
+							expected.Release()
+						}
+
+						// The array owns a copy of the scalar's values.
+						for _, scalarBuf := range sc.(scalar.ListScalar).GetList().Data().Buffers() {
+							for _, outBuf := range out.Data().Children()[0].Buffers() {
+								assert.False(t, scalarBuf != nil && scalarBuf == outBuf, "index %d length %d", i, length)
+							}
+						}
+						out.Release()
+					}
+				}
+			})
+
+			t.Run("append", func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+				defer mem.AssertSize(t, 0)
+				arr := tc.build(mem)
+				defer arr.Release()
+
+				scalars := scalarsOf(t, arr)
+				for _, sc := range scalars {
+					defer releaseScalar(sc)
+				}
+				bldr := array.NewBuilder(mem, arr.DataType())
+				defer bldr.Release()
+				require.NoError(t, scalar.AppendSlice(bldr, scalars))
+				appended := bldr.NewArray()
+				defer appended.Release()
+				require.NoError(t, array.ValidateFull(appended))
+				assert.Truef(t, array.Equal(arr, appended), "expected %s, got %s", arr, appended)
+			})
+		})
+	}
+}
+
+func TestListViewScalarEqualsAndCastTo(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	int32Array := func(values string) arrow.Array {
+		arr, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(values))
+		require.NoError(t, err)
+		return arr
+	}
+	oneTwo, oneThree := int32Array(`[1, 2]`), int32Array(`[1, 3]`)
+	defer oneTwo.Release()
+	defer oneThree.Release()
+
+	named := arrow.Field{Name: "element", Type: arrow.PrimitiveTypes.Int32}
+	variants := []struct {
+		name      string
+		newScalar func(arrow.Array) scalar.Scalar
+		typ       arrow.DataType
+		badType   arrow.DataType
+	}{
+		{"list_view", func(a arrow.Array) scalar.Scalar { return scalar.NewListViewScalar(a) },
+			arrow.ListViewOfField(named), arrow.ListViewOf(arrow.PrimitiveTypes.Int16)},
+		{"large_list_view", func(a arrow.Array) scalar.Scalar { return scalar.NewLargeListViewScalar(a) },
+			arrow.LargeListViewOfField(named), arrow.LargeListViewOf(arrow.PrimitiveTypes.Int16)},
+	}
+	for _, v := range variants {
+		t.Run(v.name, func(t *testing.T) {
+			a, c := v.newScalar(oneTwo), v.newScalar(oneThree)
+			defer releaseScalar(a)
+			defer releaseScalar(c)
+			assert.False(t, scalar.Equals(a, c))
+
+			got, err := a.CastTo(a.DataType())
+			require.NoError(t, err)
+			defer releaseScalar(got)
+			assert.Same(t, a, got)
+
+			_, err = scalar.MakeScalarParam(oneTwo, v.badType)
+			assert.Error(t, err)
+
+			sc, err := scalar.MakeScalarParam(oneTwo, v.typ)
+			require.NoError(t, err)
+			defer releaseScalar(sc)
+			assert.Truef(t, arrow.TypeEqual(v.typ, sc.DataType()), "expected %s, got %s", v.typ, sc.DataType())
+		})
+	}
+}
+
+func TestListViewScalarSizeLimit(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("lists above the list view size limit require 64-bit lengths")
+	}
+	limit := int(math.MaxInt32)
+	nulls := array.NewNull(limit)
+	defer nulls.Release()
+	oversize := array.NewNull(limit + 1)
+	defer oversize.Release()
+
+	for _, sc := range []scalar.Scalar{scalar.NewListViewScalar(nulls), scalar.NewLargeListViewScalar(nulls), scalar.NewLargeListViewScalar(oversize)} {
+		defer releaseScalar(sc)
+		assert.NoError(t, sc.Validate(), sc.DataType().String())
+		assert.NoError(t, sc.ValidateFull(), sc.DataType().String())
+	}
+
+	sc := scalar.NewListViewScalar(oversize)
+	defer sc.Release()
+	assert.ErrorIs(t, sc.Validate(), arrow.ErrInvalid)
+	assert.ErrorContains(t, sc.ValidateFull(), "exceeds the list view size limit")
+
+	arr, err := scalar.MakeArrayFromScalar(sc, 1, memory.DefaultAllocator)
+	assert.ErrorIs(t, err, arrow.ErrInvalid)
+	assert.ErrorContains(t, err, "exceeds the list view size limit")
+	assert.Nil(t, arr)
 }
 
 func TestFixedSizeListScalarWrongNumber(t *testing.T) {
@@ -1669,7 +1926,10 @@ func TestMakeArrayFromScalar(t *testing.T) {
 	assert.Equal(t, 5, nullArray.Len())
 	assert.Equal(t, 5, nullArray.NullN())
 
-	scalars := getScalars(mem)
+	values, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int8, strings.NewReader(`[1, 2, 3, 4]`))
+	require.NoError(t, err)
+	defer values.Release()
+	scalars := append(getScalars(mem), scalar.NewListViewScalar(values), scalar.NewLargeListViewScalar(values))
 
 	for _, length := range []int{16} {
 		for _, s := range scalars {
@@ -2336,8 +2596,7 @@ func TestViewScalarsInNestedTypes(t *testing.T) {
 			defer values.Release()
 			return array.NewRunEndEncodedArray(runEnds, values, 5, 0)
 		}},
-		// MakeArrayFromScalar supports valid union scalars only at length 0.
-		{name: "dense_union<string_view, int32>", lengths: []int{0}, build: func(t *testing.T) arrow.Array {
+		{name: "dense_union<string_view, int32>", lengths: []int{0, 1, 3}, build: func(t *testing.T) arrow.Array {
 			return fromJSON(t, arrow.DenseUnionOf([]arrow.Field{
 				{Name: "sv", Type: sv, Nullable: true},
 				{Name: "i", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
@@ -2664,8 +2923,8 @@ func TestToScalar(t *testing.T) {
 		`u32:list<item: uint32, nullable> = [25 26 27 28], ` +
 		`val64:list<item: int64, nullable> = [-1 -2 -3 -4 -5], ` +
 		`u64:list<item: uint64, nullable> = [1 2 3], ` +
-		`valint:list<item: int64, nullable> = [10 11 12 13], ` +
-		`valuint:list<item: uint64, nullable> = [14 15 16]}`
+		fmt.Sprintf("valint:list<item: int%d, nullable> = [10 11 12 13], ", strconv.IntSize) +
+		fmt.Sprintf("valuint:list<item: uint%d, nullable> = [14 15 16]}", strconv.IntSize)
 
 	assert.Equal(t, expected, sc.String())
 }
@@ -2725,6 +2984,411 @@ func TestFromScalarMetadataDoesNotPrependEmptyEntries(t *testing.T) {
 	require.NotNil(t, out.FieldMeta[0])
 	assert.Equal(t, meta.Keys(), out.FieldMeta[0].Keys())
 	assert.Equal(t, meta.Values(), out.FieldMeta[0].Values())
+}
+
+func TestFromScalarSlicedMapMetadata(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	bldr := array.NewMapBuilder(mem, arrow.BinaryTypes.Binary, arrow.BinaryTypes.Binary, false)
+	defer bldr.Release()
+
+	kbldr := bldr.KeyBuilder().(*array.BinaryBuilder)
+	ibldr := bldr.ItemBuilder().(*array.BinaryBuilder)
+
+	entries := []struct {
+		keys   []string
+		values []string
+	}{
+		{keys: []string{"k0"}, values: []string{"v0"}},
+		{keys: []string{"k1a", "k1b"}, values: []string{"v1a", "v1b"}},
+		{keys: []string{"k2"}, values: []string{"v2"}},
+		{keys: []string{"k3a", "k3b"}, values: []string{"v3a", "v3b"}},
+	}
+	for _, entry := range entries {
+		bldr.Append(true)
+		kbldr.AppendStringValues(entry.keys, nil)
+		ibldr.AppendStringValues(entry.values, nil)
+	}
+
+	full := bldr.NewMapArray()
+	defer full.Release()
+
+	cases := []struct {
+		name  string
+		start int64
+		end   int64
+	}{
+		{name: "middle_slice", start: 1, end: 3},
+		{name: "empty_slice_at_offset", start: 2, end: 2},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sliced := array.NewSlice(full, tc.start, tc.end)
+			defer sliced.Release()
+
+			listScalar := scalar.NewListScalar(sliced)
+			structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{listScalar}, []string{"field_metadata"})
+			require.NoError(t, err)
+			defer structScalar.Release()
+
+			var out MetadataScalarTest
+			require.NoError(t, scalar.FromScalarWithAllocator(structScalar, &out, mem))
+
+			want := entries[tc.start:tc.end]
+			require.Len(t, out.FieldMeta, len(want))
+			for i, w := range want {
+				require.NotNil(t, out.FieldMeta[i])
+				assert.Equal(t, w.keys, out.FieldMeta[i].Keys())
+				assert.Equal(t, w.values, out.FieldMeta[i].Values())
+			}
+		})
+	}
+}
+
+func TestFromScalarMapNullEntries(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	t.Run("bitmap_masked_null_with_non_empty_offsets", func(t *testing.T) {
+		bldr := array.NewMapBuilder(mem, arrow.BinaryTypes.Binary, arrow.BinaryTypes.Binary, false)
+		defer bldr.Release()
+
+		kbldr := bldr.KeyBuilder().(*array.BinaryBuilder)
+		ibldr := bldr.ItemBuilder().(*array.BinaryBuilder)
+
+		for _, kv := range [][2]string{{"k0", "v0"}, {"masked_k", "masked_v"}, {"k2", "v2"}} {
+			bldr.Append(true)
+			kbldr.AppendString(kv[0])
+			ibldr.AppendString(kv[1])
+		}
+
+		base := bldr.NewMapArray()
+		defer base.Release()
+
+		validity := memory.NewBufferBytes([]byte{0b00000101})
+		defer validity.Release()
+
+		maskedData := array.NewData(
+			base.DataType(),
+			base.Len(),
+			[]*memory.Buffer{validity, base.Data().Buffers()[1]},
+			base.Data().Children(),
+			1,
+			0,
+		)
+		defer maskedData.Release()
+
+		masked := array.NewMapData(maskedData)
+		defer masked.Release()
+
+		sliced := array.NewSlice(masked, 1, 3)
+		defer sliced.Release()
+
+		structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{scalar.NewListScalar(sliced)}, []string{"field_metadata"})
+		require.NoError(t, err)
+		defer structScalar.Release()
+
+		var out MetadataScalarTest
+		require.NoError(t, scalar.FromScalarWithAllocator(structScalar, &out, mem))
+		require.Len(t, out.FieldMeta, 2)
+		assert.Nil(t, out.FieldMeta[0])
+		require.NotNil(t, out.FieldMeta[1])
+		assert.Equal(t, []string{"k2"}, out.FieldMeta[1].Keys())
+		assert.Equal(t, []string{"v2"}, out.FieldMeta[1].Values())
+	})
+}
+
+func TestFromScalarMapChildStructOffset(t *testing.T) {
+	cases := []struct {
+		name string
+		typ  arrow.DataType
+	}{
+		{name: "binary", typ: arrow.BinaryTypes.Binary},
+		{name: "string", typ: arrow.BinaryTypes.String},
+		{name: "large_binary", typ: arrow.BinaryTypes.LargeBinary},
+		{name: "large_string", typ: arrow.BinaryTypes.LargeString},
+		{name: "binary_view", typ: arrow.BinaryTypes.BinaryView},
+		{name: "string_view", typ: arrow.BinaryTypes.StringView},
+		{name: "fixed_size_binary", typ: &arrow.FixedSizeBinaryType{ByteWidth: 4}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(&zeroingAllocator{})
+			defer mem.AssertSize(t, 0)
+
+			bldr := array.NewMapBuilder(mem, tc.typ, tc.typ, false)
+			defer bldr.Release()
+
+			kbldr := bldr.KeyBuilder()
+			ibldr := bldr.ItemBuilder()
+
+			bldr.Append(true)
+			for _, kv := range [][2]string{{"skpk", "skpv"}, {"k001", "v001"}, {"k02a", "v02a"}, {"k02b", "v02b"}} {
+				appendMapStringValue(t, kbldr, kv[0])
+				appendMapStringValue(t, ibldr, kv[1])
+			}
+
+			base := bldr.NewMapArray()
+			childSliced := array.NewSliceData(base.Data().Children()[0], 1, 4)
+			offsets := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1, 3}))
+			mapData := array.NewData(
+				base.DataType(),
+				2,
+				[]*memory.Buffer{nil, offsets},
+				[]arrow.ArrayData{childSliced},
+				0,
+				0,
+			)
+			base.Release()
+			childSliced.Release()
+			offsets.Release()
+
+			mapArr := array.NewMapData(mapData)
+			mapData.Release()
+
+			structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{scalar.NewListScalar(mapArr)}, []string{"field_metadata"})
+			mapArr.Release()
+			require.NoError(t, err)
+
+			var out MetadataScalarTest
+			err = scalar.FromScalarWithAllocator(structScalar, &out, mem)
+			structScalar.Release()
+			require.NoError(t, err)
+			mem.AssertSize(t, 0)
+
+			require.Len(t, out.FieldMeta, 2)
+			assert.Equal(t, []string{"k001"}, out.FieldMeta[0].Keys())
+			assert.Equal(t, []string{"v001"}, out.FieldMeta[0].Values())
+			assert.Equal(t, []string{"k02a", "k02b"}, out.FieldMeta[1].Keys())
+			assert.Equal(t, []string{"v02a", "v02b"}, out.FieldMeta[1].Values())
+		})
+	}
+}
+
+func TestFromScalarMapNullItemValue(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	bldr := array.NewMapBuilder(mem, arrow.BinaryTypes.Binary, arrow.BinaryTypes.Binary, false)
+	defer bldr.Release()
+
+	kbldr := bldr.KeyBuilder().(*array.BinaryBuilder)
+	ibldr := bldr.ItemBuilder().(*array.BinaryBuilder)
+
+	bldr.Append(true)
+	kbldr.AppendStringValues([]string{"k0", "k1"}, nil)
+	ibldr.AppendStringValues([]string{"v0", "masked_secret"}, nil)
+
+	base := bldr.NewMapArray()
+	defer base.Release()
+
+	baseStruct := base.Data().Children()[0]
+	baseItems := baseStruct.Children()[1]
+
+	itemValidity := memory.NewBufferBytes([]byte{0b00000001})
+	defer itemValidity.Release()
+
+	maskedItems := array.NewData(
+		baseItems.DataType(),
+		baseItems.Len(),
+		[]*memory.Buffer{itemValidity, baseItems.Buffers()[1], baseItems.Buffers()[2]},
+		nil,
+		1,
+		0,
+	)
+	defer maskedItems.Release()
+
+	structData := array.NewData(
+		baseStruct.DataType(),
+		baseStruct.Len(),
+		baseStruct.Buffers(),
+		[]arrow.ArrayData{baseStruct.Children()[0], maskedItems},
+		0,
+		0,
+	)
+	defer structData.Release()
+
+	mapData := array.NewData(
+		base.DataType(),
+		base.Len(),
+		base.Data().Buffers(),
+		[]arrow.ArrayData{structData},
+		0,
+		0,
+	)
+	defer mapData.Release()
+
+	mapArr := array.NewMapData(mapData)
+	defer mapArr.Release()
+
+	structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{scalar.NewListScalar(mapArr)}, []string{"field_metadata"})
+	require.NoError(t, err)
+	defer structScalar.Release()
+
+	var out MetadataScalarTest
+	require.NoError(t, scalar.FromScalarWithAllocator(structScalar, &out, mem))
+	require.Len(t, out.FieldMeta, 1)
+	assert.Equal(t, []string{"k0", "k1"}, out.FieldMeta[0].Keys())
+	assert.Equal(t, []string{"v0", ""}, out.FieldMeta[0].Values())
+}
+
+func appendMapStringValue(t *testing.T, bldr array.Builder, val string) {
+	t.Helper()
+	switch b := bldr.(type) {
+	case array.StringLikeBuilder:
+		b.Append(val)
+	case interface{ Append([]byte) }:
+		b.Append([]byte(val))
+	default:
+		t.Fatalf("unexpected builder type %T", bldr)
+	}
+}
+
+func TestFromScalarMapStringKeyAndItem(t *testing.T) {
+	fixed4 := &arrow.FixedSizeBinaryType{ByteWidth: 4}
+	cases := []struct {
+		name     string
+		keyType  arrow.DataType
+		itemType arrow.DataType
+		fixed    bool
+	}{
+		{name: "string_key_and_item", keyType: arrow.BinaryTypes.String, itemType: arrow.BinaryTypes.String},
+		{name: "string_key_binary_item", keyType: arrow.BinaryTypes.String, itemType: arrow.BinaryTypes.Binary},
+		{name: "binary_key_string_item", keyType: arrow.BinaryTypes.Binary, itemType: arrow.BinaryTypes.String},
+		{name: "large_string_key_and_item", keyType: arrow.BinaryTypes.LargeString, itemType: arrow.BinaryTypes.LargeString},
+		{name: "large_string_key_large_binary_item", keyType: arrow.BinaryTypes.LargeString, itemType: arrow.BinaryTypes.LargeBinary},
+		{name: "large_binary_key_and_item", keyType: arrow.BinaryTypes.LargeBinary, itemType: arrow.BinaryTypes.LargeBinary},
+		{name: "string_view_key_and_item", keyType: arrow.BinaryTypes.StringView, itemType: arrow.BinaryTypes.StringView},
+		{name: "binary_view_key_and_item", keyType: arrow.BinaryTypes.BinaryView, itemType: arrow.BinaryTypes.BinaryView},
+		{name: "string_view_key_binary_view_item", keyType: arrow.BinaryTypes.StringView, itemType: arrow.BinaryTypes.BinaryView},
+		{name: "fixed_size_binary_key_and_item", keyType: fixed4, itemType: fixed4, fixed: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(&zeroingAllocator{})
+			defer mem.AssertSize(t, 0)
+
+			bldr := array.NewMapBuilder(mem, tc.keyType, tc.itemType, false)
+			defer bldr.Release()
+
+			kbldr := bldr.KeyBuilder()
+			ibldr := bldr.ItemBuilder()
+
+			skipK, skipV := "skip_k", "skip_v"
+			k1a, v1a := "k1a", "v1a"
+			k1b, v1b := "k1b_out_of_line_key", "v1b_out_of_line_val"
+			k3a, v3a, k3b := "k3a", "v3a", "k3b"
+			if tc.fixed {
+				skipK, skipV = "skpk", "skpv"
+				k1a, v1a = "k01a", "v01a"
+				k1b, v1b = "k01b", "v01b"
+				k3a, v3a, k3b = "k03a", "v03a", "k03b"
+			}
+
+			// entry 0: skipped by slice
+			bldr.Append(true)
+			appendMapStringValue(t, kbldr, skipK)
+			appendMapStringValue(t, ibldr, skipV)
+
+			// entry 1: multi-pair (includes >12B values for out-of-line view buffers)
+			bldr.Append(true)
+			appendMapStringValue(t, kbldr, k1a)
+			appendMapStringValue(t, ibldr, v1a)
+			appendMapStringValue(t, kbldr, k1b)
+			appendMapStringValue(t, ibldr, v1b)
+
+			// entry 2: null map entry
+			bldr.AppendNull()
+
+			// entry 3: null item value
+			bldr.Append(true)
+			appendMapStringValue(t, kbldr, k3a)
+			appendMapStringValue(t, ibldr, v3a)
+			appendMapStringValue(t, kbldr, k3b)
+			ibldr.AppendNull()
+
+			full := bldr.NewMapArray()
+			sliced := array.NewSlice(full, 1, 4)
+			full.Release()
+
+			structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{scalar.NewListScalar(sliced)}, []string{"field_metadata"})
+			sliced.Release()
+			require.NoError(t, err)
+
+			var out MetadataScalarTest
+			err = scalar.FromScalarWithAllocator(structScalar, &out, mem)
+			structScalar.Release()
+			require.NoError(t, err)
+			mem.AssertSize(t, 0)
+
+			require.Len(t, out.FieldMeta, 3)
+			require.NotNil(t, out.FieldMeta[0])
+			assert.Equal(t, []string{k1a, k1b}, out.FieldMeta[0].Keys())
+			assert.Equal(t, []string{v1a, v1b}, out.FieldMeta[0].Values())
+			assert.Nil(t, out.FieldMeta[1])
+			require.NotNil(t, out.FieldMeta[2])
+			assert.Equal(t, []string{k3a, k3b}, out.FieldMeta[2].Keys())
+			assert.Equal(t, []string{v3a, ""}, out.FieldMeta[2].Values())
+		})
+	}
+}
+
+func TestFromScalarMapUnsupportedKeyOrItemType(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	cases := []struct {
+		name     string
+		keyType  arrow.DataType
+		itemType arrow.DataType
+	}{
+		{name: "int32_key", keyType: arrow.PrimitiveTypes.Int32, itemType: arrow.BinaryTypes.Binary},
+		{name: "int32_item", keyType: arrow.BinaryTypes.String, itemType: arrow.PrimitiveTypes.Int32},
+		{name: "bool_key", keyType: arrow.FixedWidthTypes.Boolean, itemType: arrow.BinaryTypes.String},
+		{name: "float64_item", keyType: arrow.BinaryTypes.Binary, itemType: arrow.PrimitiveTypes.Float64},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bldr := array.NewMapBuilder(mem, tc.keyType, tc.itemType, false)
+			defer bldr.Release()
+
+			mapArr := bldr.NewMapArray()
+			defer mapArr.Release()
+
+			structScalar, err := scalar.NewStructScalarWithNames([]scalar.Scalar{scalar.NewListScalar(mapArr)}, []string{"field_metadata"})
+			require.NoError(t, err)
+			defer structScalar.Release()
+
+			var out MetadataScalarTest
+			err = scalar.FromScalarWithAllocator(structScalar, &out, mem)
+			require.ErrorIs(t, err, arrow.ErrInvalid)
+		})
+	}
+}
+
+func TestFromScalarMapMetadataOwnsStrings(t *testing.T) {
+	mem := memory.NewCheckedAllocator(&zeroingAllocator{})
+	defer mem.AssertSize(t, 0)
+
+	meta := arrow.NewMetadata([]string{"k0", "k1"}, []string{"v0", "v1"})
+	sc, err := scalar.ToScalar(MetadataScalarTest{FieldMeta: []*arrow.Metadata{&meta}}, mem)
+	require.NoError(t, err)
+
+	var out MetadataScalarTest
+	err = scalar.FromScalarWithAllocator(sc.(*scalar.Struct), &out, mem)
+	sc.(*scalar.Struct).Release()
+	require.NoError(t, err)
+	mem.AssertSize(t, 0)
+
+	require.Len(t, out.FieldMeta, 1)
+	require.NotNil(t, out.FieldMeta[0])
+	assert.Equal(t, []string{"k0", "k1"}, out.FieldMeta[0].Keys())
+	assert.Equal(t, []string{"v0", "v1"}, out.FieldMeta[0].Values())
 }
 
 func TestToScalarReleasesPartialStructOnError(t *testing.T) {
@@ -2923,9 +3587,8 @@ func TestListScalarHashNestedSliced(t *testing.T) {
 }
 
 func TestAppendNestedSlicedListScalar(t *testing.T) {
-	// scalar.Append does not release the child scalars it unboxes, so a
-	// checked allocator would report them.
-	mem := memory.NewGoAllocator()
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
 
 	dt := arrow.ListOf(arrow.ListOf(arrow.PrimitiveTypes.Int32))
 	full, _, err := array.FromJSON(mem, dt, strings.NewReader(`[[[1]], [[2, 3], []]]`))
@@ -2951,24 +3614,34 @@ func TestGetScalarReleasesPartialStructChildrenOnError(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)
 
-	dt := arrow.StructOf(
-		arrow.Field{Name: "values", Type: arrow.ListOf(arrow.PrimitiveTypes.Int32)},
-		arrow.Field{Name: "unsupported", Type: arrow.ListViewOf(arrow.PrimitiveTypes.Int32)},
-	)
-	builder := array.NewStructBuilder(mem, dt)
-	defer builder.Release()
-
-	builder.Append(true)
-	listBuilder := builder.FieldBuilder(0).(*array.ListBuilder)
+	listBuilder := array.NewListBuilder(mem, arrow.PrimitiveTypes.Int32)
+	defer listBuilder.Release()
 	listBuilder.Append(true)
 	listBuilder.ValueBuilder().(*array.Int32Builder).Append(1)
-	builder.FieldBuilder(1).(*array.ListViewBuilder).AppendWithSize(true, 0)
+	lists := listBuilder.NewArray()
+	defer lists.Release()
 
-	arr := builder.NewStructArray()
+	// The union's only value is at offset 5 of a one-element child.
+	unionType := arrow.DenseUnionOf(
+		[]arrow.Field{{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true}},
+		[]arrow.UnionTypeCode{0},
+	)
+	child, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[1]`))
+	require.NoError(t, err)
+	defer child.Release()
+	typeIDs := memory.NewBufferBytes([]byte{0})
+	offsets := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{5}))
+	unionData := array.NewData(unionType, 1, []*memory.Buffer{nil, typeIDs, offsets}, []arrow.ArrayData{child.Data()}, 0, 0)
+	union := array.NewDenseUnionData(unionData)
+	unionData.Release()
+	defer union.Release()
+
+	arr, err := array.NewStructArray([]arrow.Array{lists, union}, []string{"values", "bad"})
+	require.NoError(t, err)
 	defer arr.Release()
 
-	_, err := scalar.GetScalar(arr, 0)
-	require.Error(t, err)
+	_, err = scalar.GetScalar(arr, 0)
+	require.ErrorIs(t, err, arrow.ErrIndex)
 }
 
 func TestDictionaryScalarValidateErrors(t *testing.T) {
@@ -3292,6 +3965,22 @@ func (s *UnionScalarSuite) TestValidateErrors() {
 		s.Error(sc.ValidateFull())
 	}
 
+	// underlying value is missing, whether or not the scalar is declared valid
+	for _, valid := range []bool{false, true} {
+		switch missing := s.scalarFromValue(1, s.two).(type) {
+		case *scalar.DenseUnion:
+			missing.Valid = valid
+			missing.Value = nil
+			s.Error(missing.Validate())
+			s.Error(missing.ValidateFull())
+		case *scalar.SparseUnion:
+			missing.Valid = valid
+			missing.Value[1] = nil
+			s.Error(missing.Validate())
+			s.Error(missing.ValidateFull())
+		}
+	}
+
 	// underlying value has invalid utf8
 	sc = s.scalarFromValue(0, scalar.NewStringScalar("\xff"))
 	s.NoError(sc.Validate())
@@ -3495,4 +4184,148 @@ func TestRunEndEncodedScalarValidateRejectsMissingNonNullValue(t *testing.T) {
 
 	assert.ErrorContains(t, sc.Validate(), "has no value")
 	assert.ErrorContains(t, sc.ValidateFull(), "has no value")
+}
+
+func TestRunEndEncodedCastOwnsValue(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	for _, target := range []string{"list", "same encoding", "different run ends"} {
+		t.Run(target, func(t *testing.T) {
+			arr, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader("[1, 2]"))
+			require.NoError(t, err)
+			list := scalar.NewListScalar(arr)
+			arr.Release()
+			from := scalar.NewRunEndEncodedScalar(list, arrow.RunEndEncodedOf(arrow.PrimitiveTypes.Int16, list.DataType()))
+			to := list.DataType()
+			switch target {
+			case "same encoding":
+				to = from.DataType()
+			case "different run ends":
+				to = arrow.RunEndEncodedOf(arrow.PrimitiveTypes.Int32, to)
+			}
+			got, err := from.CastTo(to)
+			require.NoError(t, err)
+			from.Release()
+			require.Positive(t, mem.CurrentAlloc(), "cast result should still own the list buffers")
+			releaseScalar(got)
+		})
+	}
+}
+
+func TestExtensionIdentityCastOwnsStorage(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	typ := extensions.NewUUIDType()
+	buf := memory.NewResizableBuffer(mem)
+	buf.Resize(16)
+	storage := scalar.NewFixedSizeBinaryScalar(buf, typ.StorageType())
+	buf.Release()
+	input := scalar.NewExtensionScalar(storage, typ)
+	result, err := input.CastTo(typ)
+	require.NoError(t, err)
+	input.Release()
+	require.Positive(t, mem.CurrentAlloc(), "cast result should still own the UUID storage")
+	releaseScalar(result)
+}
+
+func TestListLikeScalarSameTypeCastTo(t *testing.T) {
+	t.Run("large_list", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+		defer mem.AssertSize(t, 0)
+
+		vals, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[1, 2]`))
+		require.NoError(t, err)
+		src := scalar.NewLargeListScalar(vals)
+		vals.Release()
+
+		got, err := src.CastTo(src.DataType())
+		require.NoError(t, err)
+		assert.Same(t, src, got)
+		_, ok := got.(*scalar.LargeList)
+		assert.True(t, ok, "expected *scalar.LargeList, got %T", got)
+
+		src.Release()
+		require.Positive(t, mem.CurrentAlloc(), "cast result should still own the underlying array")
+
+		arr, err := scalar.MakeArrayFromScalar(got, 2, mem)
+		require.NoError(t, err)
+		assert.Equal(t, 2, arr.Len())
+		arr.Release()
+		releaseScalar(got)
+
+		nullSrc := scalar.MakeNullScalar(arrow.LargeListOf(arrow.PrimitiveTypes.Int32))
+		nullGot, err := nullSrc.CastTo(nullSrc.DataType())
+		require.NoError(t, err)
+		assert.False(t, nullGot.IsValid())
+		_, ok = nullGot.(*scalar.LargeList)
+		assert.True(t, ok, "expected null *scalar.LargeList, got %T", nullGot)
+	})
+
+	t.Run("fixed_size_list", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+		defer mem.AssertSize(t, 0)
+
+		vals, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[1, 2]`))
+		require.NoError(t, err)
+		src := scalar.NewFixedSizeListScalar(vals)
+		vals.Release()
+
+		got, err := src.CastTo(src.DataType())
+		require.NoError(t, err)
+		assert.Same(t, src, got)
+		_, ok := got.(*scalar.FixedSizeList)
+		assert.True(t, ok, "expected *scalar.FixedSizeList, got %T", got)
+
+		src.Release()
+		require.Positive(t, mem.CurrentAlloc(), "cast result should still own the underlying array")
+
+		arr, err := scalar.MakeArrayFromScalar(got, 2, mem)
+		require.NoError(t, err)
+		assert.Equal(t, 2, arr.Len())
+		arr.Release()
+		releaseScalar(got)
+
+		nullSrc := scalar.MakeNullScalar(arrow.FixedSizeListOf(2, arrow.PrimitiveTypes.Int32))
+		nullGot, err := nullSrc.CastTo(nullSrc.DataType())
+		require.NoError(t, err)
+		assert.False(t, nullGot.IsValid())
+		_, ok = nullGot.(*scalar.FixedSizeList)
+		assert.True(t, ok, "expected null *scalar.FixedSizeList, got %T", nullGot)
+	})
+
+	t.Run("map", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+		defer mem.AssertSize(t, 0)
+
+		entryType := arrow.StructOf(
+			arrow.Field{Name: "key", Type: arrow.BinaryTypes.String, Nullable: false},
+			arrow.Field{Name: "value", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		)
+		entries, _, err := array.FromJSON(mem, entryType, strings.NewReader(`[{"key": "a", "value": 1}, {"key": "b", "value": 2}]`))
+		require.NoError(t, err)
+		src := scalar.NewMapScalar(entries)
+		entries.Release()
+
+		got, err := src.CastTo(src.DataType())
+		require.NoError(t, err)
+		assert.Same(t, src, got)
+		_, ok := got.(*scalar.Map)
+		assert.True(t, ok, "expected *scalar.Map, got %T", got)
+
+		src.Release()
+		require.Positive(t, mem.CurrentAlloc(), "cast result should still own the underlying array")
+
+		arr, err := scalar.MakeArrayFromScalar(got, 2, mem)
+		require.NoError(t, err)
+		assert.Equal(t, 2, arr.Len())
+		arr.Release()
+		releaseScalar(got)
+
+		nullSrc := scalar.MakeNullScalar(arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32))
+		nullGot, err := nullSrc.CastTo(nullSrc.DataType())
+		require.NoError(t, err)
+		assert.False(t, nullGot.IsValid())
+		_, ok = nullGot.(*scalar.Map)
+		assert.True(t, ok, "expected null *scalar.Map, got %T", nullGot)
+	})
 }

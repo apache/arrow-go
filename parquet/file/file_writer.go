@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
@@ -97,7 +98,8 @@ func NewParquetWriter(w io.Writer, sc *schema.GroupNode, opts ...WriteOption) *W
 // An error is returned if the initial write of the parquet magic header to
 // the underlying sink fails or short-writes, which can happen when the
 // sink is a flaky or network-attached writer (for example, a cloud-storage
-// upload writer).
+// upload writer). An error is also returned if the file is encrypted and
+// an encrypted column has an index above 32767.
 func NewParquetWriterWithError(w io.Writer, sc *schema.GroupNode, opts ...WriteOption) (*Writer, error) {
 	config := &writerConfig{}
 	for _, o := range opts {
@@ -161,6 +163,26 @@ func (fw *Writer) TotalCompressedBytes() int64 {
 	return total
 }
 
+// RowGroupEstimatedBufferedStats returns the estimated byte breakdown of
+// unflushed encoder data currently buffered in memory for the open row group
+// (excluding buffered pages), or zero if no row group is open.
+func (fw *Writer) RowGroupEstimatedBufferedStats() BufferedStats {
+	if fw.rowGroupWriter != nil {
+		return fw.rowGroupWriter.EstimatedBufferedStats()
+	}
+	return BufferedStats{}
+}
+
+// RowGroupEstimatedBufferedBytes returns the estimated total in-memory buffered
+// bytes for the currently open row group, including buffered pages and
+// unflushed column encoder data, or 0 if no row group is open.
+func (fw *Writer) RowGroupEstimatedBufferedBytes() int64 {
+	if fw.rowGroupWriter != nil {
+		return fw.rowGroupWriter.EstimatedBufferedBytes()
+	}
+	return 0
+}
+
 // AppendBufferedRowGroup appends a rowgroup to the file and returns a writer
 // that buffers the row group in memory allowing writing multiple columns
 // at once to the row group. Data is not flushed out until the row group
@@ -180,11 +202,13 @@ func (fw *Writer) AppendBufferedRowGroup() BufferedRowGroupWriter {
 }
 
 // AppendBufferedRowGroupChecked is the error-returning form of
-// AppendBufferedRowGroup.
+// AppendBufferedRowGroup. An encrypted file cannot have more than 32768 row
+// groups. Appending another returns an error and leaves the writer usable, so
+// it can still be closed.
 func (fw *Writer) AppendBufferedRowGroupChecked() (BufferedRowGroupWriter, error) {
 	rgw, err := fw.appendRowGroup(true)
 	if err != nil {
-		return nil, fw.recordError(err)
+		return nil, fw.recordAppendError(err)
 	}
 	return rgw, nil
 }
@@ -206,11 +230,13 @@ func (fw *Writer) AppendRowGroup() SerialRowGroupWriter {
 	return rgw
 }
 
-// AppendRowGroupChecked is the error-returning form of AppendRowGroup.
+// AppendRowGroupChecked is the error-returning form of AppendRowGroup. An
+// encrypted file cannot have more than 32768 row groups. Appending another
+// returns an error and leaves the writer usable, so it can still be closed.
 func (fw *Writer) AppendRowGroupChecked() (SerialRowGroupWriter, error) {
 	rgw, err := fw.appendRowGroup(false)
 	if err != nil {
-		return nil, fw.recordError(err)
+		return nil, fw.recordAppendError(err)
 	}
 	return rgw, nil
 }
@@ -218,6 +244,23 @@ func (fw *Writer) AppendRowGroupChecked() (SerialRowGroupWriter, error) {
 func (fw *Writer) appendRowGroup(buffered bool) (*rowGroupWriter, error) {
 	if fw.writeErr != nil {
 		return nil, fw.writeErr
+	}
+
+	// The module AAD stores row group ordinals as two byte signed integers.
+	// The open row group must stay open here, because Close closes it and
+	// closing it twice would count its rows twice.
+	if fw.fileEncryptor != nil && fw.rowGroups > math.MaxInt16 {
+		return nil, errEncryptedRowGroupLimit
+	}
+
+	// A buffered group constructs every column immediately. Validate before
+	// adding row group metadata or page indexes.
+	if buffered {
+		for i := 0; i < fw.Schema.NumColumns(); i++ {
+			if err := validateDictionarySizeFallback(fw.Schema.Column(i), fw.props); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	if fw.rowGroupWriter != nil {
@@ -234,7 +277,7 @@ func (fw *Writer) appendRowGroup(buffered bool) (*rowGroupWriter, error) {
 	}
 
 	rgMeta := fw.metadata.AppendRowGroup()
-	rgw, err := newRowGroupWriter(fw.sink, rgMeta, int16(fw.rowGroups),
+	rgw, err := newRowGroupWriter(fw.sink, rgMeta, fw.Schema, fw.rowGroups,
 		fw.props, buffered, fw.fileEncryptor, fw.pageIndexBuilder)
 	if err != nil {
 		return nil, err
@@ -263,6 +306,14 @@ func (fw *Writer) startFile() error {
 				if _, ok := colPaths[k]; !ok {
 					panic("encrypted column " + k + " not found in file schema")
 				}
+			}
+		}
+
+		// The module AAD stores column ordinals as two byte signed integers,
+		// and the reader refuses an encrypted column above index 32767.
+		for i := math.MaxInt16 + 1; i < fw.Schema.NumColumns(); i++ {
+			if path := fw.Schema.Column(i).Path(); encryptionProps.ColumnEncryptionProperties(path) != nil {
+				return fmt.Errorf("parquet: cannot encrypt column %q at index %d, encrypted columns must have an index of at most %d", path, i, math.MaxInt16)
 			}
 		}
 
@@ -327,6 +378,17 @@ func (fw *Writer) AppendKeyValueMetadata(key string, value string) error {
 	return fw.metadata.AppendKeyValueMetadata(key, value)
 }
 
+var errEncryptedRowGroupLimit = errors.New("parquet: encrypted files cannot have more than 32768 row groups")
+
+// recordAppendError does not record the row group limit, which refuses the
+// append without invalidating the row groups already written.
+func (fw *Writer) recordAppendError(err error) error {
+	if errors.Is(err, errEncryptedRowGroupLimit) {
+		return err
+	}
+	return fw.recordError(err)
+}
+
 func (fw *Writer) recordError(err error) error {
 	if fw.writeErr == nil {
 		fw.writeErr = err
@@ -344,6 +406,7 @@ func (fw *Writer) Close() (err error) {
 		fw.open = false
 
 		defer func() {
+			fw.bloomFilters.Release()
 			fw.closeEncryptor()
 			ierr := fw.sink.Close()
 			if err != nil {

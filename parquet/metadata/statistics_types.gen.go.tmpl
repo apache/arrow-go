@@ -38,8 +38,10 @@ type {{.Name}}Statistics struct {
   statistics
   min {{.name}}
   max {{.name}}
+{{- if and (ne .name "int32") (ne .name "int64")}}
 
   bitSetReader bitutils.SetBitRunReader
+{{- end}}
 }
 
 // New{{.Name}}Statistics constructs an appropriate stat object type using the
@@ -237,6 +239,8 @@ func (s *{{.Name}}Statistics) getMinMax(values []{{.name}}) (min, max {{.name}})
     umin, umax := shared_utils.GetMinMaxU{{.name}}(arrow.U{{.name}}Traits.CastFromBytes(arrow.{{.Name}}Traits.CastToBytes(values)))
     min, max = {{.name}}(umin), {{.name}}(umax)
   }
+{{- else if eq .Name "ByteArray"}}
+  min, max = byteArrayMinMax(values, s.order)
 {{- else}}
   defMin := s.defaultMin()
   defMax := s.defaultMax()
@@ -258,32 +262,27 @@ func (s *{{.Name}}Statistics) getMinMax(values []{{.name}}) (min, max {{.name}})
 }
 
 func (s *{{.Name}}Statistics) getMinMaxSpaced(values []{{.name}}, validBits []byte, validBitsOffset int64) (min, max {{.name}}) {
+{{- if eq .Name "ByteArray"}}
+  return byteArrayMinMaxSpaced(values, validBits, validBitsOffset, &s.bitSetReader, s.order)
+}
+{{- else if or (eq .name "int32") (eq .name "int64")}}
+  if s.order == schema.SortSIGNED {
+    return minMaxOrderedSpaced(values, validBits, validBitsOffset, s.defaultMin(), s.defaultMax(), shared_utils.GetMinMax{{.Name}})
+  }
+  umin, umax := minMaxOrderedSpaced(
+    arrow.U{{.name}}Traits.CastFromBytes(arrow.{{.Name}}Traits.CastToBytes(values)),
+    validBits, validBitsOffset, u{{.name}}(s.defaultMin()), u{{.name}}(s.defaultMax()), shared_utils.GetMinMaxU{{.name}})
+  return {{.name}}(umin), {{.name}}(umax)
+}
+{{- else}}
+{{- if or (eq .name "float32") (eq .name "float64") (eq .Name "Float16") }}
+  defMin := s.defaultMin()
+  defMax := s.defaultMax()
+  min = defMin
+  max = defMax
+{{- else}}
   min = s.defaultMin()
   max = s.defaultMax()
-
-{{- if or (eq .name "int32") (eq .name "int64")}}
-  var fn func([]{{.name}})
-  if s.order == schema.SortSIGNED {
-    fn = func(v []{{.name}}) {
-      localMin, localMax := shared_utils.GetMinMax{{.Name}}(v)
-      if min > localMin { 
-        min = localMin
-      }
-      if max < localMax {
-        max = localMax
-      }
-    }
-  } else {
-    fn = func(v []{{.name}}) {
-      umin, umax := shared_utils.GetMinMaxU{{.name}}(arrow.U{{.name}}Traits.CastFromBytes(arrow.{{.Name}}Traits.CastToBytes(v)))
-      if u{{.name}}(min) > umin {
-        min = {{.name}}(umin)
-      }
-      if u{{.name}}(max) < umax {
-        max = {{.name}}(umax)
-      }      
-    }
-  }
 {{- end}}
 
   if s.bitSetReader == nil {
@@ -297,22 +296,19 @@ func (s *{{.Name}}Statistics) getMinMaxSpaced(values []{{.name}}, validBits []by
     if run.Length == 0 {
       break
     }
-{{- if or (eq .name "int32") (eq .name "int64")}}
-    fn(values[int(run.Pos):int(run.Pos+run.Length)])    
-{{- else}}
     for _, v := range values[int(run.Pos):int(run.Pos+run.Length)] {
 {{- if or (eq .name "float32") (eq .name "float64") (eq .Name "Float16") }}
-      min = s.minval(min, coalesce(v, s.defaultMin()).({{.name}}))
-      max = s.maxval(max, coalesce(v, s.defaultMax()).({{.name}}))
+      min = s.minval(min, s.coalesce(v, defMin))
+      max = s.maxval(max, s.coalesce(v, defMax))
 {{- else}}
       min = s.minval(min, v)
       max = s.maxval(max, v)
 {{- end }}
     }
-{{- end}}
   }
   return
 }
+{{- end}}
 
 {{if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
 // Min returns the current minimum value.
@@ -387,24 +383,18 @@ func (s *{{.Name}}Statistics) UpdateFromArrow(values arrow.Array, updateCounts b
 {{if eq .Name "FixedLenByteArray"}}
   dt := values.DataType()
   if dt.ID() != arrow.FIXED_SIZE_BINARY && dt.ID() != arrow.DECIMAL {
-    return fmt.Errorf("%w: only fixed size binary and decimal128 arrays are supported to update stats from arrow", 
+    return fmt.Errorf("%w: only fixed size binary and decimal128 arrays are supported to update stats from arrow",
       arrow.ErrInvalid)
   }
 
-  var (
-    width = dt.(arrow.FixedWidthDataType).Bytes()
-    data = values.Data().Buffers()[1].Bytes()[values.Data().Offset()*width:]
-    min = s.defaultMin()
-    max = s.defaultMax()
-  )
-
-  for i := 0; i < values.Len(); i++ {
-    v := data[i * width : (i+1) * width]
-    min = s.minval(min, v)
-    max = s.maxval(max, v)
+  width := dt.(arrow.FixedWidthDataType).Bytes()
+  start := values.Data().Offset() * width
+  data := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*width]
+  if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
+    s.setMinMaxFromArrowFixedWidthSpaced(data, width, values.NullBitmapBytes(), int64(values.Data().Offset()))
+  } else {
+    s.setMinMaxFromArrowFixedWidth(data, width)
   }
-
-  s.SetMinMax(min, max)
   return nil
 {{else if eq .Name "Int96"}}
   return fmt.Errorf("%w: update int96 stats from Arrow", arrow.ErrNotImplemented)
@@ -450,8 +440,14 @@ func (s *{{.Name}}Statistics) UpdateFromArrow(values arrow.Array, updateCounts b
       arrow.ErrInvalid, values.DataType())
   }
 
-  rawBytes := values.Data().Buffers()[1].Bytes()[values.Data().Offset()*arrow.{{.Name}}SizeBytes:]
-  s.SetMinMax(s.getMinMax(arrow.{{.Name}}Traits.CastFromBytes(rawBytes)))
+  start := values.Data().Offset() * arrow.{{.Name}}SizeBytes
+  rawBytes := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*arrow.{{.Name}}SizeBytes]
+  typedVals := arrow.{{.Name}}Traits.CastFromBytes(rawBytes)
+  if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
+    s.SetMinMax(s.getMinMaxSpaced(typedVals, values.NullBitmapBytes(), int64(values.Data().Offset())))
+  } else {
+    s.SetMinMax(s.getMinMax(typedVals))
+  }
   return nil
 {{end -}}
 }
@@ -544,13 +540,13 @@ func (s *{{.Name}}Statistics) getMinMaxFromBitmap(bitmap []byte, bitmapOffset in
 // serialized during Close, so aliasing them would leave dangling references.
 {{- end}}
 func (s *{{.Name}}Statistics) SetMinMax(argMin, argMax {{.name}}) {
-  maybeMinMax := s.cleanStat([2]{{.name}}{argMin, argMax})
-  if maybeMinMax == nil {
+  minMax, ok := s.cleanStat([2]{{.name}}{argMin, argMax})
+  if !ok {
     return
   }
 
-  min := (*maybeMinMax)[0]
-  max := (*maybeMinMax)[1]
+  min := minMax[0]
+  max := minMax[1]
 
   if !s.hasMinMax {
     s.hasMinMax = true

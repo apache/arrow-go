@@ -27,8 +27,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
-	"github.com/apache/arrow-go/v18/arrow/decimal256"
+	dec "github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -227,22 +226,22 @@ func genGoCompareKernel[T arrow.FixedWidthType](op *cmpOp[T]) *CompareData {
 	}
 }
 
-type decCmp[T decimal128.Num | decimal256.Num] struct {
+type decCmp[T dec.Decimal128 | dec.Decimal256] struct {
 	Gt func(T, T) bool
 	Ge func(T, T) bool
 }
 
-var dec128Cmp = decCmp[decimal128.Num]{
-	Gt: func(a, b decimal128.Num) bool { return a.Greater(b) },
-	Ge: func(a, b decimal128.Num) bool { return a.GreaterEqual(b) },
+var dec128Cmp = decCmp[dec.Decimal128]{
+	Gt: func(a, b dec.Decimal128) bool { return a.Greater(b) },
+	Ge: func(a, b dec.Decimal128) bool { return a.GreaterEqual(b) },
 }
 
-var dec256Cmp = decCmp[decimal256.Num]{
-	Gt: func(a, b decimal256.Num) bool { return a.Greater(b) },
-	Ge: func(a, b decimal256.Num) bool { return a.GreaterEqual(b) },
+var dec256Cmp = decCmp[dec.Decimal256]{
+	Gt: func(a, b dec.Decimal256) bool { return a.Greater(b) },
+	Ge: func(a, b dec.Decimal256) bool { return a.GreaterEqual(b) },
 }
 
-func getCmpDec[T decimal128.Num | decimal256.Num](op CompareOperator, fns decCmp[T]) *cmpOp[T] {
+func getCmpDec[T dec.Decimal128 | dec.Decimal256](op CompareOperator, fns decCmp[T]) *cmpOp[T] {
 	switch op {
 	case CmpEQ:
 		return &cmpOp[T]{
@@ -369,19 +368,19 @@ func getCmpDec[T decimal128.Num | decimal256.Num](op CompareOperator, fns decCmp
 	return nil
 }
 
-func genDecimalCompareKernel[T decimal128.Num | decimal256.Num](op CompareOperator) (ex exec.ArrayKernelExec, data exec.KernelState) {
+func genDecimalCompareKernel[T dec.Decimal128 | dec.Decimal256](op CompareOperator) (ex exec.ArrayKernelExec, data exec.KernelState) {
 	ex = compareKernel[T]
 
 	var def T
 	switch any(def).(type) {
-	case decimal128.Num:
+	case dec.Decimal128:
 		cmp := getCmpDec(op, dec128Cmp)
 		data = &CompareData{
 			funcAA: comparePrimitiveArrayArray(cmp.arrArr),
 			funcAS: comparePrimitiveArrayScalar(cmp.arrScalar),
 			funcSA: comparePrimitiveScalarArray(cmp.scalarArr),
 		}
-	case decimal256.Num:
+	case dec.Decimal256:
 		cmp := getCmpDec(op, dec256Cmp)
 		data = &CompareData{
 			funcAA: comparePrimitiveArrayArray(cmp.arrArr),
@@ -551,7 +550,7 @@ func numericCompareKernel[T arrow.NumericType](ty exec.InputType, op CompareOper
 	return
 }
 
-func decimalCompareKernel[T decimal128.Num | decimal256.Num](ty exec.InputType, op CompareOperator) (kn exec.ScalarKernel) {
+func decimalCompareKernel[T dec.Decimal128 | dec.Decimal256](ty exec.InputType, op CompareOperator) (kn exec.ScalarKernel) {
 	ex, data := genDecimalCompareKernel[T](op)
 	kn = exec.NewScalarKernelWithSig(&exec.KernelSignature{
 		InputTypes: []exec.InputType{ty, ty},
@@ -707,8 +706,8 @@ func CompareKernels(op CompareOperator) []exec.ScalarKernel {
 	}
 
 	in128, in256 := exec.NewIDInput(arrow.DECIMAL128), exec.NewIDInput(arrow.DECIMAL256)
-	kns = append(kns, decimalCompareKernel[decimal128.Num](in128, op),
-		decimalCompareKernel[decimal256.Num](in256, op))
+	kns = append(kns, decimalCompareKernel[dec.Decimal128](in128, op),
+		decimalCompareKernel[dec.Decimal256](in256, op))
 
 	inFSB := exec.NewIDInput(arrow.FIXED_SIZE_BINARY)
 	kns = append(kns, exec.NewScalarKernel([]exec.InputType{inFSB, inFSB}, outType,

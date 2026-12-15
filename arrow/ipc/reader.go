@@ -32,26 +32,23 @@ import (
 	"github.com/apache/arrow-go/v18/internal/utils"
 )
 
-// Reader reads records from an io.Reader.
+// Reader reads record batches from an IPC stream.
 // Reader expects a schema (plus any dictionaries) as the first messages
 // in the stream, followed by records.
 type Reader struct {
-	r      MessageReader
-	schema *arrow.Schema
+	ipcDecoder
+
+	r MessageReader
 
 	refCount atomic.Int64
 	rec      arrow.RecordBatch
 	err      error
 
-	// types dictTypeMap
-	memo               dictutils.Memo
 	readInitialDicts   bool
 	done               bool
-	swapEndianness     bool
 	ensureNativeEndian bool
 	expectedSchema     *arrow.Schema
 
-	mem memory.Allocator
 	// size limits for the message readers this Reader creates itself
 	maxMetadataSize int64
 	maxBodySize     int64
@@ -60,7 +57,11 @@ type Reader struct {
 // NewReaderFromMessageReader allows constructing a new reader object with the
 // provided MessageReader allowing injection of reading messages other than
 // by simple streaming bytes such as Arrow Flight which receives a protobuf message
-func NewReaderFromMessageReader(r MessageReader, opts ...Option) (reader *Reader, err error) {
+func NewReaderFromMessageReader(r MessageReader, opts ...Option) (*Reader, error) {
+	return newReaderFromMessageReader(r, nil, opts...)
+}
+
+func newReaderFromMessageReader(r MessageReader, cfg *config, opts ...Option) (reader *Reader, err error) {
 	defer func() {
 		if pErr := recover(); pErr != nil {
 			if reader != nil {
@@ -70,17 +71,14 @@ func NewReaderFromMessageReader(r MessageReader, opts ...Option) (reader *Reader
 			err = utils.FormatRecoveredError("arrow/ipc: unknown error while reading", pErr)
 		}
 	}()
-	cfg := newConfig()
-	for _, opt := range opts {
-		opt(cfg)
+	if cfg == nil {
+		cfg = newConfig(opts...)
 	}
 
 	reader = &Reader{
-		r:        r,
-		refCount: atomic.Int64{},
-		// types:    make(dictTypeMap),
-		memo:               dictutils.NewMemo(),
-		mem:                cfg.alloc,
+		ipcDecoder:         ipcDecoder{memo: dictutils.NewMemo(), mem: cfg.alloc},
+		r:                  r,
+		refCount:           atomic.Int64{},
 		ensureNativeEndian: cfg.ensureNativeEndian,
 		expectedSchema:     cfg.schema,
 		maxMetadataSize:    cfg.maxMetadataSize,
@@ -112,11 +110,9 @@ func NewReader(r io.Reader, opts ...Option) (rr *Reader, err error) {
 	cfg := newConfig(opts...)
 	mr := NewMessageReader(r, opts...)
 	rr = &Reader{
-		r:        mr,
-		refCount: atomic.Int64{},
-		// types:    make(dictTypeMap),
-		memo:               dictutils.NewMemo(),
-		mem:                cfg.alloc,
+		ipcDecoder:         ipcDecoder{memo: dictutils.NewMemo(), mem: cfg.alloc},
+		r:                  mr,
+		refCount:           atomic.Int64{},
 		ensureNativeEndian: cfg.ensureNativeEndian,
 		expectedSchema:     cfg.schema,
 		maxMetadataSize:    cfg.maxMetadataSize,
@@ -131,6 +127,26 @@ func NewReader(r io.Reader, opts ...Option) (rr *Reader, err error) {
 		}
 	}
 	return rr, nil
+}
+
+// NewReaderFromBuffer reads an IPC stream from data. Uncompressed buffers
+// may be shared with returned record batches. The reader retains data, and
+// the caller must keep its bytes unchanged while the reader or any returned
+// batch is in use. Endian conversion and decompression can allocate.
+func NewReaderFromBuffer(data *memory.Buffer, opts ...Option) (*Reader, error) {
+	if data == nil {
+		return nil, fmt.Errorf("arrow/ipc: nil stream buffer")
+	}
+	cfg := newConfig(opts...)
+	data.Retain()
+	mr := &messageReader{
+		source:          data,
+		mem:             cfg.alloc,
+		maxMetadataSize: cfg.maxMetadataSize,
+		maxBodySize:     cfg.maxBodySize,
+	}
+	mr.refCount.Add(1)
+	return newReaderFromMessageReader(mr, cfg)
 }
 
 // Err returns the last error encountered during the iteration over the
@@ -173,6 +189,10 @@ func (r *Reader) readSchema(schema *arrow.Schema) error {
 
 	if r.ensureNativeEndian && !r.schema.IsNativeEndian() {
 		r.swapEndianness = true
+		if mr, ok := r.r.(*messageReader); ok && mr.source != nil {
+			// The decoder swaps array buffers in place.
+			mr.copyBody = true
+		}
 		r.schema = r.schema.WithEndianness(endian.NativeEndian)
 	}
 
@@ -242,7 +262,7 @@ func (r *Reader) getInitialDicts() bool {
 			r.err = fmt.Errorf("arrow/ipc: IPC stream did not have the expected (%d) dictionaries at the start of the stream", numDicts)
 			return false
 		}
-		if _, err := readDictionary(&r.memo, msg.meta, msg.body, r.swapEndianness, r.mem); err != nil {
+		if _, err := r.readDictionary(msg.meta, msg.body); err != nil {
 			r.done = true
 			r.err = err
 			return false
@@ -277,7 +297,7 @@ func (r *Reader) next() bool {
 	msg, r.err = r.r.Message()
 
 	for msg != nil && msg.Type() == MessageDictionaryBatch {
-		if _, r.err = readDictionary(&r.memo, msg.meta, msg.body, r.swapEndianness, r.mem); r.err != nil {
+		if _, r.err = r.readDictionary(msg.meta, msg.body); r.err != nil {
 			r.done = true
 			return false
 		}
@@ -305,7 +325,7 @@ func (r *Reader) next() bool {
 		return false
 	}
 
-	r.rec = newRecordBatch(r.schema, &r.memo, msg.meta, msg.body, r.swapEndianness, r.mem)
+	r.rec = r.newRecordBatch(msg.meta, msg.body)
 	return true
 }
 

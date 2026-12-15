@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -75,6 +76,11 @@ func (l *List) Validate() (err error) {
 		err = fmt.Errorf("%s scalar should have a value of type %s, got %s",
 			listType, valueType, l.Value.DataType())
 	}
+	if err == nil && l.Type.ID() == arrow.LIST_VIEW && l.Value.Len() > math.MaxInt32 {
+		// A list view stores each size as an int32.
+		err = fmt.Errorf("%w: %s scalar value of %d elements exceeds the list view size limit of %d",
+			arrow.ErrInvalid, listType, l.Value.Len(), math.MaxInt32)
+	}
 	return
 }
 
@@ -85,6 +91,7 @@ func (l *List) CastTo(to arrow.DataType) (Scalar, error) {
 	}
 
 	if arrow.TypeEqual(l.Type, to) {
+		l.Retain()
 		return l, nil
 	}
 
@@ -122,12 +129,68 @@ type LargeList struct {
 	*List
 }
 
+func (l *LargeList) CastTo(to arrow.DataType) (Scalar, error) {
+	if l.Valid && arrow.TypeEqual(l.Type, to) {
+		l.Retain()
+		return l, nil
+	}
+	return l.List.CastTo(to)
+}
+
 func NewLargeListScalar(val arrow.Array) *LargeList {
 	return &LargeList{&List{scalar{arrow.LargeListOf(val.DataType()), true}, array.MakeFromData(val.Data())}}
 }
 
 func NewLargeListScalarData(val arrow.ArrayData) *LargeList {
 	return &LargeList{&List{scalar{arrow.LargeListOf(val.DataType()), true}, array.MakeFromData(val)}}
+}
+
+type ListView struct {
+	*List
+}
+
+func (l *ListView) CastTo(to arrow.DataType) (Scalar, error) {
+	if l.Valid && arrow.TypeEqual(l.Type, to) {
+		l.Retain()
+		return l, nil
+	}
+	return l.List.CastTo(to)
+}
+
+func NewListViewScalar(val arrow.Array) *ListView {
+	return NewListViewScalarWithType(val, arrow.ListViewOf(val.DataType()))
+}
+
+func NewListViewScalarWithType(val arrow.Array, typ arrow.DataType) *ListView {
+	return &ListView{&List{scalar{typ, true}, array.MakeFromData(val.Data())}}
+}
+
+func NewListViewScalarData(val arrow.ArrayData) *ListView {
+	return &ListView{&List{scalar{arrow.ListViewOf(val.DataType()), true}, array.MakeFromData(val)}}
+}
+
+type LargeListView struct {
+	*List
+}
+
+func (l *LargeListView) CastTo(to arrow.DataType) (Scalar, error) {
+	if l.Valid && arrow.TypeEqual(l.Type, to) {
+		l.Retain()
+		return l, nil
+	}
+	return l.List.CastTo(to)
+}
+
+func NewLargeListViewScalar(val arrow.Array) *LargeListView {
+	return NewLargeListViewScalarWithType(val, arrow.LargeListViewOf(val.DataType()))
+}
+
+func NewLargeListViewScalarWithType(val arrow.Array, typ arrow.DataType) *LargeListView {
+	return &LargeListView{&List{scalar{typ, true}, array.MakeFromData(val.Data())}}
+}
+
+func NewLargeListViewScalarData(val arrow.ArrayData) *LargeListView {
+	return &LargeListView{&List{scalar{arrow.LargeListViewOf(val.DataType()), true}, array.MakeFromData(val)}}
 }
 
 func makeMapType(typ *arrow.StructType) *arrow.MapType {
@@ -139,12 +202,28 @@ type Map struct {
 	*List
 }
 
+func (m *Map) CastTo(to arrow.DataType) (Scalar, error) {
+	if m.Valid && arrow.TypeEqual(m.Type, to) {
+		m.Retain()
+		return m, nil
+	}
+	return m.List.CastTo(to)
+}
+
 func NewMapScalar(val arrow.Array) *Map {
 	return &Map{&List{scalar{makeMapType(val.DataType().(*arrow.StructType)), true}, array.MakeFromData(val.Data())}}
 }
 
 type FixedSizeList struct {
 	*List
+}
+
+func (f *FixedSizeList) CastTo(to arrow.DataType) (Scalar, error) {
+	if f.Valid && arrow.TypeEqual(f.Type, to) {
+		f.Retain()
+		return f, nil
+	}
+	return f.List.CastTo(to)
 }
 
 func (f *FixedSizeList) Validate() (err error) {
@@ -585,7 +664,7 @@ func (s *SparseUnion) Release() {
 func (s *SparseUnion) Validate() (err error) {
 	dt := s.Type.(*arrow.SparseUnionType)
 	if dt.NumFields() != len(s.Value) {
-		return fmt.Errorf("sparse union scalar value had %d fields but type has %d fields", dt.NumFields(), len(s.Value))
+		return fmt.Errorf("sparse union scalar value had %d fields but type has %d fields", len(s.Value), dt.NumFields())
 	}
 
 	if s.TypeCode < 0 || int(s.TypeCode) >= len(dt.ChildIDs()) || dt.ChildIDs()[s.TypeCode] == arrow.InvalidUnionChildID {
@@ -594,6 +673,9 @@ func (s *SparseUnion) Validate() (err error) {
 
 	for i, f := range dt.Fields() {
 		v := s.Value[i]
+		if v == nil {
+			return fmt.Errorf("%s value for field %s is missing", dt, f)
+		}
 		if !arrow.TypeEqual(f.Type, v.DataType()) {
 			return fmt.Errorf("%s value for field %s had incorrect type of %s", dt, f, v.DataType())
 		}
@@ -607,7 +689,7 @@ func (s *SparseUnion) Validate() (err error) {
 func (s *SparseUnion) ValidateFull() (err error) {
 	dt := s.Type.(*arrow.SparseUnionType)
 	if dt.NumFields() != len(s.Value) {
-		return fmt.Errorf("sparse union scalar value had %d fields but type has %d fields", dt.NumFields(), len(s.Value))
+		return fmt.Errorf("sparse union scalar value had %d fields but type has %d fields", len(s.Value), dt.NumFields())
 	}
 
 	if s.TypeCode < 0 || int(s.TypeCode) >= len(dt.ChildIDs()) || dt.ChildIDs()[s.TypeCode] == arrow.InvalidUnionChildID {
@@ -616,6 +698,9 @@ func (s *SparseUnion) ValidateFull() (err error) {
 
 	for i, f := range dt.Fields() {
 		v := s.Value[i]
+		if v == nil {
+			return fmt.Errorf("%s value for field %s is missing", dt, f)
+		}
 		if !arrow.TypeEqual(f.Type, v.DataType()) {
 			return fmt.Errorf("%s value for field %s had incorrect type of %s", dt, f, v.DataType())
 		}
@@ -703,6 +788,9 @@ func (s *DenseUnion) Validate() (err error) {
 	if s.TypeCode < 0 || int(s.TypeCode) >= len(dt.ChildIDs()) || dt.ChildIDs()[s.TypeCode] == arrow.InvalidUnionChildID {
 		return fmt.Errorf("%s scalar has invalid type code %d", dt, s.TypeCode)
 	}
+	if s.Value == nil {
+		return fmt.Errorf("%s scalar with type code %d doesn't have an underlying value", s.Type, s.TypeCode)
+	}
 	fieldType := dt.Fields()[dt.ChildIDs()[s.TypeCode]].Type
 	if !arrow.TypeEqual(fieldType, s.Value.DataType()) {
 		return fmt.Errorf("%s scalar with type code %d should have an underlying value of type %s, got %s",
@@ -715,6 +803,9 @@ func (s *DenseUnion) ValidateFull() error {
 	dt := s.Type.(*arrow.DenseUnionType)
 	if s.TypeCode < 0 || int(s.TypeCode) >= len(dt.ChildIDs()) || dt.ChildIDs()[s.TypeCode] == arrow.InvalidUnionChildID {
 		return fmt.Errorf("%s scalar has invalid type code %d", dt, s.TypeCode)
+	}
+	if s.Value == nil {
+		return fmt.Errorf("%s scalar with type code %d doesn't have an underlying value", s.Type, s.TypeCode)
 	}
 	fieldType := dt.Fields()[dt.ChildIDs()[s.TypeCode]].Type
 	if !arrow.TypeEqual(fieldType, s.Value.DataType()) {
@@ -822,6 +913,7 @@ func (s *RunEndEncoded) CastTo(to arrow.DataType) (Scalar, error) {
 	}
 
 	if arrow.TypeEqual(s.Type, to) {
+		s.Retain()
 		return s, nil
 	}
 

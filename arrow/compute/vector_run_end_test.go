@@ -30,8 +30,8 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
-	"github.com/apache/arrow-go/v18/arrow/internal/testing/gen"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/internal/testing/gen"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -148,6 +148,43 @@ func (suite *RunEndEncodeDecodeSuite) TestEncodeWithOffset() {
 	assertDatumsEqual(suite.T(), &compute.ArrayDatum{Value: expectedOffset}, result, nil, nil)
 }
 
+func (suite *RunEndEncodeDecodeSuite) TestEncodeWithoutValidityBitmap() {
+	// skip chunked examples for ease of testing
+	expected, ok := suite.expected.(*compute.ArrayDatum)
+	if !ok {
+		suite.T().SkipNow()
+	}
+
+	input := suite.input.(*compute.ArrayDatum)
+	if input.Len() == 0 || input.NullN() != 0 {
+		suite.T().SkipNow()
+	}
+
+	// arrays with no nulls may omit the validity bitmap entirely, as
+	// arrays read from IPC or produced by Concatenate often do
+	buffers := append([]*memory.Buffer{nil}, input.Value.Buffers()[1:]...)
+	noValidity := array.NewData(input.Type(), int(input.Len()), buffers,
+		input.Value.Children(), 0, input.Value.Offset())
+	defer noValidity.Release()
+
+	for _, offset := range []int64{0, 1} {
+		suite.Run(fmt.Sprintf("offset=%d", offset), func() {
+			in := array.NewSliceData(noValidity, offset, int64(noValidity.Len()))
+			defer in.Release()
+			want := array.NewSliceData(expected.Value, offset, expected.Len())
+			defer want.Release()
+
+			result, err := compute.RunEndEncode(suite.ctx,
+				compute.RunEndEncodeOptions{RunEndType: suite.runEndType},
+				&compute.ArrayDatum{Value: in})
+			suite.Require().NoError(err)
+			defer result.Release()
+
+			assertDatumsEqual(suite.T(), &compute.ArrayDatum{Value: want}, result, nil, nil)
+		})
+	}
+}
+
 func (suite *RunEndEncodeDecodeSuite) TestDecodeWithOffset() {
 	// skip chunked examples for ease of testing
 	expected, ok := suite.expected.(*compute.ArrayDatum)
@@ -172,6 +209,40 @@ func (suite *RunEndEncodeDecodeSuite) TestDecodeWithOffset() {
 	defer result.Release()
 
 	assertDatumsEqual(suite.T(), &compute.ArrayDatum{Value: inputOffset}, result, nil, nil)
+}
+
+func (suite *RunEndEncodeDecodeSuite) TestDecodeSliceEndingMidRun() {
+	// skip chunked examples for ease of testing
+	expected, ok := suite.expected.(*compute.ArrayDatum)
+	if !ok {
+		suite.T().SkipNow()
+	}
+
+	input := suite.input.(*compute.ArrayDatum)
+	if input.Len() < 2 {
+		suite.T().SkipNow()
+	}
+
+	// drop the last logical value so that the slice ends before the
+	// last run end, with and without a leading offset
+	for _, bounds := range [][2]int64{{0, input.Len() - 1}, {1, input.Len() - 1}} {
+		if bounds[0] >= bounds[1] {
+			continue
+		}
+		suite.Run(fmt.Sprintf("slice[%d:%d]", bounds[0], bounds[1]), func() {
+			expectedSlice := array.NewSliceData(expected.Value, bounds[0], bounds[1])
+			defer expectedSlice.Release()
+			inputSlice := array.NewSliceData(input.Value, bounds[0], bounds[1])
+			defer inputSlice.Release()
+
+			result, err := compute.RunEndDecode(suite.ctx, &compute.ArrayDatum{Value: expectedSlice})
+			suite.Require().NoError(err)
+			defer result.Release()
+
+			assertDatumsEqual(suite.T(), &compute.ArrayDatum{Value: inputSlice}, result, nil, nil)
+			suite.Equal(int64(inputSlice.NullN()), result.(*compute.ArrayDatum).NullN())
+		})
+	}
 }
 
 func (suite *RunEndEncodeDecodeSuite) TestDecodeWithChildOffset() {
@@ -307,7 +378,7 @@ func benchRunEndEncode(b *testing.B, sz int, nullProb float64, runEndType, value
 			rng = gen.NewRandomArrayGenerator(seed, mem)
 		)
 
-		values := rng.ArrayOf(valueType.ID(), int64(sz), nullProb)
+		values := rng.ArrayOf(valueType, int64(sz), nullProb)
 		b.Cleanup(func() {
 			values.Release()
 		})
@@ -349,7 +420,7 @@ func benchRunEndDecode(b *testing.B, sz int, nullProb float64, runEndType, value
 			rng = gen.NewRandomArrayGenerator(seed, mem)
 		)
 
-		values := rng.ArrayOf(valueType.ID(), int64(sz), nullProb)
+		values := rng.ArrayOf(valueType, int64(sz), nullProb)
 		b.Cleanup(func() {
 			values.Release()
 		})

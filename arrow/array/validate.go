@@ -95,7 +95,7 @@ func validateArray(arr arrow.Array, full bool, path string) error {
 		dictData := data.dictionary
 		if dictData != nil {
 			dt := data.DataType().(*arrow.DictionaryType)
-			indexData := NewData(dt.IndexType, data.length, data.buffers, nil, data.nulls, data.offset)
+			indexData := NewData(dt.IndexType, data.length, data.buffers, nil, data.NullN(), data.offset)
 			err := checkIndexBounds(indexData, uint64(dictData.Len()))
 			indexData.Release()
 			if err != nil {
@@ -139,7 +139,8 @@ func validateArray(arr arrow.Array, full bool, path string) error {
 }
 
 func validateNullCount(data *Data) error {
-	if data.nulls == UnknownNullCount {
+	nulls := data.NullN()
+	if nulls == UnknownNullCount {
 		return nil
 	}
 
@@ -155,8 +156,8 @@ func validateNullCount(data *Data) error {
 		}
 	}
 
-	if actualNulls != data.nulls {
-		return fmt.Errorf("arrow/array: null count value (%d) does not match actual number of nulls in array (%d)", data.nulls, actualNulls)
+	if actualNulls != nulls {
+		return fmt.Errorf("arrow/array: null count value (%d) does not match actual number of nulls in array (%d)", nulls, actualNulls)
 	}
 	return nil
 }
@@ -178,8 +179,9 @@ func validateArrayData(data *Data) error {
 	if data.length < 0 {
 		return fmt.Errorf("arrow/array: array length is negative: %d", data.length)
 	}
-	if data.nulls < UnknownNullCount || data.nulls > data.length {
-		return fmt.Errorf("arrow/array: invalid null count %d for length %d", data.nulls, data.length)
+	nulls := data.NullN()
+	if nulls < UnknownNullCount || nulls > data.length {
+		return fmt.Errorf("arrow/array: invalid null count %d for length %d", nulls, data.length)
 	}
 
 	end := int64(data.offset) + int64(data.length)

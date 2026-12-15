@@ -41,7 +41,8 @@ type PageWriter interface {
 	// Closes the current page, flushing any buffered data pages/dictionary pages
 	// based on the input parameters. Subsequent calls have no effect.
 	Close(hasDict, fallback bool) error
-	// Write the provided datapage out to the underlying writer
+	// Write the provided datapage out to the underlying writer.
+	// The slice returned by page.Data() is only valid until WriteDataPage returns.
 	WriteDataPage(page DataPage) (int64, error)
 	// Write the provided dictionary page out to the underlying writer
 	WriteDictionaryPage(page *DictionaryPage) (int64, error)
@@ -287,14 +288,29 @@ func (pw *serializedPageWriter) DataPageoffset() int64        { return pw.dataPa
 func (pw *serializedPageWriter) TotalCompressedSize() int64   { return pw.totalCompressed }
 func (pw *serializedPageWriter) TotalUncompressedSize() int64 { return pw.totalUncompressed }
 
+const maxPooledDictCompressCap = 4 << 20
+
+var dictCompressBufPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
+}
+
+func putDictCompressBuf(buf *bytes.Buffer) {
+	if buf.Cap() <= maxPooledDictCompressCap {
+		buf.Reset()
+		dictCompressBufPool.Put(buf)
+	}
+}
+
 func (pw *serializedPageWriter) WriteDictionaryPage(page *DictionaryPage) (int64, error) {
 	uncompressed := len(page.Data())
 
 	var data []byte
 	if pw.HasCompressor() {
-		var buffer bytes.Buffer
-		data = pw.Compress(&buffer, page.Data())
-		// data = buffer.Bytes()
+		buf := dictCompressBufPool.Get().(*bytes.Buffer)
+		defer putDictCompressBuf(buf)
+		data = pw.Compress(buf, page.Data())
 	} else {
 		data = page.Data()
 	}

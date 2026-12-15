@@ -25,6 +25,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"sync"
 
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -75,12 +76,13 @@ type IndexLocation struct {
 type ColumnChunkMetaData struct {
 	column        *format.ColumnChunk
 	columnMeta    *format.ColumnMetaData
-	decryptedMeta format.ColumnMetaData
+	decryptedMeta *format.ColumnMetaData
 	descr         *schema.Column
 	writerVersion *AppVersion
 	encodings     []parquet.Encoding
-	encodingStats []format.PageEncodingStats
-	possibleStats TypedStatistics
+	statsOnce     sync.Once
+	statsSet      bool
+	statsErr      error
 	mem           memory.Allocator
 }
 
@@ -113,10 +115,11 @@ func NewColumnChunkMetaData(column *format.ColumnChunk, descr *schema.Column, wr
 				if err != nil {
 					return nil, fmt.Errorf("decrypting column metadata: %w", err)
 				}
-				if _, err := thrift.DeserializeThrift(&c.decryptedMeta, decrypted); err != nil {
+				c.decryptedMeta = &format.ColumnMetaData{}
+				if _, err := thrift.DeserializeThrift(c.decryptedMeta, decrypted); err != nil {
 					return nil, err
 				}
-				c.columnMeta = &c.decryptedMeta
+				c.columnMeta = c.decryptedMeta
 			} else {
 				return nil, errors.New("cannot decrypt column metadata. file decryption not setup correctly")
 			}
@@ -125,11 +128,11 @@ func NewColumnChunkMetaData(column *format.ColumnChunk, descr *schema.Column, wr
 	if c.columnMeta == nil {
 		return nil, errors.New("column chunk metadata is missing")
 	}
-	for _, enc := range c.columnMeta.Encodings {
-		c.encodings = append(c.encodings, parquet.Encoding(enc))
-	}
-	for _, enc := range c.columnMeta.EncodingStats {
-		c.encodingStats = append(c.encodingStats, *enc)
+	if len(c.columnMeta.Encodings) > 0 {
+		c.encodings = make([]parquet.Encoding, len(c.columnMeta.Encodings))
+		for i, enc := range c.columnMeta.Encodings {
+			c.encodings[i] = parquet.Encoding(enc)
+		}
 	}
 	return c, nil
 }
@@ -163,15 +166,16 @@ func (c *ColumnChunkMetaData) Compression() compress.Compression {
 	return compress.Compression(c.columnMeta.Codec)
 }
 
-// Encodings returns the list of different encodings used in this chunk
+// Encodings returns the list of different encodings used in this chunk.
+// The returned slice is shared and read-only; callers must not modify its elements.
 func (c *ColumnChunkMetaData) Encodings() []parquet.Encoding { return c.encodings }
 
 // EncodingStats connects the order of encodings based on the list of pages and types
 func (c *ColumnChunkMetaData) EncodingStats() []PageEncodingStats {
-	ret := make([]PageEncodingStats, len(c.encodingStats))
-	for idx := range ret {
-		ret[idx].Encoding = parquet.Encoding(c.encodingStats[idx].Encoding)
-		ret[idx].PageType = c.encodingStats[idx].PageType
+	ret := make([]PageEncodingStats, len(c.columnMeta.EncodingStats))
+	for idx, enc := range c.columnMeta.EncodingStats {
+		ret[idx].Encoding = parquet.Encoding(enc.Encoding)
+		ret[idx].PageType = enc.PageType
 	}
 	return ret
 }
@@ -240,26 +244,36 @@ func (c *ColumnChunkMetaData) BloomFilterLength() int32 {
 	return c.columnMeta.GetBloomFilterLength()
 }
 
+func (c *ColumnChunkMetaData) evalStatsSet() (bool, TypedStatistics, error) {
+	if !c.columnMeta.IsSetStatistics() || c.descr.SortOrder() == schema.SortUNKNOWN {
+		return false, nil, nil
+	}
+
+	var localStats TypedStatistics
+	c.statsOnce.Do(func() {
+		possibleStats := makeColumnStats(c.columnMeta, c.descr, c.mem)
+		encoded, err := possibleStats.Encode()
+		if err != nil {
+			c.statsErr = err
+			return
+		}
+		c.statsSet = c.writerVersion.HasCorrectStatistics(c.Type(), c.descr.LogicalType(), encoded, c.descr.SortOrder())
+		if c.statsSet {
+			localStats = possibleStats
+		}
+	})
+
+	return c.statsSet, localStats, c.statsErr
+}
+
 // StatsSet returns true only if there are statistics set in the metadata and the column
 // descriptor has a sort order that is not SortUnknown
 //
 // It also checks the writer version to ensure that it was not written by a version
 // of parquet which is known to have incorrect stat computations.
 func (c *ColumnChunkMetaData) StatsSet() (bool, error) {
-	if !c.columnMeta.IsSetStatistics() || c.descr.SortOrder() == schema.SortUNKNOWN {
-		return false, nil
-	}
-
-	if c.possibleStats == nil {
-		c.possibleStats = makeColumnStats(c.columnMeta, c.descr, c.mem)
-	}
-
-	encoded, err := c.possibleStats.Encode()
-	if err != nil {
-		return false, err
-	}
-
-	return c.writerVersion.HasCorrectStatistics(c.Type(), c.descr.LogicalType(), encoded, c.descr.SortOrder()), nil
+	ok, _, err := c.evalStatsSet()
+	return ok, err
 }
 
 // GeoStatistics returns the geospatial statistics (bounding box and geometry
@@ -286,15 +300,14 @@ func (c *ColumnChunkMetaData) Equals(other *ColumnChunkMetaData) bool {
 
 // Statistics can return nil if there are no stats in this metadata
 func (c *ColumnChunkMetaData) Statistics() (TypedStatistics, error) {
-	ok, err := c.StatsSet()
-	if err != nil {
+	ok, stats, err := c.evalStatsSet()
+	if err != nil || !ok {
 		return nil, err
 	}
-
-	if ok {
-		return c.possibleStats, nil
+	if stats != nil {
+		return stats, nil
 	}
-	return nil, nil
+	return makeColumnStats(c.columnMeta, c.descr, c.mem), nil
 }
 
 // ColumnChunkMetaDataBuilder is used during writing to construct metadata
@@ -308,6 +321,11 @@ type ColumnChunkMetaDataBuilder struct {
 	compressedSize   int64
 	uncompressedSize int64
 	fileOffset       int64
+
+	// encryptedMeta is the full column metadata that was serialized into
+	// EncryptedColumnMetadata, kept so the bloom filter location can be added
+	// to it once the bloom filters are written.
+	encryptedMeta *format.ColumnMetaData
 }
 
 func NewColumnChunkMetaDataBuilder(props *parquet.WriterProperties, column *schema.Column) *ColumnChunkMetaDataBuilder {
@@ -417,15 +435,15 @@ func (c *ColumnChunkMetaDataBuilder) Finish(info ChunkMetaInfo, hasDict, dictFal
 	c.chunk.MetaData.TotalUncompressedSize = info.UncompressedSize
 	c.chunk.MetaData.TotalCompressedSize = info.CompressedSize
 
-	// no matter the configuration, the maximum number of thrift encodings we'll
+	// In the common case, the number of Thrift encodings we will
 	// populate is going to be 3:
 	// 	1. potential dictionary index encoding
 	//	2. page encoding
 	//	3. RLE for repetition and definition levels
 	// so let's preallocate a capacity of 3 but initialize the slice at 0 len
-	const maxEncodings = 3
+	const typicalEncodings = 3
 
-	thriftEncodings := make([]format.Encoding, 0, maxEncodings)
+	thriftEncodings := make([]format.Encoding, 0, typicalEncodings)
 	if hasDict {
 		thriftEncodings = append(thriftEncodings, format.Encoding(c.props.DictionaryIndexEncoding()))
 		if c.props.Version() == parquet.V1_0 {
@@ -433,10 +451,15 @@ func (c *ColumnChunkMetaDataBuilder) Finish(info ChunkMetaInfo, hasDict, dictFal
 		} else {
 			thriftEncodings = append(thriftEncodings, format.Encoding(c.props.DictionaryPageEncoding()))
 		}
+		for _, e := range slices.Sorted(maps.Keys(encStats.DataEncodingStats)) {
+			if enc := format.Encoding(e); !slices.Contains(thriftEncodings, enc) {
+				thriftEncodings = append(thriftEncodings, enc)
+			}
+		}
 	} else if len(encStats.DataEncodingStats) > 0 {
 		// List what the data pages used rather than what was asked for: a
 		// writer whose dictionary was dropped before its first page writes
-		// PLAIN pages whatever encoding the properties name.
+		// pages using the fallback encoding, not the original encoding.
 		for _, e := range slices.Sorted(maps.Keys(encStats.DataEncodingStats)) {
 			thriftEncodings = append(thriftEncodings, format.Encoding(e))
 		}
@@ -449,26 +472,25 @@ func (c *ColumnChunkMetaDataBuilder) Finish(info ChunkMetaInfo, hasDict, dictFal
 	if !slices.Contains(thriftEncodings, format.Encoding_RLE) {
 		thriftEncodings = append(thriftEncodings, format.Encoding_RLE)
 	}
-	// Only PLAIN encoding is supported for fallback in V1
-	// TODO(zeroshade): Use user specified encoding for V2
-	if dictFallback && !slices.Contains(thriftEncodings, format.Encoding_PLAIN) {
+	// Older direct callers may omit page encoding stats entirely.
+	if dictFallback && len(encStats.DataEncodingStats) == 0 && !slices.Contains(thriftEncodings, format.Encoding_PLAIN) {
 		thriftEncodings = append(thriftEncodings, format.Encoding_PLAIN)
 	}
 	c.chunk.MetaData.Encodings = thriftEncodings
 
 	thriftEncodingStats := make([]*format.PageEncodingStats, 0, len(encStats.DictEncodingStats)+len(encStats.DataEncodingStats))
-	for k, v := range encStats.DictEncodingStats {
+	for _, k := range slices.Sorted(maps.Keys(encStats.DictEncodingStats)) {
 		thriftEncodingStats = append(thriftEncodingStats, &format.PageEncodingStats{
 			PageType: format.PageType_DICTIONARY_PAGE,
 			Encoding: format.Encoding(k),
-			Count:    v,
+			Count:    encStats.DictEncodingStats[k],
 		})
 	}
-	for k, v := range encStats.DataEncodingStats {
+	for _, k := range slices.Sorted(maps.Keys(encStats.DataEncodingStats)) {
 		thriftEncodingStats = append(thriftEncodingStats, &format.PageEncodingStats{
 			PageType: format.PageType_DATA_PAGE,
 			Encoding: format.Encoding(k),
-			Count:    v,
+			Count:    encStats.DataEncodingStats[k],
 		})
 	}
 	c.chunk.MetaData.EncodingStats = thriftEncodingStats
@@ -496,14 +518,11 @@ func (c *ColumnChunkMetaDataBuilder) PopulateCryptoData(encryptor encryption.Enc
 			// Serialize and encrypt ColumnMetadata separately
 			// Thrift-serialize the ColumnMetaData structure,
 			// encrypt it with the column key, and write to encrypted_column_metadata
-			serializer := thrift.NewThriftSerializer()
-			data, err := serializer.Write(context.Background(), c.chunk.MetaData)
-			if err != nil {
+			fullMeta := *c.chunk.MetaData
+			c.encryptedMeta = &fullMeta
+			if err := c.encryptColumnMetadata(encryptor); err != nil {
 				return err
 			}
-			var buf bytes.Buffer
-			encryptor.Encrypt(&buf, data)
-			c.chunk.EncryptedColumnMetadata = buf.Bytes()
 
 			if encryptedFooter {
 				c.compressedSize = c.chunk.MetaData.GetTotalCompressedSize()
@@ -518,6 +537,37 @@ func (c *ColumnChunkMetaDataBuilder) PopulateCryptoData(encryptor encryption.Enc
 		}
 	}
 	return nil
+}
+
+func (c *ColumnChunkMetaDataBuilder) encryptColumnMetadata(encryptor encryption.Encryptor) error {
+	serializer := thrift.NewThriftSerializer()
+	data, err := serializer.Write(context.Background(), c.encryptedMeta)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	encryptor.Encrypt(&buf, data)
+	c.chunk.EncryptedColumnMetadata = buf.Bytes()
+	return nil
+}
+
+// setBloomFilterLocation records the offset and length of the column's bloom
+// filter. If the column metadata is encrypted separately, it is encrypted again
+// with the given encryptor so the encrypted copy includes the location.
+func (c *ColumnChunkMetaDataBuilder) setBloomFilterLocation(offset int64, length int32, encryptor encryption.Encryptor) error {
+	if c.chunk.MetaData != nil {
+		c.chunk.MetaData.BloomFilterOffset = &offset
+		c.chunk.MetaData.BloomFilterLength = &length
+	}
+	if c.encryptedMeta == nil {
+		return nil
+	}
+	if encryptor == nil {
+		return fmt.Errorf("parquet: missing metadata encryptor for column %q", c.column.Path())
+	}
+	c.encryptedMeta.BloomFilterOffset = &offset
+	c.encryptedMeta.BloomFilterLength = &length
+	return c.encryptColumnMetadata(encryptor)
 }
 
 // WriteTo will always return 0 as the int64 since the thrift writer library

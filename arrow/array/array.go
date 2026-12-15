@@ -63,10 +63,16 @@ func (a *array) DataType() arrow.DataType { return a.data.dtype }
 
 // NullN returns the number of null values in the array.
 func (a *array) NullN() int {
-	if a.data.nulls < 0 {
-		a.data.nulls = a.data.length - bitutil.CountSetBits(a.nullBitmapBytes, a.data.offset, a.data.length)
+	if nulls := a.data.nulls.Load(); nulls >= 0 {
+		return int(nulls)
 	}
-	return a.data.nulls
+	return a.countNulls()
+}
+
+func (a *array) countNulls() int {
+	nulls := a.data.length - bitutil.CountSetBits(a.nullBitmapBytes, a.data.offset, a.data.length)
+	a.data.nulls.Store(int64(nulls))
+	return nulls
 }
 
 // NullBitmapBytes returns a byte slice of the validity bitmap.

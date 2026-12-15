@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -315,7 +316,7 @@ func BenchmarkMemoTable(b *testing.B) {
 
 			b.Run("xxh3", func(b *testing.B) {
 				for i := 0; i < b.N; i++ {
-					tbl := hashing.NewBinaryMemoTable(0, -1, array.NewBinaryBuilder(memory.DefaultAllocator, arrow.BinaryTypes.Binary))
+					tbl := hashing.NewBinaryMemoTable(memory.DefaultAllocator, 0, -1)
 					for _, v := range values {
 						tbl.GetOrInsert(v)
 					}
@@ -382,7 +383,7 @@ func BenchmarkMemoTableAllUnique(b *testing.B) {
 
 			b.Run("xxh3", func(b *testing.B) {
 				for i := 0; i < b.N; i++ {
-					tbl := hashing.NewBinaryMemoTable(0, -1, array.NewBinaryBuilder(memory.DefaultAllocator, arrow.BinaryTypes.Binary))
+					tbl := hashing.NewBinaryMemoTable(memory.DefaultAllocator, 0, -1)
 					for _, v := range values {
 						tbl.GetOrInsert(v)
 					}
@@ -421,6 +422,45 @@ func BenchmarkEncodeDictByteArray(b *testing.B) {
 		enc := encoding.NewEncoder(parquet.Types.ByteArray, parquet.Encodings.PlainDict, true, col, memory.DefaultAllocator).(*encoding.DictByteArrayEncoder)
 		enc.Put(values)
 		enc.WriteDict(out)
+	}
+}
+
+func BenchmarkEncodeDictByteArrayPutArrow(b *testing.B) {
+	const (
+		nunique = 100
+		minLen  = 8
+		maxLen  = 32
+		nvalues = 65535
+	)
+
+	rng := rand.New(rand.NewPCG(0, 0))
+	dict := make([][]byte, nunique)
+	for i := range dict {
+		n := minLen + rng.IntN(maxLen-minLen+1)
+		buf := make([]byte, n)
+		for j := range buf {
+			buf[j] = byte('a' + rng.IntN(26))
+		}
+		dict[i] = buf
+	}
+
+	offsets := make([]int32, nvalues+1)
+	data := make([]byte, 0, nvalues*maxLen)
+	for i := range nvalues {
+		data = append(data, dict[rng.IntN(nunique)]...)
+		offsets[i+1] = int32(len(data))
+	}
+	col := schema.NewColumn(schema.NewByteArrayNode("bytearray", parquet.Repetitions.Required, -1), 0, 0)
+
+	out := make([]byte, nunique*(maxLen+arrow.Uint32SizeBytes))
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		enc := encoding.NewEncoder(parquet.Types.ByteArray, parquet.Encodings.PlainDict, true, col, memory.DefaultAllocator).(*encoding.DictByteArrayEncoder)
+		enc.PutArrow(data, offsets)
+		enc.WriteDict(out)
+		enc.Release()
 	}
 }
 
@@ -1320,7 +1360,7 @@ func BenchmarkMemoTableNullHandling(b *testing.B) {
 
 		b.Run("xxh3", func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
-				tbl := hashing.NewBinaryMemoTable(0, -1, array.NewBinaryBuilder(memory.DefaultAllocator, arrow.BinaryTypes.Binary))
+				tbl := hashing.NewBinaryMemoTable(memory.DefaultAllocator, 0, -1)
 				tbl.GetOrInsertNull()
 				for _, v := range values {
 					tbl.GetOrInsert(v)

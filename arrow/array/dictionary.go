@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -56,8 +58,10 @@ import (
 type Dictionary struct {
 	array
 
-	indices arrow.Array
-	dict    arrow.Array
+	indices  arrow.Array
+	dictDone atomic.Bool
+	dictMu   sync.Mutex
+	dict     arrow.Array
 }
 
 const maxDictionaryIndexValidRuns = 8
@@ -172,7 +176,7 @@ func checkIndexBounds(indices *Data, upperlimit uint64) error {
 
 	var validBits []byte
 	var validRuns dictionaryIndexValidRuns
-	if indices.buffers[0] != nil && indices.nulls != 0 {
+	if indices.buffers[0] != nil && indices.NullN() != 0 {
 		validBits = indices.buffers[0].Bytes()
 		// Run-based min/max is useful for clustered validity. Fragmented
 		// bitmaps retain the whole-slice fast path below.
@@ -414,16 +418,29 @@ func (d *Dictionary) setData(data *Data) {
 		debug.Assert(arrow.TypeEqual(dictType.ValueType, data.dictionary.DataType()), "mismatched dictionary value types")
 	}
 
-	indexData := NewData(dictType.IndexType, data.length, data.buffers, data.childData, data.nulls, data.offset)
+	indexData := NewData(dictType.IndexType, data.length, data.buffers, data.childData, data.NullN(), data.offset)
 	defer indexData.Release()
 	d.indices = MakeFromData(indexData)
 }
 
 // Dictionary returns the values array that makes up the dictionary for this
-// array.
+// array. It returns nil for an empty dictionary array with no dictionary data.
 func (d *Dictionary) Dictionary() arrow.Array {
-	if d.dict == nil {
+	if d.dictDone.Load() {
+		return d.dict
+	}
+	return d.loadDictionary()
+}
+
+func (d *Dictionary) loadDictionary() arrow.Array {
+	if d.data.dictionary == nil {
+		return nil
+	}
+	d.dictMu.Lock()
+	defer d.dictMu.Unlock()
+	if !d.dictDone.Load() {
 		d.dict = MakeFromData(d.data.dictionary)
+		d.dictDone.Store(true)
 	}
 	return d.dict
 }
@@ -622,14 +639,9 @@ func createMemoTable(mem memory.Allocator, dt arrow.DataType) (ret hashing.MemoT
 	case arrow.FLOAT64:
 		ret = hashing.NewMemoTable[float64](0)
 	case arrow.BINARY, arrow.BINARY_VIEW, arrow.FIXED_SIZE_BINARY, arrow.DECIMAL32, arrow.DECIMAL64,
-		arrow.DECIMAL128, arrow.DECIMAL256, arrow.INTERVAL_DAY_TIME, arrow.INTERVAL_MONTH_DAY_NANO:
-		ret = hashing.NewBinaryMemoTable(0, 0, NewBinaryBuilder(mem, arrow.BinaryTypes.Binary))
-	case arrow.LARGE_BINARY:
-		ret = hashing.NewBinaryMemoTable(0, 0, NewBinaryBuilder(mem, arrow.BinaryTypes.LargeBinary))
-	case arrow.STRING, arrow.STRING_VIEW:
-		ret = hashing.NewBinaryMemoTable(0, 0, NewBinaryBuilder(mem, arrow.BinaryTypes.String))
-	case arrow.LARGE_STRING:
-		ret = hashing.NewBinaryMemoTable(0, 0, NewBinaryBuilder(mem, arrow.BinaryTypes.LargeString))
+		arrow.DECIMAL128, arrow.DECIMAL256, arrow.INTERVAL_DAY_TIME, arrow.INTERVAL_MONTH_DAY_NANO,
+		arrow.LARGE_BINARY, arrow.STRING, arrow.STRING_VIEW, arrow.LARGE_STRING:
+		ret = hashing.NewBinaryMemoTable(mem, 0, 0)
 	case arrow.NULL:
 	default:
 		err = fmt.Errorf("unimplemented dictionary value type, %s", dt)
@@ -713,13 +725,11 @@ func createBinaryDictBuilder(mem memory.Allocator, idxbldr IndexBuilder, memo ha
 		case *LargeString, *LargeBinary, *StringView, *BinaryView:
 			valfn := getvalFn(v)
 			for i := 0; i < v.Len(); i++ {
-				var err error
 				if v.IsNull(i) {
-					err = ret.insertDictBytes(nil)
-				} else {
-					err = ret.insertDictValue(valfn(i))
+					ret.memoTable.GetOrInsertNull()
+					continue
 				}
-				if err != nil {
+				if err := ret.insertDictValue(valfn(i)); err != nil {
 					panic(err)
 				}
 			}
@@ -1378,10 +1388,15 @@ func (b *dictBuilder[T]) Append(v T) error {
 
 type arrValues[T arrow.ValueType] interface {
 	Values() []T
+	IsNull(int) bool
 }
 
 func (b *dictBuilder[T]) InsertDictValues(arr arrValues[T]) (err error) {
-	for _, v := range arr.Values() {
+	for i, v := range arr.Values() {
+		if arr.IsNull(i) {
+			b.memoTable.GetOrInsertNull()
+			continue
+		}
 		if err = b.insertDictValue(v); err != nil {
 			break
 		}
@@ -1440,6 +1455,10 @@ func (b *BinaryDictionaryBuilder) InsertDictValues(arr *Binary) (err error) {
 	}
 
 	for i := 0; i < arr.Len(); i++ {
+		if arr.IsNull(i) {
+			b.memoTable.GetOrInsertNull()
+			continue
+		}
 		if err = b.insertDictBytes(arr.Value(i)); err != nil {
 			break
 		}
@@ -1453,6 +1472,10 @@ func (b *BinaryDictionaryBuilder) InsertStringDictValues(arr *String) (err error
 	}
 
 	for i := 0; i < arr.Len(); i++ {
+		if arr.IsNull(i) {
+			b.memoTable.GetOrInsertNull()
+			continue
+		}
 		if err = b.insertDictValue(arr.Value(i)); err != nil {
 			break
 		}
@@ -1528,8 +1551,10 @@ func (b *fixedSizeDictionaryBuilder[T]) Append(v T) error {
 
 func (b *fixedSizeDictionaryBuilder[T]) InsertDictValues(arr arrValues[T]) (err error) {
 	data := arrow.GetBytes(arr.Values())
-	for len(data) > 0 {
-		if err = b.insertDictBytes(data[:b.byteWidth]); err != nil {
+	for i := 0; len(data) > 0; i++ {
+		if arr.IsNull(i) {
+			b.memoTable.GetOrInsertNull()
+		} else if err = b.insertDictBytes(data[:b.byteWidth]); err != nil {
 			break
 		}
 		data = data[b.byteWidth:]
@@ -1558,8 +1583,10 @@ func (b *FixedSizeBinaryDictionaryBuilder) InsertDictValues(arr *FixedSizeBinary
 		end = (arr.data.offset + arr.data.length) * b.byteWidth
 	)
 	data := arr.valueBytes[beg:end]
-	for len(data) > 0 {
-		if err = b.insertDictValue(data[:b.byteWidth]); err != nil {
+	for i := 0; i < arr.Len(); i++ {
+		if arr.IsNull(i) {
+			b.memoTable.GetOrInsertNull()
+		} else if err = b.insertDictValue(data[:b.byteWidth]); err != nil {
 			break
 		}
 		data = data[b.byteWidth:]
@@ -1795,7 +1822,7 @@ type binaryUnifier struct {
 func NewBinaryDictionaryUnifier(alloc memory.Allocator) DictionaryUnifier {
 	return &binaryUnifier{
 		mem:       alloc,
-		memoTable: hashing.NewBinaryMemoTable(0, 0, NewBinaryBuilder(alloc, arrow.BinaryTypes.Binary)),
+		memoTable: hashing.NewBinaryMemoTable(alloc, 0, 0),
 	}
 }
 

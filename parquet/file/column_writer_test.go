@@ -85,6 +85,44 @@ func (m *mockpagewriter) SetIndexBuilders(colidx metadata.ColumnIndexBuilder, of
 	m.Called(colidx, offsetidx)
 }
 
+func TestColumnChunkBoundsObserverStandalone(t *testing.T) {
+	sc := schema.NewSchema(newSingleColumnSchema(t))
+	for _, tc := range []struct {
+		name  string
+		typed bool
+	}{
+		{"generic constructor", false},
+		{"typed constructor", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			props := parquet.NewWriterProperties(
+				parquet.WithDictionaryDefault(false),
+				parquet.WithColumnChunkBoundsObserver(func(bounds parquet.ColumnChunkBounds) {
+					calls++
+					require.Equal(t, -1, bounds.RowGroup)
+					require.Equal(t, -1, bounds.Column)
+				}),
+			)
+			meta := metadata.NewColumnChunkMetaDataBuilder(props, sc.Column(0))
+			pager, err := file.NewPageWriter(&utils.TellWrapper{Writer: new(bytes.Buffer)}, compress.Codecs.Uncompressed,
+				compress.DefaultCompressionLevel, meta, 0, 0, props.Allocator(), false, nil, nil)
+			require.NoError(t, err)
+
+			var w *file.Int32ColumnChunkWriter
+			if tc.typed {
+				w = file.NewInt32ColumnChunkWriter(meta, pager, false, parquet.Encodings.Plain, props)
+			} else {
+				w = file.NewColumnChunkWriter(meta, pager, props).(*file.Int32ColumnChunkWriter)
+			}
+			_, err = w.WriteBatch([]int32{1}, nil, nil)
+			require.NoError(t, err)
+			require.NoError(t, w.Close())
+			require.Equal(t, 1, calls)
+		})
+	}
+}
+
 func TestWriteDataPageV1NumValues(t *testing.T) {
 	sc := schema.NewSchema(schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
 		schema.Must(schema.ListOf(
@@ -1257,6 +1295,30 @@ func TestFixedLenByteArrayDeltaByteArrayRejectsWrongLength(t *testing.T) {
 
 			err = tt.write(cw.(*file.FixedLenByteArrayColumnChunkWriter))
 			require.ErrorContains(t, err, "parquet: FLBA type requires fixed-length 4 but got 3")
+		})
+	}
+}
+
+// TestFlushCurrentPageWithoutBufferedValues checks that flushing twice in a row
+// writes a single page: the second flush, with nothing buffered, used to write
+// an empty data page, or panic for an optional column with V1 data pages.
+func TestFlushCurrentPageWithoutBufferedValues(t *testing.T) {
+	for _, rep := range []parquet.Repetition{parquet.Repetitions.Required, parquet.Repetitions.Optional} {
+		t.Run(rep.String(), func(t *testing.T) {
+			sc := schema.NewSchema(schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
+				schema.NewInt32Node("v", rep, -1),
+			}, -1)))
+			props := parquet.NewWriterProperties(parquet.WithDictionaryDefault(false), parquet.WithDataPageVersion(parquet.DataPageV1))
+			pager := new(mockpagewriter)
+			defer pager.AssertExpectations(t)
+			pager.On("HasCompressor").Return(false)
+			pager.On("WriteDataPage", mock.Anything).Return(10, nil).Once()
+			wr := file.NewColumnChunkWriter(metadata.NewColumnChunkMetaDataBuilder(props, sc.Column(0)), pager, props).(*file.Int32ColumnChunkWriter)
+
+			_, err := wr.WriteBatch([]int32{1, 2, 3}, []int16{1, 1, 1}, nil)
+			require.NoError(t, err)
+			require.NoError(t, wr.FlushCurrentPage())
+			require.NoError(t, wr.FlushCurrentPage())
 		})
 	}
 }

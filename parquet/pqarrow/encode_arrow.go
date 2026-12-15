@@ -29,12 +29,12 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
-	"github.com/apache/arrow-go/v18/arrow/decimal256"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/file"
+	"github.com/apache/arrow-go/v18/parquet/internal/cdc"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 )
 
@@ -66,7 +66,7 @@ func nullableRoot(manifest *SchemaManifest, field *SchemaField) bool {
 	return nullable
 }
 
-func decimal128FitsInt32(val decimal128.Num) bool {
+func decimal128FitsInt32(val decimal.Decimal128) bool {
 	switch val.HighBits() {
 	case 0:
 		return val.LowBits() <= math.MaxInt32
@@ -77,7 +77,7 @@ func decimal128FitsInt32(val decimal128.Num) bool {
 	}
 }
 
-func decimal128FitsInt64(val decimal128.Num) bool {
+func decimal128FitsInt64(val decimal.Decimal128) bool {
 	switch val.HighBits() {
 	case 0:
 		return val.LowBits() <= math.MaxInt64
@@ -88,7 +88,7 @@ func decimal128FitsInt64(val decimal128.Num) bool {
 	}
 }
 
-func decimal256FitsInt32(val decimal256.Num) bool {
+func decimal256FitsInt32(val decimal.Decimal256) bool {
 	words := val.Array()
 	switch {
 	case words[1] == 0 && words[2] == 0 && words[3] == 0:
@@ -100,7 +100,7 @@ func decimal256FitsInt32(val decimal256.Num) bool {
 	}
 }
 
-func decimal256FitsInt64(val decimal256.Num) bool {
+func decimal256FitsInt64(val decimal.Decimal256) bool {
 	words := val.Array()
 	switch {
 	case words[1] == 0 && words[2] == 0 && words[3] == 0:
@@ -120,8 +120,8 @@ func targetDecimalPrecision(cw file.ColumnChunkWriter) (int32, bool) {
 	return logical.Precision(), true
 }
 
-func decimal128FitsTargetPrecision(val decimal128.Num, precision int32) bool {
-	if precision <= 0 || precision > decimal128.MaxPrecision {
+func decimal128FitsTargetPrecision(val decimal.Decimal128, precision int32) bool {
+	if precision <= 0 || precision > int32(decimal.MaxPrecision[decimal.Decimal128]()) {
 		return false
 	}
 	// Abs overflows for the minimum two's-complement value.
@@ -131,8 +131,8 @@ func decimal128FitsTargetPrecision(val decimal128.Num, precision int32) bool {
 	return val.FitsInPrecision(precision)
 }
 
-func decimal256FitsTargetPrecision(val decimal256.Num, precision int32) bool {
-	if precision <= 0 || precision > decimal256.MaxPrecision {
+func decimal256FitsTargetPrecision(val decimal.Decimal256, precision int32) bool {
+	if precision <= 0 || precision > int32(decimal.MaxPrecision[decimal.Decimal256]()) {
 		return false
 	}
 	// Abs overflows for the minimum two's-complement value.
@@ -184,6 +184,7 @@ type arrowColumnWriter struct {
 	leafCount int
 	colIdx    int
 	rgw       file.RowGroupWriter
+	chunkers  []*cdc.Chunker
 }
 
 // newArrowColumnWriter returns a new writer using the chunked array to determine the number of leaf columns,
@@ -191,7 +192,7 @@ type arrowColumnWriter struct {
 //
 // Using an arrow column writer is a convenience to avoid having to process the arrow array yourself
 // and determine the correct definition and repetition levels manually.
-func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *SchemaManifest, rgw file.RowGroupWriter, leafColIdx int) (arrowColumnWriter, error) {
+func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *SchemaManifest, rgw file.RowGroupWriter, leafColIdx int, chunkers []*cdc.Chunker) (arrowColumnWriter, error) {
 	if data.Len() == 0 {
 		return arrowColumnWriter{leafCount: calcLeafCount(data.DataType()), rgw: rgw}, nil
 	}
@@ -283,55 +284,92 @@ func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *Sch
 		values += chunkWriteSize
 	}
 
-	return arrowColumnWriter{builders: builders, leafCount: leafCount, rgw: rgw, colIdx: leafColIdx}, nil
+	return arrowColumnWriter{builders: builders, leafCount: leafCount, rgw: rgw, colIdx: leafColIdx, chunkers: chunkers}, nil
 }
 
-func (acw *arrowColumnWriter) Write(ctx context.Context) error {
-	arrCtx := arrowCtxFromContext(ctx)
-	for _, bldr := range acw.builders {
-		defer bldr.Release()
-	}
-	for leafIdx := 0; leafIdx < acw.leafCount; leafIdx++ {
-		var (
-			cw  file.ColumnChunkWriter
-			err error
-		)
+type leafWriteJob struct {
+	builders []*multipathLevelBuilder
+	leafIdx  int
+	cw       file.ColumnChunkWriter
+	chunker  *cdc.Chunker
+}
 
-		if acw.rgw.Buffered() {
-			cw, err = acw.rgw.(file.BufferedRowGroupWriter).Column(acw.colIdx + leafIdx)
-		} else {
-			cw, err = acw.rgw.(file.SerialRowGroupWriter).NextColumn()
-		}
-
-		if err != nil {
+func (job leafWriteJob) execute(props *ArrowWriterProperties) error {
+	arrCtx := arrowWriteContext{props: *props}
+	for _, bldr := range job.builders {
+		if err := job.writeChunk(&arrCtx, bldr); err != nil {
 			return err
-		}
-
-		for _, bldr := range acw.builders {
-			res, err := bldr.write(leafIdx, arrCtx)
-			if err != nil {
-				return err
-			}
-			defer res.Release()
-
-			if err = writeVisitedLeafValues(ctx, cw, &res, arrCtx.props.mem); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
 }
 
-// writeVisitedLeafValues writes the visited leaf values of res to cw. Its
-// deferred Release frees a concatenated copy as soon as this chunk is written,
-// including when the write panics.
-func writeVisitedLeafValues(ctx context.Context, cw file.ColumnChunkWriter, res *multipathLevelResult, mem memory.Allocator) error {
-	values, err := visitedLeafValues(res, mem)
+// writeChunk writes one multipathLevelBuilder chunk to job.cw. Its deferred
+// Releases free a concatenated copy and the level result as soon as this chunk
+// finishes, including when the write panics.
+func (job leafWriteJob) writeChunk(arrCtx *arrowWriteContext, bldr *multipathLevelBuilder) error {
+	res, err := bldr.write(job.leafIdx, arrCtx)
+	if err != nil {
+		return err
+	}
+	defer res.Release()
+
+	values, err := visitedLeafValues(&res, arrCtx.props.mem)
 	if err != nil {
 		return err
 	}
 	defer values.Release()
-	return WriteArrowToColumn(ctx, cw, values, res.defLevels, res.repLevels, res.leafIsNullable)
+
+	return writeArrowToColumn(arrCtx, job.cw, job.chunker, values, res.defLevels, res.repLevels, res.leafIsNullable)
+}
+
+func (acw *arrowColumnWriter) Release() {
+	for _, bldr := range acw.builders {
+		bldr.Release()
+	}
+	acw.builders = nil
+}
+
+func (acw *arrowColumnWriter) leafJob(leafIdx int) (leafWriteJob, error) {
+	var (
+		cw  file.ColumnChunkWriter
+		err error
+	)
+
+	if acw.rgw.Buffered() {
+		cw, err = acw.rgw.(file.BufferedRowGroupWriter).Column(acw.colIdx + leafIdx)
+	} else {
+		cw, err = acw.rgw.(file.SerialRowGroupWriter).NextColumn()
+	}
+	if err != nil {
+		return leafWriteJob{}, err
+	}
+
+	var chunker *cdc.Chunker
+	if acw.chunkers != nil {
+		chunker = acw.chunkers[acw.colIdx+leafIdx]
+	}
+
+	return leafWriteJob{
+		builders: acw.builders,
+		leafIdx:  leafIdx,
+		cw:       cw,
+		chunker:  chunker,
+	}, nil
+}
+
+func (acw *arrowColumnWriter) Write(props *ArrowWriterProperties) error {
+	defer acw.Release()
+	for leafIdx := 0; leafIdx < acw.leafCount; leafIdx++ {
+		job, err := acw.leafJob(leafIdx)
+		if err != nil {
+			return err
+		}
+		if err := job.execute(props); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // visitedLeafValues returns the leaf values covered by the visited element
@@ -358,7 +396,20 @@ func visitedLeafValues(res *multipathLevelResult, mem memory.Allocator) (arrow.A
 // leafArr is always a primitive (possibly dictionary encoded type).
 // Leaf_field_nullable indicates whether the leaf array is considered nullable
 // according to its schema in a Table or its parent array.
+//
+// Content-defined chunking is only supported by FileWriter, so an error is
+// returned when the column writer's properties enable it.
 func WriteArrowToColumn(ctx context.Context, cw file.ColumnChunkWriter, leafArr arrow.Array, defLevels, repLevels []int16, leafFieldNullable bool) error {
+	if _, ok := cw.Properties().ContentDefinedChunking(); ok {
+		return fmt.Errorf("%w: pqarrow: content-defined chunking is only supported by FileWriter", arrow.ErrNotImplemented)
+	}
+	return writeArrowToColumn(arrowCtxFromContext(ctx), cw, nil, leafArr, defLevels, repLevels, leafFieldNullable)
+}
+
+// writeArrowToColumn is WriteArrowToColumn with optional content-defined
+// chunking: when chunker is non-nil the data is split at chunk boundaries and a
+// data page is closed between consecutive chunks.
+func writeArrowToColumn(arrCtx *arrowWriteContext, cw file.ColumnChunkWriter, chunker *cdc.Chunker, leafArr arrow.Array, defLevels, repLevels []int16, leafFieldNullable bool) error {
 	if isFiniteVectorLeaf(cw.Descr().SchemaNode()) {
 		if err := checkFiniteVectorValues(leafArr); err != nil {
 			return fmt.Errorf("FINITE_VECTOR column %q: %w", cw.Descr().Path(), err)
@@ -376,18 +427,61 @@ func WriteArrowToColumn(ctx context.Context, cw file.ColumnChunkWriter, leafArr 
 		cw.SetBitsBuffer(buf)
 	}
 
-	arrCtx := arrowCtxFromContext(ctx)
-	defer func() {
-		if arrCtx.dataBuffer != nil {
-			arrCtx.dataBuffer.Release()
-			arrCtx.dataBuffer = nil
-		}
-	}()
+	defer arrCtx.release()
 
-	if leafArr.DataType().ID() == arrow.DICTIONARY {
-		return writeDictionaryArrow(arrCtx, cw, leafArr, defLevels, repLevels, maybeParentNulls)
+	write := func(values arrow.Array, defLevels, repLevels []int16) error {
+		if values.DataType().ID() == arrow.DICTIONARY {
+			return writeDictionaryArrow(arrCtx, cw, values, defLevels, repLevels, maybeParentNulls)
+		}
+		return writeDenseArrow(arrCtx, cw, values, defLevels, repLevels, maybeParentNulls)
 	}
-	return writeDenseArrow(arrCtx, cw, leafArr, defLevels, repLevels, maybeParentNulls)
+
+	if chunker == nil {
+		return write(leafArr, defLevels, repLevels)
+	}
+
+	// Every column writer of the file package ends pages this way; it isn't part
+	// of the ColumnChunkWriter interface so that other implementations still fit.
+	pager, ok := cw.(interface{ FlushCurrentPage() error })
+	if !ok {
+		return fmt.Errorf("%w: pqarrow: content-defined chunking needs a column writer that can end pages, got %T", arrow.ErrNotImplemented, cw)
+	}
+	chunks, err := chunker.GetChunks(colLevelInfo, defLevels, repLevels, leafArr)
+	if err != nil {
+		return err
+	}
+
+	// writeChunk writes the levels and values of one chunk. Its deferred
+	// Release frees the value slice even when the write panics.
+	writeChunk := func(chunk cdc.Chunk) error {
+		var chunkDef, chunkRep []int16
+		if defLevels != nil {
+			chunkDef = defLevels[chunk.LevelOffset : chunk.LevelOffset+chunk.NumLevels]
+		}
+		if repLevels != nil {
+			chunkRep = repLevels[chunk.LevelOffset : chunk.LevelOffset+chunk.NumLevels]
+		}
+		values := array.NewSlice(leafArr, chunk.ValueOffset, chunk.ValueOffset+chunk.NumValues)
+		defer values.Release()
+		return write(values, chunkDef, chunkRep)
+	}
+
+	// A page ends between consecutive chunks; an empty first chunk only ends the
+	// page left open by the previous write.
+	for i, chunk := range chunks {
+		if i > 0 {
+			if err := pager.FlushCurrentPage(); err != nil {
+				return err
+			}
+		}
+		if chunk.NumLevels == 0 {
+			continue
+		}
+		if err := writeChunk(chunk); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func isFiniteVectorLeaf(node schema.Node) bool {
@@ -822,7 +916,7 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			ctx.dataBuffer.ResizeNoShrink((leafArr.Len() - leafArr.NullN()) * dt.BitWidth())
 			scratch := ctx.dataBuffer.Bytes()
 			typeLen := wr.Descr().TypeLength()
-			fixDecimalEndianness := func(in decimal128.Num) parquet.FixedLenByteArray {
+			fixDecimalEndianness := func(in decimal.Decimal128) parquet.FixedLenByteArray {
 				out := scratch[offset : offset+typeLen]
 				binary.BigEndian.PutUint64(scratch, uint64(in.HighBits()))
 				binary.BigEndian.PutUint64(scratch[arrow.Uint64SizeBytes:], in.LowBits())
@@ -853,7 +947,7 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			ctx.dataBuffer.ResizeNoShrink((leafArr.Len() - leafArr.NullN()) * dt.BitWidth())
 			scratch := ctx.dataBuffer.Bytes()
 			typeLen := wr.Descr().TypeLength()
-			fixDecimalEndianness := func(in decimal256.Num) parquet.FixedLenByteArray {
+			fixDecimalEndianness := func(in decimal.Decimal256) parquet.FixedLenByteArray {
 				out := scratch[offset : offset+typeLen]
 				vals := in.Array()
 				binary.BigEndian.PutUint64(scratch, vals[3])

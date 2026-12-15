@@ -577,7 +577,7 @@ func concatListView(data []arrow.ArrayData, offsetType arrow.FixedWidthDataType,
 // concat is the implementation for actually performing the concatenation of the arrow.ArrayData
 // objects that we can call internally for nested types.
 func concat(data []arrow.ArrayData, mem memory.Allocator) (arr arrow.ArrayData, err error) {
-	out := &Data{dtype: data[0].DataType(), nulls: 0}
+	out := &Data{dtype: data[0].DataType()}
 	out.refCount.Add(1)
 
 	defer func() {
@@ -588,17 +588,23 @@ func concat(data []arrow.ArrayData, mem memory.Allocator) (arr arrow.ArrayData, 
 			out.Release()
 		}
 	}()
+	var nulls int
 	for _, d := range data {
 		out.length += d.Len()
-		if out.nulls == UnknownNullCount || d.NullN() == UnknownNullCount {
-			out.nulls = UnknownNullCount
+		if nulls == UnknownNullCount {
 			continue
 		}
-		out.nulls += d.NullN()
+		dNulls := d.NullN()
+		if dNulls == UnknownNullCount {
+			nulls = UnknownNullCount
+			continue
+		}
+		nulls += dNulls
 	}
+	out.nulls.Store(int64(nulls))
 
 	out.buffers = make([]*memory.Buffer, len(data[0].Buffers()))
-	if out.nulls != 0 && out.dtype.ID() != arrow.NULL {
+	if nulls != 0 && out.dtype.ID() != arrow.NULL {
 		bm, err := concatBitmaps(data, 0, mem)
 		if err != nil {
 			return nil, err

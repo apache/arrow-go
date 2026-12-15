@@ -17,11 +17,15 @@
 package file
 
 import (
+	"bytes"
 	"fmt"
+	"slices"
 
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
+	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
+	"github.com/apache/arrow-go/v18/parquet/schema"
 )
 
 type byteArrayArrowOffset interface {
@@ -64,7 +68,57 @@ func (w *ByteArrayColumnChunkWriter) SupportsArrowOffsets() bool {
 	return supports32 || supports64
 }
 
+func (w *ByteArrayColumnChunkWriter) updateDictPageStats(dictEnc *encoding.DictByteArrayEncoder, prevIdxLen int, numNull int64) {
+	stats := w.pageStatistics.(*metadata.ByteArrayStatistics)
+	indices := dictEnc.BufferedIndices()[prevIdxLen:]
+	stats.IncNulls(numNull)
+	stats.IncNumValues(int64(len(indices)))
+	dictSize := dictEnc.NumEntries()
+	if len(indices) == 0 || dictSize <= 0 {
+		return
+	}
+
+	if words := (dictSize + 63) >> 6; len(w.dictStatsSeen) < words {
+		w.dictStatsSeen = slices.Grow(w.dictStatsSeen, words-len(w.dictStatsSeen))[:words]
+	}
+	seen := w.dictStatsSeen
+	unsigned := w.descr.SortOrder() == schema.SortUNSIGNED
+
+	var minVal, maxVal []byte
+	for _, idx := range indices {
+		u := uint(idx)
+		wordIdx := u >> 6
+		bit := uint64(1) << (u & 63)
+		if seen[wordIdx]&bit != 0 {
+			continue
+		}
+		seen[wordIdx] |= bit
+		value := dictEnc.DictValue(int(idx))
+		if unsigned {
+			if minVal == nil {
+				minVal = value
+				maxVal = value
+			} else if bytes.Compare(value, minVal) < 0 {
+				minVal = value
+			} else if bytes.Compare(value, maxVal) > 0 {
+				maxVal = value
+			}
+		} else {
+			stats.SetMinMax(value, value)
+		}
+	}
+	if minVal != nil {
+		stats.SetMinMax(minVal, maxVal)
+	}
+}
+
 func writeArrowValues[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, values []byte, offsets []T, numNulls int64) {
+	dictEnc, isDict := w.currentEncoder.(*encoding.DictByteArrayEncoder)
+	var prevIdxLen int
+	if isDict && w.pageStatistics != nil {
+		prevIdxLen = len(dictEnc.BufferedIndices())
+	}
+
 	switch offsets := any(offsets).(type) {
 	case []int32:
 		enc, ok := w.currentEncoder.(byteArrayArrowEncoder32)
@@ -75,7 +129,7 @@ func writeArrowValues[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, val
 		if w.geoStatistics != nil {
 			metadata.UpdateGeoStatisticsFromArrowOffsets(w.geoStatistics, values, offsets, nil, 0)
 		}
-		if w.pageStatistics != nil {
+		if w.pageStatistics != nil && !isDict {
 			w.pageStatistics.(*metadata.ByteArrayStatistics).UpdateFromArrowOffsets(values, offsets, numNulls)
 		}
 		if w.bloomFilter != nil && w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
@@ -90,12 +144,16 @@ func writeArrowValues[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, val
 		if w.geoStatistics != nil {
 			metadata.UpdateGeoStatisticsFromArrowOffsets(w.geoStatistics, values, offsets, nil, 0)
 		}
-		if w.pageStatistics != nil {
+		if w.pageStatistics != nil && !isDict {
 			w.pageStatistics.(*metadata.ByteArrayStatistics).UpdateFromArrowOffsets64(values, offsets, numNulls)
 		}
 		if w.bloomFilter != nil && w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
 			metadata.InsertArrowOffsetHashes64(w.bloomFilter, values, offsets)
 		}
+	}
+
+	if isDict && w.pageStatistics != nil {
+		w.updateDictPageStats(dictEnc, prevIdxLen, numNulls)
 	}
 }
 
@@ -103,6 +161,11 @@ func writeArrowValuesSpaced[T byteArrayArrowOffset](w *ByteArrayColumnChunkWrite
 	numSpaced := int64(0)
 	if len(offsets) > 0 {
 		numSpaced = int64(len(offsets) - 1)
+	}
+	dictEnc, isDict := w.currentEncoder.(*encoding.DictByteArrayEncoder)
+	var prevIdxLen int
+	if isDict && w.pageStatistics != nil {
+		prevIdxLen = len(dictEnc.BufferedIndices())
 	}
 
 	switch offsets := any(offsets).(type) {
@@ -119,7 +182,7 @@ func writeArrowValuesSpaced[T byteArrayArrowOffset](w *ByteArrayColumnChunkWrite
 		if w.geoStatistics != nil {
 			metadata.UpdateGeoStatisticsFromArrowOffsets(w.geoStatistics, values, offsets, validBits, validBitsOffset)
 		}
-		if w.pageStatistics != nil {
+		if w.pageStatistics != nil && !isDict {
 			stats := w.pageStatistics.(*metadata.ByteArrayStatistics)
 			stats.UpdateFromArrowOffsetsSpaced(values, offsets, validBits, validBitsOffset, numSpaced-numRead)
 			stats.IncNulls(numValues - numSpaced)
@@ -140,7 +203,7 @@ func writeArrowValuesSpaced[T byteArrayArrowOffset](w *ByteArrayColumnChunkWrite
 		if w.geoStatistics != nil {
 			metadata.UpdateGeoStatisticsFromArrowOffsets(w.geoStatistics, values, offsets, validBits, validBitsOffset)
 		}
-		if w.pageStatistics != nil {
+		if w.pageStatistics != nil && !isDict {
 			stats := w.pageStatistics.(*metadata.ByteArrayStatistics)
 			stats.UpdateFromArrowOffsetsSpaced64(values, offsets, validBits, validBitsOffset, numSpaced-numRead)
 			stats.IncNulls(numValues - numSpaced)
@@ -149,6 +212,21 @@ func writeArrowValuesSpaced[T byteArrayArrowOffset](w *ByteArrayColumnChunkWrite
 			metadata.InsertSpacedArrowOffsetHashes64(w.bloomFilter, numRead, values, offsets, validBits, validBitsOffset)
 		}
 	}
+
+	if isDict && w.pageStatistics != nil {
+		w.updateDictPageStats(dictEnc, prevIdxLen, numValues-numRead)
+	}
+}
+
+const maxSafeArrowBatchDataSize int64 = 1 << 30
+
+func arrowBatchFits[T byteArrayArrowOffset](offsets []T, first, count int64) bool {
+	if count <= 0 {
+		return true
+	}
+	start, end := int64(offsets[first]), int64(offsets[first+count])
+	return start >= 0 && end >= start && count <= maxSafeArrowBatchDataSize/4 &&
+		end-start <= maxSafeArrowBatchDataSize-4*count
 }
 
 func writeBatchArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, values []byte, offsets []T, defLevels, repLevels []int16) (valueOffset int64) {
@@ -162,7 +240,6 @@ func writeBatchArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, valu
 		return 0
 	}
 
-	const maxSafeBatchDataSize int64 = 1 << 30
 	batchSize := w.props.WriteBatchSize()
 	maxDefLevel := w.descr.MaxDefinitionLevel()
 	requiresRowAlignment := (w.props.DataPageVersion() != parquet.DataPageV1 ||
@@ -188,18 +265,22 @@ func writeBatchArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, valu
 		remaining := n - levelOffset
 		batch := min(remaining, batchSize)
 
-		var cumDataSize int64
-		valueScan := valueOffset
-		for li := int64(0); li < batch; li++ {
-			isValue := defLevels == nil || maxDefLevel == 0 || defLevels[levelOffset+li] == maxDefLevel
-			if isValue && valueScan < valueCount {
-				valueSize := int64(offsets[valueScan+1]) - int64(offsets[valueScan]) + 4
-				if cumDataSize+valueSize > maxSafeBatchDataSize && li > 0 {
-					batch = li
-					break
+		// At most batch physical values can be present. Usually their full
+		// range fits, even when definition levels lower the actual count.
+		if !arrowBatchFits(offsets, valueOffset, min(batch, valueCount-valueOffset)) {
+			var cumDataSize int64
+			valueScan := valueOffset
+			for li := int64(0); li < batch; li++ {
+				isValue := defLevels == nil || maxDefLevel == 0 || defLevels[levelOffset+li] == maxDefLevel
+				if isValue && valueScan < valueCount {
+					valueSize := int64(offsets[valueScan+1]) - int64(offsets[valueScan]) + 4
+					if cumDataSize+valueSize > maxSafeArrowBatchDataSize && li > 0 {
+						batch = li
+						break
+					}
+					cumDataSize += valueSize
+					valueScan++
 				}
-				cumDataSize += valueSize
-				valueScan++
 			}
 		}
 
@@ -214,11 +295,10 @@ func writeBatchArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, valu
 			levelSliceOrNil(repLevels, levelOffset, batch))
 		batchOffsets := arrowOffsetsForBatch(offsets, valueOffset, toWrite)
 		writeArrowValues(w, values, batchOffsets, batch-toWrite)
-		if err := w.commitWriteAndCheckPageLimit(batch, toWrite); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
 		valueOffset += toWrite
-		w.checkDictionarySizeLimit()
 		levelOffset += batch
 	}
 	return valueOffset
@@ -237,7 +317,6 @@ func writeBatchSpacedArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter
 		return 0
 	}
 
-	const maxSafeBatchDataSize int64 = 1 << 30
 	batchSize := w.props.WriteBatchSize()
 	requiresRowAlignment := (w.props.DataPageVersion() != parquet.DataPageV1 ||
 		w.props.PageIndexEnabledFor(w.descr.Path())) &&
@@ -263,14 +342,16 @@ func writeBatchSpacedArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter
 		remaining := n - levelOffset
 		batch := min(remaining, batchSize)
 
-		var cumDataSize int64
-		for vi := int64(0); vi < batch && valueOffset+vi < valueCount; vi++ {
-			valueSize := int64(offsets[valueOffset+vi+1]) - int64(offsets[valueOffset+vi]) + 4
-			if cumDataSize+valueSize > maxSafeBatchDataSize && vi > 0 {
-				batch = vi
-				break
+		if !arrowBatchFits(offsets, valueOffset, min(batch, valueCount-valueOffset)) {
+			var cumDataSize int64
+			for vi := int64(0); vi < batch && valueOffset+vi < valueCount; vi++ {
+				valueSize := int64(offsets[valueOffset+vi+1]) - int64(offsets[valueOffset+vi]) + 4
+				if cumDataSize+valueSize > maxSafeArrowBatchDataSize && vi > 0 {
+					batch = vi
+					break
+				}
+				cumDataSize += valueSize
 			}
-			cumDataSize += valueSize
 		}
 
 		if requiresRowAlignment {
@@ -292,23 +373,21 @@ func writeBatchSpacedArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter
 			writeBitsOffset = 0
 		}
 		writeArrowValuesSpaced(w, values, batchOffsets, info.batchNum, batch, writeBits, writeBitsOffset)
-		if err := w.commitWriteAndCheckPageLimit(batch, info.numSpaced()); err != nil {
+		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
 		valueOffset += info.numSpaced()
-		w.checkDictionarySizeLimit()
 		levelOffset += batch
 	}
 	return valueOffset
 }
 
 // WriteBatchArrow writes Arrow binary data using its value buffer and 32-bit offsets.
-// The active encoder must support Arrow offsets; dictionary encoders use the existing
-// parquet.ByteArray path instead.
+// The active encoder must support Arrow offsets.
 func (w *ByteArrayColumnChunkWriter) WriteBatchArrow(values []byte, offsets []int32, defLevels, repLevels []int16) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	if _, ok := w.currentEncoder.(byteArrayArrowEncoder32); !ok {
@@ -321,7 +400,7 @@ func (w *ByteArrayColumnChunkWriter) WriteBatchArrow(values []byte, offsets []in
 func (w *ByteArrayColumnChunkWriter) WriteBatchArrow64(values []byte, offsets []int64, defLevels, repLevels []int16) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	if _, ok := w.currentEncoder.(byteArrayArrowEncoder64); !ok {
@@ -334,7 +413,7 @@ func (w *ByteArrayColumnChunkWriter) WriteBatchArrow64(values []byte, offsets []
 func (w *ByteArrayColumnChunkWriter) WriteBatchSpacedArrow(values []byte, offsets []int32, defLevels, repLevels []int16, validBits []byte, validBitsOffset int64) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	if _, ok := w.currentEncoder.(byteArrayArrowEncoder32); !ok {
@@ -347,7 +426,7 @@ func (w *ByteArrayColumnChunkWriter) WriteBatchSpacedArrow(values []byte, offset
 func (w *ByteArrayColumnChunkWriter) WriteBatchSpacedArrow64(values []byte, offsets []int64, defLevels, repLevels []int16, validBits []byte, validBitsOffset int64) (valueOffset int64, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = utils.FormatRecoveredError("unknown error type", r)
+			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
 	if _, ok := w.currentEncoder.(byteArrayArrowEncoder64); !ok {

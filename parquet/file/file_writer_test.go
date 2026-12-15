@@ -1140,7 +1140,88 @@ func TestPageIndexRoundTripSuite(t *testing.T) {
 	})
 }
 
+func TestColumnChunkBoundsObserver(t *testing.T) {
+	sc := arrow.NewSchema([]arrow.Field{
+		{Name: "value", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "other", Type: arrow.BinaryTypes.String, Nullable: true},
+	}, nil)
+	b := array.NewRecordBuilder(memory.DefaultAllocator, sc)
+	defer b.Release()
+
+	long := string(bytes.Repeat([]byte("z"), int(parquet.DefaultMaxStatsSize)+1))
+	b.Field(0).(*array.StringBuilder).AppendValues(
+		[]string{"a", long, "", "", long, long, "", ""},
+		[]bool{true, true, false, false, true, true, true, true},
+	)
+	b.Field(1).(*array.StringBuilder).AppendValues(
+		[]string{"", "", "b", "d", "", "", "", ""},
+		[]bool{true, true, true, true, false, false, false, false},
+	)
+	rec := b.NewRecordBatch()
+	defer rec.Release()
+
+	for _, buffered := range []bool{false, true} {
+		name := "serial"
+		if buffered {
+			name = "buffered"
+		}
+		t.Run(name, func(t *testing.T) {
+			write := func(opts ...parquet.WriterProperty) []byte {
+				var buf bytes.Buffer
+				props := parquet.NewWriterProperties(append([]parquet.WriterProperty{parquet.WithMaxRowGroupLength(2)}, opts...)...)
+				w, err := pqarrow.NewFileWriter(sc, &buf, props, pqarrow.DefaultWriterProps())
+				require.NoError(t, err)
+				if buffered {
+					require.NoError(t, w.WriteBuffered(rec))
+				} else {
+					require.NoError(t, w.Write(rec))
+				}
+				require.NoError(t, w.Close())
+				return buf.Bytes()
+			}
+
+			type bound struct {
+				rowGroup, column int
+				path, min, max   string
+			}
+			var bounds []bound
+			observer := parquet.WithColumnChunkBoundsObserver(func(b parquet.ColumnChunkBounds) {
+				bounds = append(bounds, bound{b.RowGroup, b.Column, b.Path.String(), string(b.Min), string(b.Max)})
+			})
+			data := write(observer)
+			require.ElementsMatch(t, []bound{
+				{0, 0, "value", "a", long},
+				{0, 1, "other", "", ""},
+				{1, 1, "other", "b", "d"},
+				{2, 0, "value", long, long},
+				{3, 0, "value", "", ""},
+			}, bounds)
+			require.Equal(t, write(), data)
+
+			r, err := file.NewParquetReader(bytes.NewReader(data))
+			require.NoError(t, err)
+			defer r.Close()
+			require.Equal(t, 4, r.NumRowGroups())
+			meta := r.MetaData()
+			first := meta.RowGroups[0].Columns[0].MetaData.Statistics
+			require.Equal(t, []byte("a"), first.MinValue)
+			require.False(t, first.IsSetMaxValue())
+			oversized := meta.RowGroups[2].Columns[0].MetaData.Statistics
+			require.False(t, oversized.IsSetMinValue())
+			require.False(t, oversized.IsSetMaxValue())
+
+			bounds = nil
+			statsOff := parquet.WithStatsFor("value", false)
+			require.Equal(t, write(statsOff), write(statsOff, observer))
+			require.ElementsMatch(t, []bound{{0, 1, "other", "", ""}, {1, 1, "other", "b", "d"}}, bounds)
+		})
+	}
+}
+
 func TestWriteBloomFilters(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
 	input1 := []parquet.ByteArray{
 		parquet.ByteArray("hello"),
 		parquet.ByteArray("world"),
@@ -1159,6 +1240,7 @@ func TestWriteBloomFilters(t *testing.T) {
 	chunk := size / 2
 
 	props := parquet.NewWriterProperties(
+		parquet.WithAllocator(mem),
 		parquet.WithDictionaryDefault(false),
 		parquet.WithBloomFilterEnabledFor("col1", true),
 		parquet.WithBatchSize(int64(chunk)),
@@ -1174,7 +1256,8 @@ func TestWriteBloomFilters(t *testing.T) {
 		schema.FieldList{field1, field2}, -1)
 	require.NoError(t, err)
 
-	sink := encoding.NewBufferWriter(0, memory.DefaultAllocator)
+	sink := encoding.NewBufferWriter(0, mem)
+	defer sink.Release()
 	writer := file.NewParquetWriter(sink, sc, file.WithWriterProps(props))
 
 	rgw := writer.AppendRowGroup()
@@ -1207,6 +1290,7 @@ func TestWriteBloomFilters(t *testing.T) {
 
 	rdr, err := file.NewParquetReader(bytes.NewReader(sink.Bytes()))
 	require.NoError(t, err)
+	defer rdr.Close()
 
 	bloom := rdr.GetBloomFilterReader()
 	bloomRgr, err := bloom.RowGroup(0)
@@ -1230,12 +1314,16 @@ func TestWriteBloomFilters(t *testing.T) {
 }
 
 func TestWriteDictionaryBloomFilterAfterFallback(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
 	values := []parquet.ByteArray{
 		parquet.ByteArray("alpha"),
 		parquet.ByteArray("beta"),
 		parquet.ByteArray("alpha"),
 	}
 	props := parquet.NewWriterProperties(
+		parquet.WithAllocator(mem),
 		parquet.WithDictionaryDefault(true),
 		parquet.WithDictionaryPageSizeLimit(1),
 		parquet.WithBloomFilterEnabledFor("values", true),
@@ -1245,7 +1333,7 @@ func TestWriteDictionaryBloomFilterAfterFallback(t *testing.T) {
 	sc, err := schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{field}, -1)
 	require.NoError(t, err)
 
-	sink := encoding.NewBufferWriter(0, memory.DefaultAllocator)
+	sink := encoding.NewBufferWriter(0, mem)
 	defer sink.Release()
 	writer := file.NewParquetWriter(sink, sc, file.WithWriterProps(props))
 	rowGroup := writer.AppendRowGroup()
@@ -1271,9 +1359,82 @@ func TestWriteDictionaryBloomFilterAfterFallback(t *testing.T) {
 	}))
 }
 
+func TestWriteBloomFilterColumnKeyEncryption(t *testing.T) {
+	const (
+		footerKey = "0123456789012345"
+		columnKey = "1234567890123450"
+	)
+
+	for _, plaintextFooter := range []bool{false, true} {
+		t.Run(fmt.Sprintf("plaintext_footer=%t", plaintextFooter), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			encOpts := []parquet.EncryptOption{
+				parquet.WithFooterKeyID("kf"),
+				parquet.WithEncryptedColumns(parquet.ColumnPathToEncryptionPropsMap{
+					"values": parquet.NewColumnEncryptionProperties("values",
+						parquet.WithKey(columnKey), parquet.WithKeyID("kc")),
+				}),
+			}
+			if plaintextFooter {
+				encOpts = append(encOpts, parquet.WithPlaintextFooter())
+			}
+			props := parquet.NewWriterProperties(
+				parquet.WithAllocator(mem),
+				parquet.WithEncryptionProperties(parquet.NewFileEncryptionProperties(footerKey, encOpts...)),
+				parquet.WithBloomFilterEnabledFor("values", true),
+			)
+
+			field := schema.NewByteArrayNode("values", parquet.Repetitions.Required, -1)
+			sc, err := schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{field}, -1)
+			require.NoError(t, err)
+
+			sink := encoding.NewBufferWriter(0, mem)
+			defer sink.Release()
+			writer := file.NewParquetWriter(sink, sc, file.WithWriterProps(props))
+			rowGroup, err := writer.AppendRowGroupChecked()
+			require.NoError(t, err)
+			column, err := rowGroup.NextColumn()
+			require.NoError(t, err)
+			_, err = column.(*file.ByteArrayColumnChunkWriter).WriteBatch(
+				[]parquet.ByteArray{parquet.ByteArray("alpha"), parquet.ByteArray("beta")}, nil, nil)
+			require.NoError(t, err)
+			require.NoError(t, column.Close())
+			require.NoError(t, rowGroup.Close())
+			require.NoError(t, writer.Close())
+
+			readProps := parquet.NewReaderProperties(mem)
+			readProps.FileDecryptProps = parquet.NewFileDecryptionProperties(
+				parquet.WithFooterKey(footerKey),
+				parquet.WithColumnKeys(parquet.ColumnPathToDecryptionPropsMap{
+					"values": parquet.NewColumnDecryptionProperties("values", parquet.WithDecryptKey(columnKey)),
+				}))
+			reader, err := file.NewParquetReader(bytes.NewReader(sink.Bytes()), file.WithReadProps(readProps))
+			require.NoError(t, err)
+			defer reader.Close()
+
+			rowGroupBloom, err := reader.GetBloomFilterReader().RowGroup(0)
+			require.NoError(t, err)
+			filter, err := rowGroupBloom.GetColumnBloomFilter(0)
+			require.NoError(t, err)
+			require.NotNil(t, filter)
+
+			typedFilter := metadata.TypedBloomFilter[parquet.ByteArray]{BloomFilter: filter}
+			assert.True(t, typedFilter.Check(parquet.ByteArray("alpha")))
+			assert.True(t, typedFilter.Check(parquet.ByteArray("beta")))
+			assert.False(t, typedFilter.Check(parquet.ByteArray("gamma")))
+		})
+	}
+}
+
 func TestWriteDictionaryBloomFilterAcrossPages(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
 	values := []int32{7, 42, 7, 99, 42, 7}
 	props := parquet.NewWriterProperties(
+		parquet.WithAllocator(mem),
 		parquet.WithDictionaryDefault(true),
 		parquet.WithDataPageSize(1),
 		parquet.WithBatchSize(2),
@@ -1284,7 +1445,7 @@ func TestWriteDictionaryBloomFilterAcrossPages(t *testing.T) {
 	sc, err := schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{field}, -1)
 	require.NoError(t, err)
 
-	sink := encoding.NewBufferWriter(0, memory.DefaultAllocator)
+	sink := encoding.NewBufferWriter(0, mem)
 	defer sink.Release()
 	writer := file.NewParquetWriter(sink, sc, file.WithWriterProps(props))
 	rowGroup := writer.AppendRowGroup()
@@ -1676,6 +1837,158 @@ func TestPqarrowNewFileWriter_PropagatesShortWrite(t *testing.T) {
 	require.Contains(t, err.Error(), "short write of magic number")
 }
 
+const (
+	encryptedOrdinalLimit = math.MaxInt16 + 1
+	ordinalLimitKey       = "0123456789012345"
+)
+
+func encryptionOpt(columns ...string) parquet.WriterProperty {
+	var opts []parquet.EncryptOption
+	if len(columns) > 0 {
+		cols := parquet.ColumnPathToEncryptionPropsMap{}
+		for _, c := range columns {
+			cols[c] = parquet.NewColumnEncryptionProperties(c)
+		}
+		opts = append(opts, parquet.WithEncryptedColumns(cols))
+	}
+	return parquet.WithEncryptionProperties(parquet.NewFileEncryptionProperties(ordinalLimitKey, opts...))
+}
+
+func newWideSchema(t *testing.T, n int) *schema.GroupNode {
+	t.Helper()
+	fields := make(schema.FieldList, n)
+	for i := range fields {
+		fields[i] = schema.NewInt32Node("c"+strconv.Itoa(i), parquet.Repetitions.Required, -1)
+	}
+	sc, err := schema.NewGroupNode("schema", parquet.Repetitions.Required, fields, -1)
+	require.NoError(t, err)
+	return sc
+}
+
+func TestEncryptedRowGroupLimit(t *testing.T) {
+	sc := newSingleColumnSchema(t)
+
+	for _, buffered := range []bool{false, true} {
+		name := "serial row group after the limit is refused and Close writes the rest"
+		if buffered {
+			name = "buffered row group after the limit is refused and Close writes the rest"
+		}
+		t.Run(name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			props := parquet.NewWriterProperties(parquet.WithAllocator(mem),
+				parquet.WithDataPageSize(1), parquet.WithBatchSize(1), encryptionOpt())
+			var buf bytes.Buffer
+			w, err := file.NewParquetWriterWithError(&buf, sc, file.WithWriterProps(props))
+			require.NoError(t, err)
+
+			for range encryptedOrdinalLimit - 1 {
+				rgw, err := w.AppendRowGroupChecked()
+				require.NoError(t, err)
+				cw, err := rgw.NextColumn()
+				require.NoError(t, err)
+				_, err = cw.(*file.Int32ColumnChunkWriter).WriteBatch([]int32{1}, nil, nil)
+				require.NoError(t, err)
+			}
+
+			// The last allowed row group holds flushed pages and a dictionary
+			// that only Close releases.
+			var cw file.ColumnChunkWriter
+			if buffered {
+				rgw, err := w.AppendBufferedRowGroupChecked()
+				require.NoError(t, err)
+				cw, err = rgw.Column(0)
+				require.NoError(t, err)
+			} else {
+				rgw, err := w.AppendRowGroupChecked()
+				require.NoError(t, err)
+				cw, err = rgw.NextColumn()
+				require.NoError(t, err)
+			}
+			_, err = cw.(*file.Int32ColumnChunkWriter).WriteBatch([]int32{1, 2, 3}, nil, nil)
+			require.NoError(t, err)
+
+			if buffered {
+				_, err = w.AppendBufferedRowGroupChecked()
+			} else {
+				_, err = w.AppendRowGroupChecked()
+			}
+			require.ErrorContains(t, err, "more than 32768 row groups")
+			require.Equal(t, encryptedOrdinalLimit, w.NumRowGroups())
+
+			require.NoError(t, w.Close())
+			assert.Equal(t, encryptedOrdinalLimit+2, w.NumRows())
+			mem.AssertSize(t, 0)
+
+			rp := parquet.NewReaderProperties(nil)
+			rp.FileDecryptProps = parquet.NewFileDecryptionProperties(parquet.WithFooterKey(ordinalLimitKey))
+			r, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()), file.WithReadProps(rp))
+			require.NoError(t, err)
+			assert.Equal(t, encryptedOrdinalLimit, r.NumRowGroups())
+			assert.EqualValues(t, encryptedOrdinalLimit+2, r.NumRows())
+		})
+	}
+
+	t.Run("unencrypted files are not limited", func(t *testing.T) {
+		lastRowGroup := -1
+		props := parquet.NewWriterProperties(
+			parquet.WithDictionaryDefault(false),
+			parquet.WithColumnChunkBoundsObserver(func(b parquet.ColumnChunkBounds) {
+				lastRowGroup = b.RowGroup
+			}),
+		)
+		w, err := file.NewParquetWriterWithError(io.Discard, sc, file.WithWriterProps(props))
+		require.NoError(t, err)
+		for range encryptedOrdinalLimit + 1 {
+			rgw, err := w.AppendRowGroupChecked()
+			require.NoError(t, err)
+			cw, err := rgw.NextColumn()
+			require.NoError(t, err)
+			_, err = cw.(*file.Int32ColumnChunkWriter).WriteBatch([]int32{1}, nil, nil)
+			require.NoError(t, err)
+		}
+		require.NoError(t, w.Close())
+		require.Equal(t, encryptedOrdinalLimit, lastRowGroup)
+	})
+}
+
+func TestEncryptedColumnLimit(t *testing.T) {
+	newWriter := func(w io.Writer, columns int, opts ...parquet.WriterProperty) (*file.Writer, error) {
+		return file.NewParquetWriterWithError(w, newWideSchema(t, columns),
+			file.WithWriterProps(parquet.NewWriterProperties(opts...)))
+	}
+
+	t.Run("last allowed encrypted column is accepted", func(t *testing.T) {
+		w, err := newWriter(io.Discard, encryptedOrdinalLimit, encryptionOpt())
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+	})
+
+	t.Run("encrypted column after the limit is rejected before any write", func(t *testing.T) {
+		var buf bytes.Buffer
+		w, err := newWriter(&buf, encryptedOrdinalLimit+1, encryptionOpt())
+		require.ErrorContains(t, err, "cannot encrypt column")
+		require.Nil(t, w)
+		require.Zero(t, buf.Len())
+	})
+
+	t.Run("only the encrypted columns are checked", func(t *testing.T) {
+		w, err := newWriter(io.Discard, encryptedOrdinalLimit+1, encryptionOpt("c0"))
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+	})
+
+	t.Run("unencrypted files are not limited", func(t *testing.T) {
+		w, err := newWriter(io.Discard, encryptedOrdinalLimit+1)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+	})
+
+	t.Run("an encrypted column inside the wide range is rejected", func(t *testing.T) {
+		_, err := newWriter(io.Discard, encryptedOrdinalLimit+3, encryptionOpt("c32769"))
+		require.ErrorContains(t, err, `cannot encrypt column "c32769"`)
+	})
+}
+
 type byteLimitSink struct {
 	buf   bytes.Buffer
 	limit int
@@ -1869,4 +2182,65 @@ func sinkFailureLimits(t *testing.T, full *writeOffsetsSink) []int {
 	}
 	slices.Sort(limits)
 	return slices.Compact(limits)
+}
+
+func TestEncryptedPageLimitClose(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		dictionary, buffered bool
+	}{
+		{"PlainSerial", false, false},
+		{"DictionarySerial", true, false},
+		{"DictionaryBuffered", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			const key = "0123456789012345"
+			props := parquet.NewWriterProperties(parquet.WithAllocator(mem),
+				parquet.WithEncryptionProperties(parquet.NewFileEncryptionProperties(key)),
+				parquet.WithDictionaryDefault(tc.dictionary),
+				parquet.WithDictionaryCostFallbackFor("col", false),
+				parquet.WithBatchSize(1), parquet.WithDataPageSize(1))
+			sc, err := schema.NewGroupNode("schema", parquet.Repetitions.Required,
+				schema.FieldList{schema.NewInt32Node("col", parquet.Repetitions.Required, -1)}, -1)
+			require.NoError(t, err)
+			var buf bytes.Buffer
+			writer := file.NewParquetWriter(&buf, sc, file.WithWriterProps(props))
+			var rg file.RowGroupWriter
+			var col file.ColumnChunkWriter
+			if tc.buffered {
+				group := writer.AppendBufferedRowGroup()
+				rg = group
+				col, err = group.Column(0)
+			} else {
+				group := writer.AppendRowGroup()
+				rg = group
+				col, err = group.NextColumn()
+			}
+			require.NoError(t, err)
+			_, writeErr := col.(*file.Int32ColumnChunkWriter).WriteBatch(make([]int32, 32770), nil, nil)
+			if tc.dictionary {
+				require.NoError(t, writeErr)
+				if tc.buffered {
+					writeErr = rg.Close()
+				} else {
+					writeErr = col.Close()
+				}
+			}
+			require.ErrorContains(t, writeErr, "more than 32767 pages")
+			failedSize := buf.Len()
+			for i := 0; i < 2; i++ {
+				assert.ErrorContains(t, col.Close(), "more than 32767 pages", "column close %d", i)
+				assert.ErrorContains(t, rg.Close(), "more than 32767 pages", "row group close %d", i)
+				assert.ErrorContains(t, writer.Close(), "more than 32767 pages", "file close %d", i)
+			}
+			assert.ErrorContains(t, writer.FlushWithFooter(), "more than 32767 pages")
+			assert.Equal(t, failedSize, buf.Len(), "close must not append a footer")
+			readProps := parquet.NewReaderProperties(memory.DefaultAllocator)
+			readProps.FileDecryptProps = parquet.NewFileDecryptionProperties(parquet.WithFooterKey(key))
+			_, readErr := file.NewParquetReader(bytes.NewReader(buf.Bytes()), file.WithReadProps(readProps))
+			assert.Error(t, readErr, "failed writes must not produce a readable footer")
+		})
+	}
 }

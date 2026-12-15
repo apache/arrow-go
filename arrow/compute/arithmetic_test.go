@@ -33,9 +33,9 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/compute/internal/kernels"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/decimal256"
-	"github.com/apache/arrow-go/v18/arrow/internal/testing/gen"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/arrow/scalar"
+	"github.com/apache/arrow-go/v18/internal/testing/gen"
 	"github.com/klauspost/cpuid/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -353,6 +353,14 @@ func (b *BinaryArithmeticSuite[T]) TestAdd() {
 					val := fmt.Sprintf("[%v]", b.max)
 					b.assertBinopErr(compute.Add, val, val, "overflow")
 				}
+				if arrow.IsSignedInteger(b.DataType().ID()) {
+					minVal, maxVal := fmt.Sprintf("[%v]", b.min), fmt.Sprintf("[%v]", b.max)
+					b.assertBinop(compute.Add, minVal, maxVal, `[-1]`)
+					if overflow {
+						b.assertBinopErr(compute.Add, minVal, `[-1]`, "overflow")
+						b.assertBinopErr(compute.Add, minVal, minVal, "overflow")
+					}
+				}
 			})
 		}
 	})
@@ -387,6 +395,15 @@ func (b *BinaryArithmeticSuite[T]) TestSub() {
 
 				if !arrow.IsFloating(b.DataType().ID()) && overflow {
 					b.assertBinopErr(compute.Subtract, fmt.Sprintf("[%v]", b.min), fmt.Sprintf("[%v]", b.max), "overflow")
+				}
+				if arrow.IsSignedInteger(b.DataType().ID()) {
+					minVal, maxVal := fmt.Sprintf("[%v]", b.min), fmt.Sprintf("[%v]", b.max)
+					b.assertBinop(compute.Subtract, minVal, minVal, `[0]`)
+					b.assertBinop(compute.Subtract, `[-1]`, maxVal, minVal)
+					if overflow {
+						b.assertBinopErr(compute.Subtract, maxVal, `[-1]`, "overflow")
+						b.assertBinopErr(compute.Subtract, `[0]`, minVal, "overflow")
+					}
 				}
 			})
 		}
@@ -566,6 +583,18 @@ func (bs *BinaryFloatingArithmeticSuite[T]) TestLog() {
 
 type BinaryIntegralArithmeticSuite[T arrow.IntType | arrow.UintType] struct {
 	BinaryArithmeticSuite[T]
+}
+
+func (b *BinaryIntegralArithmeticSuite[T]) TestDivideOverflow() {
+	if !arrow.IsSignedInteger(b.DataType().ID()) {
+		b.T().SkipNow()
+	}
+
+	b.setOverflowCheck(true)
+	b.assertBinopErr(compute.Divide, fmt.Sprintf("[%v]", b.min), `[-1]`, "overflow")
+
+	b.setOverflowCheck(false)
+	b.assertBinop(compute.Divide, fmt.Sprintf("[%v]", b.min), `[-1]`, fmt.Sprintf("[%v]", b.min))
 }
 
 func (b *BinaryIntegralArithmeticSuite[T]) TestShiftLeft() {
@@ -812,6 +841,53 @@ func (ds *DecimalArithmeticSuite) decimalArrayFromJSON(ty arrow.DataType, str st
 
 type DecimalBinaryArithmeticSuite struct {
 	DecimalArithmeticSuite
+}
+
+func (ds *DecimalBinaryArithmeticSuite) TestDictionaryPromotion() {
+	for _, id := range []arrow.Type{arrow.DECIMAL128, arrow.DECIMAL256} {
+		ds.Run(id.String(), func() {
+			leftType, _ := arrow.NewDecimalType(id, 3, 0)
+			rightType, _ := arrow.NewDecimalType(id, 3, 1)
+			addType, _ := arrow.NewDecimalType(id, 5, 1)
+			divideType, _ := arrow.NewDecimalType(id, 8, 4)
+			leftDict := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: leftType}
+			rightDict := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: rightType}
+
+			for _, inputs := range []struct {
+				name        string
+				left, right arrow.DataType
+			}{
+				{"dictionary_dictionary", leftDict, rightDict},
+				{"dictionary_plain", leftDict, rightType},
+				{"plain_dictionary", leftType, rightDict},
+			} {
+				ds.Run(inputs.name, func() {
+					left := ds.getArr(inputs.left, `["1", null, "2"]`)
+					defer left.Release()
+					right := ds.getArr(inputs.right, `["1.0", null, "0.5"]`)
+					defer right.Release()
+
+					for _, tc := range []struct {
+						fn       string
+						typ      arrow.DataType
+						expected string
+					}{
+						{"equal", arrow.FixedWidthTypes.Boolean, `[true, null, false]`},
+						{"less", arrow.FixedWidthTypes.Boolean, `[false, null, false]`},
+						{"add", addType, `["2.0", null, "2.5"]`},
+						{"divide", divideType, `["1.0000", null, "4.0000"]`},
+					} {
+						ds.Run(tc.fn, func() {
+							expected := ds.getArr(tc.typ, tc.expected)
+							defer expected.Release()
+							checkScalarBinary(ds.T(), tc.fn, compute.NewDatumWithoutOwning(left),
+								compute.NewDatumWithoutOwning(right), compute.NewDatumWithoutOwning(expected), nil)
+						})
+					}
+				})
+			}
+		})
+	}
 }
 
 func (ds *DecimalBinaryArithmeticSuite) TestDispatchBest() {
@@ -2383,6 +2459,58 @@ func (s *ScalarBinaryTemporalArithmeticSuite) TestTemporalAddSub() {
 						assertDatumsEqual(s.T(), datum1, casted, nil, nil)
 					}
 
+				})
+			}
+		})
+	}
+}
+
+func (s *ScalarBinaryTemporalArithmeticSuite) TestTime32SubtractChunked() {
+	// each chunk after the first is written at an offset into the
+	// shared output, and must not overwrite the earlier chunks
+	for _, tt := range []struct {
+		dt, exp arrow.DataType
+	}{
+		{arrow.FixedWidthTypes.Time32s, arrow.FixedWidthTypes.Duration_s},
+		{arrow.FixedWidthTypes.Time32ms, arrow.FixedWidthTypes.Duration_ms},
+	} {
+		s.Run(tt.dt.String(), func() {
+			c1 := s.getArr(tt.dt, `[36000, 39600]`)
+			defer c1.Release()
+			c2 := s.getArr(tt.dt, `[43200, null, 50400]`)
+			defer c2.Release()
+			left := arrow.NewChunked(tt.dt, []arrow.Array{c1, c2})
+			defer left.Release()
+
+			right := s.getArr(tt.dt, `[32400, 32400, 32400, 32400, 0]`)
+			defer right.Release()
+			rightScalar := scalar.NewTime32Scalar(32400, tt.dt)
+
+			expArr := s.getArr(tt.exp, `[3600, 7200, 10800, null, 50400]`)
+			defer expArr.Release()
+			expected := arrow.NewChunked(tt.exp, []arrow.Array{expArr})
+			defer expected.Release()
+
+			expScalarArr := s.getArr(tt.exp, `[3600, 7200, 10800, null, 18000]`)
+			defer expScalarArr.Release()
+			expectedScalar := arrow.NewChunked(tt.exp, []arrow.Array{expScalarArr})
+			defer expectedScalar.Release()
+
+			for _, checked := range []bool{true, false} {
+				s.Run(fmt.Sprintf("checked=%t", checked), func() {
+					opts := compute.ArithmeticOptions{NoCheckOverflow: !checked}
+
+					result, err := compute.Subtract(s.ctx, opts,
+						&compute.ChunkedDatum{Value: left}, &compute.ArrayDatum{Value: right.Data()})
+					s.Require().NoError(err)
+					defer result.Release()
+					assertDatumsEqual(s.T(), &compute.ChunkedDatum{Value: expected}, result, nil, nil)
+
+					result, err = compute.Subtract(s.ctx, opts,
+						&compute.ChunkedDatum{Value: left}, &compute.ScalarDatum{Value: rightScalar})
+					s.Require().NoError(err)
+					defer result.Release()
+					assertDatumsEqual(s.T(), &compute.ChunkedDatum{Value: expectedScalar}, result, nil, nil)
 				})
 			}
 		})

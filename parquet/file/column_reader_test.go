@@ -18,7 +18,9 @@ package file_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
@@ -593,6 +595,292 @@ func TestSkipPastEndOfColumn(t *testing.T) {
 	assert.Zero(t, skipped)
 }
 
+func TestSkipAndSeekRepeatedAcrossPages(t *testing.T) {
+	const numRows = 200
+
+	sc := schema.NewSchema(schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
+		schema.NewInt32Node("values", parquet.Repetitions.Repeated, -1),
+	}, -1)))
+
+	var (
+		values    []int32
+		defs      []int16
+		reps      []int16
+		rowStarts []int
+	)
+	for row := 0; row < numRows; row++ {
+		rowStarts = append(rowStarts, len(reps))
+		for i := 0; i < row%4+1; i++ {
+			values = append(values, int32(row*10+i))
+			defs = append(defs, 1)
+			if i == 0 {
+				reps = append(reps, 0)
+			} else {
+				reps = append(reps, 1)
+			}
+		}
+	}
+
+	for _, version := range []parquet.DataPageVersion{parquet.DataPageV1, parquet.DataPageV2} {
+		t.Run(fmt.Sprintf("DataPageVersion=%v", version+1), func(t *testing.T) {
+			var out bytes.Buffer
+			w := file.NewParquetWriter(&out, sc.Root(), file.WithWriterProps(parquet.NewWriterProperties(
+				parquet.WithDataPageVersion(version),
+				parquet.WithDictionaryDefault(false),
+				parquet.WithDataPageSize(64),
+				parquet.WithBatchSize(16),
+				parquet.WithPageIndexEnabled(true))))
+			rg := w.AppendRowGroup()
+			cw, err := rg.NextColumn()
+			require.NoError(t, err)
+			_, err = cw.(*file.Int32ColumnChunkWriter).WriteBatch(values, defs, reps)
+			require.NoError(t, err)
+			require.NoError(t, cw.Close())
+			require.NoError(t, rg.Close())
+			require.NoError(t, w.Close())
+			data := out.Bytes()
+
+			pf, err := file.NewParquetReader(bytes.NewReader(data))
+			require.NoError(t, err)
+			rgIdx, err := pf.GetPageIndexReader().RowGroup(0)
+			require.NoError(t, err)
+			oidx, err := rgIdx.GetOffsetIndex(0)
+			require.NoError(t, err)
+			locs := oidx.GetPageLocations()
+			require.NoError(t, pf.Close())
+			require.Greater(t, len(locs), 2, "test data must span several data pages")
+			require.GreaterOrEqual(t, locs[1].FirstRowIndex, int64(4), "first page must hold several rows")
+			require.GreaterOrEqual(t, locs[2].FirstRowIndex-locs[1].FirstRowIndex, int64(3), "second page must hold several rows")
+			secondPageRow := int(locs[1].FirstRowIndex)
+
+			newReader := func(t *testing.T) *file.Int32ColumnChunkReader {
+				r, err := file.NewParquetReader(bytes.NewReader(data))
+				require.NoError(t, err)
+				t.Cleanup(func() { r.Close() })
+				col, err := r.RowGroup(0).Column(0)
+				require.NoError(t, err)
+				t.Cleanup(func() { col.Close() })
+				return col.(*file.Int32ColumnChunkReader)
+			}
+
+			checkLevels := func(t *testing.T, col *file.Int32ColumnChunkReader, from, to int) {
+				n := to - from
+				gotVals := make([]int32, n)
+				gotDefs := make([]int16, n)
+				gotReps := make([]int16, n)
+				levels, nvals, err := col.ReadBatch(int64(n), gotVals, gotDefs, gotReps)
+				require.NoError(t, err)
+				require.EqualValues(t, n, levels)
+				assert.Equal(t, reps[from:to], gotReps[:levels])
+				assert.Equal(t, defs[from:to], gotDefs[:levels])
+				assert.Equal(t, values[from:to], gotVals[:nvals])
+			}
+
+			skipRows := func(t *testing.T, col *file.Int32ColumnChunkReader, n int) {
+				skipped, err := col.Skip(int64(n))
+				require.NoError(t, err)
+				require.EqualValues(t, n, skipped)
+			}
+
+			t.Run("seek within a page", func(t *testing.T) {
+				col := newReader(t)
+				require.NoError(t, col.SeekToRow(1))
+				checkLevels(t, col, rowStarts[1], rowStarts[2])
+
+				require.NoError(t, col.SeekToRow(2))
+				checkLevels(t, col, rowStarts[2], len(reps))
+			})
+
+			t.Run("seek to the start of the next page", func(t *testing.T) {
+				col := newReader(t)
+				require.NoError(t, col.SeekToRow(1))
+				checkLevels(t, col, rowStarts[1], rowStarts[2])
+
+				require.NoError(t, col.SeekToRow(int64(secondPageRow)))
+				checkLevels(t, col, rowStarts[secondPageRow], rowStarts[secondPageRow+3])
+			})
+
+			t.Run("skip after skip", func(t *testing.T) {
+				col := newReader(t)
+				skipRows(t, col, 1)
+				skipRows(t, col, 1)
+				checkLevels(t, col, rowStarts[2], len(reps))
+			})
+
+			t.Run("skip after read", func(t *testing.T) {
+				col := newReader(t)
+				checkLevels(t, col, 0, rowStarts[1])
+				skipRows(t, col, 1)
+				checkLevels(t, col, rowStarts[2], len(reps))
+			})
+
+			t.Run("skip across a page boundary", func(t *testing.T) {
+				col := newReader(t)
+				require.NoError(t, col.SeekToRow(1))
+				skipRows(t, col, secondPageRow)
+				checkLevels(t, col, rowStarts[secondPageRow+1], rowStarts[secondPageRow+2])
+			})
+
+			t.Run("skip past the end", func(t *testing.T) {
+				const remaining = 3
+				col := newReader(t)
+				require.NoError(t, col.SeekToRow(numRows-remaining))
+				skipped, err := col.Skip(numRows)
+				require.NoError(t, err)
+				require.EqualValues(t, remaining, skipped)
+				assert.False(t, col.HasNext())
+			})
+
+			t.Run("skip after seek", func(t *testing.T) {
+				col := newReader(t)
+				require.NoError(t, col.SeekToRow(1))
+				skipRows(t, col, 1)
+				checkLevels(t, col, rowStarts[2], len(reps))
+			})
+		})
+	}
+}
+
+// Without a page index, V1 pages are cut without regard to rows, so a row can
+// continue on the next page, and the pages do not record how many rows they hold.
+func TestSkipAndSeekRepeatedWithoutPageIndex(t *testing.T) {
+	const (
+		numRows = 120
+		key     = "0123456789012345"
+	)
+
+	sc := schema.NewSchema(schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
+		schema.NewInt32Node("values", parquet.Repetitions.Repeated, -1),
+	}, -1)))
+
+	var (
+		values    []int32
+		defs      []int16
+		reps      []int16
+		rowStarts []int
+	)
+	for row := range numRows {
+		rowStarts = append(rowStarts, len(reps))
+		for i := range row%7 + 1 {
+			values = append(values, int32(row*10+i))
+			defs = append(defs, 1)
+			reps = append(reps, min(int16(i), 1))
+		}
+	}
+	rowStarts = append(rowStarts, len(reps))
+
+	for _, version := range []parquet.DataPageVersion{parquet.DataPageV1, parquet.DataPageV2} {
+		for _, encrypted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("DataPageVersion=%v/encrypted=%v", version+1, encrypted), func(t *testing.T) {
+				opts := []parquet.WriterProperty{
+					parquet.WithDataPageVersion(version),
+					parquet.WithDictionaryDefault(false),
+					parquet.WithDataPageSize(64),
+					parquet.WithBatchSize(16),
+				}
+				if encrypted {
+					opts = append(opts, parquet.WithEncryptionProperties(parquet.NewFileEncryptionProperties(key)))
+				}
+				var out bytes.Buffer
+				w := file.NewParquetWriter(&out, sc.Root(), file.WithWriterProps(parquet.NewWriterProperties(opts...)))
+				rg := w.AppendRowGroup()
+				cw, err := rg.NextColumn()
+				require.NoError(t, err)
+				_, err = cw.(*file.Int32ColumnChunkWriter).WriteBatch(values, defs, reps)
+				require.NoError(t, err)
+				require.NoError(t, cw.Close())
+				require.NoError(t, rg.Close())
+				require.NoError(t, w.Close())
+				data := out.Bytes()
+
+				open := func(t *testing.T) *file.RowGroupReader {
+					props := parquet.NewReaderProperties(memory.DefaultAllocator)
+					if encrypted {
+						props.FileDecryptProps = parquet.NewFileDecryptionProperties(parquet.WithFooterKey(key))
+					}
+					r, err := file.NewParquetReader(bytes.NewReader(data), file.WithReadProps(props))
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, r.Close()) })
+					return r.RowGroup(0)
+				}
+				newReader := func(t *testing.T) *file.Int32ColumnChunkReader {
+					col, err := open(t).Column(0)
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, col.Close()) })
+					return col.(*file.Int32ColumnChunkReader)
+				}
+
+				pr, err := open(t).GetColumnPageReader(0)
+				require.NoError(t, err)
+				var pageStarts []int
+				levels := 0
+				for pr.Next() {
+					pageStarts = append(pageStarts, levels)
+					levels += int(pr.Page().NumValues())
+				}
+				require.NoError(t, pr.Err())
+				require.NoError(t, pr.Close())
+				require.Greater(t, len(pageStarts), 4, "test data must span several data pages")
+				if version == parquet.DataPageV1 {
+					require.NotSubset(t, rowStarts, pageStarts, "some row must continue on the next page")
+				}
+
+				// readRows reads rows [from, to) and checks every level and value.
+				readRows := func(t *testing.T, col *file.Int32ColumnChunkReader, from, to int, msg string) {
+					n := rowStarts[to] - rowStarts[from]
+					gotVals := make([]int32, n)
+					gotDefs := make([]int16, n)
+					gotReps := make([]int16, n)
+					total, nvals, err := col.ReadBatch(int64(n), gotVals, gotDefs, gotReps)
+					require.NoError(t, err, msg)
+					require.EqualValues(t, n, total, msg)
+					require.Equal(t, reps[rowStarts[from]:rowStarts[to]], gotReps, msg)
+					require.Equal(t, defs[rowStarts[from]:rowStarts[to]], gotDefs, msg)
+					require.Equal(t, values[rowStarts[from]:rowStarts[to]], gotVals[:nvals], msg)
+				}
+
+				t.Run("skip", func(t *testing.T) {
+					for n := 1; n < numRows; n++ {
+						col := newReader(t)
+						skipped, err := col.Skip(int64(n))
+						require.NoError(t, err)
+						require.EqualValues(t, n, skipped)
+						readRows(t, col, n, n+1, fmt.Sprintf("after Skip(%d)", n))
+					}
+				})
+
+				t.Run("seek", func(t *testing.T) {
+					col := newReader(t)
+					for i := range numRows {
+						row := i * 37 % numRows
+						require.NoError(t, col.SeekToRow(int64(row)))
+						readRows(t, col, row, min(row+2, numRows), fmt.Sprintf("after SeekToRow(%d)", row))
+					}
+				})
+
+				t.Run("read without repetition levels", func(t *testing.T) {
+					for n := 1; n < numRows-1; n++ {
+						col := newReader(t)
+						levels := rowStarts[n]
+						vals := make([]int32, levels)
+						read, _, err := col.ReadBatch(int64(levels), vals, nil, nil)
+						require.NoError(t, err)
+						require.EqualValues(t, levels, read)
+						readRows(t, col, n, n+1, fmt.Sprintf("after reading %d rows", n))
+
+						skipped, err := col.Skip(1)
+						require.NoError(t, err)
+						require.EqualValues(t, 1, skipped)
+						if n+3 <= numRows {
+							readRows(t, col, n+2, n+3, fmt.Sprintf("after skipping row %d", n+1))
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
 func (p *PrimitiveReaderSuite) TestReadBatchMultiPage() {
 	const (
 		levelsPerPage int = 100
@@ -1165,12 +1453,159 @@ func TestGetDictionaryPageOffsetPastDataPageOffset(t *testing.T) {
 	defer fr.Close()
 
 	for col := range fr.MetaData().Schema.NumColumns() {
+		cc, err := fr.MetaData().RowGroup(0).ColumnChunk(col)
+		require.NoError(t, err)
+
 		pr, err := fr.RowGroup(0).GetColumnPageReader(col)
 		require.NoError(t, err)
 		_, err = pr.GetDictionaryPage()
-		require.Error(t, err)
+		require.ErrorContains(t, err, fmt.Sprintf("dictionary page offset %d is past data page offset %d",
+			cc.DictionaryPageOffset(), cc.DataPageOffset()))
 		require.NoError(t, pr.Close())
 	}
+}
+
+const (
+	encSeekRowGroups = 2
+	encSeekRows      = 1500
+	encSeekKey       = "0123456789012345"
+)
+
+func encryptedDictionaryFile(t *testing.T, pageIndex bool) []byte {
+	t.Helper()
+	sc := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
+		schema.NewInt64Node("x", parquet.Repetitions.Required, -1),
+	}, -1))
+
+	var out bytes.Buffer
+	w, err := file.NewParquetWriterWithError(&out, sc, file.WithWriterProps(parquet.NewWriterProperties(
+		parquet.WithEncryptionProperties(parquet.NewFileEncryptionProperties(encSeekKey)),
+		parquet.WithDictionaryDefault(true),
+		parquet.WithDictionaryCostFallbackFor("x", false),
+		parquet.WithDictionaryPageSizeLimit(1<<20),
+		parquet.WithDataPageSize(400),
+		parquet.WithBatchSize(16),
+		parquet.WithPageIndexEnabled(pageIndex))))
+	require.NoError(t, err)
+	for rg := range encSeekRowGroups {
+		rgw, err := w.AppendRowGroupChecked()
+		require.NoError(t, err)
+		cw, err := rgw.NextColumn()
+		require.NoError(t, err)
+		vals := make([]int64, encSeekRows)
+		for i := range vals {
+			vals[i] = int64((i*31 + rg) % 97)
+		}
+		_, err = cw.(*file.Int64ColumnChunkWriter).WriteBatch(vals, nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, cw.Close())
+		require.NoError(t, rgw.Close())
+	}
+	require.NoError(t, w.Close())
+	return out.Bytes()
+}
+
+func openEncryptedFile(t *testing.T, data []byte) *file.Reader {
+	t.Helper()
+	props := parquet.NewReaderProperties(memory.DefaultAllocator)
+	props.FileDecryptProps = parquet.NewFileDecryptionProperties(parquet.WithFooterKey(encSeekKey))
+	rdr, err := file.NewParquetReader(bytes.NewReader(data), file.WithReadProps(props))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, rdr.Close()) })
+	return rdr
+}
+
+// dataPageRows returns the number of values in each data page of column 0, and
+// whether the chunk starts with a dictionary page.
+func dataPageRows(t *testing.T, rg *file.RowGroupReader) (rows []int64, dictionary bool) {
+	t.Helper()
+	pr, err := rg.GetColumnPageReader(0)
+	require.NoError(t, err)
+	defer pr.Close()
+	for pr.Next() {
+		switch pg := pr.Page().(type) {
+		case *file.DictionaryPage:
+			dictionary = true
+		case file.DataPage:
+			rows = append(rows, int64(pg.NumValues()))
+		}
+	}
+	require.NoError(t, pr.Err())
+	return rows, dictionary
+}
+
+func TestSeekToRowEncryptedDictionary(t *testing.T) {
+	const row = 700
+	for _, pageIndex := range []bool{false, true} {
+		t.Run(fmt.Sprintf("offset index %v", pageIndex), func(t *testing.T) {
+			rdr := openEncryptedFile(t, encryptedDictionaryFile(t, pageIndex))
+			rg := rdr.RowGroup(encSeekRowGroups - 1)
+
+			chunk, err := rdr.MetaData().RowGroup(encSeekRowGroups - 1).ColumnChunk(0)
+			require.NoError(t, err)
+			require.Equal(t, pageIndex, chunk.GetOffsetIndexLocation() != nil)
+			rows, dictionary := dataPageRows(t, rg)
+			require.True(t, dictionary)
+			require.Greater(t, len(rows), 4)
+			require.Less(t, rows[0], int64(row))
+
+			open := func() *file.Int64ColumnChunkReader {
+				cr, err := rg.Column(0)
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, cr.Close()) })
+				return cr.(*file.Int64ColumnChunkReader)
+			}
+			want := readRows[int64](t, open(), encSeekRows, 0)
+
+			cr := open()
+			require.NoError(t, cr.SeekToRow(row))
+			require.Equal(t, want[row:row+300], readRows[int64](t, cr, 300, 0))
+		})
+	}
+}
+
+func TestGetDictionaryPageOnEncryptedChunk(t *testing.T) {
+	rdr := openEncryptedFile(t, encryptedDictionaryFile(t, false))
+	rg := rdr.RowGroup(encSeekRowGroups - 1)
+	wantRows, _ := dataPageRows(t, rg)
+
+	scan := func(t *testing.T, pr file.PageReader) {
+		var rows []int64
+		for pr.Next() {
+			rows = append(rows, int64(pr.Page().(file.DataPage).NumValues()))
+		}
+		require.NoError(t, pr.Err())
+		require.Equal(t, wantRows, rows)
+	}
+
+	t.Run("before the first page", func(t *testing.T) {
+		pr, err := rg.GetColumnPageReader(0)
+		require.NoError(t, err)
+		defer pr.Close()
+
+		dict, err := pr.GetDictionaryPage()
+		require.NoError(t, err)
+		require.NotNil(t, dict)
+
+		require.True(t, pr.Next(), "reading after GetDictionaryPage: %v", pr.Err())
+		require.IsType(t, &file.DictionaryPage{}, pr.Page())
+		scan(t, pr)
+	})
+
+	t.Run("after the dictionary page was read", func(t *testing.T) {
+		pr, err := rg.GetColumnPageReader(0)
+		require.NoError(t, err)
+		defer pr.Close()
+
+		require.True(t, pr.Next(), pr.Err())
+		want := pr.Page().(*file.DictionaryPage).NumValues()
+
+		dict, err := pr.GetDictionaryPage()
+		require.NoError(t, err)
+		require.NotNil(t, dict)
+		require.Equal(t, want, dict.NumValues())
+		scan(t, pr)
+	})
 }
 
 // Reject ALP before non-floating-point decoder traits can panic.
@@ -1236,10 +1671,10 @@ func TestALPPageClaimingTooManyValues(t *testing.T) {
 	require.Equal(t, []float64{1.5, 2.5}, values[:read])
 }
 
-func newCorruptPageReader(t *testing.T) *file.Int32ColumnChunkReader {
+func newCorruptPageFile(t *testing.T, rep parquet.Repetition) (*file.Reader, memory.Allocator) {
 	t.Helper()
 	sc := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
-		schema.NewInt32Node("x", parquet.Repetitions.Required, -1),
+		schema.NewInt32Node("x", rep, -1),
 	}, -1))
 	props := parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Gzip),
 		parquet.WithDictionaryDefault(false), parquet.WithDataPageSize(1), parquet.WithPageIndexEnabled(true))
@@ -1253,10 +1688,17 @@ func newCorruptPageReader(t *testing.T) *file.Int32ColumnChunkReader {
 	require.NoError(t, err)
 	for page := range int32(3) {
 		vals := make([]int32, 10)
+		var defs []int16
+		if rep == parquet.Repetitions.Optional {
+			defs = make([]int16, 10)
+		}
 		for i := range vals {
 			vals[i] = page*10 + int32(i)
+			if defs != nil {
+				defs[i] = 1
+			}
 		}
-		_, err = cw.(*file.Int32ColumnChunkWriter).WriteBatch(vals, nil, nil)
+		_, err = cw.(*file.Int32ColumnChunkWriter).WriteBatch(vals, defs, nil)
 		require.NoError(t, err)
 	}
 	require.NoError(t, cw.Close())
@@ -1282,6 +1724,12 @@ func newCorruptPageReader(t *testing.T) *file.Int32ColumnChunkReader {
 	rdr, err = file.NewParquetReader(bytes.NewReader(data), file.WithReadProps(parquet.NewReaderProperties(mem)))
 	require.NoError(t, err)
 	t.Cleanup(func() { rdr.Close() })
+	return rdr, mem
+}
+
+func newCorruptPageReader(t *testing.T) *file.Int32ColumnChunkReader {
+	t.Helper()
+	rdr, _ := newCorruptPageFile(t, parquet.Repetitions.Required)
 	col, err := rdr.RowGroup(0).Column(0)
 	require.NoError(t, err)
 	t.Cleanup(func() { col.Close() })
@@ -1322,6 +1770,394 @@ func TestSeekToRowAfterCorruptPage(t *testing.T) {
 	_, n, err := icr.ReadBatch(5, vals, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []int32{25, 26, 27, 28, 29}, vals[:n])
+}
+
+func TestSeekToRowToCorruptPageStopsReader(t *testing.T) {
+	icr := newCorruptPageReader(t)
+
+	vals := make([]int32, 30)
+	_, n, err := icr.ReadBatch(5, vals, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, []int32{0, 1, 2, 3, 4}, vals[:n])
+
+	err = icr.SeekToRow(15)
+	require.ErrorContains(t, err, "invalid checksum")
+	assert.False(t, icr.HasNext())
+
+	_, n, err2 := icr.ReadBatch(5, vals, nil, nil)
+	assert.Equal(t, err, err2)
+	assert.Zero(t, n)
+
+	require.NoError(t, icr.SeekToRow(25))
+	_, n, err = icr.ReadBatch(5, vals, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []int32{25, 26, 27, 28, 29}, vals[:n])
+}
+
+func TestSeekToRowOutOfRangeKeepsReader(t *testing.T) {
+	for _, row := range []int64{1000, -1} {
+		t.Run(fmt.Sprintf("row %d", row), func(t *testing.T) {
+			icr := newCorruptPageReader(t)
+
+			vals := make([]int32, 30)
+			_, n, err := icr.ReadBatch(5, vals, nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, []int32{0, 1, 2, 3, 4}, vals[:n])
+
+			require.Error(t, icr.SeekToRow(row))
+			assert.True(t, icr.HasNext())
+
+			_, n, err = icr.ReadBatch(3, vals, nil, nil)
+			require.NoError(t, err)
+			assert.Equal(t, []int32{5, 6, 7}, vals[:n])
+		})
+	}
+
+	t.Run("a stopped reader stays stopped", func(t *testing.T) {
+		icr := newCorruptPageReader(t)
+
+		vals := make([]int32, 30)
+		_, _, err := icr.ReadBatch(int64(len(vals)), vals, nil, nil)
+		require.ErrorContains(t, err, "invalid checksum")
+
+		require.ErrorContains(t, icr.SeekToRow(1000), "cannot seek column reader to row index 1000")
+		assert.False(t, icr.HasNext())
+
+		total, _, err2 := icr.ReadBatch(5, vals, nil, nil)
+		assert.Equal(t, err, err2)
+		assert.Zero(t, total)
+	})
+}
+
+// patchedDictionaryFile writes two row groups of 100 dictionary encoded rows, or
+// plain rows when dict is false, and damages the footer entry of the second chunk.
+// With a dictionary, the chunk's data page offset is moved onto the dictionary page
+// and the chunk is cut after it. Without one, the chunk is cut to nothing.
+func patchedDictionaryFile(t *testing.T, dict bool) []byte {
+	t.Helper()
+	sc := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
+		schema.NewInt32Node("x", parquet.Repetitions.Required, -1),
+	}, -1))
+	var out bytes.Buffer
+	w, err := file.NewParquetWriterWithError(&out, sc, file.WithWriterProps(
+		parquet.NewWriterProperties(parquet.WithDictionaryDefault(dict))))
+	require.NoError(t, err)
+	for range 2 {
+		rg := w.AppendRowGroup()
+		cw, err := rg.NextColumn()
+		require.NoError(t, err)
+		vals := make([]int32, 100)
+		for i := range vals {
+			vals[i] = int32(i % 7)
+		}
+		_, err = cw.(*file.Int32ColumnChunkWriter).WriteBatch(vals, nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, cw.Close())
+		require.NoError(t, rg.Close())
+	}
+	require.NoError(t, w.Close())
+
+	return patchFooter(t, out.Bytes(), func(md *format.FileMetaData) {
+		meta := md.RowGroups[1].Columns[0].MetaData
+		cut := func(size int64) { meta.TotalCompressedSize, meta.TotalUncompressedSize = size, size }
+		if !dict {
+			cut(0)
+		} else {
+			dictOffset, dataOffset := meta.GetDictionaryPageOffset(), meta.DataPageOffset
+			meta.DataPageOffset = dictOffset
+			cut(dataOffset - dictOffset)
+		}
+	})
+}
+
+// patchFooter rewrites the file metadata with edit and keeps the data pages.
+func patchFooter(t *testing.T, data []byte, edit func(*format.FileMetaData)) []byte {
+	t.Helper()
+	footerLen := int(binary.LittleEndian.Uint32(data[len(data)-8:]))
+	footerStart := len(data) - 8 - footerLen
+	md := format.NewFileMetaData()
+	_, err := thrift.DeserializeThrift(md, data[footerStart:len(data)-8])
+	require.NoError(t, err)
+	edit(md)
+	var footer bytes.Buffer
+	_, err = thrift.NewThriftSerializer().Serialize(md, &footer, nil)
+	require.NoError(t, err)
+	var length [4]byte
+	binary.LittleEndian.PutUint32(length[:], uint32(footer.Len()))
+	return append(append(append(bytes.Clone(data[:footerStart]), footer.Bytes()...), length[:]...), "PAR1"...)
+}
+
+func TestSeekToRowWithoutDataPage(t *testing.T) {
+	tests := []struct {
+		name   string
+		dict   bool
+		row    int64
+		errMsg string
+	}{
+		{"chunk ends after the dictionary page", true, 0, "seek found no data page for row index 0"},
+		{"chunk ends after the dictionary page at a later row", true, 5, "seek found no data page for row index 5"},
+		{"chunk without a dictionary is empty", false, 5, "seek found no data page for row index 5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+			rdr, err := file.NewParquetReader(bytes.NewReader(patchedDictionaryFile(t, tt.dict)),
+				file.WithReadProps(parquet.NewReaderProperties(mem)))
+			require.NoError(t, err)
+			defer rdr.Close()
+			col, err := rdr.RowGroup(1).Column(0)
+			require.NoError(t, err)
+			defer col.Close()
+			icr := col.(*file.Int32ColumnChunkReader)
+
+			err = icr.SeekToRow(tt.row)
+			require.ErrorContains(t, err, tt.errMsg)
+			require.NotErrorIs(t, err, file.ErrSeekRowOutOfRange)
+			assert.False(t, icr.HasNext())
+
+			total, _, err2 := icr.ReadBatch(5, make([]int32, 5), nil, nil)
+			assert.Equal(t, err, err2)
+			assert.Zero(t, total)
+		})
+	}
+}
+
+// patchedRowCountFile writes three 10-row pages with an offset index and patches the
+// footer so the row group and chunk claim 40 values, ten more than the pages hold.
+func patchedRowCountFile(t *testing.T) []byte {
+	t.Helper()
+	sc := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
+		schema.NewInt32Node("x", parquet.Repetitions.Required, -1),
+	}, -1))
+	var out bytes.Buffer
+	w, err := file.NewParquetWriterWithError(&out, sc, file.WithWriterProps(parquet.NewWriterProperties(
+		parquet.WithPageIndexEnabled(true), parquet.WithDictionaryDefault(false), parquet.WithDataPageSize(40))))
+	require.NoError(t, err)
+	rg := w.AppendRowGroup()
+	cw, err := rg.NextColumn()
+	require.NoError(t, err)
+	for page := range 3 {
+		vals := make([]int32, 10)
+		for i := range vals {
+			vals[i] = int32(10*page + i)
+		}
+		_, err = cw.(*file.Int32ColumnChunkWriter).WriteBatch(vals, nil, nil)
+		require.NoError(t, err)
+	}
+	require.NoError(t, cw.Close())
+	require.NoError(t, rg.Close())
+	require.NoError(t, w.Close())
+
+	return patchFooter(t, out.Bytes(), func(md *format.FileMetaData) {
+		md.NumRows, md.RowGroups[0].NumRows = 40, 40
+		md.RowGroups[0].Columns[0].MetaData.NumValues = 40
+	})
+}
+
+// A seek that the offset index sends to the last page must not succeed when that page
+// holds fewer rows than the chunk claims.
+func TestSeekToRowPastLastPageWithOffsetIndex(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+	rdr, err := file.NewParquetReader(bytes.NewReader(patchedRowCountFile(t)),
+		file.WithReadProps(parquet.NewReaderProperties(mem)))
+	require.NoError(t, err)
+	defer rdr.Close()
+	col, err := rdr.RowGroup(0).Column(0)
+	require.NoError(t, err)
+	defer col.Close()
+	icr := col.(*file.Int32ColumnChunkReader)
+
+	err = icr.SeekToRow(35)
+	require.ErrorContains(t, err, "seek found no data page for row index 35")
+	require.NotErrorIs(t, err, file.ErrSeekRowOutOfRange)
+	assert.False(t, icr.HasNext())
+
+	total, _, err2 := icr.ReadBatch(5, make([]int32, 5), nil, nil)
+	assert.Equal(t, err, err2)
+	assert.Zero(t, total)
+}
+
+// A page reader can end right after a dictionary page, with or without an error.
+func TestSeekToRowAfterDictionaryPageEnds(t *testing.T) {
+	pageErr := errors.New("boom reading next page")
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{"page reader ends", nil},
+		{"page reader fails", pageErr},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			descr := schema.NewColumn(schema.NewInt32Node("x", parquet.Repetitions.Required, -1), 0, 0)
+			dict, _ := testutils.MakeDictPage(descr, []int32{1, 2, 3}, []int{3}, parquet.Encodings.Plain)
+			m := new(testutils.MockPageReader)
+			m.Test(t)
+			m.TestData().Set("pages", []file.Page{dict})
+			m.TestData().Set("row_map", func(int64) int { return 0 })
+			m.On("Err").Return(tt.err)
+			icr := file.NewColumnReader(descr, m, memory.DefaultAllocator, nil).(*file.Int32ColumnChunkReader)
+
+			err := icr.SeekToRow(3)
+			if tt.err != nil {
+				require.ErrorIs(t, err, tt.err)
+			} else {
+				require.ErrorContains(t, err, "seek found no data page for row index 3")
+				require.NotErrorIs(t, err, file.ErrSeekRowOutOfRange)
+			}
+			assert.False(t, icr.HasNext())
+
+			total, _, err2 := icr.ReadBatch(5, make([]int32, 5), nil, nil)
+			assert.Equal(t, err, err2)
+			assert.Zero(t, total)
+		})
+	}
+}
+
+// A seek into a damaged chunk must not leave the record reader on the previous row group.
+func TestRecordReaderSeekToRowWithoutDataPage(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+	rdr, err := file.NewParquetReader(bytes.NewReader(patchedDictionaryFile(t, true)),
+		file.WithReadProps(parquet.NewReaderProperties(mem)))
+	require.NoError(t, err)
+	defer rdr.Close()
+	reader, err := pqarrow.NewFileReader(rdr, pqarrow.ArrowReadProperties{BatchSize: 5}, mem)
+	require.NoError(t, err)
+	rr, err := reader.GetRecordReader(context.Background(), nil, nil)
+	require.NoError(t, err)
+	defer rr.Release()
+
+	err = rr.SeekToRow(105)
+	require.ErrorContains(t, err, "seek found no data page for row index 5")
+	require.NotErrorIs(t, err, file.ErrSeekRowOutOfRange)
+	assert.False(t, rr.Next())
+}
+
+type closeErrorPageReader struct {
+	file.PageReader
+}
+
+func (r closeErrorPageReader) Close() error {
+	r.PageReader.Close()
+	return errors.New("close failed")
+}
+
+func TestRecordReaderStopsAfterPageReaderFailure(t *testing.T) {
+	tests := []struct {
+		name string
+		fail func(rr file.RecordReaderWithError) error
+	}{
+		{"failed seek", func(rr file.RecordReaderWithError) error { return rr.SeekToRow(15) }},
+		{"failed page reader replacement", func(rr file.RecordReaderWithError) error { return rr.SetPageReaderWithError(nil) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rdr, mem := newCorruptPageFile(t, parquet.Repetitions.Optional)
+			pages, err := rdr.RowGroup(0).GetColumnPageReader(0)
+			require.NoError(t, err)
+			rr := file.NewRecordReader(rdr.MetaData().Schema.Column(0),
+				file.LevelInfo{NullSlotUsage: 1, DefLevel: 1}, arrow.PrimitiveTypes.Int32, mem, rdr.BufferPool()).(file.RecordReaderWithError)
+			defer rr.Release()
+			rr.SetPageReader(closeErrorPageReader{pages})
+			require.NoError(t, rr.Reserve(10))
+
+			n, err := rr.ReadRecords(5)
+			require.NoError(t, err)
+			require.EqualValues(t, 5, n)
+
+			failure := tt.fail(rr)
+			require.Error(t, failure)
+
+			n, err = rr.ReadRecords(5)
+			assert.Zero(t, n)
+			assert.Equal(t, failure, err)
+		})
+	}
+}
+
+// The record reader buffers a whole page of levels, so an out of range seek must
+// not drop the ones it has not consumed yet.
+func TestRecordReaderSeekToRowOutOfRangeKeepsLevels(t *testing.T) {
+	rdr, mem := newCorruptPageFile(t, parquet.Repetitions.Optional)
+	pages, err := rdr.RowGroup(0).GetColumnPageReader(0)
+	require.NoError(t, err)
+	rr := file.NewRecordReader(rdr.MetaData().Schema.Column(0),
+		file.LevelInfo{NullSlotUsage: 1, DefLevel: 1}, arrow.PrimitiveTypes.Int32, mem, rdr.BufferPool()).(file.RecordReaderWithError)
+	defer rr.Release()
+	rr.SetPageReader(pages)
+	require.NoError(t, rr.Reserve(10))
+
+	n, err := rr.ReadRecords(5)
+	require.NoError(t, err)
+	require.EqualValues(t, 5, n)
+
+	require.Error(t, rr.SeekToRow(1000))
+
+	n, err = rr.ReadRecords(5)
+	require.NoError(t, err)
+	assert.EqualValues(t, 5, n)
+	assert.Equal(t, []int32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, arrow.Int32Traits.CastFromBytes(rr.Values())[:10])
+}
+
+// rleLevels is a V1 definition level block holding n defined levels.
+func rleLevels(n int) []byte {
+	run := []byte{byte(n << 1), 1}
+	return append([]byte{byte(len(run)), 0, 0, 0}, run...)
+}
+
+// truncatedByteArray is a PLAIN value whose length prefix runs past the data, so
+// SetData accepts it and only decoding fails.
+var truncatedByteArray = []byte{3, 0, 0, 0, 'a'}
+
+func TestReadBatchStopsAtDecodeError(t *testing.T) {
+	tests := []struct {
+		name string
+		rep  parquet.Repetition
+		body []byte
+	}{
+		{"required value", parquet.Repetitions.Required, truncatedByteArray},
+		{"optional value", parquet.Repetitions.Optional, append(rleLevels(20), truncatedByteArray...)},
+		{"truncated levels", parquet.Repetitions.Optional, rleLevels(5)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+
+			node, err := schema.NewPrimitiveNode("value", tt.rep, parquet.Types.ByteArray, -1, -1)
+			require.NoError(t, err)
+			maxDef := int16(0)
+			if tt.rep == parquet.Repetitions.Optional {
+				maxDef = 1
+			}
+			descr := schema.NewColumn(node, maxDef, 0)
+
+			body := memory.NewBufferBytes(tt.body)
+			page := file.NewDataPageV1(body, 20, parquet.Encodings.Plain, parquet.Encodings.RLE, parquet.Encodings.RLE, int32(body.Len()))
+			defer page.Release()
+
+			pages := new(testutils.MockPageReader)
+			pages.Test(t)
+			pages.TestData().Set("pages", []file.Page{page})
+			pages.On("Err").Return((error)(nil))
+			r := file.NewColumnReader(descr, pages, mem, nil).(*file.ByteArrayColumnChunkReader)
+			defer r.Close()
+
+			vals := make([]parquet.ByteArray, 10)
+			defs := make([]int16, 10)
+			_, _, err = r.ReadBatch(10, vals, defs, nil)
+			require.Error(t, err)
+			assert.Equal(t, err, r.Err())
+			assert.False(t, r.HasNext())
+
+			total, _, err2 := r.ReadBatch(10, vals, defs, nil)
+			assert.Equal(t, err, err2)
+			assert.Zero(t, total)
+		})
+	}
 }
 
 func BenchmarkReadInt32Column(b *testing.B) {

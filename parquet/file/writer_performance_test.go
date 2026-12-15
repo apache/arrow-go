@@ -159,6 +159,75 @@ func BenchmarkWriteDataPageV2Eager(b *testing.B) {
 	}
 }
 
+func BenchmarkWriteRequiredPages(b *testing.B) {
+	const (
+		pageSize = 64 * 1024
+		numPages = 64
+	)
+
+	sc := schema.NewSchema(schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
+		schema.Must(schema.NewPrimitiveNode("data", parquet.Repetitions.Required, parquet.Types.Int64, -1, -1)),
+	}, -1)))
+
+	plainVals := make([]int64, pageSize/arrow.Int64SizeBytes*numPages)
+	dictVals := make([]int64, len(plainVals))
+	for i := range plainVals {
+		plainVals[i] = int64(i)
+		dictVals[i] = int64(i % 64)
+	}
+
+	cases := []struct {
+		name    string
+		ver     parquet.DataPageVersion
+		codec   compress.Compression
+		useDict bool
+		vals    []int64
+	}{
+		{"V1/UNCOMPRESSED/Int64", parquet.DataPageV1, compress.Codecs.Uncompressed, false, plainVals},
+		{"V1/SNAPPY/Int64", parquet.DataPageV1, compress.Codecs.Snappy, false, plainVals},
+		{"V1/SNAPPY/BufferedDict", parquet.DataPageV1, compress.Codecs.Snappy, true, dictVals},
+		{"V2/UNCOMPRESSED/Int64", parquet.DataPageV2, compress.Codecs.Uncompressed, false, plainVals},
+		{"V2/SNAPPY/Int64", parquet.DataPageV2, compress.Codecs.Snappy, false, plainVals},
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			props := parquet.NewWriterProperties(
+				parquet.WithStats(false),
+				parquet.WithDataPageVersion(tc.ver),
+				parquet.WithDictionaryDefault(tc.useDict),
+				parquet.WithCompression(tc.codec),
+				parquet.WithBatchSize(int64(pageSize/arrow.Int64SizeBytes)),
+				parquet.WithDataPageSize(pageSize),
+			)
+
+			b.SetBytes(int64(len(tc.vals) * arrow.Int64SizeBytes))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				writer := file.NewParquetWriter(io.Discard, sc.Root(), file.WithWriterProps(props))
+				rgw := writer.AppendRowGroup()
+				colWriter, err := rgw.NextColumn()
+				if err != nil {
+					b.Fatal(err)
+				}
+				if _, err := colWriter.(*file.Int64ColumnChunkWriter).WriteBatch(tc.vals, nil, nil); err != nil {
+					b.Fatal(err)
+				}
+				if err := colWriter.Close(); err != nil {
+					b.Fatal(err)
+				}
+				if err := rgw.Close(); err != nil {
+					b.Fatal(err)
+				}
+				if err := writer.Close(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 // Benchmark writing small ByteArray values (typical case)
 // This tests the common scenario where values are small (< 1KB)
 func BenchmarkWriteSmallByteArrayValues(b *testing.B) {

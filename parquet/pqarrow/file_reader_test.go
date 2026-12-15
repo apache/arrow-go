@@ -31,9 +31,11 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
+	"github.com/apache/arrow-go/v18/parquet/compress"
 	"github.com/apache/arrow-go/v18/parquet/file"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 	"github.com/stretchr/testify/assert"
@@ -249,6 +251,126 @@ func TestGetFieldReadersReleasesPartialReadersOnError(t *testing.T) {
 	require.Nil(t, readers)
 	require.Nil(t, resultSchema)
 	require.Zero(t, mem.CurrentAlloc())
+}
+
+func TestPartialVariantProjection(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: extensions.NewDefaultVariantType()}}, nil)
+	record, _, err := array.RecordFromJSON(mem, schema, strings.NewReader(`[{"v": {"a": 42}}]`))
+	require.NoError(t, err)
+	defer record.Release()
+
+	data := writeRecords(t, mem, nil, false, record)
+	pq, err := file.NewParquetReader(bytes.NewReader(data))
+	require.NoError(t, err)
+	defer pq.Close()
+	reader, err := pqarrow.NewFileReader(pq, pqarrow.ArrowReadProperties{}, mem)
+	require.NoError(t, err)
+
+	t.Run("all leaves", func(t *testing.T) {
+		table, err := reader.ReadRowGroups(context.Background(), []int{0, 1}, []int{0})
+		require.NoError(t, err)
+		defer table.Release()
+		require.True(t, arrow.TypeEqual(schema.Field(0).Type, table.Column(0).DataType()))
+	})
+
+	for i, name := range []string{"metadata", "value"} {
+		t.Run(name, func(t *testing.T) {
+			col, err := reader.GetFieldReader(context.Background(), 0, map[int]bool{i: true}, []int{0})
+			if col != nil {
+				defer col.Release()
+			}
+			require.ErrorIs(t, err, arrow.ErrInvalid)
+			require.ErrorContains(t, err, "arrow.parquet.variant")
+			require.ErrorContains(t, err, "select all storage columns")
+		})
+	}
+}
+
+func TestGetFieldReadersPrunesNestedFields(t *testing.T) {
+	xy := arrow.StructOf(
+		arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		arrow.Field{Name: "y", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+	)
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "s", Nullable: true, Type: arrow.StructOf(
+			arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+			arrow.Field{Name: "inner", Type: xy, Nullable: true},
+		)},
+		{Name: "l", Nullable: true, Type: arrow.ListOf(xy)},
+		{Name: "ll", Nullable: true, Type: arrow.LargeListOf(xy)},
+		{Name: "fl", Nullable: true, Type: arrow.FixedSizeListOf(1, xy)},
+	}, nil)
+	record, _, err := array.RecordFromJSON(memory.DefaultAllocator, schema, strings.NewReader(`[
+		{"s": {"a": 1, "inner": {"x": 2, "y": 3}}, "l": [{"x": 4, "y": 5}],
+		 "ll": [{"x": 6, "y": 7}], "fl": [{"x": 8, "y": 9}]}
+	]`))
+	require.NoError(t, err)
+	defer record.Release()
+
+	var buf bytes.Buffer
+	writer, err := pqarrow.NewFileWriter(schema, &buf, nil,
+		pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema()))
+	require.NoError(t, err)
+	require.NoError(t, writer.Write(record))
+	require.NoError(t, writer.Close())
+
+	x := arrow.StructOf(arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Int32, Nullable: true})
+	expected := []arrow.DataType{
+		arrow.StructOf(arrow.Field{Name: "inner", Type: x, Nullable: true}),
+		arrow.ListOf(x),
+		arrow.LargeListOf(x),
+		arrow.FixedSizeListOf(1, x),
+	}
+
+	for _, parallel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("parallel=%t", parallel), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			parquetReader, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()))
+			require.NoError(t, err)
+			defer parquetReader.Close()
+
+			reader, err := pqarrow.NewFileReader(parquetReader,
+				pqarrow.ArrowReadProperties{Parallel: parallel, BatchSize: 10}, mem)
+			require.NoError(t, err)
+
+			pqSchema := parquetReader.MetaData().Schema
+			var leaves []int
+			for _, path := range []string{"s.inner.x", "l.list.element.x", "ll.list.element.x", "fl.list.element.x"} {
+				idx := pqSchema.ColumnIndexByName(path)
+				require.GreaterOrEqual(t, idx, 0, path)
+				leaves = append(leaves, idx)
+			}
+
+			readers, outSchema, err := reader.GetFieldReaders(context.Background(), leaves, nil)
+			require.NoError(t, err)
+			for _, r := range readers {
+				r.Release()
+			}
+			require.Equal(t, len(expected), outSchema.NumFields())
+			for i, want := range expected {
+				assert.Truef(t, arrow.TypeEqual(want, outSchema.Field(i).Type),
+					"field %d: want %s, got %s", i, want, outSchema.Field(i).Type)
+			}
+
+			rr, err := reader.GetRecordReader(context.Background(), leaves, nil)
+			require.NoError(t, err)
+			defer rr.Release()
+			require.True(t, rr.Next())
+			batch := rr.RecordBatch()
+			for i, col := range batch.Columns() {
+				assert.Truef(t, arrow.TypeEqual(expected[i], col.DataType()),
+					"column %d: want %s, got %s", i, expected[i], col.DataType())
+			}
+			assert.NoError(t, array.ValidateRecordFull(batch))
+			assert.False(t, rr.Next())
+			require.NoError(t, rr.Err())
+		})
+	}
 }
 
 func TestGetFieldReaderReturnsNilReaderOnError(t *testing.T) {
@@ -558,6 +680,142 @@ func TestRecordReaderSeekToRow(t *testing.T) {
 	}
 }
 
+func TestRecordReaderSeekToCorruptPage(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	sc := arrow.NewSchema([]arrow.Field{{Name: "x", Type: arrow.PrimitiveTypes.Int32, Nullable: true}}, nil)
+	bldr := array.NewInt32Builder(mem)
+	defer bldr.Release()
+	for i := range 30 {
+		bldr.Append(int32(i))
+	}
+	arr := bldr.NewArray()
+	defer arr.Release()
+	rec := array.NewRecordBatch(sc, []arrow.Array{arr}, 30)
+	defer rec.Release()
+
+	props := parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Gzip),
+		parquet.WithDictionaryDefault(false), parquet.WithDataPageSize(1), parquet.WithBatchSize(10),
+		parquet.WithPageIndexEnabled(true))
+	var buf bytes.Buffer
+	w, err := pqarrow.NewFileWriter(sc, &buf, props, pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem)))
+	require.NoError(t, err)
+	require.NoError(t, w.Write(rec))
+	require.NoError(t, w.Close())
+	data := buf.Bytes()
+
+	pf, err := file.NewParquetReader(bytes.NewReader(data))
+	require.NoError(t, err)
+	rgIdx, err := pf.GetPageIndexReader().RowGroup(0)
+	require.NoError(t, err)
+	oidx, err := rgIdx.GetOffsetIndex(0)
+	require.NoError(t, err)
+	locs := oidx.GetPageLocations()
+	require.Len(t, locs, 3)
+	require.NoError(t, pf.Close())
+
+	// the last eight bytes of a gzip stream are its CRC-32 and length
+	data[locs[1].Offset+int64(locs[1].CompressedPageSize)-8] ^= 0xff
+
+	pf, err = file.NewParquetReader(bytes.NewReader(data), file.WithReadProps(parquet.NewReaderProperties(mem)))
+	require.NoError(t, err)
+	defer pf.Close()
+	reader, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{BatchSize: 5}, mem)
+	require.NoError(t, err)
+	rr, err := reader.GetRecordReader(context.Background(), nil, nil)
+	require.NoError(t, err)
+	defer rr.Release()
+
+	require.True(t, rr.Next())
+	require.ErrorContains(t, rr.SeekToRow(15), "invalid checksum")
+	assert.False(t, rr.Next())
+	assert.ErrorContains(t, rr.Err(), "invalid checksum")
+}
+
+func TestRecordReaderSeekToRowRepeatedV1WithoutPageIndex(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	const nrows = 300
+	sb := array.NewListBuilder(mem, arrow.PrimitiveTypes.Int32)
+	defer sb.Release()
+	vb := sb.ValueBuilder().(*array.Int32Builder)
+	for i := 0; i < nrows; i++ {
+		sb.Append(true)
+		vb.AppendValues([]int32{int32(3 * i), int32(3*i + 1), int32(3*i + 2)}, nil)
+	}
+	col := sb.NewListArray()
+	defer col.Release()
+
+	lstField := arrow.Field{Name: "lst", Type: arrow.ListOf(arrow.PrimitiveTypes.Int32), Nullable: true}
+	column := arrow.NewColumnFromArr(lstField, col)
+	defer column.Release()
+
+	tbl := array.NewTable(
+		arrow.NewSchema([]arrow.Field{lstField}, nil),
+		[]arrow.Column{column}, nrows)
+	defer tbl.Release()
+
+	for _, pageVersion := range []parquet.DataPageVersion{parquet.DataPageV1, parquet.DataPageV2} {
+		t.Run(fmt.Sprintf("page-v%d", int(pageVersion)+1), func(t *testing.T) {
+			var buf bytes.Buffer
+			wrProps := parquet.NewWriterProperties(
+				parquet.WithDataPageVersion(pageVersion),
+				parquet.WithDictionaryDefault(false),
+				parquet.WithDataPageSize(256),
+				parquet.WithBatchSize(16),
+				parquet.WithPageIndexEnabled(false),
+			)
+			require.NoError(t, pqarrow.WriteTable(tbl, &buf, nrows, wrProps, pqarrow.NewArrowWriterProperties()))
+
+			for _, seekRow := range []int64{0, 1, 150, 299} {
+				t.Run(fmt.Sprintf("seek=%d", seekRow), func(t *testing.T) {
+					pf, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()), file.WithReadProps(parquet.NewReaderProperties(mem)))
+					require.NoError(t, err)
+					defer pf.Close()
+
+					reader, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{BatchSize: 1024}, mem)
+					require.NoError(t, err)
+
+					rr, err := reader.GetRecordReader(context.Background(), nil, nil)
+					require.NoError(t, err)
+					defer rr.Release()
+
+					require.NoError(t, rr.SeekToRow(seekRow))
+
+					totalRows := 0
+					var firstRow []int32
+					for {
+						rec, err := rr.Read()
+						if errors.Is(err, io.EOF) {
+							break
+						}
+						require.NoError(t, err)
+
+						lst := rec.Column(0).(*array.List)
+						for i := 0; i < lst.Len(); i++ {
+							if totalRows == 0 {
+								s, e := lst.ValueOffsets(0)
+								v := lst.ListValues().(*array.Int32)
+								for j := s; j < e; j++ {
+									firstRow = append(firstRow, v.Value(int(j)))
+								}
+							}
+							totalRows++
+						}
+					}
+
+					// Row seekRow holds [3*seekRow, 3*seekRow+1, 3*seekRow+2]
+					// and nrows-seekRow rows remain to the end.
+					assert.Equal(t, int(nrows-seekRow), totalRows)
+					assert.Equal(t, []int32{int32(3 * seekRow), int32(3*seekRow + 1), int32(3*seekRow + 2)}, firstRow)
+				})
+			}
+		})
+	}
+}
+
 func TestRecordReaderMultiRowGroup(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
@@ -706,6 +964,117 @@ func TestRecordReaderSeekToRowDictionaryAtDataPageOffset(t *testing.T) {
 	got, err := rr.Read()
 	require.NoError(t, err)
 	require.Truef(t, array.RecordEqual(want, got), "expected: %s\ngot: %s", want, got)
+}
+
+// A record reader builds a new page reader for each seek, which starts at the
+// dictionary page of an encrypted chunk.
+func TestRecordReaderSeekToRowEncryptedDictionary(t *testing.T) {
+	const (
+		footerKey = "0123456789012345"
+		rowGroups = 2
+		rowsPerRG = 1500
+		row       = 2200
+	)
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	bldr := array.NewInt64Builder(mem)
+	defer bldr.Release()
+	for i := range rowGroups * rowsPerRG {
+		bldr.Append(int64((i*31 + i/rowsPerRG) % 97))
+	}
+	arr := bldr.NewArray()
+	defer arr.Release()
+	sc := arrow.NewSchema([]arrow.Field{{Name: "x", Type: arrow.PrimitiveTypes.Int64}}, nil)
+	tbl := array.NewTableFromSlice(sc, [][]arrow.Array{{arr}})
+	defer tbl.Release()
+
+	var buf bytes.Buffer
+	require.NoError(t, pqarrow.WriteTable(tbl, &buf, rowsPerRG, parquet.NewWriterProperties(
+		parquet.WithEncryptionProperties(parquet.NewFileEncryptionProperties(footerKey)),
+		parquet.WithDictionaryDefault(true),
+		parquet.WithDictionaryCostFallbackFor("x", false),
+		parquet.WithDictionaryPageSizeLimit(1<<20),
+		parquet.WithDataPageSize(400),
+		parquet.WithBatchSize(16)),
+		pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem))))
+
+	props := parquet.NewReaderProperties(mem)
+	props.FileDecryptProps = parquet.NewFileDecryptionProperties(parquet.WithFooterKey(footerKey))
+	pf, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()), file.WithReadProps(props))
+	require.NoError(t, err)
+	defer pf.Close()
+	chunk, err := pf.MetaData().RowGroup(rowGroups - 1).ColumnChunk(0)
+	require.NoError(t, err)
+	require.True(t, chunk.HasDictionaryPage())
+
+	fr, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{BatchSize: 100}, mem)
+	require.NoError(t, err)
+	seq, err := fr.ReadTable(context.Background())
+	require.NoError(t, err)
+	defer seq.Release()
+	var want []int64
+	for _, c := range seq.Column(0).Data().Chunks() {
+		want = append(want, c.(*array.Int64).Int64Values()...)
+	}
+	require.Len(t, want, rowGroups*rowsPerRG)
+
+	rr, err := fr.GetRecordReader(context.Background(), []int{0}, nil)
+	require.NoError(t, err)
+	defer rr.Release()
+	require.NoError(t, rr.SeekToRow(row))
+	rec, err := rr.Read()
+	require.NoError(t, err)
+	got := rec.Column(0).(*array.Int64).Int64Values()
+	require.NotEmpty(t, got)
+	require.Equal(t, want[row:row+len(got)], got)
+}
+
+func TestRecordReaderSeekToRowRepeated(t *testing.T) {
+	sc := arrow.NewSchema([]arrow.Field{{Name: "x", Type: arrow.ListOf(arrow.PrimitiveTypes.Int32), Nullable: true}}, nil)
+
+	for _, dataPageVersion := range []parquet.DataPageVersion{parquet.DataPageV1, parquet.DataPageV2} {
+		t.Run(fmt.Sprintf("DataPageVersion=%v", dataPageVersion+1), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			tbl, err := array.TableFromJSON(mem, sc, []string{`[
+				{"x": [1, 2, 3, 4]},
+				{"x": [5]},
+				{"x": [6]},
+				{"x": [7, 8]}
+			]`})
+			require.NoError(t, err)
+			defer tbl.Release()
+
+			var buf bytes.Buffer
+			props := parquet.NewWriterProperties(parquet.WithAllocator(mem), parquet.WithDataPageVersion(dataPageVersion))
+			require.NoError(t, pqarrow.WriteTable(tbl, &buf, 2, props, pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem))))
+
+			pf, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()), file.WithReadProps(parquet.NewReaderProperties(mem)))
+			require.NoError(t, err)
+			defer pf.Close()
+
+			reader, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{BatchSize: 10}, mem)
+			require.NoError(t, err)
+
+			rr, err := reader.GetRecordReader(context.Background(), nil, nil)
+			require.NoError(t, err)
+			defer rr.Release()
+
+			require.NoError(t, rr.SeekToRow(1))
+
+			var got []string
+			for rr.Next() {
+				rec := rr.RecordBatch()
+				for i := 0; i < int(rec.NumRows()); i++ {
+					got = append(got, rec.Column(0).ValueStr(i))
+				}
+			}
+			require.NoError(t, rr.Err())
+			assert.Equal(t, []string{"[5]", "[6]", "[7,8]"}, got)
+		})
+	}
 }
 
 func TestFileReaderWriterMetadata(t *testing.T) {

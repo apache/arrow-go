@@ -24,8 +24,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
-	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
@@ -355,15 +353,15 @@ func appendTemporalValue(b array.Builder, v reflect.Value) error {
 func appendDecimalValue(b array.Builder, v reflect.Value) error {
 	switch tb := b.(type) {
 	case *array.Decimal128Builder:
-		n, ok := reflect.TypeAssert[decimal128.Num](v)
+		n, ok := reflect.TypeAssert[decimal.Decimal128](v)
 		if !ok {
-			return fmt.Errorf("expected decimal128.Num, got %s: %w", v.Type(), ErrTypeMismatch)
+			return fmt.Errorf("expected decimal.Decimal128, got %s: %w", v.Type(), ErrTypeMismatch)
 		}
 		tb.Append(n)
 	case *array.Decimal256Builder:
-		n, ok := reflect.TypeAssert[decimal256.Num](v)
+		n, ok := reflect.TypeAssert[decimal.Decimal256](v)
 		if !ok {
-			return fmt.Errorf("expected decimal256.Num, got %s: %w", v.Type(), ErrTypeMismatch)
+			return fmt.Errorf("expected decimal.Decimal256, got %s: %w", v.Type(), ErrTypeMismatch)
 		}
 		tb.Append(n)
 	case *array.Decimal32Builder:

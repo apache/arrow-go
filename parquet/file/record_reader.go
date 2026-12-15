@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -495,7 +496,11 @@ func (rr *recordReader) SetPageReader(pr PageReader) {
 
 func (rr *recordReader) SetPageReaderWithError(pr PageReader) error {
 	rr.atRecStart = true
-	return rr.recordReaderImpl.SetPageReaderWithError(pr)
+	err := rr.recordReaderImpl.SetPageReaderWithError(pr)
+	if err != nil {
+		rr.levelsPos, rr.levelsWritten = 0, 0
+	}
+	return err
 }
 
 func (rr *recordReader) ValuesWritten() int {
@@ -562,7 +567,8 @@ func (rr *recordReader) ResetValues() {
 }
 
 func (rr *recordReader) SeekToRow(recordIdx int64) error {
-	if err := rr.recordReaderImpl.SeekToRow(recordIdx); err != nil {
+	err := rr.recordReaderImpl.SeekToRow(recordIdx)
+	if errors.Is(err, errSeekRowOutOfRange) {
 		return err
 	}
 
@@ -570,10 +576,11 @@ func (rr *recordReader) SeekToRow(recordIdx int64) error {
 	rr.recordsRead = 0
 	// force re-reading the definition/repetition levels
 	// calling SeekToRow on the underlying column reader will ensure that
-	// the next reads will pull from the correct row
+	// the next reads will pull from the correct row. After a failed seek the
+	// buffered levels describe a page the page reader has already released.
 	rr.levelsPos, rr.levelsWritten = 0, 0
 
-	return nil
+	return err
 }
 
 func (rr *recordReader) Reset() {
@@ -830,6 +837,7 @@ func (fr *flbaRecordReader) Retain() {
 }
 
 func (fr *flbaRecordReader) Release() {
+	fr.valueBuf = nil
 	fr.bldr.Release()
 	fr.primitiveRecordReader.Release()
 }
@@ -844,12 +852,14 @@ func (fr *flbaRecordReader) ReadValuesDense(toRead int64) error {
 
 	n, err := dec.Decode(values)
 	if err = checkDecoded(n, err, toRead); err != nil {
+		clear(values)
 		return err
 	}
 
 	for _, val := range values {
 		fr.bldr.Append(val)
 	}
+	clear(values)
 	fr.ResetValues()
 	return nil
 }
@@ -866,6 +876,7 @@ func (fr *flbaRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int64) e
 	dec := fr.ColumnChunkReader.(*FixedLenByteArrayColumnChunkReader).curDecoder.(encoding.FixedLenByteArrayDecoder)
 	_, err := dec.DecodeSpaced(values, int(nullCount), validBits, offset)
 	if err != nil {
+		clear(values)
 		return err
 	}
 
@@ -876,6 +887,7 @@ func (fr *flbaRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int64) e
 			fr.bldr.AppendNull()
 		}
 	}
+	clear(values)
 	fr.ResetValues()
 	return nil
 }
@@ -965,68 +977,130 @@ func (br *byteArrayRecordReader) Retain() {
 }
 
 func (br *byteArrayRecordReader) Release() {
+	br.valueBuf = nil
 	br.bldr.Release()
 	br.primitiveRecordReader.Release()
 }
 
 func (br *byteArrayRecordReader) ReadValuesDense(toRead int64) error {
+	dec := br.ColumnChunkReader.(*ByteArrayColumnChunkReader).curDecoder.(encoding.ByteArrayDecoder)
+	if dict, ok := dec.(*encoding.DictByteArrayDecoder); ok {
+		if bldr, ok := br.bldr.(*array.BinaryBuilder); ok {
+			n, err := dict.DecodeToBinaryBuilder(bldr, int(toRead))
+			if err := checkDecoded(n, err, toRead); err != nil {
+				return err
+			}
+			br.ResetValues()
+			return nil
+		}
+	}
+
 	if int64(cap(br.valueBuf)) < toRead {
 		br.valueBuf = make([]parquet.ByteArray, 0, toRead)
 	}
 
 	values := br.valueBuf[:toRead]
-	dec := br.ColumnChunkReader.(*ByteArrayColumnChunkReader).curDecoder.(encoding.ByteArrayDecoder)
-
 	n, err := dec.Decode(values)
 	if err = checkDecoded(n, err, toRead); err != nil {
+		clear(values)
 		return err
 	}
 
 	switch bldr := br.bldr.(type) {
 	case *array.BinaryBuilder:
-		for _, val := range values {
-			bldr.Append(val)
+		requiredBytes := uint64(bldr.DataLen())
+		for _, value := range values {
+			requiredBytes += uint64(len(value))
 		}
+		if err := encoding.ReserveBinaryData(bldr, requiredBytes); err != nil {
+			clear(values)
+			return err
+		}
+		// ByteArray and []byte have the same representation. AppendValues
+		// copies the payloads while the decoded page is still live.
+		bldr.AppendValues(unsafe.Slice((*[]byte)(unsafe.SliceData(values)), len(values)), nil)
 	case *array.BinaryDictionaryBuilder:
 		for _, val := range values {
 			if err := bldr.Append(val); err != nil {
+				clear(values)
 				return err
 			}
 		}
 	}
 
+	clear(values)
 	br.ResetValues()
 	return nil
 }
 
 func (br *byteArrayRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int64) error {
+	if valuesWithNulls == 0 {
+		br.ResetValues()
+		return nil
+	}
+
 	validBits := br.validBits.Bytes()
 	offset := br.valuesWritten
+	dec := br.ColumnChunkReader.(*ByteArrayColumnChunkReader).curDecoder.(encoding.ByteArrayDecoder)
+
+	if bldr, ok := br.bldr.(*array.BinaryBuilder); ok {
+		if dict, ok := dec.(*encoding.DictByteArrayDecoder); ok {
+			n, err := dict.DecodeSpacedToBinaryBuilder(bldr, int(valuesWithNulls), int(nullCount), validBits, offset)
+			if err := checkDecoded(n, err, valuesWithNulls); err != nil {
+				return err
+			}
+			br.ResetValues()
+			return nil
+		}
+
+		var maxUsed int
+		err := encoding.AppendSpacedBinary(bldr, int(valuesWithNulls), int(nullCount), validBits, offset, func(remaining int) ([][]byte, error) {
+			if int64(cap(br.valueBuf)) < int64(remaining) {
+				br.valueBuf = make([]parquet.ByteArray, 0, remaining)
+			}
+			values := br.valueBuf[:remaining]
+			maxUsed = max(maxUsed, remaining)
+			n, err := dec.Decode(values)
+			if err = checkDecoded(n, err, int64(remaining)); err != nil {
+				return nil, err
+			}
+
+			requiredBytes := uint64(bldr.DataLen())
+			for _, value := range values {
+				requiredBytes += uint64(len(value))
+			}
+			if err := encoding.ReserveBinaryData(bldr, requiredBytes); err != nil {
+				return nil, err
+			}
+
+			// ByteArray and []byte have the same representation. AppendSpacedBinary
+			// copies the payloads while the decoded page is still live.
+			return unsafe.Slice((*[]byte)(unsafe.SliceData(values)), len(values)), nil
+		})
+		clear(br.valueBuf[:maxUsed])
+		if err != nil {
+			return err
+		}
+		br.ResetValues()
+		return nil
+	}
 
 	if int64(cap(br.valueBuf)) < valuesWithNulls {
 		br.valueBuf = make([]parquet.ByteArray, 0, valuesWithNulls)
 	}
 
 	values := br.valueBuf[:valuesWithNulls]
-	dec := br.ColumnChunkReader.(*ByteArrayColumnChunkReader).curDecoder.(encoding.ByteArrayDecoder)
 	_, err := dec.DecodeSpaced(values, int(nullCount), validBits, offset)
 	if err != nil {
+		clear(values)
 		return err
 	}
 
-	switch bldr := br.bldr.(type) {
-	case *array.BinaryBuilder:
-		for idx, val := range values {
-			if bitutil.BitIsSet(validBits, int(offset)+idx) {
-				bldr.Append(val)
-			} else {
-				bldr.AppendNull()
-			}
-		}
-	case *array.BinaryDictionaryBuilder:
+	if bldr, ok := br.bldr.(*array.BinaryDictionaryBuilder); ok {
 		for idx, val := range values {
 			if bitutil.BitIsSet(validBits, int(offset)+idx) {
 				if err := bldr.Append(val); err != nil {
+					clear(values)
 					return err
 				}
 			} else {
@@ -1035,6 +1109,7 @@ func (br *byteArrayRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int
 		}
 	}
 
+	clear(values)
 	br.ResetValues()
 	return nil
 }

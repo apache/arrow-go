@@ -25,8 +25,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	"github.com/apache/arrow-go/v18/arrow/compute/internal/kernels"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
-	"github.com/apache/arrow-go/v18/arrow/decimal256"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/scalar"
 )
 
@@ -114,6 +113,8 @@ func (fn *arithmeticFunction) DispatchBest(vals ...arrow.DataType) (exec.Kernel,
 		return nil, err
 	}
 
+	ensureDictionaryDecoded(vals...)
+
 	if err := fn.checkDecimals(vals...); err != nil {
 		return nil, err
 	}
@@ -121,8 +122,6 @@ func (fn *arithmeticFunction) DispatchBest(vals ...arrow.DataType) (exec.Kernel,
 	if kn, err := fn.DispatchExact(vals...); err == nil {
 		return kn, nil
 	}
-
-	ensureDictionaryDecoded(vals...)
 
 	// only promote types for binary funcs
 	if len(vals) == 2 {
@@ -721,23 +720,7 @@ func RegisterScalarArithmetic(reg FunctionRegistry) {
 		// time32 - time32 = duration
 		for _, unit := range []arrow.TimeUnit{arrow.Second, arrow.Millisecond} {
 			inType := exec.NewMatchedInput(exec.Time32TypeUnit(unit))
-			internalEx := kernels.ArithmeticExecSameType(arrow.TIME32, o.op)
-			ex := func(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
-				if err := internalEx(ctx, batch, out); err != nil {
-					return err
-				}
-				// the allocated space is for duration (an int64) but we
-				// wrote the time32 - time32 as if the output was time32
-				// so a quick copy in reverse expands the int32s to int64.
-				rawData := arrow.GetData[int32](out.Buffers[1].Buf)
-				outData := arrow.GetData[int64](out.Buffers[1].Buf)
-
-				for i := out.Len - 1; i >= 0; i-- {
-					outData[i] = int64(rawData[i])
-				}
-				return nil
-			}
-
+			ex := kernels.SubtractTime32(o.op)
 			err := fn.AddNewKernel([]exec.InputType{inType, inType},
 				exec.NewOutputType(&arrow.DurationType{Unit: unit}), ex, nil)
 			if err != nil {
@@ -1002,9 +985,9 @@ func RegisterScalarArithmetic(reg FunctionRegistry) {
 		}
 	}
 	floorFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)},
-		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal128.Num](kernels.RoundDown), nil)
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal128](kernels.RoundDown), nil)
 	floorFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)},
-		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal256.Num](kernels.RoundDown), nil)
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal256](kernels.RoundDown), nil)
 	reg.AddFunction(floorFn, false)
 
 	ceilFn := &arithmeticIntegerToFloatingPointFunc{arithmeticFunction{*NewScalarFunction("ceil", Unary(), ceilDoc), decPromoteNone}}
@@ -1015,9 +998,9 @@ func RegisterScalarArithmetic(reg FunctionRegistry) {
 		}
 	}
 	ceilFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)},
-		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal128.Num](kernels.RoundUp), nil)
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal128](kernels.RoundUp), nil)
 	ceilFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)},
-		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal256.Num](kernels.RoundUp), nil)
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal256](kernels.RoundUp), nil)
 	reg.AddFunction(ceilFn, false)
 
 	truncFn := &arithmeticIntegerToFloatingPointFunc{arithmeticFunction{*NewScalarFunction("trunc", Unary(), truncDoc), decPromoteNone}}
@@ -1028,9 +1011,9 @@ func RegisterScalarArithmetic(reg FunctionRegistry) {
 		}
 	}
 	truncFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)},
-		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal128.Num](kernels.TowardsZero), nil)
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal128](kernels.TowardsZero), nil)
 	truncFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)},
-		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal256.Num](kernels.TowardsZero), nil)
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal256](kernels.TowardsZero), nil)
 	reg.AddFunction(truncFn, false)
 
 	roundFn := &arithmeticIntegerToFloatingPointFunc{arithmeticFunction{*NewScalarFunction("round", Unary(), roundDoc), decPromoteNone}}

@@ -96,8 +96,11 @@ func TestDictionaryBloomHashesUsePlainEncoding(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
 			descr := schema.NewColumn(tt.node, 0, 0)
-			enc := encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.PlainDict, true, descr, memory.DefaultAllocator)
+			enc := encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.PlainDict, true, descr, mem)
 			defer enc.Release()
 			dictEnc := enc.(encoding.DictEncoder)
 			dictEnc.EnableDictionaryReferenceTracking()
@@ -105,7 +108,8 @@ func TestDictionaryBloomHashesUsePlainEncoding(t *testing.T) {
 
 			dictionary := make([]byte, dictEnc.DictEncodedSize())
 			dictEnc.WriteDict(dictionary)
-			builder := metadata.NewBloomFilter(32, 32, memory.DefaultAllocator)
+			builder := metadata.NewBloomFilter(32, 32, mem)
+			defer builder.Release()
 			writer := columnWriter{descr: descr, bloomFilter: builder}
 			require.NoError(t, writer.populateBloomFilterFromDictionary(dictEnc, dictionary))
 

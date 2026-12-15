@@ -29,8 +29,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
-	"github.com/apache/arrow-go/v18/arrow/decimal256"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -298,7 +297,8 @@ func (sr *structReader) GetRepLevels() ([]int16, error) {
 }
 
 func (sr *structReader) SeekToRow(rowIdx int64) error {
-	if !sr.props.Parallel {
+	conc := sr.props.columnConcurrency(len(sr.children))
+	if conc <= 1 {
 		var firstErr error
 		for _, rdr := range sr.children {
 			if err := rdr.SeekToRow(rowIdx); err != nil && firstErr == nil {
@@ -309,8 +309,8 @@ func (sr *structReader) SeekToRow(rowIdx int64) error {
 	}
 
 	var g errgroup.Group
+	g.SetLimit(conc)
 	for _, rdr := range sr.children {
-		rdr := rdr
 		g.Go(func() error {
 			return rdr.SeekToRow(rowIdx)
 		})
@@ -320,7 +320,8 @@ func (sr *structReader) SeekToRow(rowIdx int64) error {
 }
 
 func (sr *structReader) LoadBatch(nrecords int64) error {
-	if !sr.props.Parallel {
+	conc := sr.props.columnConcurrency(len(sr.children))
+	if conc <= 1 {
 		var firstErr error
 		for _, rdr := range sr.children {
 			if err := rdr.LoadBatch(nrecords); err != nil && firstErr == nil {
@@ -330,13 +331,9 @@ func (sr *structReader) LoadBatch(nrecords int64) error {
 		return firstErr
 	}
 
-	// Load batches in parallel
-	// When reading structs with large numbers of columns, the serial load is very slow.
-	// This is especially true when reading Cloud Storage. Loading concurrently
-	// greatly improves performance.
-	g := new(errgroup.Group)
+	var g errgroup.Group
+	g.SetLimit(conc)
 	for _, rdr := range sr.children {
-		rdr := rdr
 		g.Go(func() error {
 			return rdr.LoadBatch(nrecords)
 		})
@@ -706,7 +703,13 @@ func newFixedSizeListReader(rctx *readerCtx, field *arrow.Field, info file.Level
 func chunksToSingle(chunked *arrow.Chunked, mem memory.Allocator) (arrow.ArrayData, error) {
 	switch len(chunked.Chunks()) {
 	case 0:
-		return array.NewData(chunked.DataType(), 0, []*memory.Buffer{nil, nil}, nil, 0, 0), nil
+		// not just empty buffers: a dictionary array also needs a dictionary
+		empty := array.MakeArrayOfNull(mem, chunked.DataType(), 0)
+		defer empty.Release()
+
+		data := empty.Data()
+		data.Retain()
+		return data, nil
 	case 1:
 		data := chunked.Chunk(0).Data()
 		data.Retain() // we pass control to the caller
@@ -741,7 +744,7 @@ func transferColumnData(rdr file.RecordReader, valueType arrow.DataType, descr *
 		return transferDictionary(rdr, valueType, mem)
 	case arrow.NULL:
 		return arrow.NewChunked(arrow.Null, []arrow.Array{array.NewNull(rdr.ValuesWritten())}), nil
-	case arrow.INT32, arrow.INT64, arrow.FLOAT32, arrow.FLOAT64:
+	case arrow.INT32, arrow.INT64, arrow.FLOAT32, arrow.FLOAT64, arrow.DURATION:
 		data = transferZeroCopy(rdr, valueType) // can just reference the raw data without copying
 	case arrow.BOOL:
 		data = transferBool(rdr)
@@ -999,14 +1002,14 @@ func transferDecimalIntegerValues[In parquetInteger](values []In, dt arrow.Type)
 		data := make([]byte, arrow.Decimal128Traits.BytesRequired(len(values)))
 		out := arrow.Decimal128Traits.CastFromBytes(data)
 		for i, value := range values {
-			out[i] = decimal128.FromI64(int64(value))
+			out[i] = decimal.Decimal128FromI64(int64(value))
 		}
 		return data
 	case arrow.DECIMAL256:
 		data := make([]byte, arrow.Decimal256Traits.BytesRequired(len(values)))
 		out := arrow.Decimal256Traits.CastFromBytes(data)
 		for i, value := range values {
-			out[i] = decimal256.FromI64(int64(value))
+			out[i] = decimal.Decimal256FromI64(int64(value))
 		}
 		return data
 	}
@@ -1044,14 +1047,14 @@ func uint64FromBigEndianShifted(buf []byte) uint64 {
 
 // parquet's defined encoding for decimal data is for it to be written as big
 // endian bytes, so convert a bit endian byte order to a decimal128
-func bigEndianToDecimal128(buf []byte) (decimal128.Num, error) {
+func bigEndianToDecimal128(buf []byte) (decimal.Decimal128, error) {
 	const (
 		minDecimalBytes = 1
 		maxDecimalBytes = 16
 	)
 
 	if len(buf) < minDecimalBytes || len(buf) > maxDecimalBytes {
-		return decimal128.Num{}, fmt.Errorf("length of byte array passed to bigEndianToDecimal128 was %d but must be between %d and %d",
+		return decimal.Decimal128{}, fmt.Errorf("length of byte array passed to bigEndianToDecimal128 was %d but must be between %d and %d",
 			len(buf), minDecimalBytes, maxDecimalBytes)
 	}
 
@@ -1094,17 +1097,17 @@ func bigEndianToDecimal128(buf []byte) (decimal128.Num, error) {
 		lo |= int64(lowBits)
 	}
 
-	return decimal128.New(hi, uint64(lo)), nil
+	return decimal.NewDecimal128(hi, uint64(lo)), nil
 }
 
-func bigEndianToDecimal256(buf []byte) (decimal256.Num, error) {
+func bigEndianToDecimal256(buf []byte) (decimal.Decimal256, error) {
 	const (
 		minDecimalBytes = 1
 		maxDecimalBytes = 32
 	)
 
 	if len(buf) < minDecimalBytes || len(buf) > maxDecimalBytes {
-		return decimal256.Num{},
+		return decimal.Decimal256{},
 			fmt.Errorf("%w: length of byte array for bigEndianToDecimal256 was %d but must be between %d and %d",
 				arrow.ErrInvalid, len(buf), minDecimalBytes, maxDecimalBytes)
 	}
@@ -1140,7 +1143,7 @@ func bigEndianToDecimal256(buf []byte) (decimal256.Num, error) {
 		buf = buf[:len(buf)-wordLen]
 	}
 
-	return decimal256.New(littleEndian[3], littleEndian[2], littleEndian[1], littleEndian[0]), nil
+	return decimal.NewDecimal256(littleEndian[3], littleEndian[2], littleEndian[1], littleEndian[0]), nil
 }
 
 type varOrFixedBin interface {

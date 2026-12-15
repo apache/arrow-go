@@ -21,7 +21,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/memory"
-	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
+	"github.com/apache/arrow-go/v18/parquet"
 )
 
 // ArrowWriterProperties are used to determine how to manipulate the arrow data
@@ -35,6 +35,7 @@ type ArrowWriterProperties struct {
 	storeSchema              bool
 	noMapLogicalType         bool
 	writeFiniteVector        bool
+	maxConcurrency           int
 	// compliantNestedTypes     bool
 }
 
@@ -134,6 +135,30 @@ func WithNoMapLogicalType() WriterOption {
 	}
 }
 
+// WithMaxConcurrency sets the maximum number of leaf columns processed
+// concurrently during FileWriter.WriteBuffered calls and when compressing or
+// encrypting buffered pages while closing a buffered row group. Values <= 1
+// (including the default 0) keep encoding and row-group close serial with no
+// goroutine overhead. Serial Write, WriteTable, WriteColumnChunked, and
+// WriteColumnData remain sequential.
+//
+// When n > 1, both the Arrow writer allocator (WithAllocator) and the Parquet
+// writer allocator (parquet.WithAllocator) must be safe for concurrent use
+// (memory.DefaultAllocator, memory.GoAllocator, and memory.CheckedAllocator
+// already are).
+//
+// Peak transient memory scales with n because up to min(n, leafColumns) workers
+// convert and compress simultaneously. WriteArrowToColumn releases its
+// dataBuffer as each leaf write finishes.
+//
+// Errors in WriteBuffered and buffered row-group close are reported
+// deterministically in column order.
+func WithMaxConcurrency(n int) WriterOption {
+	return func(c *config) {
+		c.props.maxConcurrency = n
+	}
+}
+
 // func WithCompliantNestedTypes(enabled bool) WriterOption {
 // 	return func(c *config) {
 // 		c.props.compliantNestedTypes = enabled
@@ -141,10 +166,15 @@ func WithNoMapLogicalType() WriterOption {
 // }
 
 type arrowWriteContext struct {
-	props           ArrowWriterProperties
-	dataBuffer      *memory.Buffer
-	defLevelsBuffer encoding.Buffer
-	repLevelsBuffer encoding.Buffer
+	props      ArrowWriterProperties
+	dataBuffer *memory.Buffer
+}
+
+func (awc *arrowWriteContext) release() {
+	if awc != nil && awc.dataBuffer != nil {
+		awc.dataBuffer.Release()
+		awc.dataBuffer = nil
+	}
 }
 
 type arrowCtxKey struct{}
@@ -175,9 +205,17 @@ func arrowCtxFromContext(ctx context.Context) *arrowWriteContext {
 // into arrow arrays.
 type ArrowReadProperties struct {
 	// If Parallel is true, then functions which read multiple columns will read
-	// those columns in parallel from the file with a number of readers equal
-	// to the number of columns. Otherwise columns are read serially.
+	// those columns in parallel from the file. Otherwise columns are read serially.
 	Parallel bool
+	// MaxConcurrency caps the number of concurrent column reads or decodes per
+	// read operation (such as GetFieldReaders, ReadRowGroups, or a RecordReader)
+	// when Parallel is true. Ignored when Parallel is false.
+	// When <= 0, concurrency is uncapped (one goroutine per column/field).
+	// When == 1, reads take the serial path without spawning goroutines.
+	// At each fan-out level the budget is divided across sibling workers
+	// so nested structs can use leftover concurrency without exceeding MaxConcurrency.
+	// When PreBuffer is enabled, pre-buffering I/O is governed separately by CacheOptions.MaxConcurrency.
+	MaxConcurrency int
 	// BatchSize is the size used for calls to NextBatch when reading whole columns
 	BatchSize int64
 	// PreAllocBinaryData, if true, pre-allocates the BinaryBuilder data buffer at
@@ -185,6 +223,17 @@ type ArrowReadProperties struct {
 	// column chunk metadata. This reduces O(log n) realloc cycles per row group
 	// for large binary/string columns. Disabled by default.
 	PreAllocBinaryData bool
+	// PreBuffer, when true, enables lazy per-row-group coalesced column-chunk
+	// reads in GetRecordReader and GetRecordReaderWithRowRanges. The plan is
+	// stored on the underlying Parquet file.Reader, so another GetRecordReader or
+	// GetRecordReaderWithRowRanges call with PreBuffer on the same FileReader
+	// replaces any earlier unconsumed plan, and ReadTable or ReadColumn on the
+	// same FileReader consumes matching unconsumed columns from the active plan.
+	// Disabled by default.
+	PreBuffer bool
+	// CacheOptions controls coalescing and concurrency when PreBuffer is true.
+	// Zero-valued fields use parquet.DefaultCacheOptions defaults.
+	CacheOptions parquet.CacheOptions
 
 	readDictIndices   map[int]struct{}
 	forceLargeIndices map[int]struct{}
@@ -240,4 +289,22 @@ func (props *ArrowReadProperties) ReadDict(colIdx int) bool {
 
 	_, ok := props.readDictIndices[colIdx]
 	return ok
+}
+
+func (props ArrowReadProperties) columnConcurrency(n int) int {
+	if !props.Parallel || props.MaxConcurrency == 1 || n <= 1 {
+		return 1
+	}
+	if props.MaxConcurrency <= 0 {
+		return n
+	}
+	return min(n, props.MaxConcurrency)
+}
+
+func (props ArrowReadProperties) childProps(conc int) ArrowReadProperties {
+	if props.MaxConcurrency <= 0 || conc <= 1 {
+		return props
+	}
+	props.MaxConcurrency = max(1, props.MaxConcurrency/conc)
+	return props
 }

@@ -57,6 +57,12 @@ func NewNullData(data arrow.ArrayData) *Null {
 	return a
 }
 
+// IsNull always returns true because every element of a Null array is null.
+func (a *Null) IsNull(int) bool { return true }
+
+// IsValid always returns false because a Null array has no valid elements.
+func (a *Null) IsValid(int) bool { return false }
+
 func (a *Null) ValueStr(int) string { return NullValueStr }
 
 func (a *Null) Value(int) interface{} { return nil }
@@ -77,7 +83,7 @@ func (a *Null) String() string {
 func (a *Null) setData(data *Data) {
 	a.array.setData(data)
 	a.nullBitmapBytes = nil
-	a.data.nulls = a.data.length
+	a.data.SetNullN(a.data.length)
 }
 
 func (a *Null) GetOneForMarshal(i int) interface{} {

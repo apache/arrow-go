@@ -154,7 +154,7 @@ func NewFloat64Dictionary() MemoTable {
 // NewBinaryDictionary returns a memotable interface for use with strings, byte slices,
 // parquet.ByteArray and parquet.FixedLengthByteArray only.
 func NewBinaryDictionary(mem memory.Allocator) BinaryMemoTable {
-	return hashing.NewBinaryMemoTable(0, -1, array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary))
+	return hashing.NewBinaryMemoTable(mem, 0, -1)
 }
 
 const keyNotFound = hashing.KeyNotFound

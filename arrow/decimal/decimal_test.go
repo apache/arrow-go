@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/rand/v2"
 	"runtime"
 	"strconv"
 	"strings"
@@ -182,6 +183,274 @@ func TestDecimalToReal(t *testing.T) {
 	assert.Zero(t, want.Cmp(decimal.Decimal64(3).ToBigFloat(28)))
 }
 
+func TestDecimalFromFloat64ExactScaling(t *testing.T) {
+	tests := []struct {
+		val              float64
+		precision, scale int32
+		expected         string
+	}{
+		{1, 24, 23, "100000000000000000000000"},
+		{-1, 24, 23, "-100000000000000000000000"},
+		{12345678, 26, 18, "12345678000000000000000000"},
+		{-12345678, 26, 18, "-12345678000000000000000000"},
+		{0.125, 24, 23, "12500000000000000000000"},
+		{0.5, 38, 38, "50000000000000000000000000000000000000"},
+		{1844674407370955.5, 20, 4, "18446744073709555000"},
+		{1.25, 2, 1, "12"},
+		{1.75, 2, 1, "18"},
+		{math.Nextafter(1.25, 0), 2, 1, "12"},
+		{math.Nextafter(1.25, 2), 2, 1, "13"},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%g/%d/%d", tt.val, tt.precision, tt.scale), func(t *testing.T) {
+			n128, err := decimal.Decimal128FromFloat(tt.val, tt.precision, tt.scale)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, n128.BigInt().String())
+
+			n256, err := decimal.Decimal256FromFloat(tt.val, tt.precision, tt.scale)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, n256.BigInt().String())
+		})
+	}
+
+	n, err := decimal.Decimal256FromFloat(0.5, 76, 76)
+	require.NoError(t, err)
+	assert.Equal(t, "5000000000000000000000000000000000000000000000000000000000000000000000000000", n.BigInt().String())
+
+	_, err = decimal.Decimal128FromFloat(1, 23, 23)
+	require.Error(t, err)
+	_, err = decimal.Decimal256FromFloat(1, 23, 23)
+	require.Error(t, err)
+}
+
+func testFromFloatValidation[T decimal.DecimalTypes](
+	t *testing.T,
+	maxPrec int32,
+	fromF32 func(float32, int32, int32) (T, error),
+	fromF64 func(float64, int32, int32) (T, error),
+) {
+	t.Helper()
+	var zero T
+
+	nonFinite := []struct {
+		name string
+		val  float64
+		want string
+	}{
+		{"NaN", math.NaN(), "NaN"},
+		{"+Inf", math.Inf(1), "+Inf"},
+		{"-Inf", math.Inf(-1), "-Inf"},
+	}
+	for _, nf := range nonFinite {
+		for _, scale := range []int32{2, -2, -400, 400, math.MinInt32, math.MaxInt32} {
+			_, err := fromF32(float32(nf.val), 5, scale)
+			require.Error(t, err, "float32 %s scale %d", nf.name, scale)
+			assert.Contains(t, err.Error(), nf.want)
+
+			_, err = fromF64(nf.val, 5, scale)
+			require.Error(t, err, "float64 %s scale %d", nf.name, scale)
+			assert.Contains(t, err.Error(), nf.want)
+		}
+	}
+
+	for _, prec := range []int32{0, -1, -100, math.MinInt32, maxPrec + 1, math.MaxInt32} {
+		for _, v := range []float64{1.5, 0.0, math.Copysign(0.0, -1)} {
+			_, err := fromF32(float32(v), prec, 2)
+			require.Error(t, err, "float32 val %v prec %d", v, prec)
+			assert.Contains(t, err.Error(), "invalid precision")
+
+			_, err = fromF64(v, prec, 2)
+			require.Error(t, err, "float64 val %v prec %d", v, prec)
+			assert.Contains(t, err.Error(), "invalid precision")
+		}
+	}
+
+	for _, z := range []float64{0.0, math.Copysign(0.0, -1)} {
+		for _, scale := range []int32{2, -2, 400, -400, math.MinInt32, math.MaxInt32} {
+			got, err := fromF32(float32(z), 5, scale)
+			require.NoError(t, err, "float32 zero scale %d", scale)
+			assert.Equal(t, zero, got)
+
+			got, err = fromF64(z, 5, scale)
+			require.NoError(t, err, "float64 zero scale %d", scale)
+			assert.Equal(t, zero, got)
+		}
+	}
+
+	for _, v := range []float64{1.5, -1.5} {
+		for _, scale := range []int32{-400, math.MinInt32} {
+			got, err := fromF32(float32(v), 5, scale)
+			require.NoError(t, err, "float32 %v scale %d", v, scale)
+			assert.Equal(t, zero, got)
+
+			got, err = fromF64(v, 5, scale)
+			require.NoError(t, err, "float64 %v scale %d", v, scale)
+			assert.Equal(t, zero, got)
+		}
+		for _, scale := range []int32{400, math.MaxInt32} {
+			_, err := fromF32(float32(v), 5, scale)
+			require.Error(t, err, "float32 %v scale %d", v, scale)
+
+			_, err = fromF64(v, 5, scale)
+			require.Error(t, err, "float64 %v scale %d", v, scale)
+		}
+	}
+}
+
+func TestDecimalFromFloatValidation(t *testing.T) {
+	t.Run("decimal32", func(t *testing.T) {
+		testFromFloatValidation(t, 9, decimal.Decimal32FromFloat[float32], decimal.Decimal32FromFloat[float64])
+	})
+	t.Run("decimal64", func(t *testing.T) {
+		testFromFloatValidation(t, 18, decimal.Decimal64FromFloat[float32], decimal.Decimal64FromFloat[float64])
+	})
+	t.Run("decimal128", func(t *testing.T) {
+		testFromFloatValidation(t, 38, decimal.Decimal128FromFloat32, decimal.Decimal128FromFloat)
+	})
+	t.Run("decimal256", func(t *testing.T) {
+		testFromFloatValidation(t, 76, decimal.Decimal256FromFloat32, decimal.Decimal256FromFloat)
+		got, err := decimal.Decimal256FromFloat(0.0, 50, 50)
+		require.NoError(t, err)
+		assert.Equal(t, decimal.Decimal256{}, got)
+	})
+}
+
+// roundScaledRef is v*10^scale rounded half to even, computed with big.Rat.
+func roundScaledRef(v float64, scale int32) *big.Int {
+	r := new(big.Rat).SetFloat64(v)
+	r.Mul(r, new(big.Rat).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)))
+	q, m := new(big.Int).QuoRem(r.Num(), r.Denom(), new(big.Int))
+	m.Abs(m).Lsh(m, 1)
+	if c := m.Cmp(r.Denom()); c > 0 || (c == 0 && q.Bit(0) == 1) {
+		q.Add(q, big.NewInt(int64(r.Sign())))
+	}
+	return q
+}
+
+func TestDecimalFromFloat64MatchesExactRounding(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1663, 2026))
+	var vals []float64
+	for s := 0; s <= 38; s++ {
+		// v*10^s is an exact tie for v = odd/2^(s+1).
+		for _, odd := range []float64{1, 3, 5, 25, 1001, 123457, 1<<40 + 1} {
+			v := odd / math.Ldexp(1, s+1)
+			vals = append(vals, v, math.Nextafter(v, 0), math.Nextafter(v, math.Inf(1)))
+		}
+	}
+	for i := 0; i < 2000; i++ {
+		vals = append(vals, math.Ldexp(rng.Float64()+0.5, rng.IntN(120)-70))
+	}
+	for s := 1; s <= 22; s++ {
+		// v*10^s close to a tie, so the float64 product often rounds onto it.
+		for i := 0; i < 20; i++ {
+			v := (float64(rng.Int64N(1<<40)) + 0.5) / math.Pow10(s)
+			vals = append(vals, v, math.Nextafter(v, 0), math.Nextafter(v, math.Inf(1)))
+		}
+	}
+	for i := 0; i < 500; i++ {
+		vals = append(vals, math.Ldexp(rng.Float64()+0.5, rng.IntN(340)-200))
+	}
+	for s := 23; s <= 38; s++ {
+		// v*10^s close to 10^38 and to 2^127, the decimal128 limits.
+		for _, v := range []float64{math.Pow10(38 - s), math.Ldexp(1, 127) / math.Pow10(s)} {
+			vals = append(vals, v, math.Nextafter(v, 0), math.Nextafter(v, math.Inf(1)))
+		}
+	}
+	vals = append(vals, 1844674407370955.5, 0.5, 2.5, 4503599627370495.5, 4503599627370497,
+		0, math.SmallestNonzeroFloat64, 1e-20, 0x1p63, 0x1p64+0x1p12, 0x1p70*1.5, 0x1p100)
+
+	limit76 := new(big.Int).Exp(big.NewInt(10), big.NewInt(76), nil)
+	limit38 := new(big.Int).Exp(big.NewInt(10), big.NewInt(38), nil)
+	limit18 := new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil)
+	limit9 := big.NewInt(1e9)
+	for _, v := range vals {
+		for _, sign := range []float64{1, -1} {
+			v := sign * v
+			for scale := int32(0); scale <= 38; scale++ {
+				want := roundScaledRef(v, scale)
+				fits38 := new(big.Int).Abs(want).Cmp(limit38) < 0
+				n128, err := decimal.Decimal128FromFloat(v, 38, scale)
+				if fits38 {
+					require.NoError(t, err, "%v scale %d", v, scale)
+					require.Equal(t, want.String(), n128.BigInt().String(), "decimal128 %v scale %d", v, scale)
+				} else {
+					require.Error(t, err, "%v scale %d", v, scale)
+				}
+				n256, err := decimal.Decimal256FromFloat(v, 76, scale)
+				if new(big.Int).Abs(want).Cmp(limit76) < 0 {
+					require.NoError(t, err, "%v scale %d", v, scale)
+					require.Equal(t, want.String(), n256.BigInt().String(), "decimal256 %v scale %d", v, scale)
+				} else {
+					require.Error(t, err, "%v scale %d", v, scale)
+				}
+				if scale <= 18 {
+					n64, err := decimal.Decimal64FromFloat(v, 18, scale)
+					if new(big.Int).Abs(want).Cmp(limit18) < 0 {
+						require.NoError(t, err, "%v scale %d", v, scale)
+						require.Equal(t, want.Int64(), int64(n64), "decimal64 %v scale %d", v, scale)
+					} else {
+						require.Error(t, err, "%v scale %d", v, scale)
+					}
+				}
+				if scale <= 9 {
+					n32, err := decimal.Decimal32FromFloat(v, 9, scale)
+					if new(big.Int).Abs(want).Cmp(limit9) < 0 {
+						require.NoError(t, err, "%v scale %d", v, scale)
+						require.Equal(t, want.Int64(), int64(n32), "decimal32 %v scale %d", v, scale)
+					} else {
+						require.Error(t, err, "%v scale %d", v, scale)
+					}
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkDecimalFromFloat64(b *testing.B) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	vals := make([]float64, 1024)
+	for i := range vals {
+		vals[i] = rng.Float64() * 1e6
+	}
+	b.Run("Decimal64(18,2)", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			for _, v := range vals {
+				_, _ = decimal.Decimal64FromFloat(v, 18, 2)
+			}
+		}
+	})
+	b.Run("Decimal32(9,2)", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			for _, v := range vals {
+				_, _ = decimal.Decimal32FromFloat(v/1000, 9, 2)
+			}
+		}
+	})
+	for _, ps := range [][2]int32{{10, 2}, {38, 10}, {38, 22}, {38, 30}} {
+		b.Run(fmt.Sprintf("Decimal128(%d,%d)", ps[0], ps[1]), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				for _, v := range vals {
+					_, _ = decimal.Decimal128FromFloat(v, ps[0], ps[1])
+				}
+			}
+		})
+	}
+	for _, ps := range [][2]int32{{10, 2}, {38, 10}, {76, 30}} {
+		b.Run(fmt.Sprintf("Decimal256(%d,%d)", ps[0], ps[1]), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				for _, v := range vals {
+					_, _ = decimal.Decimal256FromFloat(v, ps[0], ps[1])
+				}
+			}
+		})
+	}
+}
+
 func TestDecimalFromFloat(t *testing.T) {
 	tests := []struct {
 		val              float64
@@ -342,12 +611,13 @@ func TestFromString(t *testing.T) {
 	n32, err := decimal.Decimal32FromString("4294967295", 9, -1)
 	require.NoError(t, err)
 	assert.Equal(t, decimal.Decimal32(429496730), n32)
-	_, err = decimal.Decimal32FromString("4294967296", 9, -1)
-	assert.ErrorContains(t, err, "bitlen too large for decimal32")
+	n32, err = decimal.Decimal32FromString("4294967296", 9, -1)
+	require.NoError(t, err)
+	assert.Equal(t, decimal.Decimal32(429496730), n32)
 	_, err = decimal.Decimal64FromString("9223372036854775808", 18, 0)
 	assert.Error(t, err)
 	_, err = decimal.Decimal64FromString("18446744073709551616", 18, -1)
-	assert.ErrorContains(t, err, "bitlen too large for decimal64")
+	assert.ErrorContains(t, err, "doesn't fit in precision 18")
 
 	for _, tc := range []struct {
 		s     string
@@ -403,6 +673,30 @@ func TestFromString(t *testing.T) {
 	assert.Equal(t, decimal.Decimal64(0), tiny64)
 	// Rounding these values directly would allocate about 33 MB.
 	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20))
+}
+
+func TestFromStringNegativeScaleLargeLiterals(t *testing.T) {
+	// The stored value fits even though the unscaled literal does not.
+	for _, tc := range []struct {
+		s           string
+		prec, scale int32
+		want        int64
+	}{
+		{"5000000000", 2, -9, 5},
+		{"3e19", 1, -19, 3},
+		{"71432e5", 8, -2, 71432000},
+		{"1e1000000000", 9, -1000000000, 1},
+	} {
+		t.Run(tc.s, func(t *testing.T) {
+			n32, err := decimal.Decimal32FromString(tc.s, tc.prec, tc.scale)
+			require.NoError(t, err)
+			assert.Equal(t, decimal.Decimal32(tc.want), n32)
+
+			n64, err := decimal.Decimal64FromString(tc.s, tc.prec, tc.scale)
+			require.NoError(t, err)
+			assert.Equal(t, decimal.Decimal64(tc.want), n64)
+		})
+	}
 }
 
 func TestCmp(t *testing.T) {
@@ -685,6 +979,260 @@ func TestFromStringLongFraction(t *testing.T) {
 			n64, err := decimal.Decimal64FromString(tt.s, 18, tt.scale)
 			require.NoError(t, err)
 			assert.EqualValues(t, tt.expected, n64)
+		})
+	}
+}
+
+func TestMaxScale(t *testing.T) {
+	assert.Equal(t, 9, decimal.MaxScale[decimal.Decimal32]())
+	assert.Equal(t, 18, decimal.MaxScale[decimal.Decimal64]())
+	assert.Equal(t, 38, decimal.MaxScale[decimal.Decimal128]())
+	assert.Equal(t, 76, decimal.MaxScale[decimal.Decimal256]())
+}
+
+func TestDecimal256FromI64AndDecimal128(t *testing.T) {
+	ints := []int64{
+		0, 1, -1, 2, -2, math.MaxInt32, math.MinInt32, 1 << 32, -(1 << 32),
+		math.MaxInt64, math.MinInt64, math.MinInt64 + 1,
+	}
+	x := uint64(0x9e3779b97f4a7c15)
+	next := func() uint64 {
+		x ^= x << 13
+		x ^= x >> 7
+		x ^= x << 17
+		return x
+	}
+	for range 1000 {
+		ints = append(ints, int64(next())>>(next()%63))
+	}
+
+	for _, v := range ints {
+		ext := uint64(0)
+		if v < 0 {
+			ext = math.MaxUint64
+		}
+		n := decimal.Decimal256FromI64(v)
+		if want := [4]uint64{uint64(v), ext, ext, ext}; n.Array() != want {
+			t.Fatalf("Decimal256FromI64(%d).Array() = %x, want %x", v, n.Array(), want)
+		}
+		if n.BigInt().Cmp(big.NewInt(v)) != 0 {
+			t.Fatalf("Decimal256FromI64(%d) = %v", v, n.BigInt())
+		}
+
+		lo := next()
+		for _, d := range []decimal.Decimal128{decimal.NewDecimal128(v, lo), decimal.NewDecimal128(v, 0), decimal.NewDecimal128(v, math.MaxUint64), decimal.Decimal128FromI64(v)} {
+			n := decimal.Decimal256FromDecimal128(d)
+			if want := [4]uint64{d.LowBits(), uint64(d.HighBits()), ext, ext}; n.Array() != want {
+				t.Fatalf("Decimal256FromDecimal128(%v).Array() = %x, want %x", d, n.Array(), want)
+			}
+			if n.BigInt().Cmp(d.BigInt()) != 0 {
+				t.Fatalf("Decimal256FromDecimal128(%v) = %v", d, n.BigInt())
+			}
+		}
+	}
+}
+
+func TestDecimal256FromBigInt(t *testing.T) {
+	one := big.NewInt(1)
+	pow2 := func(shift uint) *big.Int {
+		return new(big.Int).Lsh(one, shift)
+	}
+	maxPos := new(big.Int).Sub(pow2(255), one)
+	minNeg := new(big.Int).Neg(maxPos)
+
+	distinct := new(big.Int).SetBits([]big.Word{0x1111})
+	distinct.Lsh(distinct, 64).Or(distinct, new(big.Int).SetUint64(0x2222333344445555))
+	distinct.Lsh(distinct, 64).Or(distinct, new(big.Int).SetUint64(0x6666777788889999))
+	distinct.Lsh(distinct, 64).Or(distinct, new(big.Int).SetUint64(0xaaaabbbbccccdddd))
+
+	exactCases := []struct {
+		name string
+		val  *big.Int
+		want [4]uint64
+	}{
+		{"zero", big.NewInt(0), [4]uint64{0, 0, 0, 0}},
+		{"pos_1", big.NewInt(1), [4]uint64{1, 0, 0, 0}},
+		{"neg_1", big.NewInt(-1), [4]uint64{math.MaxUint64, math.MaxUint64, math.MaxUint64, math.MaxUint64}},
+		{"pos_2word_pow64", pow2(64), [4]uint64{0, 1, 0, 0}},
+		{"neg_2word_pow64", new(big.Int).Neg(pow2(64)), [4]uint64{0, math.MaxUint64, math.MaxUint64, math.MaxUint64}},
+		{"pos_3word_pow128", pow2(128), [4]uint64{0, 0, 1, 0}},
+		{"neg_3word_pow128", new(big.Int).Neg(pow2(128)), [4]uint64{0, 0, math.MaxUint64, math.MaxUint64}},
+		{"pos_4word_pow192", pow2(192), [4]uint64{0, 0, 0, 1}},
+		{"neg_4word_pow192", new(big.Int).Neg(pow2(192)), [4]uint64{0, 0, 0, math.MaxUint64}},
+		{"pos_distinct", distinct, [4]uint64{0xaaaabbbbccccdddd, 0x6666777788889999, 0x2222333344445555, 0x1111}},
+		{"neg_distinct", new(big.Int).Neg(distinct), [4]uint64{^uint64(0xaaaabbbbccccdddd) + 1, ^uint64(0x6666777788889999), ^uint64(0x2222333344445555), ^uint64(0x1111)}},
+		{"max_pos_2_255_minus_1", maxPos, [4]uint64{math.MaxUint64, math.MaxUint64, math.MaxUint64, math.MaxInt64}},
+		{"min_neg_minus_2_255_plus_1", minNeg, [4]uint64{1, 0, 0, 1 << 63}},
+	}
+	for _, tc := range exactCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decimal.Decimal256FromBigInt(tc.val)
+			assert.Equal(t, tc.want, got.Array())
+			assert.Equal(t, 0, got.BigInt().Cmp(tc.val), "round-trip %s: got %v, want %v", tc.name, got.BigInt(), tc.val)
+		})
+	}
+
+	// Carry-propagation and multi-word round-trip coverage across 1..255 bits.
+	x := uint64(0x9e3779b97f4a7c15)
+	next := func() uint64 {
+		x ^= x << 13
+		x ^= x >> 7
+		x ^= x << 17
+		return x
+	}
+	var buf [32]byte
+	for bitlen := uint(1); bitlen <= 255; bitlen++ {
+		for _, sign := range []int{1, -1} {
+			for i := 0; i < 4; i++ {
+				w := next()
+				for j := 0; j < 8; j++ {
+					buf[i*8+j] = byte(w >> (8 * j))
+				}
+			}
+			v := new(big.Int).SetBytes(buf[:])
+			v.Rsh(v, 256-bitlen)
+			if sign < 0 {
+				v.Neg(v)
+			}
+			got := decimal.Decimal256FromBigInt(v)
+			if got.BigInt().Cmp(v) != 0 {
+				t.Fatalf("Decimal256FromBigInt(bitlen=%d, sign=%d): got %v, want %v", bitlen, sign, got.BigInt(), v)
+			}
+		}
+	}
+
+	const overflowMsg = "arrow/decimal256: cannot represent value larger than 256bits"
+	for _, tc := range []struct {
+		name string
+		val  *big.Int
+	}{
+		{"pos_2_255", pow2(255)},
+		{"neg_2_255", new(big.Int).Neg(pow2(255))},
+		{"pos_2_256", pow2(256)},
+		{"neg_2_256", new(big.Int).Neg(pow2(256))},
+		{"pos_2_300", pow2(300)},
+		{"neg_2_300", new(big.Int).Neg(pow2(300))},
+	} {
+		t.Run("overflow_"+tc.name, func(t *testing.T) {
+			assert.PanicsWithValue(t, overflowMsg, func() {
+				_ = decimal.Decimal256FromBigInt(tc.val)
+			})
+		})
+	}
+}
+
+func TestDecimal128FromI64(t *testing.T) {
+	ints := []int64{
+		0, 1, -1, 2, -2, math.MaxInt32, math.MinInt32, 1 << 32, -(1 << 32),
+		math.MaxInt64, math.MinInt64, math.MinInt64 + 1,
+	}
+	x := uint64(0x9e3779b97f4a7c15)
+	next := func() uint64 {
+		x ^= x << 13
+		x ^= x >> 7
+		x ^= x << 17
+		return x
+	}
+	for range 1000 {
+		ints = append(ints, int64(next())>>(next()%63))
+	}
+
+	for _, v := range ints {
+		ext := int64(0)
+		if v < 0 {
+			ext = -1
+		}
+		n := decimal.Decimal128FromI64(v)
+		if n.LowBits() != uint64(v) || n.HighBits() != ext {
+			t.Fatalf("Decimal128FromI64(%d) = (%x, %x), want (%x, %x)", v, n.HighBits(), n.LowBits(), ext, uint64(v))
+		}
+		if n.BigInt().Cmp(big.NewInt(v)) != 0 {
+			t.Fatalf("Decimal128FromI64(%d) = %v", v, n.BigInt())
+		}
+	}
+}
+
+func TestDecimal128FromBigInt(t *testing.T) {
+	one := big.NewInt(1)
+	pow2 := func(shift uint) *big.Int {
+		return new(big.Int).Lsh(one, shift)
+	}
+	maxPos := new(big.Int).Sub(pow2(127), one)
+	minNeg := new(big.Int).Neg(maxPos)
+
+	distinct := new(big.Int).SetUint64(0x2222333344445555)
+	distinct.Lsh(distinct, 64).Or(distinct, new(big.Int).SetUint64(0xaaaabbbbccccdddd))
+
+	exactCases := []struct {
+		name   string
+		val    *big.Int
+		wantHi int64
+		wantLo uint64
+	}{
+		{"zero", big.NewInt(0), 0, 0},
+		{"pos_1", big.NewInt(1), 0, 1},
+		{"neg_1", big.NewInt(-1), -1, math.MaxUint64},
+		{"pos_2word_pow64", pow2(64), 1, 0},
+		{"neg_2word_pow64", new(big.Int).Neg(pow2(64)), -1, 0},
+		{"pos_distinct", distinct, 0x2222333344445555, 0xaaaabbbbccccdddd},
+		{"neg_distinct", new(big.Int).Neg(distinct), ^int64(0x2222333344445555), ^uint64(0xaaaabbbbccccdddd) + 1},
+		{"max_pos_2_127_minus_1", maxPos, math.MaxInt64, math.MaxUint64},
+		{"min_neg_minus_2_127_plus_1", minNeg, math.MinInt64, 1},
+	}
+	for _, tc := range exactCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decimal.Decimal128FromBigInt(tc.val)
+			assert.Equal(t, tc.wantHi, got.HighBits())
+			assert.Equal(t, tc.wantLo, got.LowBits())
+			assert.Equal(t, 0, got.BigInt().Cmp(tc.val), "round-trip %s: got %v, want %v", tc.name, got.BigInt(), tc.val)
+		})
+	}
+
+	// Carry-propagation and multi-word round-trip coverage across 1..127 bits.
+	x := uint64(0x9e3779b97f4a7c15)
+	next := func() uint64 {
+		x ^= x << 13
+		x ^= x >> 7
+		x ^= x << 17
+		return x
+	}
+	var buf [16]byte
+	for bitlen := uint(1); bitlen <= 127; bitlen++ {
+		for _, sign := range []int{1, -1} {
+			for i := 0; i < 2; i++ {
+				w := next()
+				for j := 0; j < 8; j++ {
+					buf[i*8+j] = byte(w >> (8 * j))
+				}
+			}
+			v := new(big.Int).SetBytes(buf[:])
+			v.Rsh(v, 128-bitlen)
+			if sign < 0 {
+				v.Neg(v)
+			}
+			got := decimal.Decimal128FromBigInt(v)
+			if got.BigInt().Cmp(v) != 0 {
+				t.Fatalf("Decimal128FromBigInt(bitlen=%d, sign=%d): got %v, want %v", bitlen, sign, got.BigInt(), v)
+			}
+		}
+	}
+
+	const overflowMsg = "arrow/decimal128: cannot represent value larger than 128bits"
+	for _, tc := range []struct {
+		name string
+		val  *big.Int
+	}{
+		{"pos_2_127", pow2(127)},
+		{"neg_2_127", new(big.Int).Neg(pow2(127))},
+		{"pos_2_128", pow2(128)},
+		{"neg_2_128", new(big.Int).Neg(pow2(128))},
+		{"pos_2_200", pow2(200)},
+		{"neg_2_200", new(big.Int).Neg(pow2(200))},
+	} {
+		t.Run("overflow_"+tc.name, func(t *testing.T) {
+			assert.PanicsWithValue(t, overflowMsg, func() {
+				_ = decimal.Decimal128FromBigInt(tc.val)
+			})
 		})
 	}
 }

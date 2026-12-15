@@ -22,13 +22,12 @@ import (
 	"math/bits"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/decimal128"
-	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
@@ -455,28 +454,38 @@ func fromListScalar(s ListScalar, v reflect.Value) error {
 			v.Index(i).SetString(arr.Value(i))
 		}
 	case *array.Map:
-		// only implementing slice of metadata for now
+		// only implementing slice of metadata for now, accepting string and binary keys/items
 		if v.Type().Elem() != reflect.PointerTo(reflect.TypeOf(arrow.Metadata{})) {
 			return fmt.Errorf("unimplemented fromListScalar type %s to %s", arr.DataType(), v.Type().String())
 		}
 
-		var (
-			offsets    = arr.Offsets()
-			keys       = arr.Keys().(*array.Binary)
-			values     = arr.Items().(*array.Binary)
-			metaKeys   []string
-			metaValues []string
-		)
+		entries := arr.ListValues().(*array.Struct)
+		keys := entries.Field(0)
+		getKey, ok := mapStringGetter(keys)
+		if !ok {
+			return fmt.Errorf("%w: unsupported map key type %s", arrow.ErrInvalid, keys.DataType())
+		}
+		values := entries.Field(1)
+		getValue, ok := mapStringGetter(values)
+		if !ok {
+			return fmt.Errorf("%w: unsupported map item type %s", arrow.ErrInvalid, values.DataType())
+		}
 
-		for i, o := range offsets[:len(offsets)-1] {
-			start := o
-			end := offsets[i+1]
+		for i := 0; i < arr.Len(); i++ {
+			if arr.IsNull(i) {
+				continue
+			}
 
-			metaKeys = make([]string, 0, end-start)
-			metaValues = make([]string, 0, end-start)
+			start, end := arr.ValueOffsets(i)
+			metaKeys := make([]string, 0, end-start)
+			metaValues := make([]string, 0, end-start)
 			for j := start; j < end; j++ {
-				metaKeys = append(metaKeys, keys.ValueString(int(j)))
-				metaValues = append(metaValues, values.ValueString(int(j)))
+				metaKeys = append(metaKeys, getKey(int(j)))
+				if values.IsNull(int(j)) {
+					metaValues = append(metaValues, "")
+				} else {
+					metaValues = append(metaValues, getValue(int(j)))
+				}
 			}
 
 			m := arrow.NewMetadata(metaKeys, metaValues)
@@ -488,6 +497,17 @@ func fromListScalar(s ListScalar, v reflect.Value) error {
 	}
 
 	return nil
+}
+
+func mapStringGetter(arr arrow.Array) (func(int) string, bool) {
+	switch a := arr.(type) {
+	case array.StringLike:
+		return func(i int) string { return strings.Clone(a.Value(i)) }, true
+	case interface{ Value(int) []byte }:
+		return func(i int) string { return string(a.Value(i)) }, true
+	default:
+		return nil, false
+	}
 }
 
 // MakeScalarParam is for converting a value to a scalar when it requires a
@@ -587,14 +607,14 @@ func MakeScalarParam(val interface{}, dt arrow.DataType) (Scalar, error) {
 				return NewFixedSizeBinaryScalar(memory.NewBufferBytes([]byte(v)), ty), nil
 			case arrow.DECIMAL128:
 				ty := dt.(*arrow.Decimal128Type)
-				n, err := decimal128.FromString(v, ty.Precision, ty.Scale)
+				n, err := decimal.Decimal128FromString(v, ty.Precision, ty.Scale)
 				if err != nil {
 					return nil, err
 				}
 				return NewDecimal128Scalar(n, ty), nil
 			case arrow.DECIMAL256:
 				ty := dt.(*arrow.Decimal256Type)
-				n, err := decimal256.FromString(v, ty.Precision, ty.Scale)
+				n, err := decimal.Decimal256FromString(v, ty.Precision, ty.Scale)
 				if err != nil {
 					return nil, err
 				}
@@ -638,6 +658,16 @@ func MakeScalarParam(val interface{}, dt arrow.DataType) (Scalar, error) {
 				return nil, fmt.Errorf("inconsistent type for large list scalar array and data type")
 			}
 			return NewLargeListScalar(v), nil
+		case arrow.LIST_VIEW:
+			if !arrow.TypeEqual(v.DataType(), dt.(*arrow.ListViewType).Elem()) {
+				return nil, fmt.Errorf("inconsistent type for list view scalar array and data type")
+			}
+			return NewListViewScalarWithType(v, dt), nil
+		case arrow.LARGE_LIST_VIEW:
+			if !arrow.TypeEqual(v.DataType(), dt.(*arrow.LargeListViewType).Elem()) {
+				return nil, fmt.Errorf("inconsistent type for large list view scalar array and data type")
+			}
+			return NewLargeListViewScalarWithType(v, dt), nil
 		case arrow.FIXED_SIZE_LIST:
 			if !arrow.TypeEqual(v.DataType(), dt.(*arrow.FixedSizeListType).Elem()) {
 				return nil, fmt.Errorf("inconsistent type for list scalar array and data type")
@@ -661,13 +691,13 @@ func MakeScalarParam(val interface{}, dt arrow.DataType) (Scalar, error) {
 		}
 
 		return NewDecimal64Scalar(v, dt), nil
-	case decimal128.Num:
+	case decimal.Decimal128:
 		if _, ok := dt.(*arrow.Decimal128Type); !ok {
 			return nil, fmt.Errorf("mismatch cannot create decimal128 scalar with incorrect data type")
 		}
 
 		return NewDecimal128Scalar(v, dt), nil
-	case decimal256.Num:
+	case decimal.Decimal256:
 		if _, ok := dt.(*arrow.Decimal256Type); !ok {
 			return nil, fmt.Errorf("mismatch cannot create decimal256 scalar with incorrect data type")
 		}
@@ -804,6 +834,8 @@ func ParseScalar(dt arrow.DataType, val string) (Scalar, error) {
 		return NewStringScalar(val), nil
 	case arrow.STRING_VIEW:
 		return NewStringViewScalar(val), nil
+	case arrow.LARGE_STRING:
+		return NewLargeStringScalar(val), nil
 	case arrow.BINARY:
 		buf := memory.NewBufferBytes([]byte(val))
 		defer buf.Release()
@@ -812,6 +844,10 @@ func ParseScalar(dt arrow.DataType, val string) (Scalar, error) {
 		buf := memory.NewBufferBytes([]byte(val))
 		defer buf.Release()
 		return NewBinaryViewScalar(buf), nil
+	case arrow.LARGE_BINARY:
+		buf := memory.NewBufferBytes([]byte(val))
+		defer buf.Release()
+		return NewLargeBinaryScalar(buf), nil
 	case arrow.FIXED_SIZE_BINARY:
 		if len(val) != dt.(*arrow.FixedSizeBinaryType).ByteWidth {
 			return nil, fmt.Errorf("invalid value %s for scalar of type %s", val, dt)
@@ -923,14 +959,14 @@ func ParseScalar(dt arrow.DataType, val string) (Scalar, error) {
 		return NewDecimal64Scalar(n, typ), nil
 	case arrow.DECIMAL128:
 		typ := dt.(*arrow.Decimal128Type)
-		n, err := decimal128.FromString(val, typ.Precision, typ.Scale)
+		n, err := decimal.Decimal128FromString(val, typ.Precision, typ.Scale)
 		if err != nil {
 			return nil, err
 		}
 		return NewDecimal128Scalar(n, typ), nil
 	case arrow.DECIMAL256:
 		typ := dt.(*arrow.Decimal256Type)
-		n, err := decimal256.FromString(val, typ.Precision, typ.Scale)
+		n, err := decimal.Decimal256FromString(val, typ.Precision, typ.Scale)
 		if err != nil {
 			return nil, err
 		}
