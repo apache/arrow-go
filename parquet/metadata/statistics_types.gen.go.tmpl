@@ -195,6 +195,9 @@ func (s *{{.Name}}Statistics) maxval(a, b {{.name}}) {{.name}} {
 {{end}}
 
 // MinMaxEqual returns true if both stat objects have the same Min and Max values
+{{- if eq .Name "ByteArray"}}
+// For clipped extrema, it compares the retained prefixes and clipping flags.
+{{- end}}
 func (s *{{.Name}}Statistics) MinMaxEqual(rhs *{{.Name}}Statistics) bool {
 {{- if eq .Name "ByteArray"}}
   if s.minClipped != rhs.minClipped || s.maxClipped != rhs.maxClipped {
@@ -663,13 +666,11 @@ func (s *{{.Name}}Statistics) Encode() (enc EncodedStatistics, err error) {
     }
   }()
 {{- if eq .Name "ByteArray"}}
-  if s.hasMinMax {
-    if !s.maxClipped {
-      enc.SetMax(s.EncodeMax())
-    }
-    if !s.minClipped {
-      enc.SetMin(s.EncodeMin())
-    }
+  if max := s.EncodeMax(); max != nil {
+    enc.SetMax(max)
+  }
+  if min := s.EncodeMin(); min != nil {
+    enc.SetMin(min)
   }
 {{- else}}
   if s.HasMinMax() {

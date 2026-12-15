@@ -1941,6 +1941,7 @@ func (s *ByteArrayStatistics) maxval(a, b parquet.ByteArray) parquet.ByteArray {
 }
 
 // MinMaxEqual returns true if both stat objects have the same Min and Max values
+// For clipped extrema, it compares the retained prefixes and clipping flags.
 func (s *ByteArrayStatistics) MinMaxEqual(rhs *ByteArrayStatistics) bool {
 	if s.minClipped != rhs.minClipped || s.maxClipped != rhs.maxClipped {
 		return false
@@ -2138,13 +2139,11 @@ func (s *ByteArrayStatistics) Encode() (enc EncodedStatistics, err error) {
 			err = shared_utils.FormatRecoveredError("unknown error type thrown from panic", r)
 		}
 	}()
-	if s.hasMinMax {
-		if !s.maxClipped {
-			enc.SetMax(s.EncodeMax())
-		}
-		if !s.minClipped {
-			enc.SetMin(s.EncodeMin())
-		}
+	if max := s.EncodeMax(); max != nil {
+		enc.SetMax(max)
+	}
+	if min := s.EncodeMin(); min != nil {
+		enc.SetMin(min)
 	}
 	if s.HasNullCount() {
 		enc.SetNullCount(s.NullCount())

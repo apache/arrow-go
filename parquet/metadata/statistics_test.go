@@ -169,6 +169,27 @@ func TestByteArrayStatisticsSizeLimitUpdatePaths(t *testing.T) {
 	}
 }
 
+func TestByteArrayStatisticsSizeLimitEquality(t *testing.T) {
+	descr := schema.NewColumn(schema.NewByteArrayNode("value", parquet.Repetitions.Required, -1), 0, 0)
+	left := metadata.NewStatisticsWithSizeLimit(descr, nil, 2).(*metadata.ByteArrayStatistics)
+	left.Update([]parquet.ByteArray{[]byte("aaX")}, 0)
+	for _, tc := range []struct {
+		value string
+		equal bool
+	}{
+		{"aaY", true},
+		{"bbX", false},
+		{"aa", false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			right := metadata.NewStatisticsWithSizeLimit(descr, nil, 2).(*metadata.ByteArrayStatistics)
+			right.Update([]parquet.ByteArray{[]byte(tc.value)}, 0)
+			require.Equal(t, tc.equal, left.MinMaxEqual(right))
+			require.Equal(t, tc.equal, left.Equals(right))
+		})
+	}
+}
+
 func FuzzByteArrayStatisticsSizeLimit(f *testing.F) {
 	f.Add([]byte("aaX"), []byte("zzX"), []byte("bb"), uint8(2))
 	f.Add([]byte("aaX"), []byte("aa"), []byte("a"), uint8(2))
