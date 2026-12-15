@@ -1393,7 +1393,8 @@ func TestWriteBloomFilterColumnKeyEncryption(t *testing.T) {
 			sink := encoding.NewBufferWriter(0, mem)
 			defer sink.Release()
 			writer := file.NewParquetWriter(sink, sc, file.WithWriterProps(props))
-			rowGroup := writer.AppendRowGroup()
+			rowGroup, err := writer.AppendRowGroupChecked()
+			require.NoError(t, err)
 			column, err := rowGroup.NextColumn()
 			require.NoError(t, err)
 			_, err = column.(*file.ByteArrayColumnChunkWriter).WriteBatch(

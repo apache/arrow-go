@@ -259,7 +259,9 @@ func (r *RowGroupMetaDataBuilder) Finish(_ int64, ordinal int16) error {
 			if enc != nil {
 				enc.UpdateAad(encryption.CreateModuleAad(enc.FileAad(), encryption.ColumnMetaModule,
 					ordinal, int16(idx), -1))
-				r.colBuilders[idx].PopulateCryptoData(enc)
+				if err := r.colBuilders[idx].PopulateCryptoData(enc); err != nil {
+					return err
+				}
 			}
 		}
 	}
