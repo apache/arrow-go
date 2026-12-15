@@ -43,9 +43,18 @@ func TestFiniteVectorSchema(t *testing.T) {
 	_, err = NewGroupNodeLogical("v", parquet.Repetitions.Optional, FieldList{list}, (*FiniteVectorLogicalType)(nil), -1)
 	require.Error(t, err)
 
-	vector, err := NewGroupNodeLogical("v", parquet.Repetitions.Optional, FieldList{list}, &logical, -1)
+	pointerVector, err := NewGroupNodeLogical("v", parquet.Repetitions.Optional, FieldList{list}, &logical, -1)
 	require.NoError(t, err)
-	require.Equal(t, logical, vector.LogicalType())
+	require.Equal(t, logical, pointerVector.LogicalType())
+
+	inputElement := NewFloat32Node("value", parquet.Repetitions.Required, 10)
+	vector, err := FiniteVectorOf("v", inputElement, parquet.Repetitions.Optional, 3, 11)
+	require.NoError(t, err)
+	require.EqualValues(t, 11, vector.FieldID())
+	require.EqualValues(t, 10, inputElement.FieldID())
+	require.Equal(t, "element", inputElement.Name())
+	require.Same(t, inputElement, vector.Field(0).(*GroupNode).Field(0))
+
 	root, err := NewGroupNode("schema", parquet.Repetitions.Required, FieldList{vector}, -1)
 	require.NoError(t, err)
 
@@ -59,6 +68,27 @@ func TestFiniteVectorSchema(t *testing.T) {
 	encoded[1].LogicalType.FINITE_VECTOR.NumElements = 0
 	_, err = FromParquet(encoded)
 	require.ErrorContains(t, err, "must have a positive size")
+}
+
+func TestFiniteVectorOfRejectsInvalidArguments(t *testing.T) {
+	required, optional, repeated := parquet.Repetitions.Required, parquet.Repetitions.Optional, parquet.Repetitions.Repeated
+	element := NewFloat32Node("value", required, -1)
+
+	_, err := FiniteVectorOf("v", element, optional, 0, -1)
+	require.ErrorContains(t, err, "positive number of elements")
+	_, err = FiniteVectorOf("v", element, repeated, 3, -1)
+	require.ErrorContains(t, err, "required or optional")
+	require.Equal(t, "value", element.Name())
+	require.Nil(t, element.Parent())
+
+	optionalElement := NewFloat32Node("value", optional, -1)
+	_, err = FiniteVectorOf("v", optionalElement, optional, 3, -1)
+	require.ErrorContains(t, err, "supported required primitive")
+	require.Equal(t, "value", optionalElement.Name())
+	require.Nil(t, optionalElement.Parent())
+
+	_, err = FiniteVectorOf("v", (*PrimitiveNode)(nil), optional, 3, -1)
+	require.ErrorContains(t, err, "supported required primitive")
 }
 
 func TestFiniteVectorRejectsInvalidStructure(t *testing.T) {

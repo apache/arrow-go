@@ -373,12 +373,8 @@ func readListTestColumn(t *testing.T, mem memory.Allocator, encoded []byte) arro
 }
 
 func TestWriteFiniteVectorRejectsDictionaryArray(t *testing.T) {
-	logical, err := schema.NewFiniteVectorLogicalType(2)
-	require.NoError(t, err)
-	element := schema.Must(schema.NewPrimitiveNodeLogical("element", parquet.Repetitions.Required,
-		nil, parquet.Types.Float, -1, -1))
-	list := schema.Must(schema.NewGroupNode("list", parquet.Repetitions.Repeated, schema.FieldList{element}, -1))
-	vector := schema.Must(schema.NewGroupNodeLogical("v", parquet.Repetitions.Required, schema.FieldList{list}, logical, -1))
+	element := schema.NewFloat32Node("element", parquet.Repetitions.Required, -1)
+	vector := schema.MustGroup(schema.FiniteVectorOf("v", element, parquet.Repetitions.Required, 2, -1))
 	root := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{vector}, -1))
 
 	var sink bytes.Buffer

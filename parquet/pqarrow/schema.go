@@ -329,17 +329,7 @@ func fieldToNode(name string, field arrow.Field, props *parquet.WriterProperties
 				return nil, err
 			}
 			if schema.IsFiniteVectorElement(element) {
-				logical, err := schema.NewFiniteVectorLogicalType(list.Len())
-				if err != nil {
-					return nil, err
-				}
-				middle, err := schema.NewGroupNode("list", parquet.Repetitions.Repeated,
-					schema.FieldList{element}, -1)
-				if err != nil {
-					return nil, err
-				}
-				return schema.NewGroupNodeLogical(name, repType, schema.FieldList{middle},
-					logical, fieldIDFromMeta(field.Metadata))
+				return schema.FiniteVectorOf(name, element, repType, list.Len(), fieldIDFromMeta(field.Metadata))
 			}
 		}
 

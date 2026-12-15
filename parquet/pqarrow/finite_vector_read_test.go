@@ -43,12 +43,8 @@ func TestReadFiniteVectorWithoutArrowSchema(t *testing.T) {
 		{"wrong size", []int16{2, 2}, []int16{0, 1}, []float32{1, 2}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logical, err := schema.NewFiniteVectorLogicalType(3)
-			require.NoError(t, err)
-			element := schema.Must(schema.NewPrimitiveNodeLogical("element", parquet.Repetitions.Required,
-				nil, parquet.Types.Float, -1, -1))
-			list := schema.Must(schema.NewGroupNode("list", parquet.Repetitions.Repeated, schema.FieldList{element}, -1))
-			vector := schema.Must(schema.NewGroupNodeLogical("v", parquet.Repetitions.Optional, schema.FieldList{list}, logical, -1))
+			element := schema.NewFloat32Node("element", parquet.Repetitions.Required, -1)
+			vector := schema.MustGroup(schema.FiniteVectorOf("v", element, parquet.Repetitions.Optional, 3, -1))
 			root := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{vector}, -1))
 
 			var sink bytes.Buffer

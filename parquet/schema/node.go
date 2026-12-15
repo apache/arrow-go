@@ -488,7 +488,7 @@ func validateFiniteVector(n *GroupNode, logical FiniteVectorLogicalType) error {
 // element of a FINITE_VECTOR.
 func IsFiniteVectorElement(n Node) bool {
 	p, ok := n.(*PrimitiveNode)
-	if !ok || p.RepetitionType() != parquet.Repetitions.Required {
+	if !ok || p == nil || p.RepetitionType() != parquet.Repetitions.Required {
 		return false
 	}
 	logical := p.LogicalType()
