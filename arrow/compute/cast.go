@@ -53,21 +53,6 @@ var (
 				return NewDatum(d[0]), nil
 			}
 
-			// Coalesce multi-buffer view inputs. exec.ArraySpan's fixed
-			// [3]BufferSpan cannot carry BinaryView/StringView arrays with
-			// more than one overflow data buffer, so SetMembers would panic
-			// before any kernel runs. Rebuild such inputs with a single data
-			// buffer up front.
-			coalescedDatum, err := coalesceMultiBufferViewDatum(ctx, d[0])
-			if err != nil {
-				return nil, err
-			}
-			if coalescedDatum != nil {
-				defer coalescedDatum.Release()
-				d = append([]Datum(nil), d...)
-				d[0] = coalescedDatum
-			}
-
 			fn, err := getCastFunction(castOpts.ToType)
 			if err != nil {
 				return nil, fmt.Errorf("%w from %s", err, d[0].(ArrayLikeDatum).Type())

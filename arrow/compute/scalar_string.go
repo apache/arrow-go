@@ -69,24 +69,14 @@ var matchSubstringDoc = FunctionDoc{
 }
 
 // unaryStringFunc is a scalar function over a single string-like argument.
-// View inputs that carry more than one data buffer are coalesced before
-// execution, so kernel implementations can read out-of-line values from
+// View inputs that carry more than one data buffer are coalesced by
+// execInternal, so kernel implementations can read out-of-line values from
 // Buffers[2].
 type unaryStringFunc struct {
 	ScalarFunction
 }
 
 func (fn *unaryStringFunc) Execute(ctx context.Context, opts FunctionOptions, args ...Datum) (Datum, error) {
-	if len(args) == 1 {
-		coalesced, err := coalesceMultiBufferViewDatum(ctx, args[0])
-		if err != nil {
-			return nil, err
-		}
-		if coalesced != nil {
-			defer coalesced.Release()
-			args = []Datum{coalesced}
-		}
-	}
 	return execInternal(ctx, fn, opts, -1, args...)
 }
 
