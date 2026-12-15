@@ -83,8 +83,8 @@ func newArrowReleasePool(buf *memory.Buffer) *arrowReleasePool {
 	return p
 }
 
-func (*arrowReleasePool) Get(int) *[]byte {
-	panic("arrow/flight: arrowReleasePool.Get must not be called")
+func (*arrowReleasePool) Get(length int) *[]byte {
+	return mem.DefaultBufferPool().Get(length)
 }
 
 func (p *arrowReleasePool) Put(*[]byte) {
@@ -141,8 +141,10 @@ func messageV2Of(v any) proto.Message {
 // directly from multi-buffer gRPC frames to avoid an intermediate contiguous
 // materialization rather than aliasing pooled gRPC buffers. On send via
 // NewZeroCopyRecordWriter, small body buffers are copied and large buffers are
-// retained through transport queuing and retries (with a GC cleanup fallback if
-// dropped), which can pin entire parent allocations for sliced buffers.
+// retained through transport queuing and retries, which can pin entire parent
+// allocations for sliced buffers. Buffers dropped on stream cancellation or
+// transport error are released only after a GC runs. On this zero-copy path,
+// gRPC interceptors receive an internal message type rather than *FlightData.
 func NewCodecV2() encoding.CodecV2 {
 	return newFlightCodecV2(encoding.GetCodecV2("proto"))
 }

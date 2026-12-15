@@ -802,6 +802,41 @@ func TestFlightCodecV2EndToEnd(t *testing.T) {
 		verifyDoPut(t, cli2, cliAlloc, 16*1024, 2, true)
 	})
 
+	t.Run("zero_copy_writer_without_codec_v2_returns_actionable_error", func(t *testing.T) {
+		alloc := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer alloc.AssertSize(t, 0)
+
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		rawSrv := grpc.NewServer()
+		RegisterFlightServiceServer(rawSrv, &codecTestFlightServer{
+			alloc:      alloc,
+			numRows:    16,
+			numBatches: 1,
+			zeroCopy:   false,
+		})
+		go func() { _ = rawSrv.Serve(lis) }()
+		defer rawSrv.GracefulStop()
+
+		conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+		require.NoError(t, err)
+		defer conn.Close()
+
+		stream, err := NewFlightServiceClient(conn).DoPut(context.Background())
+		require.NoError(t, err)
+		rec := makeTestBatch(alloc, 16)
+		defer rec.Release()
+
+		w := NewZeroCopyRecordWriter(stream, ipc.WithSchema(rec.Schema()), ipc.WithAllocator(alloc))
+		err = w.Write(rec)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "NewCodecV2")
+		assert.ErrorContains(t, err, "flightDataPayload")
+		assert.Equal(t, codes.Internal, status.Code(err))
+		_ = w.Close()
+		_ = stream.CloseSend()
+	})
+
 	t.Run("sliced_batches_poison_allocator_no_uaf", func(t *testing.T) {
 		checked := memory.NewCheckedAllocator(memory.DefaultAllocator)
 		cliAlloc := memory.NewCheckedAllocator(memory.DefaultAllocator)

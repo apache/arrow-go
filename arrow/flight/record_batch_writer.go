@@ -18,7 +18,9 @@ package flight
 
 import (
 	"bytes"
+	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
@@ -71,6 +73,9 @@ func (f *flightPayloadWriter) WritePayload(payload ipc.Payload) error {
 			body:        slices.Clone(payload.BodyBuffers()),
 		})
 		f.fd.FlightDescriptor = nil
+		if err != nil && strings.Contains(err.Error(), "flightDataPayload") {
+			return fmt.Errorf("arrow/flight: NewZeroCopyRecordWriter requires NewCodecV2 on the gRPC stream: %w", err)
+		}
 		return err
 	}
 
