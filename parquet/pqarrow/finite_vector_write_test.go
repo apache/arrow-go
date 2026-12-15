@@ -145,6 +145,82 @@ func TestWriteFiniteVectorRejectsInvalidElements(t *testing.T) {
 	}
 }
 
+func TestFiniteVectorValidationPreservesEarlierRows(t *testing.T) {
+	recordSchema := arrow.NewSchema([]arrow.Field{
+		{Name: "id", Type: arrow.PrimitiveTypes.Int32},
+		{Name: "vector", Type: arrow.FixedSizeListOf(2, arrow.PrimitiveTypes.Float32), Nullable: true},
+	}, nil)
+	for _, tc := range []struct {
+		name  string
+		write func(*pqarrow.FileWriter, arrow.RecordBatch) error
+	}{
+		{"write", (*pqarrow.FileWriter).Write},
+		{"buffered", (*pqarrow.FileWriter).WriteBuffered},
+		{"table", func(w *pqarrow.FileWriter, batch arrow.RecordBatch) error {
+			tbl := array.NewTableFromRecords(batch.Schema(), []arrow.RecordBatch{batch})
+			defer tbl.Release()
+			return w.WriteTable(tbl, 1)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			builder := array.NewRecordBuilder(mem, recordSchema)
+			defer builder.Release()
+			ids := builder.Field(0).(*array.Int32Builder)
+			vectors := builder.Field(1).(*array.FixedSizeListBuilder)
+			values := vectors.ValueBuilder().(*array.Float32Builder)
+			nan := float32(math.NaN())
+
+			ids.AppendValues([]int32{1, 2}, nil)
+			vectors.Append(true)
+			values.AppendValues([]float32{1, 2}, nil)
+			vectors.Append(false)
+			values.Append(nan)
+			values.AppendNull()
+			valid := builder.NewRecordBatch()
+			defer valid.Release()
+
+			ids.AppendValues([]int32{3, 4}, nil)
+			vectors.AppendValues([]bool{true, true})
+			values.AppendValues([]float32{3, 4, 5, nan}, nil)
+			invalid := builder.NewRecordBatch()
+			defer invalid.Release()
+
+			var sink bytes.Buffer
+			writer, err := pqarrow.NewFileWriter(recordSchema, &sink,
+				parquet.NewWriterProperties(parquet.WithMaxRowGroupLength(1)),
+				pqarrow.NewArrowWriterProperties(
+					pqarrow.WithAllocator(mem),
+					pqarrow.WithFiniteVectorLogicalType(),
+					pqarrow.WithMaxConcurrency(2)))
+			require.NoError(t, err)
+			defer writer.Close()
+			require.NoError(t, tc.write(writer, valid))
+
+			before := sink.Len()
+			err = tc.write(writer, invalid)
+			require.ErrorIs(t, err, arrow.ErrInvalid)
+			require.ErrorContains(t, err, "contains a non-finite element")
+			require.Equal(t, before, sink.Len(), "an invalid batch must write no data")
+
+			require.NoError(t, writer.Close())
+			got, err := pqarrow.ReadTable(context.Background(), bytes.NewReader(sink.Bytes()),
+				nil, pqarrow.ArrowReadProperties{}, mem)
+			require.NoError(t, err)
+			defer got.Release()
+
+			require.EqualValues(t, 2, got.NumRows())
+			gotIDs, err := array.Concatenate(got.Column(0).Data().Chunks(), mem)
+			require.NoError(t, err)
+			defer gotIDs.Release()
+			require.True(t, array.Equal(valid.Column(0), gotIDs))
+			require.Equal(t, 1, got.Column(1).Data().NullN())
+		})
+	}
+}
+
 func TestFiniteVectorUnderNullStruct(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
