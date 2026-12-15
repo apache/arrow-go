@@ -673,8 +673,29 @@ func BenchmarkPageReaderStaging(b *testing.B) {
 
 			prefix := ver.name + "/" + codec.String()
 			b.Run(prefix+"/ByteReader", func(b *testing.B) {
+				pool := make(chan pageReaderBuffers, 1)
+				defer func() {
+					for {
+						select {
+						case bufs := <-pool:
+							if bufs.decompress != nil {
+								bufs.decompress.Release()
+							}
+							if bufs.data != nil {
+								bufs.data.Release()
+							}
+						default:
+							return
+						}
+					}
+				}()
 				benchmarkPageReads(b, uncompSize, func() (PageReader, error) {
-					return NewPageReader(utils.NewByteReader(chunkBytes), numRows, codec, memory.DefaultAllocator, nil)
+					pr, err := NewPageReader(utils.NewByteReader(chunkBytes), numRows, codec, memory.DefaultAllocator, nil)
+					if err != nil {
+						return nil, err
+					}
+					pr.(*serializedPageReader).bufferPool = pool
+					return pr, nil
 				})
 			})
 			b.Run(prefix+"/BufferedStream", func(b *testing.B) {

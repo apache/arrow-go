@@ -56,10 +56,10 @@ func TestPageReaderScratchCacheLimit(t *testing.T) {
 
 			p := &serializedPageReader{mem: mem, bufferPool: pool}
 			if tt.decompressSize > 0 {
-				p.resizeBuffer(&p.decompressBuffer, tt.decompressSize)
+				p.resizeScratch(&p.decompressBuffer, tt.decompressSize)
 			}
 			if tt.dataSize > 0 {
-				p.resizeBuffer(&p.dataPageBuffer, tt.dataSize)
+				p.resizeScratch(&p.dataPageBuffer, tt.dataSize)
 			}
 
 			require.NoError(t, p.Close())
@@ -69,12 +69,12 @@ func TestPageReaderScratchCacheLimit(t *testing.T) {
 				// Verify a second reader reuses the pooled pair (including partial/nil pairs) cleanly.
 				p2 := &serializedPageReader{mem: mem, bufferPool: pool}
 				if tt.dataSize > 0 {
-					buf := p2.resizeBuffer(&p2.dataPageBuffer, 64)
+					buf := p2.resizeScratch(&p2.dataPageBuffer, 64)
 					require.Len(t, buf, 64)
 					require.GreaterOrEqual(t, p2.dataPageBuffer.Cap(), tt.dataSize)
 				}
 				if tt.decompressSize > 0 {
-					buf := p2.resizeBuffer(&p2.decompressBuffer, 64)
+					buf := p2.resizeScratch(&p2.decompressBuffer, 64)
 					require.Len(t, buf, 64)
 					require.GreaterOrEqual(t, p2.decompressBuffer.Cap(), tt.decompressSize)
 				} else {
