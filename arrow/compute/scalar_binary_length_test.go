@@ -18,6 +18,7 @@ package compute_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -67,6 +68,43 @@ func TestBinaryLength(t *testing.T) {
 			emptyWant := array.NewSlice(want, 2, 2)
 			defer emptyWant.Release()
 			checkScalarUnary(t, "binary_length", compute.NewDatumWithoutOwning(empty), compute.NewDatumWithoutOwning(emptyWant), nil)
+		})
+	}
+
+	for _, width := range []int{1, 3, 16} {
+		dt := &arrow.FixedSizeBinaryType{ByteWidth: width}
+		t.Run(dt.String(), func(t *testing.T) {
+			builder := array.NewFixedSizeBinaryBuilder(mem, dt)
+			defer builder.Release()
+			value := []byte(strings.Repeat("x", width))
+			builder.AppendValues([][]byte{value, nil, value, value}, []bool{true, false, true, true})
+			input := builder.NewArray()
+			defer input.Release()
+			want := makeArray(arrow.PrimitiveTypes.Int32, fmt.Sprintf(`[%d, null, %d, %d]`, width, width, width))
+			defer want.Release()
+
+			for _, tc := range []struct {
+				name       string
+				start, end int64
+			}{
+				{"full", 0, 4},
+				{"sliced", 1, 4},
+				{"null", 1, 2},
+				{"empty", 2, 2},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					sliced := array.NewSlice(input, tc.start, tc.end)
+					defer sliced.Release()
+					slicedWant := array.NewSlice(want, tc.start, tc.end)
+					defer slicedWant.Release()
+					got, err := compute.BinaryLength(ctx, compute.NewDatumWithoutOwning(sliced))
+					require.NoError(t, err)
+					defer got.Release()
+					assertDatumsEqual(t, compute.NewDatumWithoutOwning(slicedWant), got, nil, nil)
+					checkScalarUnary(t, "binary_length", compute.NewDatumWithoutOwning(sliced),
+						compute.NewDatumWithoutOwning(slicedWant), nil)
+				})
+			}
 		})
 	}
 

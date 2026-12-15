@@ -98,9 +98,10 @@ func (fn *unaryStringFunc) DispatchBest(vals ...arrow.DataType) (exec.Kernel, er
 
 var (
 	binaryLengthDoc = FunctionDoc{
-		Summary:     "Compute string lengths in bytes",
-		Description: "For each binary or string value, emit its length in bytes.\nNull values emit null.",
-		ArgNames:    []string{"strings"},
+		Summary: "Compute string lengths in bytes",
+		Description: "For each binary or string value, emit its length in bytes.\n" +
+			"Fixed-size binary values emit their byte width. Null values emit null.",
+		ArgNames: []string{"strings"},
 	}
 	utf8LengthDoc = FunctionDoc{
 		Summary:     "Compute UTF8 string lengths",
@@ -198,9 +199,10 @@ func Utf8Lower(ctx context.Context, input Datum) (Datum, error) {
 }
 
 // BinaryLength returns the length in bytes of each regular, large, or view
-// binary or string value in input. Null values produce null. The result is int64 for large binary and
-// string input, and int32 otherwise. Dictionary inputs are decoded to their
-// value type, and extension inputs use their storage type.
+// binary or string value in input. Fixed-size binary values return their
+// byte width. Null values produce null. The result is int64 for large binary
+// and string input, and int32 otherwise. Dictionary inputs are decoded to
+// their value type, and extension inputs use their storage type.
 func BinaryLength(ctx context.Context, input Datum) (Datum, error) {
 	return CallFunction(ctx, "binary_length", nil, input)
 }
