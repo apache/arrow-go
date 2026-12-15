@@ -76,7 +76,7 @@ type IndexLocation struct {
 type ColumnChunkMetaData struct {
 	column        *format.ColumnChunk
 	columnMeta    *format.ColumnMetaData
-	decryptedMeta format.ColumnMetaData
+	decryptedMeta *format.ColumnMetaData
 	descr         *schema.Column
 	writerVersion *AppVersion
 	encodings     []parquet.Encoding
@@ -115,10 +115,11 @@ func NewColumnChunkMetaData(column *format.ColumnChunk, descr *schema.Column, wr
 				if err != nil {
 					return nil, fmt.Errorf("decrypting column metadata: %w", err)
 				}
-				if _, err := thrift.DeserializeThrift(&c.decryptedMeta, decrypted); err != nil {
+				c.decryptedMeta = &format.ColumnMetaData{}
+				if _, err := thrift.DeserializeThrift(c.decryptedMeta, decrypted); err != nil {
 					return nil, err
 				}
-				c.columnMeta = &c.decryptedMeta
+				c.columnMeta = c.decryptedMeta
 			} else {
 				return nil, errors.New("cannot decrypt column metadata. file decryption not setup correctly")
 			}
@@ -165,7 +166,8 @@ func (c *ColumnChunkMetaData) Compression() compress.Compression {
 	return compress.Compression(c.columnMeta.Codec)
 }
 
-// Encodings returns the list of different encodings used in this chunk
+// Encodings returns the list of different encodings used in this chunk.
+// The returned slice is shared and read-only; callers must not modify its elements.
 func (c *ColumnChunkMetaData) Encodings() []parquet.Encoding { return c.encodings }
 
 // EncodingStats connects the order of encodings based on the list of pages and types

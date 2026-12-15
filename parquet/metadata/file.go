@@ -350,7 +350,7 @@ func (f *FileMetaData) RowGroup(i int) *RowGroupMetaData {
 	}
 
 	if slots := f.rgCache.Load(); slots != nil && i < len(*slots) {
-		if cached := (*slots)[i].Load(); cached != nil {
+		if cached := (*slots)[i].Load(); cached != nil && cached.rowGroup == rg {
 			return cached
 		}
 	}
@@ -371,7 +371,7 @@ func (f *FileMetaData) RowGroup(i int) *RowGroupMetaData {
 	}
 
 	if i < len(*slots) {
-		if cached := (*slots)[i].Load(); cached != nil {
+		if cached := (*slots)[i].Load(); cached != nil && cached.rowGroup == rg {
 			return cached
 		}
 	}

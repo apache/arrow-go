@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -225,6 +226,55 @@ func TestRowGroupCacheInvalidationAndSafety(t *testing.T) {
 	// Clearing FileDecryptor resumes using the cached unencrypted proxy.
 	fm.FileDecryptor = nil
 	assert.Same(t, rg0, fm.RowGroup(0))
+}
+
+func TestRowGroupCachePointerIdentityValidation(t *testing.T) {
+	fm := buildTestFileMetaData(t, 2, 2)
+	rg0 := fm.RowGroup(0)
+	rg1 := fm.RowGroup(1)
+	assert.Equal(t, int16(0), rg0.Ordinal())
+	assert.Equal(t, int16(1), rg1.Ordinal())
+
+	// Replacing a RowGroup slice element invalidates the cached proxy for that slot.
+	fm.RowGroups[0] = fm.RowGroups[1]
+	rg0Replaced := fm.RowGroup(0)
+	assert.NotSame(t, rg0, rg0Replaced)
+	assert.Equal(t, int16(1), rg0Replaced.Ordinal())
+	assert.Same(t, rg0Replaced, fm.RowGroup(0))
+
+	// Truncating and appending RowGroups invalidates stale entries without shrinking the cache.
+	fm.RowGroups = fm.RowGroups[:0]
+	other := buildTestFileMetaData(t, 1, 2)
+	ord := int16(7)
+	other.RowGroups[0].Ordinal = &ord
+	require.NoError(t, fm.AppendRowGroups(other))
+
+	rg0Appended := fm.RowGroup(0)
+	assert.NotSame(t, rg0Replaced, rg0Appended)
+	assert.Equal(t, int16(7), rg0Appended.Ordinal())
+	assert.Same(t, rg0Appended, fm.RowGroup(0))
+
+	// Replacing a ColumnChunk slice element invalidates the cached proxy for that slot.
+	fm2 := buildTestFileMetaData(t, 1, 2)
+	rg := fm2.RowGroup(0)
+	cc0, err := rg.ColumnChunk(0)
+	require.NoError(t, err)
+	cc1, err := rg.ColumnChunk(1)
+	require.NoError(t, err)
+	assert.Equal(t, parquet.ColumnPath{"c0"}, cc0.PathInSchema())
+	assert.Equal(t, parquet.ColumnPath{"c1"}, cc1.PathInSchema())
+
+	fm2.RowGroups[0].Columns[0] = fm2.RowGroups[0].Columns[1]
+	cc0Replaced, err := rg.ColumnChunk(0)
+	require.NoError(t, err)
+	assert.NotSame(t, cc0, cc0Replaced)
+	assert.Equal(t, parquet.ColumnPath{"c1"}, cc0Replaced.PathInSchema())
+
+	cc0ReplacedAgain, err := rg.ColumnChunk(0)
+	require.NoError(t, err)
+	assert.Same(t, cc0Replaced, cc0ReplacedAgain)
+
+	assert.Less(t, unsafe.Sizeof(metadata.ColumnChunkMetaData{}), unsafe.Sizeof(format.ColumnMetaData{}))
 }
 
 func BenchmarkRowGroupColumnChunkMetaData(b *testing.B) {

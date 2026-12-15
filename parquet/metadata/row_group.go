@@ -101,9 +101,13 @@ func (r *RowGroupMetaData) ColumnChunk(i int) (*ColumnChunkMetaData, error) {
 		r.chunkCache = make([]atomic.Pointer[ColumnChunkMetaData], len(r.rowGroup.Columns))
 	})
 
+	var slot *atomic.Pointer[ColumnChunkMetaData]
+	var old *ColumnChunkMetaData
 	if i < len(r.chunkCache) {
-		if cached := r.chunkCache[i].Load(); cached != nil {
-			return cached, nil
+		slot = &r.chunkCache[i]
+		old = slot.Load()
+		if old != nil && old.column == col {
+			return old, nil
 		}
 	}
 
@@ -112,13 +116,19 @@ func (r *RowGroupMetaData) ColumnChunk(i int) (*ColumnChunkMetaData, error) {
 		return nil, err
 	}
 
-	if i < len(r.chunkCache) && !r.chunkCache[i].CompareAndSwap(nil, c) {
-		return r.chunkCache[i].Load(), nil
+	if slot != nil {
+		if slot.CompareAndSwap(old, c) {
+			return c, nil
+		}
+		if cur := slot.Load(); cur != nil && cur.column == col {
+			return cur, nil
+		}
 	}
 	return c, nil
 }
 
-// SortingColumns returns the current metadata for how columns are sorted in this row group
+// SortingColumns returns the current metadata for how columns are sorted in this row group.
+// The returned slice is shared and read-only; callers must not modify its elements.
 func (r *RowGroupMetaData) SortingColumns() []parquet.SortingColumn {
 	return r.sortCols
 }
