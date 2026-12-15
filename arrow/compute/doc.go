@@ -27,7 +27,7 @@
 //
 // The function registry holds scalar functions (element-wise arithmetic,
 // comparisons, boolean logic, bit-wise operations, rounding, set lookup with
-// is_in, prefix and suffix matching with starts_with and ends_with, string
+// is_in, string matching with starts_with, ends_with and match_substring,
 // byte lengths with binary_length, and Unicode length and case mapping with
 // utf8_length, utf8_upper and utf8_lower,
 // list_element and the null checks), vector functions (array_filter,

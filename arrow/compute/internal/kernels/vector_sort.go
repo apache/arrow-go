@@ -478,10 +478,11 @@ func SortIndices(ctx *exec.KernelCtx, columns []*arrow.Chunked, keys []SortKey) 
 			k0 := keys[0]
 			c0 := comparators[0]
 			if nRows >= radixSortMinRows {
-				// Integer and total-order float radix sorting require no validity nulls.
-				if !c0.columnHasValidityNulls() &&
-					(sortIndicesSingleIntRadix(ctx, chunks[0], indices, k0.Order) ||
-						(k0.FloatTotalOrder && sortIndicesSingleFloatTotalOrderRadix(ctx, chunks[0], indices, k0.Order))) {
+				// Integer radix sorting places validity nulls itself; total-order
+				// float radix sorting requires no validity nulls.
+				if sortIndicesSingleIntRadix(ctx, chunks[0], indices, k0.Order, k0.NullPlacement) ||
+					(!c0.columnHasValidityNulls() && k0.FloatTotalOrder &&
+						sortIndicesSingleFloatTotalOrderRadix(ctx, chunks[0], indices, k0.Order)) {
 					out.Buffers[1].WrapBuffer(buf)
 					return out, nil
 				}

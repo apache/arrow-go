@@ -88,7 +88,11 @@ func castValidity(input *exec.ArraySpan, mem memory.Allocator) (*memory.Buffer, 
 	}
 	validity := memory.NewResizableBuffer(mem)
 	validity.Resize(int(bitutil.BytesForBits(input.Len)))
-	bitutil.CopyBitmap(input.Buffers[0].Buf, int(input.Offset), int(input.Len), validity.Bytes(), 0)
+	// Resize doesn't zero memory and CopyBitmap leaves the bits past Len in
+	// the last byte untouched, so clear that byte to keep the padding zero.
+	bitmap := validity.Bytes()
+	bitmap[len(bitmap)-1] = 0
+	bitutil.CopyBitmap(input.Buffers[0].Buf, int(input.Offset), int(input.Len), bitmap, 0)
 	return validity, nulls
 }
 

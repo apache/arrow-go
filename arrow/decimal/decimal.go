@@ -274,55 +274,66 @@ func scalePositiveFloat64(v float64, prec, scale int32) (float64, error) {
 	return v, nil
 }
 
-func fromPositiveFloat[T Decimal32 | Decimal64, F float32 | float64](v F, prec, scale int32) (T, error) {
-	if prec > int32(MaxPrecision[T]()) {
-		return T(0), fmt.Errorf("invalid precision %d for converting float to Decimal", prec)
+func fromFloat[T Decimal32 | Decimal64, F float32 | float64](v F, prec, scale int32) (T, error) {
+	if prec <= 0 || prec > int32(MaxPrecision[T]()) {
+		return 0, fmt.Errorf("invalid precision %d for converting float to Decimal", prec)
 	}
 
 	// float64 inputs are scaled exactly, as for Decimal128 and Decimal256.
 	// float32 inputs keep their float32 rounding, as FromFloat32 does there.
-	// A negative precision keeps the float64 path below, as before.
-	if f, isFloat64 := any(v).(float64); isFloat64 && scale >= 0 && scale <= int32(MaxScale[T]()) && prec >= 0 {
-		// scale <= 18 here, so roundScaledFloat64 only fails past 2^127.
-		hi, lo, ok := roundScaledFloat64(f, scale)
-		if !ok || hi != 0 || lo >= pow10U128[prec].lo {
-			return T(0), fmt.Errorf("cannot convert %f to decimal(precision=%d, scale=%d)", f, prec, scale)
+	if f64, isFloat64 := any(v).(float64); isFloat64 && scale >= 0 && scale <= int32(MaxScale[T]()) {
+		neg := f64 < 0
+		absV := f64
+		if neg {
+			absV = -absV
 		}
-		return T(lo), nil
+		// scale <= 18 here, so roundScaledFloat64 only fails for NaN/Inf or past 2^127.
+		if hi, lo, ok := roundScaledFloat64(absV, scale); ok {
+			if hi != 0 || lo >= pow10U128[prec].lo {
+				return 0, fmt.Errorf("cannot convert %f to decimal(precision=%d, scale=%d)", absV, prec, scale)
+			}
+			if neg {
+				return -T(lo), nil
+			}
+			return T(lo), nil
+		}
+		if math.IsNaN(f64) || math.IsInf(f64, 0) {
+			return 0, fmt.Errorf("cannot convert %f to decimal%d", f64, unsafe.Sizeof(T(0))*8)
+		}
+		return 0, fmt.Errorf("cannot convert %f to decimal(precision=%d, scale=%d)", absV, prec, scale)
 	}
 
-	val, err := scalePositiveFloat64(float64(v), prec, scale)
+	f64 := float64(v)
+	if math.IsNaN(f64) || math.IsInf(f64, 0) {
+		return 0, fmt.Errorf("cannot convert %f to decimal%d", f64, unsafe.Sizeof(T(0))*8)
+	}
+	if v == 0 {
+		return 0, nil
+	}
+
+	neg := v < 0
+	absV := f64
+	if neg {
+		absV = -absV
+	}
+	val, err := scalePositiveFloat64(absV, prec, scale)
 	if err != nil {
-		return T(0), err
+		return 0, err
 	}
 
-	return T(F(val)), nil
+	dec := T(F(val))
+	if neg {
+		return -dec, nil
+	}
+	return dec, nil
 }
 
 func Decimal32FromFloat[F float32 | float64](v F, prec, scale int32) (Decimal32, error) {
-	if v < 0 {
-		dec, err := fromPositiveFloat[Decimal32](-v, prec, scale)
-		if err != nil {
-			return dec, err
-		}
-
-		return -dec, nil
-	}
-
-	return fromPositiveFloat[Decimal32](v, prec, scale)
+	return fromFloat[Decimal32](v, prec, scale)
 }
 
 func Decimal64FromFloat[F float32 | float64](v F, prec, scale int32) (Decimal64, error) {
-	if v < 0 {
-		dec, err := fromPositiveFloat[Decimal64](-v, prec, scale)
-		if err != nil {
-			return dec, err
-		}
-
-		return -dec, nil
-	}
-
-	return fromPositiveFloat[Decimal64](v, prec, scale)
+	return fromFloat[Decimal64](v, prec, scale)
 }
 
 func (n Decimal32) ToFloat32(scale int32) float32 {

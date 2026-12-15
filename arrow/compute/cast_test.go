@@ -359,7 +359,7 @@ func (c *CastSuite) TestCanCast() {
 	canCast(arrow.FixedWidthTypes.Boolean, []arrow.DataType{arrow.FixedWidthTypes.Boolean})
 	canCast(arrow.FixedWidthTypes.Boolean, numericTypes)
 	canCast(arrow.FixedWidthTypes.Boolean, []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString})
-	cannotCast(&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.FixedWidthTypes.Boolean}, []arrow.DataType{arrow.FixedWidthTypes.Boolean})
+	canCast(&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.FixedWidthTypes.Boolean}, []arrow.DataType{arrow.FixedWidthTypes.Boolean})
 
 	cannotCast(arrow.FixedWidthTypes.Boolean, []arrow.DataType{arrow.Null})
 	cannotCast(arrow.FixedWidthTypes.Boolean, []arrow.DataType{arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary})
@@ -1582,6 +1582,35 @@ func (c *CastSuite) TestFloatingToDecimal() {
 			`[1.8446744073709556e+15, -1.8446744073709556e+15]`,
 			`[1844674407370955.5000, -1844674407370955.5000]`)
 	}
+
+	c.Run("non-finite", func() {
+		nonFinite := []float64{math.NaN(), math.Inf(1), math.Inf(-1)}
+		inputs := make([]arrow.Array, 0, len(nonFinite)*2)
+		for _, v := range nonFinite {
+			b32 := array.NewFloat32Builder(c.mem)
+			b32.Append(float32(v))
+			arr32 := b32.NewArray()
+			b32.Release()
+			defer arr32.Release()
+			inputs = append(inputs, arr32)
+
+			b64 := array.NewFloat64Builder(c.mem)
+			b64.Append(v)
+			arr64 := b64.NewArray()
+			b64.Release()
+			defer arr64.Release()
+			inputs = append(inputs, arr64)
+		}
+
+		for _, scale := range []int32{2, -2} {
+			for _, decType := range []arrow.DataType{dec128(5, scale), dec256(5, scale)} {
+				opts := *compute.SafeCastOptions(decType)
+				for _, arr := range inputs {
+					checkCastFails(c.T(), arr, opts)
+				}
+			}
+		}
+	})
 }
 
 func (c *CastSuite) TestDecimalToFloating() {
@@ -4135,6 +4164,11 @@ func (c *CastSuite) TestFromDictionary() {
 
 	dictionaries := []arrow.Array{}
 
+	bools, _, err := array.FromJSON(c.mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(`[true, false, true, false, null]`))
+	c.Require().NoError(err)
+	defer bools.Release()
+	dictionaries = append(dictionaries, bools)
+
 	for _, ty := range numericTypes {
 		a, _, _ := array.FromJSON(c.mem, ty, strings.NewReader(`[23, 12, 45, 12, null]`))
 		defer a.Release()
@@ -4162,7 +4196,6 @@ func (c *CastSuite) TestFromDictionary() {
 			expected.Release()
 			exp.Release()
 			dictArr.Release()
-			return
 		}
 	}
 }

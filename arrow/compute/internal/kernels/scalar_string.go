@@ -31,7 +31,7 @@ import (
 )
 
 // MatchSubstringOptions controls the substring matching functions such as
-// starts_with and ends_with, which match Pattern literally, not as a regular
+// starts_with, ends_with and match_substring, which match Pattern literally, not as a regular
 // expression. With IgnoreCase, string input matches Unicode simple case
 // folds and binary input matches ASCII case folds.
 type MatchSubstringOptions struct {
@@ -47,14 +47,24 @@ type matchSubstringState struct {
 
 type foldUTF8State struct {
 	pattern []rune
+	failure []int
 }
 
 // foldASCIIState holds the pattern with each byte lowered by foldASCII.
 type foldASCIIState struct {
 	pattern []byte
+	failure []int
 }
 
-func initMatchSubstring(utf8Input bool) exec.KernelInitFn {
+type SubstringMatch uint8
+
+const (
+	MatchPrefix SubstringMatch = iota
+	MatchSuffix
+	MatchContains
+)
+
+func initMatchSubstring(utf8Input bool, mode SubstringMatch) exec.KernelInitFn {
 	return func(_ *exec.KernelCtx, args exec.KernelInitArgs) (exec.KernelState, error) {
 		opts, ok := args.Options.(MatchSubstringOptions)
 		if p, isPtr := args.Options.(*MatchSubstringOptions); isPtr && p != nil {
@@ -73,13 +83,21 @@ func initMatchSubstring(utf8Input bool) exec.KernelInitFn {
 				return nil, fmt.Errorf("%w: case-insensitive pattern must be valid UTF-8 for string input",
 					arrow.ErrInvalid)
 			}
-			return foldUTF8State{pattern: []rune(opts.Pattern)}, nil
+			state := foldUTF8State{pattern: []rune(opts.Pattern)}
+			if mode == MatchContains {
+				state.failure = substringFailureTable(state.pattern, equalSimpleFold)
+			}
+			return state, nil
 		default:
 			pattern := []byte(opts.Pattern)
 			for i, b := range pattern {
 				pattern[i] = foldASCII(b)
 			}
-			return foldASCIIState{pattern: pattern}, nil
+			state := foldASCIIState{pattern: pattern}
+			if mode == MatchContains {
+				state.failure = substringFailureTable(pattern, equalByte)
+			}
+			return state, nil
 		}
 	}
 }
@@ -120,11 +138,8 @@ func viewBytes(h *arrow.ViewHeader, data []byte) []byte {
 
 // matchSubstringView reads out-of-line values from Buffers[2], so inputs
 // with more than one data buffer must be coalesced before execution.
-func matchSubstringView(suffix bool) exec.ArrayKernelExec {
-	foldUTF8, foldASCII := startsWithFoldUTF8, startsWithFoldASCII
-	if suffix {
-		foldUTF8, foldASCII = endsWithFoldUTF8, endsWithFoldASCII
-	}
+func matchSubstringView(mode SubstringMatch) exec.ArrayKernelExec {
+	literal, foldUTF8, foldASCII := mode.matchers()
 	return func(ctx *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
 		var (
 			arg0    = &in.Values[0].Array
@@ -142,8 +157,8 @@ func matchSubstringView(suffix bool) exec.ArrayKernelExec {
 		var visitValid func(pos int64)
 		switch st := ctx.State.(type) {
 		case matchSubstringState:
-			if suffix {
-				visitValid = visitMatch(endsWith)
+			if mode != MatchPrefix {
+				visitValid = visitMatch(literal)
 			} else {
 				pattern := st.pattern
 				visitValid = func(pos int64) {
@@ -227,11 +242,87 @@ func foldASCII(b byte) byte {
 	return b
 }
 
-func matchSubstringExec[OffsetT int32 | int64](suffix bool) exec.ArrayKernelExec {
-	match, matchUTF8, matchASCII := startsWith, startsWithFoldUTF8, startsWithFoldASCII
-	if suffix {
-		match, matchUTF8, matchASCII = endsWith, endsWithFoldUTF8, endsWithFoldASCII
+func containsSubstring(ctx *exec.KernelCtx, v []byte, _ *error) bool {
+	return bytes.Contains(v, ctx.State.(matchSubstringState).pattern)
+}
+
+func containsFoldUTF8(ctx *exec.KernelCtx, v []byte, _ *error) bool {
+	state := ctx.State.(foldUTF8State)
+	if len(state.pattern) == 0 {
+		return true
 	}
+	matched := 0
+	for len(v) != 0 {
+		r, size := utf8.DecodeRune(v)
+		v = v[size:]
+		if r == utf8.RuneError && size == 1 {
+			// A malformed byte cannot be part of a Unicode match.
+			matched = 0
+			continue
+		}
+		matched = advanceSubstring(state.pattern, state.failure, matched, r, equalSimpleFold)
+		if matched == len(state.pattern) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsFoldASCII(ctx *exec.KernelCtx, v []byte, _ *error) bool {
+	state := ctx.State.(foldASCIIState)
+	if len(state.pattern) == 0 {
+		return true
+	}
+	matched := 0
+	for _, b := range v {
+		matched = advanceSubstring(state.pattern, state.failure, matched, foldASCII(b), equalByte)
+		if matched == len(state.pattern) {
+			return true
+		}
+	}
+	return false
+}
+
+func equalByte(a, b byte) bool { return a == b }
+
+// substringFailureTable stores the length of the longest proper prefix
+// that also ends at each pattern position. On a mismatch, the matcher can
+// reuse that prefix instead of rescanning the input (Knuth-Morris-Pratt).
+func substringFailureTable[T comparable](pattern []T, equal func(T, T) bool) []int {
+	failure := make([]int, len(pattern))
+	for i := 1; i < len(pattern); i++ {
+		failure[i] = advanceSubstring(pattern, failure, failure[i-1], pattern[i], equal)
+	}
+	return failure
+}
+
+func advanceSubstring[T comparable](pattern []T, failure []int, matched int, next T, equal func(T, T) bool) int {
+	for !equal(pattern[matched], next) {
+		if matched == 0 {
+			return 0
+		}
+		matched = failure[matched-1]
+	}
+	return matched + 1
+}
+
+type substringMatchFunc func(*exec.KernelCtx, []byte, *error) bool
+
+func (mode SubstringMatch) matchers() (literal, foldedUTF8, foldedASCII substringMatchFunc) {
+	switch mode {
+	case MatchPrefix:
+		return startsWith, startsWithFoldUTF8, startsWithFoldASCII
+	case MatchSuffix:
+		return endsWith, endsWithFoldUTF8, endsWithFoldASCII
+	case MatchContains:
+		return containsSubstring, containsFoldUTF8, containsFoldASCII
+	default:
+		panic("invalid substring match mode")
+	}
+}
+
+func matchSubstringExec[OffsetT int32 | int64](mode SubstringMatch) exec.ArrayKernelExec {
+	match, matchUTF8, matchASCII := mode.matchers()
 	caseSensitive := ScalarUnaryNotNullBinaryArgBoolOut[OffsetT](false, match)
 	foldUTF8 := ScalarUnaryNotNullBinaryArgBoolOut[OffsetT](false, matchUTF8)
 	foldASCII := ScalarUnaryNotNullBinaryArgBoolOut[OffsetT](false, matchASCII)
@@ -247,9 +338,9 @@ func matchSubstringExec[OffsetT int32 | int64](suffix bool) exec.ArrayKernelExec
 	}
 }
 
-// GetMatchSubstringKernels returns prefix kernels, or suffix kernels when
-// suffix is true, over the binary, string and view types.
-func GetMatchSubstringKernels(suffix bool) []exec.ScalarKernel {
+// GetMatchSubstringKernels returns substring predicate kernels over the
+// binary, string and view types.
+func GetMatchSubstringKernels(mode SubstringMatch) []exec.ScalarKernel {
 	out := exec.NewOutputType(arrow.FixedWidthTypes.Boolean)
 	types := append(slices.Clip(baseBinaryTypes), arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.StringView)
 	kernels := make([]exec.ScalarKernel, 0, len(types))
@@ -257,14 +348,14 @@ func GetMatchSubstringKernels(suffix bool) []exec.ScalarKernel {
 		var ex exec.ArrayKernelExec
 		switch ty.ID() {
 		case arrow.BINARY_VIEW, arrow.STRING_VIEW:
-			ex = matchSubstringView(suffix)
+			ex = matchSubstringView(mode)
 		case arrow.LARGE_BINARY, arrow.LARGE_STRING:
-			ex = matchSubstringExec[int64](suffix)
+			ex = matchSubstringExec[int64](mode)
 		default:
-			ex = matchSubstringExec[int32](suffix)
+			ex = matchSubstringExec[int32](mode)
 		}
 		k := exec.NewScalarKernel([]exec.InputType{exec.NewExactInput(ty)}, out, ex,
-			initMatchSubstring(ty.(arrow.BinaryDataType).IsUtf8()))
+			initMatchSubstring(ty.(arrow.BinaryDataType).IsUtf8(), mode))
 		k.NullHandling = exec.NullIntersection
 		k.MemAlloc = exec.MemPrealloc
 		kernels = append(kernels, k)

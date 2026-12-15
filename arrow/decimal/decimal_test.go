@@ -224,28 +224,96 @@ func TestDecimalFromFloat64ExactScaling(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestDecimalFromFloat64NegativePrecision(t *testing.T) {
-	for _, scale := range []int32{2, 25} {
-		require.NotPanics(t, func() {
-			_, err := decimal.Decimal128FromFloat(1.5, -1, scale)
-			assert.Error(t, err, "decimal128 scale %d", scale)
-		})
-		// With the assert build tag, Decimal256FromFloat rejects the
-		// precision in a debug.Assert; without it, it must return an error.
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					assert.Equal(t, "invalid precision for converting to decimal256", r, "decimal256 scale %d", scale)
-				}
-			}()
-			_, err := decimal.Decimal256FromFloat(1.5, -1, scale)
-			assert.Error(t, err, "decimal256 scale %d", scale)
-		}()
+func testFromFloatValidation[T decimal.DecimalTypes](
+	t *testing.T,
+	maxPrec int32,
+	fromF32 func(float32, int32, int32) (T, error),
+	fromF64 func(float64, int32, int32) (T, error),
+) {
+	t.Helper()
+	var zero T
+
+	nonFinite := []struct {
+		name string
+		val  float64
+		want string
+	}{
+		{"NaN", math.NaN(), "NaN"},
+		{"+Inf", math.Inf(1), "+Inf"},
+		{"-Inf", math.Inf(-1), "-Inf"},
 	}
-	_, err := decimal.Decimal64FromFloat(1.5, -1, 2)
-	assert.Error(t, err)
-	_, err = decimal.Decimal32FromFloat(1.5, -1, 2)
-	assert.Error(t, err)
+	for _, nf := range nonFinite {
+		for _, scale := range []int32{2, -2, -400, 400, math.MinInt32, math.MaxInt32} {
+			_, err := fromF32(float32(nf.val), 5, scale)
+			require.Error(t, err, "float32 %s scale %d", nf.name, scale)
+			assert.Contains(t, err.Error(), nf.want)
+
+			_, err = fromF64(nf.val, 5, scale)
+			require.Error(t, err, "float64 %s scale %d", nf.name, scale)
+			assert.Contains(t, err.Error(), nf.want)
+		}
+	}
+
+	for _, prec := range []int32{0, -1, -100, math.MinInt32, maxPrec + 1, math.MaxInt32} {
+		for _, v := range []float64{1.5, 0.0, math.Copysign(0.0, -1)} {
+			_, err := fromF32(float32(v), prec, 2)
+			require.Error(t, err, "float32 val %v prec %d", v, prec)
+			assert.Contains(t, err.Error(), "invalid precision")
+
+			_, err = fromF64(v, prec, 2)
+			require.Error(t, err, "float64 val %v prec %d", v, prec)
+			assert.Contains(t, err.Error(), "invalid precision")
+		}
+	}
+
+	for _, z := range []float64{0.0, math.Copysign(0.0, -1)} {
+		for _, scale := range []int32{2, -2, 400, -400, math.MinInt32, math.MaxInt32} {
+			got, err := fromF32(float32(z), 5, scale)
+			require.NoError(t, err, "float32 zero scale %d", scale)
+			assert.Equal(t, zero, got)
+
+			got, err = fromF64(z, 5, scale)
+			require.NoError(t, err, "float64 zero scale %d", scale)
+			assert.Equal(t, zero, got)
+		}
+	}
+
+	for _, v := range []float64{1.5, -1.5} {
+		for _, scale := range []int32{-400, math.MinInt32} {
+			got, err := fromF32(float32(v), 5, scale)
+			require.NoError(t, err, "float32 %v scale %d", v, scale)
+			assert.Equal(t, zero, got)
+
+			got, err = fromF64(v, 5, scale)
+			require.NoError(t, err, "float64 %v scale %d", v, scale)
+			assert.Equal(t, zero, got)
+		}
+		for _, scale := range []int32{400, math.MaxInt32} {
+			_, err := fromF32(float32(v), 5, scale)
+			require.Error(t, err, "float32 %v scale %d", v, scale)
+
+			_, err = fromF64(v, 5, scale)
+			require.Error(t, err, "float64 %v scale %d", v, scale)
+		}
+	}
+}
+
+func TestDecimalFromFloatValidation(t *testing.T) {
+	t.Run("decimal32", func(t *testing.T) {
+		testFromFloatValidation(t, 9, decimal.Decimal32FromFloat[float32], decimal.Decimal32FromFloat[float64])
+	})
+	t.Run("decimal64", func(t *testing.T) {
+		testFromFloatValidation(t, 18, decimal.Decimal64FromFloat[float32], decimal.Decimal64FromFloat[float64])
+	})
+	t.Run("decimal128", func(t *testing.T) {
+		testFromFloatValidation(t, 38, decimal.Decimal128FromFloat32, decimal.Decimal128FromFloat)
+	})
+	t.Run("decimal256", func(t *testing.T) {
+		testFromFloatValidation(t, 76, decimal.Decimal256FromFloat32, decimal.Decimal256FromFloat)
+		got, err := decimal.Decimal256FromFloat(0.0, 50, 50)
+		require.NoError(t, err)
+		assert.Equal(t, decimal.Decimal256{}, got)
+	})
 }
 
 // roundScaledRef is v*10^scale rounded half to even, computed with big.Rat.

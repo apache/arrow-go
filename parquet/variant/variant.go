@@ -146,8 +146,9 @@ var (
 // Metadata represents the dictionary part of a variant value, which stores
 // the keys used in object values.
 type Metadata struct {
-	data []byte
-	keys [][]byte
+	data         []byte
+	keys         [][]byte
+	sortedUnique bool
 }
 
 // NewMetadata creates a Metadata instance from a raw byte slice.
@@ -168,7 +169,7 @@ func NewMetadata(data []byte) (Metadata, error) {
 
 // Clone creates a deep copy of the metadata.
 func (m *Metadata) Clone() Metadata {
-	clone := Metadata{data: bytes.Clone(m.data)}
+	clone := Metadata{data: bytes.Clone(m.data), sortedUnique: m.sortedUnique}
 	if len(clone.data) > 0 && len(m.keys) > 0 {
 		if err := clone.loadDictionary(clone.OffsetSize()); err == nil {
 			return clone
@@ -188,10 +189,6 @@ func (m *Metadata) loadDictionary(offsetSz uint8) error {
 	}
 
 	dictSize := readLEU32(m.data[hdrSizeBytes : hdrSizeBytes+offsetSz])
-	if dictSize == 0 {
-		m.keys = nil
-		return nil
-	}
 
 	valuesStart := uint64(hdrSizeBytes) + (uint64(dictSize)+2)*uint64(offsetSz)
 	if valuesStart > uint64(len(m.data)) {
@@ -204,6 +201,13 @@ func (m *Metadata) loadDictionary(offsetSz uint8) error {
 	offsetPos := hdrSizeBytes + offsetWidth
 	if first := readLEU32(m.data[offsetPos : offsetPos+offsetWidth]); first != 0 {
 		return fmt.Errorf("%w: first offset must be zero: %d", ErrInvalidMetadata, first)
+	}
+
+	sortedAndUnique := m.data[0]&sortedStrMask != 0
+	if dictSize == 0 {
+		m.keys = nil
+		m.sortedUnique = sortedAndUnique
+		return nil
 	}
 
 	m.keys = make([][]byte, dictSize)
@@ -221,9 +225,17 @@ func (m *Metadata) loadDictionary(offsetSz uint8) error {
 		}
 
 		m.keys[i] = m.data[valuesStart+uint64(offsetStart) : valuesStart+uint64(end)]
+		if sortedAndUnique && i > 0 && bytes.Compare(m.keys[i-1], m.keys[i]) >= 0 {
+			// Ignore an inconsistent sorted_strings hint rather than failing
+			// NewMetadata so files written by earlier releases (e.g., duplicate
+			// keys via NewBuilderFromMeta) remain readable and fall back to a
+			// linear IdFor scan.
+			sortedAndUnique = false
+		}
 		offsetStart = end
 	}
 
+	m.sortedUnique = sortedAndUnique
 	return nil
 }
 
@@ -233,8 +245,9 @@ func (m Metadata) Bytes() []byte { return m.data }
 // Version returns the metadata format version.
 func (m Metadata) Version() uint8 { return m.data[0] & versionMask }
 
-// SortedAndUnique returns whether the keys in the metadata dictionary are sorted and unique.
-func (m Metadata) SortedAndUnique() bool { return m.data[0]&sortedStrMask != 0 }
+// SortedAndUnique returns whether the keys in the metadata dictionary are
+// marked sorted_strings=1 and verified to be strictly sorted and unique.
+func (m Metadata) SortedAndUnique() bool { return m.sortedUnique }
 
 // OffsetSize returns the size in bytes used to store offsets in the metadata.
 func (m Metadata) OffsetSize() uint8 {
@@ -247,20 +260,28 @@ func (m Metadata) DictionarySize() uint32 { return uint32(len(m.keys)) }
 // SizeBytes returns the metadata's own byte length, so a caller can split a
 // buffer that stores metadata concatenated with a value at data[m.SizeBytes():].
 func (m Metadata) SizeBytes() int {
-	offsetSz := uint32(m.OffsetSize())
-	if uint32(len(m.data)) < uint32(hdrSizeBytes)+offsetSz {
+	if len(m.data) == 0 {
+		return 0
+	}
+
+	offsetSz := uint64(m.OffsetSize())
+	if uint64(len(m.data)) < uint64(hdrSizeBytes)+offsetSz {
 		return len(m.data)
 	}
 
-	dictSize := readLEU32(m.data[hdrSizeBytes : uint32(hdrSizeBytes)+offsetSz])
+	dictSize := uint64(readLEU32(m.data[hdrSizeBytes : hdrSizeBytes+int(offsetSz)]))
 	// Final offset (index dictSize) is the string-region length; it starts at valuesStart.
-	lastOffsetPos := uint32(hdrSizeBytes) + offsetSz*(1+dictSize)
+	lastOffsetPos := uint64(hdrSizeBytes) + offsetSz*(1+dictSize)
 	valuesStart := lastOffsetPos + offsetSz
-	if valuesStart > uint32(len(m.data)) {
+	if valuesStart > uint64(len(m.data)) {
 		return len(m.data)
 	}
 
-	return int(valuesStart + readLEU32(m.data[lastOffsetPos:valuesStart]))
+	size := valuesStart + uint64(readLEU32(m.data[lastOffsetPos:valuesStart]))
+	if size > uint64(len(m.data)) {
+		return len(m.data)
+	}
+	return int(size)
 }
 
 // KeyAt returns the string key at the given dictionary ID.
