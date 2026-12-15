@@ -472,6 +472,28 @@ func TestFlightCodecV2WireParity(t *testing.T) {
 		}, 2*time.Second, 10*time.Millisecond)
 		alloc.AssertSize(t, 0)
 	})
+
+	t.Run("arrow_release_pool_put_checks_pointer", func(t *testing.T) {
+		alloc := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer alloc.AssertSize(t, 0)
+
+		buf := memory.NewResizableBuffer(alloc)
+		buf.Resize(64)
+		slice := buf.Bytes()
+		pool := newArrowReleasePool(buf, &slice)
+		buf.Release()
+		require.Equal(t, 64, alloc.CurrentAlloc())
+
+		// Returning an unrelated buffer from Get must forward to DefaultBufferPool
+		// without releasing the wrapped Arrow buffer.
+		other := pool.Get(32)
+		pool.Put(other)
+		assert.Equal(t, 64, alloc.CurrentAlloc())
+
+		// Returning the wrapped slice releases the Arrow buffer.
+		pool.Put(&slice)
+		assert.Equal(t, 0, alloc.CurrentAlloc())
+	})
 }
 
 type poisonBufferPool struct {

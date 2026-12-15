@@ -73,12 +73,13 @@ func (r *arrowBufferReleaser) release() {
 type arrowReleasePool struct {
 	releaser *arrowBufferReleaser
 	cleanup  runtime.Cleanup
+	data     *[]byte
 }
 
-func newArrowReleasePool(buf *memory.Buffer) *arrowReleasePool {
+func newArrowReleasePool(buf *memory.Buffer, data *[]byte) *arrowReleasePool {
 	buf.Retain()
 	releaser := &arrowBufferReleaser{buf: buf}
-	p := &arrowReleasePool{releaser: releaser}
+	p := &arrowReleasePool{releaser: releaser, data: data}
 	p.cleanup = runtime.AddCleanup(p, (*arrowBufferReleaser).release, releaser)
 	return p
 }
@@ -87,7 +88,11 @@ func (*arrowReleasePool) Get(length int) *[]byte {
 	return mem.DefaultBufferPool().Get(length)
 }
 
-func (p *arrowReleasePool) Put(*[]byte) {
+func (p *arrowReleasePool) Put(b *[]byte) {
+	if b != p.data {
+		mem.DefaultBufferPool().Put(b)
+		return
+	}
 	p.cleanup.Stop()
 	p.releaser.release()
 }
@@ -259,7 +264,7 @@ func marshalFlightDataPayload(p *flightDataPayload) (mem.BufferSlice, error) {
 					staging = nil
 				}
 				slice := data
-				out = append(out, mem.NewBuffer(&slice, newArrowReleasePool(buf)))
+				out = append(out, mem.NewBuffer(&slice, newArrowReleasePool(buf, &slice)))
 				if padding > 0 {
 					staging = append(staging, zeroPadding[:padding]...)
 				}
