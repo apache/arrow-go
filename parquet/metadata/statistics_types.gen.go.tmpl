@@ -194,18 +194,12 @@ func (s *{{.Name}}Statistics) maxval(a, b {{.name}}) {{.name}} {
 }
 {{end}}
 
+{{if ne .Name "ByteArray"}}
 // MinMaxEqual returns true if both stat objects have the same Min and Max values
-{{- if eq .Name "ByteArray"}}
-// For clipped extrema, it compares the retained prefixes and clipping flags.
-{{- end}}
 func (s *{{.Name}}Statistics) MinMaxEqual(rhs *{{.Name}}Statistics) bool {
-{{- if eq .Name "ByteArray"}}
-  if s.minClipped != rhs.minClipped || s.maxClipped != rhs.maxClipped {
-    return false
-  }
-{{- end}}
   return s.equal(s.min, rhs.min) && s.equal(s.max, rhs.max)
 }
+{{end}}
 
 // Equals returns true only if both objects are the same type, have the same min and
 // max values, null count, distinct count and number of values.
@@ -324,74 +318,43 @@ func (s *{{.Name}}Statistics) getMinMaxSpaced(values []{{.name}}, validBits []by
 }
 {{- end}}
 
-{{if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
+{{if ne .Name "ByteArray"}}
+{{if eq .name "parquet.FixedLenByteArray"}}
 // Min returns the current minimum value.
 //
 // The returned slice references a statistics-owned buffer that is reused on
 // subsequent updates, so it is only valid until the next update that replaces
 // the minimum. Copy it if you need to retain it.
-{{- if eq .Name "ByteArray"}}
-// It returns nil when the minimum exceeds the configured collection size limit.
-func (s *{{.Name}}Statistics) Min() {{.name}} {
-  if s.minClipped {
-    return nil
-  }
-  return s.min
-}
-{{- else}}
 func (s *{{.Name}}Statistics) Min() {{.name}} { return s.min }
-{{- end}}
 
 // Max returns the current maximum value.
 //
 // The returned slice references a statistics-owned buffer that is reused on
 // subsequent updates, so it is only valid until the next update that replaces
 // the maximum. Copy it if you need to retain it.
-{{- if eq .Name "ByteArray"}}
-// It returns nil when the maximum exceeds the configured collection size limit.
-func (s *{{.Name}}Statistics) Max() {{.name}} {
-  if s.maxClipped {
-    return nil
-  }
-  return s.max
-}
-{{- else}}
 func (s *{{.Name}}Statistics) Max() {{.name}} { return s.max }
-{{- end}}
 {{else}}
 func (s *{{.Name}}Statistics) Min() {{.name}} { return s.min }
 func (s *{{.Name}}Statistics) Max() {{.name}} { return s.max }
 {{end}}
+{{end}}
 
+{{if ne .Name "ByteArray"}}
 // Merge merges the stats from other into this stat object, updating
 // the null count, distinct count, number of values and the min/max if
 // appropriate.
-{{- if eq .Name "ByteArray"}}
-// Both statistics must have the same collection size limit.
-{{- end}}
 func (s *{{.Name}}Statistics) Merge(other TypedStatistics) {
   rhs, ok := other.(*{{.Name}}Statistics)
   if !ok {
     panic("incompatible stat type merge")
   }
 
-{{- if eq .Name "ByteArray"}}
-
-  if s.sizeLimit != rhs.sizeLimit {
-    panic("incompatible statistics size limits")
-  }
-  s.statistics.merge(rhs)
-  if rhs.hasMinMax {
-    s.setMinMax(rhs.min, rhs.minClipped, rhs.max, rhs.maxClipped)
-  }
-{{- else}}
-
   s.statistics.merge(rhs)
   if rhs.HasMinMax() {
     s.SetMinMax(rhs.Min(), rhs.Max())
   }
-{{- end}}
 }
+{{end}}
 
 // Update is used to add more values to the current stat object, finding the
 // min and max values etc.
@@ -579,9 +542,10 @@ func (s *{{.Name}}Statistics) getMinMaxFromBitmap(bitmap []byte, bitmapOffset in
 }
 {{end}}
 
+{{if ne .Name "ByteArray"}}
 // SetMinMax updates the min and max values only if they are not currently set
 // or if argMin is less than the current min / argMax is greater than the current max
-{{- if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
+{{- if eq .name "parquet.FixedLenByteArray"}}
 //
 // The min and max are copied into statistics-owned buffers rather than retaining
 // the provided slices. Those slices typically alias the source column data (e.g.
@@ -597,14 +561,9 @@ func (s *{{.Name}}Statistics) SetMinMax(argMin, argMax {{.name}}) {
   min := minMax[0]
   max := minMax[1]
 
-{{- if eq .Name "ByteArray"}}
-
-  s.setMinMax(min, false, max, false)
-{{- else}}
-
   if !s.hasMinMax {
     s.hasMinMax = true
-{{- if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
+{{- if eq .name "parquet.FixedLenByteArray"}}
     s.min = append(s.min[:0], min...)
     s.max = append(s.max[:0], max...)
 {{- else}}
@@ -613,32 +572,27 @@ func (s *{{.Name}}Statistics) SetMinMax(argMin, argMax {{.name}}) {
 {{- end}}
   } else {
     if !s.less(s.min, min) {
-{{- if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
+{{- if eq .name "parquet.FixedLenByteArray"}}
       s.min = append(s.min[:0], min...)
 {{- else}}
       s.min = min
 {{- end}}
     }
     if s.less(s.max, max) {
-{{- if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
+{{- if eq .name "parquet.FixedLenByteArray"}}
       s.max = append(s.max[:0], max...)
 {{- else}}
       s.max = max
 {{- end}}
     }
   }
-{{- end}}
 }
 
 // EncodeMin returns the encoded min value with plain encoding.
 //
 // ByteArray stats do not include the length in the encoding.
 func (s *{{.Name}}Statistics) EncodeMin() []byte {
-{{- if eq .Name "ByteArray"}}
-  if s.hasMinMax && !s.minClipped {
-{{- else}}
   if s.HasMinMax() {
-{{- end}}
     return s.plainEncode(s.min)
   }
   return nil
@@ -648,11 +602,7 @@ func (s *{{.Name}}Statistics) EncodeMin() []byte {
 //
 // ByteArray stats do not include the length in the encoding
 func (s *{{.Name}}Statistics) EncodeMax() []byte{
-{{- if eq .Name "ByteArray"}}
-  if s.hasMinMax && !s.maxClipped {
-{{- else}}
   if s.HasMinMax() {
-{{- end}}
     return s.plainEncode(s.max)
   }
   return nil
@@ -665,19 +615,10 @@ func (s *{{.Name}}Statistics) Encode() (enc EncodedStatistics, err error) {
       err = shared_utils.FormatRecoveredError("unknown error type thrown from panic", r)
     }
   }()
-{{- if eq .Name "ByteArray"}}
-  if max := s.EncodeMax(); max != nil {
-    enc.SetMax(max)
-  }
-  if min := s.EncodeMin(); min != nil {
-    enc.SetMin(min)
-  }
-{{- else}}
   if s.HasMinMax() {
     enc.SetMax(s.EncodeMax())
     enc.SetMin(s.EncodeMin())
   }
-{{- end}}
   if s.HasNullCount() {
     enc.SetNullCount(s.NullCount())
     enc.AllNullValue = s.NumValues() == 0
@@ -687,6 +628,7 @@ func (s *{{.Name}}Statistics) Encode() (enc EncodedStatistics, err error) {
   }
   return
 }
+{{end}}
 {{end}}
 
 // NewStatistics uses the type in the column descriptor to construct the appropriate
