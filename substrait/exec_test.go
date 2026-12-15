@@ -103,6 +103,73 @@ func TestToArrowSchema(t *testing.T) {
 	assert.Truef(t, expectedSchema.Equal(sc), "expected: %s\ngot: %s", expectedSchema, sc)
 }
 
+func TestToArrowSchemaNestedNames(t *testing.T) {
+	baseStruct := types.StructType{
+		Nullability: types.NullabilityRequired,
+		Types: []types.Type{
+			&types.StructType{Nullability: types.NullabilityNullable, Types: []types.Type{
+				&types.Int32Type{Nullability: types.NullabilityNullable},
+				&types.StringType{Nullability: types.NullabilityNullable},
+			}},
+			&types.ListType{Nullability: types.NullabilityNullable, Type: &types.StructType{
+				Nullability: types.NullabilityNullable,
+				Types:       []types.Type{&types.Int64Type{Nullability: types.NullabilityNullable}},
+			}},
+			&types.MapType{
+				Nullability: types.NullabilityNullable,
+				Key:         &types.StringType{Nullability: types.NullabilityRequired},
+				Value: &types.StructType{
+					Nullability: types.NullabilityNullable,
+					Types:       []types.Type{&types.Int32Type{Nullability: types.NullabilityNullable}},
+				},
+			},
+			&types.Int64Type{Nullability: types.NullabilityNullable},
+		},
+	}
+
+	makeSchema := func(s, l, m []string) *arrow.Schema {
+		mapType := arrow.MapOf(arrow.BinaryTypes.String,
+			arrow.StructOf(arrow.Field{Name: m[0], Type: arrow.PrimitiveTypes.Int32, Nullable: true}))
+		return arrow.NewSchema([]arrow.Field{
+			{Name: "s", Type: arrow.StructOf(
+				arrow.Field{Name: s[0], Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+				arrow.Field{Name: s[1], Type: arrow.BinaryTypes.String, Nullable: true}), Nullable: true},
+			{Name: "l", Type: arrow.ListOf(arrow.StructOf(
+				arrow.Field{Name: l[0], Type: arrow.PrimitiveTypes.Int64, Nullable: true})), Nullable: true},
+			{Name: "m", Type: mapType, Nullable: true},
+			{Name: "id", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+		}, nil)
+	}
+
+	t.Run("depth-first names", func(t *testing.T) {
+		sc, err := substrait.ToArrowSchema(types.NamedStruct{
+			Names:  []string{"s", "a", "b", "l", "x", "m", "y", "id"},
+			Struct: baseStruct,
+		}, extSet)
+		require.NoError(t, err)
+		expected := makeSchema([]string{"a", "b"}, []string{"x"}, []string{"y"})
+		assert.Truef(t, expected.Equal(sc), "expected: %s\ngot: %s", expected, sc)
+	})
+
+	t.Run("top level names only", func(t *testing.T) {
+		sc, err := substrait.ToArrowSchema(types.NamedStruct{
+			Names:  []string{"s", "l", "m", "id"},
+			Struct: baseStruct,
+		}, extSet)
+		require.NoError(t, err)
+		expected := makeSchema([]string{"1", "2"}, []string{"1"}, []string{"1"})
+		assert.Truef(t, expected.Equal(sc), "expected: %s\ngot: %s", expected, sc)
+	})
+
+	t.Run("wrong number of names", func(t *testing.T) {
+		_, err := substrait.ToArrowSchema(types.NamedStruct{
+			Names:  []string{"s", "a", "b"},
+			Struct: baseStruct,
+		}, extSet)
+		assert.ErrorIs(t, err, arrow.ErrInvalid)
+	})
+}
+
 func assertEqual(t *testing.T, expected, actual any) bool {
 	switch e := expected.(type) {
 	case compute.Datum:
