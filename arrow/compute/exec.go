@@ -124,9 +124,13 @@ func execInternal(ctx context.Context, fn Function, opts FunctionOptions, passed
 			defer newArgs[i].Release()
 		}
 	}
+	if newArgs != nil {
+		args = newArgs
+	}
 	// exec.ArraySpan has room for a single data buffer of a binary or
 	// string view array, and SetMembers panics on an array with more.
-	// Rebuild such arguments with one data buffer before execution.
+	// Rebuild such arguments, after any implicit cast, with one data
+	// buffer before execution.
 	for i, arg := range args {
 		var coalesced Datum
 		if coalesced, err = coalesceMultiBufferViewDatum(ctx, arg); err != nil {
