@@ -1840,8 +1840,11 @@ type minmaxPairByteArray [2]parquet.ByteArray
 // of ByteArray type.
 type ByteArrayStatistics struct {
 	statistics
-	min parquet.ByteArray
-	max parquet.ByteArray
+	min        parquet.ByteArray
+	max        parquet.ByteArray
+	sizeLimit  int64
+	minClipped bool
+	maxClipped bool
 
 	bitSetReader bitutils.SetBitRunReader
 }
@@ -1864,8 +1867,9 @@ func NewByteArrayStatistics(descr *schema.Column, mem memory.Allocator) *ByteArr
 			mem:          mem,
 		},
 
-		min: make([]byte, 0),
-		max: make([]byte, 0),
+		min:       make([]byte, 0),
+		max:       make([]byte, 0),
+		sizeLimit: -1,
 	}
 }
 
@@ -1938,6 +1942,9 @@ func (s *ByteArrayStatistics) maxval(a, b parquet.ByteArray) parquet.ByteArray {
 
 // MinMaxEqual returns true if both stat objects have the same Min and Max values
 func (s *ByteArrayStatistics) MinMaxEqual(rhs *ByteArrayStatistics) bool {
+	if s.minClipped != rhs.minClipped || s.maxClipped != rhs.maxClipped {
+		return false
+	}
 	return s.equal(s.min, rhs.min) && s.equal(s.max, rhs.max)
 }
 
@@ -1975,27 +1982,43 @@ func (s *ByteArrayStatistics) getMinMaxSpaced(values []parquet.ByteArray, validB
 // The returned slice references a statistics-owned buffer that is reused on
 // subsequent updates, so it is only valid until the next update that replaces
 // the minimum. Copy it if you need to retain it.
-func (s *ByteArrayStatistics) Min() parquet.ByteArray { return s.min }
+// It returns nil when the minimum exceeds the configured collection size limit.
+func (s *ByteArrayStatistics) Min() parquet.ByteArray {
+	if s.minClipped {
+		return nil
+	}
+	return s.min
+}
 
 // Max returns the current maximum value.
 //
 // The returned slice references a statistics-owned buffer that is reused on
 // subsequent updates, so it is only valid until the next update that replaces
 // the maximum. Copy it if you need to retain it.
-func (s *ByteArrayStatistics) Max() parquet.ByteArray { return s.max }
+// It returns nil when the maximum exceeds the configured collection size limit.
+func (s *ByteArrayStatistics) Max() parquet.ByteArray {
+	if s.maxClipped {
+		return nil
+	}
+	return s.max
+}
 
 // Merge merges the stats from other into this stat object, updating
 // the null count, distinct count, number of values and the min/max if
 // appropriate.
+// Both statistics must have the same collection size limit.
 func (s *ByteArrayStatistics) Merge(other TypedStatistics) {
 	rhs, ok := other.(*ByteArrayStatistics)
 	if !ok {
 		panic("incompatible stat type merge")
 	}
 
+	if s.sizeLimit != rhs.sizeLimit {
+		panic("incompatible statistics size limits")
+	}
 	s.statistics.merge(rhs)
-	if rhs.HasMinMax() {
-		s.SetMinMax(rhs.Min(), rhs.Max())
+	if rhs.hasMinMax {
+		s.setMinMax(rhs.min, rhs.minClipped, rhs.max, rhs.maxClipped)
 	}
 }
 
@@ -2085,25 +2108,14 @@ func (s *ByteArrayStatistics) SetMinMax(argMin, argMax parquet.ByteArray) {
 	min := minMax[0]
 	max := minMax[1]
 
-	if !s.hasMinMax {
-		s.hasMinMax = true
-		s.min = append(s.min[:0], min...)
-		s.max = append(s.max[:0], max...)
-	} else {
-		if !s.less(s.min, min) {
-			s.min = append(s.min[:0], min...)
-		}
-		if s.less(s.max, max) {
-			s.max = append(s.max[:0], max...)
-		}
-	}
+	s.setMinMax(min, false, max, false)
 }
 
 // EncodeMin returns the encoded min value with plain encoding.
 //
 // ByteArray stats do not include the length in the encoding.
 func (s *ByteArrayStatistics) EncodeMin() []byte {
-	if s.HasMinMax() {
+	if s.hasMinMax && !s.minClipped {
 		return s.plainEncode(s.min)
 	}
 	return nil
@@ -2113,7 +2125,7 @@ func (s *ByteArrayStatistics) EncodeMin() []byte {
 //
 // ByteArray stats do not include the length in the encoding
 func (s *ByteArrayStatistics) EncodeMax() []byte {
-	if s.HasMinMax() {
+	if s.hasMinMax && !s.maxClipped {
 		return s.plainEncode(s.max)
 	}
 	return nil
@@ -2126,9 +2138,13 @@ func (s *ByteArrayStatistics) Encode() (enc EncodedStatistics, err error) {
 			err = shared_utils.FormatRecoveredError("unknown error type thrown from panic", r)
 		}
 	}()
-	if s.HasMinMax() {
-		enc.SetMax(s.EncodeMax())
-		enc.SetMin(s.EncodeMin())
+	if s.hasMinMax {
+		if !s.maxClipped {
+			enc.SetMax(s.EncodeMax())
+		}
+		if !s.minClipped {
+			enc.SetMin(s.EncodeMin())
+		}
 	}
 	if s.HasNullCount() {
 		enc.SetNullCount(s.NullCount())

@@ -213,6 +213,60 @@ type statistics struct {
 	encoder encoding.TypedEncoder
 }
 
+// NewStatisticsWithSizeLimit constructs statistics like NewStatistics, but bounds
+// the extrema retained for unsigned byte arrays to maxSize bytes. Oversized
+// extrema retain only a comparison prefix and are omitted from Encode, EncodeMin,
+// EncodeMax, Min and Max. Other physical types and sort orders are unchanged.
+// A negative maxSize disables the collection limit. Merge requires matching limits.
+func NewStatisticsWithSizeLimit(descr *schema.Column, mem memory.Allocator, maxSize int64) TypedStatistics {
+	stats := NewStatistics(descr, mem)
+	if s, ok := stats.(*ByteArrayStatistics); ok && s.order == schema.SortUNSIGNED && maxSize >= 0 {
+		s.sizeLimit = maxSize
+	}
+	return stats
+}
+
+// HasMinMax reports whether both extrema are available without clipping.
+func (s *ByteArrayStatistics) HasMinMax() bool {
+	return s.hasMinMax && !s.minClipped && !s.maxClipped
+}
+
+// Reset clears accumulated statistics while preserving the collection size limit.
+func (s *ByteArrayStatistics) Reset() {
+	s.statistics.Reset()
+	s.minClipped = false
+	s.maxClipped = false
+}
+
+// A clipped prefix sorts after the complete value with the same bytes. Two
+// clipped values with equal prefixes are interchangeable: neither can be emitted,
+// and every value small enough to be emitted compares identically against them.
+func (s *ByteArrayStatistics) lessStat(a parquet.ByteArray, aClipped bool, b parquet.ByteArray, bClipped bool) bool {
+	return s.less(a, b) || (!aClipped && bClipped && bytes.Equal(a, b))
+}
+
+func (s *ByteArrayStatistics) setMinMax(min parquet.ByteArray, minClipped bool, max parquet.ByteArray, maxClipped bool) {
+	if s.sizeLimit >= 0 {
+		if int64(len(min)) > s.sizeLimit {
+			min = min[:s.sizeLimit]
+			minClipped = true
+		}
+		if int64(len(max)) > s.sizeLimit {
+			max = max[:s.sizeLimit]
+			maxClipped = true
+		}
+	}
+	if !s.hasMinMax || s.lessStat(min, minClipped, s.min, s.minClipped) {
+		s.min = append(s.min[:0], min...)
+		s.minClipped = minClipped
+	}
+	if !s.hasMinMax || s.lessStat(s.max, s.maxClipped, max, maxClipped) {
+		s.max = append(s.max[:0], max...)
+		s.maxClipped = maxClipped
+	}
+	s.hasMinMax = true
+}
+
 func (s *statistics) IncNumValues(n int64) {
 	s.nvalues += n
 }
