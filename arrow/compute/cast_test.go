@@ -4109,6 +4109,45 @@ func (c *CastSuite) TestStructToDifferentNullabilityStruct() {
 	})
 }
 
+func (c *CastSuite) TestStructToStructSliced() {
+	srcType := arrow.StructOf(
+		arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int8, Nullable: true},
+		arrow.Field{Name: "b", Type: arrow.PrimitiveTypes.Int8, Nullable: true},
+	)
+	destType := arrow.StructOf(
+		arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+		arrow.Field{Name: "b", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+	)
+
+	src, _, err := array.FromJSON(c.mem, srcType, strings.NewReader(`[
+		{"a": 1, "b": 6},
+		{"a": 2, "b": null},
+		null,
+		{"a": 4, "b": 9},
+		{"a": null, "b": 10}
+	]`))
+	c.Require().NoError(err)
+	defer src.Release()
+
+	dest, _, err := array.FromJSON(c.mem, destType, strings.NewReader(`[
+		{"a": 1, "b": 6},
+		{"a": 2, "b": null},
+		null,
+		{"a": 4, "b": 9},
+		{"a": null, "b": 10}
+	]`))
+	c.Require().NoError(err)
+	defer dest.Release()
+
+	for _, bounds := range [][2]int64{{1, 4}, {2, 5}, {3, 5}, {4, 5}} {
+		srcSlice := array.NewSlice(src, bounds[0], bounds[1])
+		destSlice := array.NewSlice(dest, bounds[0], bounds[1])
+		checkCast(c.T(), srcSlice, destSlice, *compute.DefaultCastOptions(true))
+		srcSlice.Release()
+		destSlice.Release()
+	}
+}
+
 func (c *CastSuite) smallIntArrayFromJSON(data string) arrow.Array {
 	arr, _, _ := array.FromJSON(c.mem, types.NewSmallintType(), strings.NewReader(data))
 	return arr
