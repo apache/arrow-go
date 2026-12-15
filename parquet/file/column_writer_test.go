@@ -19,6 +19,7 @@ package file_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"runtime"
@@ -921,50 +922,58 @@ type ByteArrayWriterSuite struct {
 func (b *ByteArrayWriterSuite) TestClippedStatsAcrossPages() {
 	for _, version := range []parquet.DataPageVersion{parquet.DataPageV1, parquet.DataPageV2} {
 		for _, dictionary := range []bool{false, true} {
-			b.SetupSchema(parquet.Repetitions.Required, 1)
-			colprops := parquet.DefaultColumnProperties()
-			colprops.MaxStatsSize = 2
-			if dictionary {
-				colprops.Encoding = parquet.Encodings.RLEDict
-			}
-			writer := b.buildWriter(5, colprops, parquet.WithDataPageVersion(version),
-				parquet.WithDataPageSize(1), parquet.WithBatchSize(1)).(*file.ByteArrayColumnChunkWriter)
-			values := []parquet.ByteArray{[]byte("aaX"), []byte("zzX"), []byte("bb"), []byte("a"), {255}}
-			for _, value := range values {
-				_, err := writer.WriteBatch([]parquet.ByteArray{value}, nil, nil)
-				b.Require().NoError(err)
-			}
-			b.Require().NoError(writer.Close())
-			stats := b.metadata.Contents().GetMetaData().GetStatistics()
-			b.Require().NotNil(stats)
-			b.Equal([]byte("a"), stats.GetMinValue())
-			b.Equal([]byte{255}, stats.GetMaxValue())
+			b.Run(fmt.Sprintf("v%d/dictionary=%t", version+1, dictionary), func() {
+				colprops := parquet.DefaultColumnProperties()
+				colprops.MaxStatsSize = 2
+				opts := []parquet.WriterProperty{parquet.WithDataPageVersion(version),
+					parquet.WithDataPageSize(1), parquet.WithBatchSize(1)}
+				if dictionary {
+					colprops.Encoding = parquet.Encodings.RLEDict
+					opts = append(opts, parquet.WithDictionaryCostFallbackFor(b.descr.Path(), false))
+				}
+				writer := b.buildWriter(5, colprops, opts...).(*file.ByteArrayColumnChunkWriter)
+				values := []parquet.ByteArray{[]byte("aaX"), []byte("zzX"), []byte("bb"), []byte("a"), {255}}
+				for _, value := range values {
+					_, err := writer.WriteBatch([]parquet.ByteArray{value}, nil, nil)
+					b.Require().NoError(err)
+				}
+				b.Require().NoError(writer.Close())
+				stats := b.metadata.Contents().GetMetaData().GetStatistics()
+				b.Require().NotNil(stats)
+				b.Equal([]byte("a"), stats.GetMinValue())
+				b.Equal([]byte{255}, stats.GetMaxValue())
 
-			data := b.sink.Finish()
-			pages, err := file.NewPageReader(arrutils.NewByteReader(data.Bytes()), int64(len(values)),
-				compress.Codecs.Uncompressed, memory.DefaultAllocator, nil)
-			b.Require().NoError(err)
-			var index int
-			for pages.Next() {
-				page, ok := pages.Page().(file.DataPage)
-				if !ok {
-					continue
+				data := b.sink.Finish()
+				defer data.Release()
+				pages, err := file.NewPageReader(arrutils.NewByteReader(data.Bytes()), int64(len(values)),
+					compress.Codecs.Uncompressed, memory.DefaultAllocator, nil)
+				b.Require().NoError(err)
+				defer func() { b.NoError(pages.Close()) }()
+				var index int
+				var sawDictionary bool
+				for pages.Next() {
+					page, ok := pages.Page().(file.DataPage)
+					if !ok {
+						b.Equal(file.PageTypeDictionaryPage, pages.Page().Type())
+						sawDictionary = true
+						continue
+					}
+					b.Equal(colprops.Encoding, parquet.Encoding(page.Encoding()))
+					b.Require().Less(index, len(values))
+					pageStats := page.Statistics()
+					if len(values[index]) > 2 {
+						b.False(pageStats.HasMin)
+						b.False(pageStats.HasMax)
+					} else {
+						b.Equal([]byte(values[index]), pageStats.Min)
+						b.Equal([]byte(values[index]), pageStats.Max)
+					}
+					index++
 				}
-				b.Require().Less(index, len(values))
-				pageStats := page.Statistics()
-				if len(values[index]) > 2 {
-					b.False(pageStats.HasMin)
-					b.False(pageStats.HasMax)
-				} else {
-					b.Equal([]byte(values[index]), pageStats.Min)
-					b.Equal([]byte(values[index]), pageStats.Max)
-				}
-				index++
-			}
-			b.Require().NoError(pages.Err())
-			b.Equal(len(values), index)
-			b.Require().NoError(pages.Close())
-			data.Release()
+				b.Require().NoError(pages.Err())
+				b.Equal(len(values), index)
+				b.Equal(dictionary, sawDictionary)
+			})
 		}
 	}
 }
