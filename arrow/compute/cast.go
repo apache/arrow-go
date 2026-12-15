@@ -707,6 +707,13 @@ func addStructToStructCast(fn *castFunction) error {
 	return fn.AddTypeCast(arrow.STRUCT, kernel)
 }
 
+func addDictionaryUnpackCast(fn *castFunction, outType exec.OutputType) {
+	if err := fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
+		outType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc); err != nil {
+		panic(err)
+	}
+}
+
 func addCastFuncs(fn []*castFunction) {
 	for _, f := range fn {
 		f.AddNewTypeCast(arrow.EXTENSION, []exec.InputType{exec.NewIDInput(arrow.EXTENSION)},
@@ -796,10 +803,7 @@ func getBooleanCasts() []*castFunction {
 		}
 	}
 
-	if err := fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
-		kns[0].Signature.OutType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc); err != nil {
-		panic(err)
-	}
+	addDictionaryUnpackCast(fn, kns[0].Signature.OutType)
 
 	return []*castFunction{fn}
 }
@@ -813,8 +817,7 @@ func getTemporalCasts() []*castFunction {
 				panic(err)
 			}
 		}
-		fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
-			kernels[0].Signature.OutType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc)
+		addDictionaryUnpackCast(fn, kernels[0].Signature.OutType)
 		output = append(output, fn)
 	}
 
@@ -839,8 +842,7 @@ func getNumericCasts() []*castFunction {
 			}
 		}
 
-		fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
-			kns[0].Signature.OutType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc)
+		addDictionaryUnpackCast(fn, kns[0].Signature.OutType)
 
 		return fn
 	}
@@ -904,8 +906,7 @@ func getBinaryLikeCasts() []*castFunction {
 			}
 		}
 
-		fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
-			kns[0].Signature.OutType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc)
+		addDictionaryUnpackCast(fn, kns[0].Signature.OutType)
 
 		out = append(out, fn)
 	}
