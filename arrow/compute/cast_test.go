@@ -4169,6 +4169,11 @@ func (c *CastSuite) TestFromDictionary() {
 	defer bools.Release()
 	dictionaries = append(dictionaries, bools)
 
+	dates, _, err := array.FromJSON(c.mem, arrow.FixedWidthTypes.Date32, strings.NewReader(`[0, 1, -1, 2, null]`))
+	c.Require().NoError(err)
+	defer dates.Release()
+	dictionaries = append(dictionaries, dates)
+
 	for _, ty := range numericTypes {
 		a, _, _ := array.FromJSON(c.mem, ty, strings.NewReader(`[23, 12, 45, 12, null]`))
 		defer a.Release()
