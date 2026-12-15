@@ -533,11 +533,7 @@ func (m *multipathLevelBuilder) Release() {
 	}
 }
 
-func newMultipathLevelBuilder(arr arrow.Array, fieldNullable bool) (*multipathLevelBuilder, error) {
-	return buildMultipathLevels(arr, fieldNullable, nil)
-}
-
-func buildMultipathLevels(arr arrow.Array, fieldNullable bool, vectorLeaves []bool) (*multipathLevelBuilder, error) {
+func newMultipathLevelBuilder(arr arrow.Array, fieldNullable bool, vectorLeaves []bool) (*multipathLevelBuilder, error) {
 	ret := &multipathLevelBuilder{
 		refCount:  utils.NewRefCount(1),
 		rootRange: elemRange{int64(0), int64(arr.Data().Len())},

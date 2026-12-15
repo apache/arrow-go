@@ -254,7 +254,7 @@ func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *Sch
 		arrToWrite := array.NewSlice(chunk, chunkOffset, chunkOffset+chunkWriteSize)
 
 		if arrToWrite.Len() > 0 {
-			bldr, err := buildMultipathLevels(arrToWrite, isNullable, vectorLeaves)
+			bldr, err := newMultipathLevelBuilder(arrToWrite, isNullable, vectorLeaves)
 			arrToWrite.Release()
 			if err != nil {
 				releaseBuilders()

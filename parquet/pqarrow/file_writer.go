@@ -508,7 +508,7 @@ func (fw *FileWriter) validateVectorColumns(chunksForColumn func(int) []arrow.Ar
 }
 
 func (fw *FileWriter) validateVectorChunk(chunk arrow.Array, nullable bool, firstLeaf int, vectorLeaves []bool) error {
-	builder, err := buildMultipathLevels(chunk, nullable, vectorLeaves)
+	builder, err := newMultipathLevelBuilder(chunk, nullable, vectorLeaves)
 	if err != nil {
 		return err
 	}
