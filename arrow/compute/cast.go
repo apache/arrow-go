@@ -656,7 +656,7 @@ func CastStruct(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult)
 	for outFieldIndex, idx := range fieldsToSelect {
 		values := input.Children[idx].MakeArray()
 		defer values.Release()
-		values = array.NewSlice(values, input.Offset, input.Len)
+		values = array.NewSlice(values, input.Offset, input.Offset+input.Len)
 		defer values.Release()
 
 		inField, outField := inType.Field(idx), outType.Field(outFieldIndex)
