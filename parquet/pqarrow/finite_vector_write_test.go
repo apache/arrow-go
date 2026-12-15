@@ -145,6 +145,39 @@ func TestWriteFiniteVectorRejectsInvalidElements(t *testing.T) {
 	}
 }
 
+func TestWriteFiniteVectorValidatesBinaryFloat16Extension(t *testing.T) {
+	// Reuse the extension fixture that provides a custom Parquet annotation.
+	extension := newTestGeometryType(schema.Float16LogicalType{})
+	extension.Storage = &arrow.FixedSizeBinaryType{ByteWidth: arrow.Float16SizeBytes}
+
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	builder := array.NewFixedSizeListBuilder(mem, 1, extension)
+	defer builder.Release()
+	values := builder.ValueBuilder().(*array.ExtensionBuilder).StorageBuilder().(*array.FixedSizeBinaryBuilder)
+
+	builder.Append(true)
+	values.Append([]byte{0x00, 0x3c}) // 1.0, encoded as little-endian Float16.
+	finite := builder.NewArray()
+	defer finite.Release()
+	encoded, err := writeListTestColumn(mem, finite, pqarrow.WithFiniteVectorLogicalType())
+	require.NoError(t, err)
+	reader, err := file.NewParquetReader(bytes.NewReader(encoded))
+	require.NoError(t, err)
+	require.IsType(t, schema.FiniteVectorLogicalType{}, reader.MetaData().Schema.Root().Field(0).LogicalType())
+	require.NoError(t, reader.Close())
+
+	for _, bits := range [][]byte{{0x00, 0x7e}, {0x00, 0x7c}} { // NaN and +Inf.
+		builder.Append(true)
+		values.Append(bits)
+		nonFinite := builder.NewArray()
+		_, err := writeListTestColumn(mem, nonFinite, pqarrow.WithFiniteVectorLogicalType())
+		nonFinite.Release()
+		require.ErrorIs(t, err, arrow.ErrInvalid)
+		require.ErrorContains(t, err, "contains a non-finite element")
+	}
+}
+
 func TestFiniteVectorValidationPreservesEarlierRows(t *testing.T) {
 	recordSchema := arrow.NewSchema([]arrow.Field{
 		{Name: "id", Type: arrow.PrimitiveTypes.Int32},
@@ -327,6 +360,11 @@ func TestWriteFiniteVectorFallsBackToList(t *testing.T) {
 	for _, typ := range []*arrow.FixedSizeListType{
 		arrow.FixedSizeListOf(3, arrow.BinaryTypes.String),
 		arrow.FixedSizeListOf(3, arrow.FixedWidthTypes.Date32),
+		arrow.FixedSizeListOf(3, arrow.FixedWidthTypes.Time32ms),
+		arrow.FixedSizeListOf(3, arrow.FixedWidthTypes.Timestamp_us),
+		arrow.FixedSizeListOf(3, &arrow.FixedSizeBinaryType{ByteWidth: 2}),
+		arrow.FixedSizeListOf(3, arrow.Null),
+		arrow.FixedSizeListOf(3, arrow.FixedSizeListOf(2, arrow.PrimitiveTypes.Float32)),
 		arrow.FixedSizeListOf(3, &arrow.DictionaryType{
 			IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.PrimitiveTypes.Float32,
 		}),

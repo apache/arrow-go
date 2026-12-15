@@ -30,6 +30,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
+	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -513,13 +514,13 @@ func validateFiniteVectorRanges(col *schema.Column, result *multipathLevelResult
 }
 
 func validateFiniteVectorValues(col *schema.Column, values arrow.Array) error {
-	if err := checkFiniteVectorValues(values); err != nil {
+	if err := checkFiniteVectorValues(values, col.LogicalType()); err != nil {
 		return fmt.Errorf("FINITE_VECTOR column %q: %w", col.Path(), err)
 	}
 	return nil
 }
 
-func checkFiniteVectorValues(values arrow.Array) error {
+func checkFiniteVectorValues(values arrow.Array, logical schema.LogicalType) error {
 	for values.DataType().ID() == arrow.EXTENSION {
 		values = values.(array.ExtensionArray).Storage()
 	}
@@ -530,6 +531,19 @@ func checkFiniteVectorValues(values arrow.Array) error {
 		return fmt.Errorf("%w: contains a null element", arrow.ErrInvalid)
 	}
 	switch typed := values.(type) {
+	case *array.FixedSizeBinary:
+		// A custom extension can use binary storage with a FLOAT16 annotation.
+		if _, ok := logical.(schema.Float16LogicalType); ok {
+			if typed.DataType().(*arrow.FixedSizeBinaryType).ByteWidth != arrow.Float16SizeBytes {
+				return fmt.Errorf("%w: FLOAT16 elements must be two bytes wide", arrow.ErrInvalid)
+			}
+			for i := range typed.Len() {
+				value := float16.FromBits(binary.LittleEndian.Uint16(typed.Value(i)))
+				if value.IsNaN() || value.IsInf() {
+					return fmt.Errorf("%w: contains a non-finite element", arrow.ErrInvalid)
+				}
+			}
+		}
 	case *array.Float16:
 		for _, value := range typed.Values() {
 			if value.IsNaN() || value.IsInf() {

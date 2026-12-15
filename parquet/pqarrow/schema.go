@@ -321,7 +321,7 @@ func fieldToNode(name string, field arrow.Field, props *parquet.WriterProperties
 		elemField := field.Type.(arrow.ListLikeType).ElemField()
 
 		if list, ok := field.Type.(*arrow.FixedSizeListType); ok && arrprops.writeFiniteVector &&
-			list.Len() > 0 && isFiniteVectorValueType(elemField.Type) {
+			list.Len() > 0 && canProbeFiniteVectorElement(elemField.Type) {
 			required := elemField
 			required.Nullable = false
 			element, err := fieldToNode("element", required, props, arrprops)
@@ -387,17 +387,14 @@ func fieldToNode(name string, field arrow.Field, props *parquet.WriterProperties
 	return schema.NewPrimitiveNodeLogical(name, repType, logicalType, typ, length, fieldIDFromMeta(field.Metadata))
 }
 
-func isFiniteVectorValueType(typ arrow.DataType) bool {
+// Dictionaries lose their encoding when converted to a Parquet schema node.
+// Null and nested elements also need to take the ordinary LIST conversion path.
+func canProbeFiniteVectorElement(typ arrow.DataType) bool {
 	for typ.ID() == arrow.EXTENSION {
 		typ = typ.(arrow.ExtensionType).StorageType()
 	}
-	switch typ.ID() {
-	case arrow.BOOL, arrow.INT8, arrow.INT16, arrow.INT32, arrow.INT64,
-		arrow.UINT8, arrow.UINT16, arrow.UINT32, arrow.UINT64,
-		arrow.FLOAT16, arrow.FLOAT32, arrow.FLOAT64, arrow.DECIMAL, arrow.DECIMAL256:
-		return true
-	}
-	return false
+	id := typ.ID()
+	return id != arrow.DICTIONARY && id != arrow.NULL && !arrow.IsNested(id)
 }
 
 const fieldIDKey = "PARQUET:field_id"
