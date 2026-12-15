@@ -206,14 +206,14 @@ func TestNumericScalarCastToDecimal(t *testing.T) {
 		to   arrow.DataType
 		want scalar.Scalar
 	}{
-		{scalar.NewInt64Scalar(5), &arrow.Decimal128Type{Precision: 10, Scale: 2},
-			scalar.NewDecimal128Scalar(decimal128.FromI64(500), &arrow.Decimal128Type{Precision: 10, Scale: 2})},
-		{scalar.NewInt8Scalar(-7), &arrow.Decimal128Type{Precision: 10, Scale: 2},
-			scalar.NewDecimal128Scalar(decimal128.FromI64(-700), &arrow.Decimal128Type{Precision: 10, Scale: 2})},
-		{scalar.NewInt64Scalar(5), &arrow.Decimal128Type{Precision: 10, Scale: 0},
-			scalar.NewDecimal128Scalar(decimal128.FromI64(5), &arrow.Decimal128Type{Precision: 10, Scale: 0})},
-		{scalar.NewInt64Scalar(5), &arrow.Decimal256Type{Precision: 10, Scale: 2},
-			scalar.NewDecimal256Scalar(decimal256.FromI64(500), &arrow.Decimal256Type{Precision: 10, Scale: 2})},
+		{scalar.NewInt64Scalar(5), &arrow.Decimal128Type{Precision: 21, Scale: 2},
+			scalar.NewDecimal128Scalar(decimal128.FromI64(500), &arrow.Decimal128Type{Precision: 21, Scale: 2})},
+		{scalar.NewInt8Scalar(-7), &arrow.Decimal128Type{Precision: 5, Scale: 2},
+			scalar.NewDecimal128Scalar(decimal128.FromI64(-700), &arrow.Decimal128Type{Precision: 5, Scale: 2})},
+		{scalar.NewInt64Scalar(5), &arrow.Decimal128Type{Precision: 19, Scale: 0},
+			scalar.NewDecimal128Scalar(decimal128.FromI64(5), &arrow.Decimal128Type{Precision: 19, Scale: 0})},
+		{scalar.NewInt64Scalar(5), &arrow.Decimal256Type{Precision: 21, Scale: 2},
+			scalar.NewDecimal256Scalar(decimal256.FromI64(500), &arrow.Decimal256Type{Precision: 21, Scale: 2})},
 		{scalar.NewUint64Scalar(math.MaxUint64), uint64MaxType, uint64Max},
 	}
 	for _, tc := range casts {
@@ -222,12 +222,19 @@ func TestNumericScalarCastToDecimal(t *testing.T) {
 		assertScalarsEqual(t, tc.want, got)
 	}
 
-	for _, to := range []arrow.DataType{
-		&arrow.Decimal128Type{Precision: 1, Scale: 2},
-		&arrow.Decimal256Type{Precision: 1, Scale: 2},
+	// The check is on the types, so these fail even though the values would fit.
+	for _, tc := range []struct {
+		in scalar.Scalar
+		to arrow.DataType
+	}{
+		{scalar.NewInt64Scalar(5), &arrow.Decimal128Type{Precision: 10, Scale: 2}},
+		{scalar.NewInt64Scalar(5), &arrow.Decimal256Type{Precision: 10, Scale: 2}},
+		{scalar.NewInt8Scalar(-7), &arrow.Decimal128Type{Precision: 4, Scale: 2}},
+		{scalar.NewInt64Scalar(500), &arrow.Decimal128Type{Precision: 10, Scale: -2}},
+		{scalar.NewInt64Scalar(500), &arrow.Decimal256Type{Precision: 10, Scale: -2}},
 	} {
-		_, err := scalar.NewInt64Scalar(5).CastTo(to)
-		assert.Error(t, err, "cast to %s", to)
+		_, err := tc.in.CastTo(tc.to)
+		assert.ErrorIs(t, err, arrow.ErrInvalid, "%s cast to %s", tc.in.DataType(), tc.to)
 	}
 }
 
