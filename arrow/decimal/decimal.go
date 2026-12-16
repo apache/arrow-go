@@ -174,11 +174,33 @@ func (n Decimal64) FitsInPrecision(prec int32) bool {
 }
 
 func (n Decimal32) ToString(scale int32) string {
-	return n.ToBigFloat(scale).Text('f', int(scale))
+	return formatDecimal(int64(n), scale)
 }
 
 func (n Decimal64) ToString(scale int32) string {
-	return n.ToBigFloat(scale).Text('f', int(scale))
+	return formatDecimal(int64(n), scale)
+}
+
+// formatDecimal writes v as a decimal number with scale digits after the point.
+func formatDecimal(v int64, scale int32) string {
+	value := strconv.FormatInt(v, 10)
+	if scale <= 0 {
+		if scale < 0 && v != 0 {
+			value += strings.Repeat("0", -int(scale))
+		}
+		return value
+	}
+
+	sign := ""
+	if v < 0 {
+		sign, value = "-", value[1:]
+	}
+	places := int(scale)
+	if len(value) <= places {
+		return sign + "0." + strings.Repeat("0", places-len(value)) + value
+	}
+	at := len(value) - places
+	return sign + value[:at] + "." + value[at:]
 }
 
 func decimalFromString[T interface {
