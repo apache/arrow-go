@@ -277,7 +277,16 @@ func TestFiniteVectorUnderNullStruct(t *testing.T) {
 			require.NoError(t, err)
 			got := readListTestColumn(t, mem, encoded)
 			defer got.Release()
-			require.True(t, array.Equal(values, got), "got %s, want %s", got, values)
+			parent := got.(*array.Struct)
+			require.Equal(t, values.Len(), parent.Len())
+			require.Equal(t, 1, parent.NullN())
+			require.True(t, parent.IsNull(1))
+			// Compare the visible rows separately from the padded children of the null struct.
+			require.True(t, array.SliceEqual(values, 0, 1, parent, 0, 1))
+			require.True(t, array.SliceEqual(values, 2, 3, parent, 2, 3))
+			list := parent.Field(1)
+			require.Zero(t, list.NullN())
+			require.Nil(t, list.Data().Buffers()[0])
 		})
 	}
 }

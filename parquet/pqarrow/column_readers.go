@@ -688,10 +688,14 @@ func (lr *listReader) buildFixedSizeListArray(length int, offsets []int32, valid
 	defer child.Release()
 
 	buffers := []*memory.Buffer{nil}
-	if nullCount > 0 {
+	// The temporary bitmap guides padding, but a null ancestor owns the
+	// null marker for a required list.
+	listNullCount := 0
+	if lr.field.Nullable {
 		buffers[0] = validityBuffer
+		listNullCount = int(nullCount)
 	}
-	data := array.NewData(lr.field.Type, length, buffers, []arrow.ArrayData{child.Data()}, int(nullCount), 0)
+	data := array.NewData(lr.field.Type, length, buffers, []arrow.ArrayData{child.Data()}, listNullCount, 0)
 	defer data.Release()
 	out := array.MakeFromData(data)
 	defer out.Release()
