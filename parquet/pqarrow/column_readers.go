@@ -611,6 +611,7 @@ func (lr *listReader) buildFixedSizeListArray(length int, offsets []int32, valid
 		previousValid = valid
 	}
 
+	elemField := listType.ElemField()
 	var child arrow.Array
 	var err error
 	// For a small number of runs, concatenating slices avoids materializing
@@ -631,8 +632,10 @@ func (lr *listReader) buildFixedSizeListArray(length int, offsets []int32, valid
 			}
 			if valid {
 				pieces = append(pieces, array.NewSlice(item, int64(offsets[i]), int64(offsets[end])))
+			} else if elemField.Nullable {
+				pieces = append(pieces, array.MakeArrayOfNull(lr.rctx.mem, elemField.Type, (end-i)*listSize))
 			} else {
-				pieces = append(pieces, array.MakeArrayOfNull(lr.rctx.mem, listType.Elem(), (end-i)*listSize))
+				pieces = append(pieces, makeValidListPadding(lr.rctx.mem, item, (end-i)*listSize))
 			}
 			i = end
 		}
@@ -647,10 +650,15 @@ func (lr *listReader) buildFixedSizeListArray(length int, offsets []int32, valid
 		indicesBuffer.Resize(arrow.Int32Traits.BytesRequired(childLength))
 		indices := arrow.Int32Traits.CastFromBytes(indicesBuffer.Bytes())
 
-		indicesValidity := memory.NewResizableBuffer(lr.rctx.mem)
-		defer indicesValidity.Release()
-		indicesValidity.Resize(int(bitutil.BytesForBits(int64(childLength))))
-		clear(indicesValidity.Bytes())
+		var indicesValidity *memory.Buffer
+		indexNullCount := 0
+		if elemField.Nullable {
+			indicesValidity = memory.NewResizableBuffer(lr.rctx.mem)
+			defer indicesValidity.Release()
+			indicesValidity.Resize(int(bitutil.BytesForBits(int64(childLength))))
+			clear(indicesValidity.Bytes())
+			indexNullCount = int(nullCount) * listSize
+		}
 
 		for i := 0; i < length; {
 			valid := bitutil.BitIsSet(validity, i)
@@ -662,25 +670,36 @@ func (lr *listReader) buildFixedSizeListArray(length int, offsets []int32, valid
 				}
 				end++
 			}
+			childStart := i * listSize
+			runChildLength := (end - i) * listSize
 			if valid {
-				childStart := i * listSize
-				runChildLength := (end - i) * listSize
-				bitutil.SetBitsTo(indicesValidity.Bytes(), int64(childStart), int64(runChildLength), true)
-				for idx := 0; idx < runChildLength; idx++ {
+				if indicesValidity != nil {
+					bitutil.SetBitsTo(indicesValidity.Bytes(), int64(childStart), int64(runChildLength), true)
+				}
+				for idx := range runChildLength {
 					indices[childStart+idx] = offsets[i] + int32(idx)
+				}
+			} else if !elemField.Nullable {
+				// Each missing element selects the single padding value after item.
+				for idx := range runChildLength {
+					indices[childStart+idx] = int32(item.Len())
 				}
 			}
 			i = end
 		}
 
 		indicesData := array.NewData(arrow.PrimitiveTypes.Int32, childLength,
-			[]*memory.Buffer{indicesValidity, indicesBuffer}, nil, int(nullCount)*listSize, 0)
+			[]*memory.Buffer{indicesValidity, indicesBuffer}, nil, indexNullCount, 0)
 		defer indicesData.Release()
 		indicesArr := array.NewInt32Data(indicesData)
 		defer indicesArr.Release()
 
 		ctx := compute.WithAllocator(context.Background(), lr.rctx.mem)
-		child, err = compute.TakeArrayOpts(ctx, item, indicesArr, compute.TakeOptions{BoundsCheck: false})
+		if elemField.Nullable {
+			child, err = compute.TakeArrayOpts(ctx, item, indicesArr, compute.TakeOptions{BoundsCheck: false})
+		} else {
+			child, err = takeWithListPadding(ctx, lr.rctx.mem, item, indicesArr)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -700,6 +719,51 @@ func (lr *listReader) buildFixedSizeListArray(length int, offsets []int32, valid
 	out := array.MakeFromData(data)
 	defer out.Release()
 	return arrow.NewChunked(lr.field.Type, []arrow.Array{out}), nil
+}
+
+func makeValidListPadding(mem memory.Allocator, item arrow.Array, length int) arrow.Array {
+	// Reuse dictionary entry zero when available. Adding an entry can
+	// exceed the capacity of the existing dictionary index type.
+	if dict, ok := item.Data().Dictionary().(*array.Data); ok && dict != nil && dict.Len() > 0 {
+		indices := memory.NewResizableBuffer(mem)
+		defer indices.Release()
+		indices.Resize(length * item.DataType().Layout().Buffers[1].ByteWidth)
+		clear(indices.Bytes())
+		data := array.NewDataWithDictionary(item.DataType(), length, []*memory.Buffer{nil, indices}, 0, 0, dict)
+		defer data.Release()
+		return array.MakeFromData(data)
+	}
+
+	builder := array.NewBuilder(mem, item.DataType())
+	defer builder.Release()
+	builder.AppendEmptyValues(length)
+	return builder.NewArray()
+}
+
+// Take selects padding from a separate chunk, so types with chunked Take
+// support can reuse the original child buffers.
+func takeWithListPadding(ctx context.Context, mem memory.Allocator, item, indices arrow.Array) (arrow.Array, error) {
+	padding := makeValidListPadding(mem, item, 1)
+	defer padding.Release()
+	values := arrow.NewChunked(item.DataType(), []arrow.Array{item, padding})
+	defer values.Release()
+
+	result, err := compute.Take(ctx, compute.TakeOptions{BoundsCheck: false},
+		&compute.ChunkedDatum{Value: values}, &compute.ArrayDatum{Value: indices.Data()})
+	if err != nil {
+		return nil, err
+	}
+	defer result.Release()
+	if result, ok := result.(*compute.ArrayDatum); ok {
+		return result.MakeArray(), nil
+	}
+
+	data, err := chunksToSingle(result.(*compute.ChunkedDatum).Value, mem)
+	if err != nil {
+		return nil, err
+	}
+	defer data.Release()
+	return array.MakeFromData(data), nil
 }
 
 func newFixedSizeListReader(rctx *readerCtx, field *arrow.Field, info file.LevelInfo, childRdr *ColumnReader, props ArrowReadProperties) *ColumnReader {

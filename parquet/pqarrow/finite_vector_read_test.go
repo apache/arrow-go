@@ -75,7 +75,10 @@ func TestReadFiniteVectorWithoutArrowSchema(t *testing.T) {
 			want, _, err := array.FromJSON(mem, wantType, bytes.NewBufferString(tc.want))
 			require.NoError(t, err)
 			defer want.Release()
-			require.True(t, array.Equal(want, got.Column(0).Data().Chunk(0)))
+			list := got.Column(0).Data().Chunk(0).(*array.FixedSizeList)
+			require.True(t, array.Equal(want, list))
+			require.Zero(t, list.ListValues().NullN())
+			require.Nil(t, list.ListValues().Data().Buffers()[0])
 		})
 	}
 }
