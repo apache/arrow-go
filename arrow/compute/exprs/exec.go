@@ -174,49 +174,12 @@ func toArrowSchemaDepthFirst(base types.NamedStruct, ext ExtensionIDSet) (*arrow
 		return name
 	}
 
-	fields := make([]arrow.Field, len(base.Struct.Types))
-	for i, typ := range base.Struct.Types {
-		dt, nullable, err := FromSubstraitType(typ, ext)
-		if err != nil {
-			return nil, err
-		}
-		fields[i] = arrow.Field{
-			Name:     nextName(),
-			Type:     applyFieldNames(dt, nextName),
-			Nullable: nullable,
-		}
+	fields, err := FieldsFromSubstrait(base.Struct.Types, nextName, ext)
+	if err != nil {
+		return nil, err
 	}
 
 	return arrow.NewSchema(fields, nil), nil
-}
-
-// applyFieldNames returns dt with its struct field names taken from nextName.
-// It walks the type in the same depth-first order as Substrait, which also
-// looks into list and map types.
-func applyFieldNames(dt arrow.DataType, nextName func() string) arrow.DataType {
-	switch t := dt.(type) {
-	case *arrow.StructType:
-		fields := make([]arrow.Field, t.NumFields())
-		for i := range fields {
-			fields[i] = t.Field(i)
-			fields[i].Name = nextName()
-			fields[i].Type = applyFieldNames(fields[i].Type, nextName)
-		}
-		return arrow.StructOf(fields...)
-	case *arrow.ListType:
-		elem := t.ElemField()
-		elem.Type = applyFieldNames(elem.Type, nextName)
-		return arrow.ListOfField(elem)
-	case *arrow.MapType:
-		key := applyFieldNames(t.KeyType(), nextName)
-		item := applyFieldNames(t.ItemType(), nextName)
-		ret := arrow.MapOf(key, item)
-		ret.SetItemNullable(t.ItemField().Nullable)
-		ret.KeysSorted = t.KeysSorted
-		return ret
-	default:
-		return dt
-	}
 }
 
 type (

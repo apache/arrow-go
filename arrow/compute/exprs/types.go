@@ -610,20 +610,62 @@ func FieldsFromSubstrait(typeList []types.Type, nextName func() string, ext Exte
 		out[i].Name = nextName()
 		out[i].Nullable = IsNullable(t)
 
-		if st, ok := t.(*types.StructType); ok {
-			fields, err := FieldsFromSubstrait(st.Types, nextName, ext)
-			if err != nil {
-				return nil, err
-			}
-			out[i].Type = arrow.StructOf(fields...)
-		} else {
-			out[i].Type, _, err = FromSubstraitType(t, ext)
-			if err != nil {
-				return nil, err
-			}
+		out[i].Type, err = namedTypeFromSubstrait(t, nextName, ext)
+		if err != nil {
+			return nil, err
 		}
 	}
 	return
+}
+
+// namedTypeFromSubstrait converts a substrait type like FromSubstraitType,
+// but it takes the names of the struct fields inside it from nextName. It
+// looks into struct, list and map types in the same depth-first order that
+// Substrait uses for the names of a NamedStruct.
+func namedTypeFromSubstrait(t types.Type, nextName func() string, ext ExtensionIDSet) (arrow.DataType, error) {
+	var dt arrow.DataType
+	switch t := t.(type) {
+	case *types.StructType:
+		fields, err := FieldsFromSubstrait(t.Types, nextName, ext)
+		if err != nil {
+			return nil, err
+		}
+		dt = arrow.StructOf(fields...)
+	case *types.ListType:
+		elem, err := namedTypeFromSubstrait(t.Type, nextName, ext)
+		if err != nil {
+			return nil, err
+		}
+		dt = arrow.ListOfField(arrow.Field{Name: "item", Type: elem, Nullable: IsNullable(t.Type)})
+	case *types.MapType:
+		if IsNullable(t.Key) {
+			return nil, fmt.Errorf("%w: encountered nullable key field when converting to arrow.Map",
+				arrow.ErrInvalid)
+		}
+		key, err := namedTypeFromSubstrait(t.Key, nextName, ext)
+		if err != nil {
+			return nil, err
+		}
+		value, err := namedTypeFromSubstrait(t.Value, nextName, ext)
+		if err != nil {
+			return nil, err
+		}
+		ret := arrow.MapOf(key, value)
+		ret.SetItemNullable(IsNullable(t.Value))
+		dt = ret
+	default:
+		dt, _, err := FromSubstraitType(t, ext)
+		return dt, err
+	}
+
+	// A type variation can replace the whole type. The names inside it were
+	// still read above, so the names after it stay in the right place.
+	if t.GetTypeVariationReference() > 0 {
+		if _, vdt, ok := ext.DecodeTypeArrow(t.GetTypeVariationReference()); ok {
+			return vdt, nil
+		}
+	}
+	return dt, nil
 }
 
 func substraitToArrowTimeUnit(in types.TimePrecision) arrow.TimeUnit {

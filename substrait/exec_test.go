@@ -168,6 +168,62 @@ func TestToArrowSchemaNestedNames(t *testing.T) {
 		}, extSet)
 		assert.ErrorIs(t, err, arrow.ErrInvalid)
 	})
+
+	// A user defined type and a type variation have no names inside them in
+	// Substrait, even when they map to an Arrow struct.
+	pointType := arrow.StructOf(
+		arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Float64, Nullable: true},
+		arrow.Field{Name: "y", Type: arrow.PrimitiveTypes.Float64, Nullable: true})
+	pointID := substraitext.ExtensionID{URN: "extension:test:point", Name: "point"}
+	textID := substraitext.ExtensionID{URN: "extension:test:text", Name: "text"}
+	reg := substrait.NewExtensionIDRegistry()
+	require.NoError(t, reg.RegisterType(pointID, pointType))
+	require.NoError(t, reg.RegisterType(textID, arrow.BinaryTypes.LargeString))
+	// Type and type variation anchors share numbers, so each case uses its
+	// own extension set.
+	newSet := func() substrait.ExtensionIDSet {
+		return substrait.NewExtensionSet(expr.NewEmptyExtensionRegistry(substraitext.GetDefaultCollectionWithNoError()), reg)
+	}
+	nested := &types.StructType{Nullability: types.NullabilityNullable,
+		Types: []types.Type{&types.Int32Type{Nullability: types.NullabilityNullable}}}
+	nestedArrow := arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true})
+
+	t.Run("user defined struct type", func(t *testing.T) {
+		udtSet := newSet()
+		sc, err := substrait.ToArrowSchema(types.NamedStruct{
+			Names: []string{"p", "s", "a"},
+			Struct: types.StructType{Nullability: types.NullabilityRequired, Types: []types.Type{
+				&types.UserDefinedType{Nullability: types.NullabilityNullable,
+					TypeReference: udtSet.GetSubstraitRegistry().GetTypeAnchor(substraitext.TypeID(pointID))},
+				nested,
+			}},
+		}, udtSet)
+		require.NoError(t, err)
+		expected := arrow.NewSchema([]arrow.Field{
+			{Name: "p", Type: pointType, Nullable: true},
+			{Name: "s", Type: nestedArrow, Nullable: true},
+		}, nil)
+		assert.Truef(t, expected.Equal(sc), "expected: %s\ngot: %s", expected, sc)
+	})
+
+	t.Run("type variation on a struct", func(t *testing.T) {
+		udtSet := newSet()
+		sc, err := substrait.ToArrowSchema(types.NamedStruct{
+			Names: []string{"v", "b", "s", "a"},
+			Struct: types.StructType{Nullability: types.NullabilityRequired, Types: []types.Type{
+				&types.StructType{Nullability: types.NullabilityNullable,
+					TypeVariationRef: udtSet.GetSubstraitRegistry().GetTypeVariationAnchor(substraitext.TypeVariationID(textID)),
+					Types:            []types.Type{&types.Int32Type{Nullability: types.NullabilityNullable}}},
+				nested,
+			}},
+		}, udtSet)
+		require.NoError(t, err)
+		expected := arrow.NewSchema([]arrow.Field{
+			{Name: "v", Type: arrow.BinaryTypes.LargeString, Nullable: true},
+			{Name: "s", Type: nestedArrow, Nullable: true},
+		}, nil)
+		assert.Truef(t, expected.Equal(sc), "expected: %s\ngot: %s", expected, sc)
+	})
 }
 
 func assertEqual(t *testing.T, expected, actual any) bool {
