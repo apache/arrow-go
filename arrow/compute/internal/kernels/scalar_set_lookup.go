@@ -72,6 +72,7 @@ func visitFSB(data *exec.ArraySpan, valid func([]byte) error, null func() error)
 
 	return bitutils.VisitBitBlocksShort(data.Buffers[0].Buf, data.Offset, data.Len,
 		func(pos int64) error {
+			pos += data.Offset
 			return valid(rawBytes[pos*sz : (pos+1)*sz])
 		}, null)
 }

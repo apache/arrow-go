@@ -297,6 +297,44 @@ func (ss *ScalarSetLookupSuite) TestIsInFixedSizeBinaryFastPaths() {
 	}
 }
 
+func (ss *ScalarSetLookupSuite) TestIsInSlicedFixedWidth() {
+	// FixedSizeBinary (width other than 1/2/4/8) and Decimal128/256 use the
+	// generic fixed-width visitor, which must honor the array offset.
+	fsb := &arrow.FixedSizeBinaryType{ByteWidth: 3}
+	dec128 := &arrow.Decimal128Type{Precision: 10, Scale: 2}
+
+	tests := []struct {
+		name     string
+		typ      arrow.DataType
+		input    string
+		inputOff int64
+		valueset string
+		vsOff    int64
+		expected string
+	}{
+		{"fsb sliced input", fsb, `["YWFh", "YmJi", "Y2Nj"]`, 1, `["YmJi"]`, 0, `[true, false]`},
+		{"fsb sliced valueset", fsb, `["YmJi", "Y2Nj"]`, 0, `["YWFh", "YmJi", "Y2Nj"]`, 1, `[true, true]`},
+		{"decimal128 sliced input", dec128, `["1.00", "2.00", "3.00"]`, 1, `["2.00"]`, 0, `[true, false]`},
+		{"decimal128 sliced valueset", dec128, `["2.00", "3.00"]`, 0, `["1.00", "2.00", "3.00"]`, 1, `[true, true]`},
+	}
+
+	for _, tt := range tests {
+		ss.Run(tt.name, func() {
+			inputBase := ss.getArr(tt.typ, tt.input)
+			defer inputBase.Release()
+			input := array.NewSlice(inputBase, tt.inputOff, int64(inputBase.Len()))
+			defer input.Release()
+
+			vsBase := ss.getArr(tt.typ, tt.valueset)
+			defer vsBase.Release()
+			valueSet := array.NewSlice(vsBase, tt.vsOff, int64(vsBase.Len()))
+			defer valueSet.Release()
+
+			ss.checkIsIn(input, valueSet, tt.expected, compute.NullMatchingMatch)
+		})
+	}
+}
+
 func (ss *ScalarSetLookupSuite) TestIsInDecimal() {
 	type testCase struct {
 		expected string
