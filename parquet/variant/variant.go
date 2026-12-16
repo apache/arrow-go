@@ -1086,6 +1086,9 @@ func (v Value) Value() any {
 			return unsafe.String(&v.value[1], sz)
 		}
 		return ""
+	// With asserts disabled, a corrupt container header from an unvalidated
+	// Value yields a zero ObjectValue or empty ArrayValue; Value.MarshalJSON
+	// returns the parse error directly.
 	case BasicObject:
 		obj, err := parseObjectHeader(v.meta, v.value)
 		debug.Assert(err == nil, "invalid object value")

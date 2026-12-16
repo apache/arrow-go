@@ -522,6 +522,7 @@ func (v ObjectValue) appendJSONUnsorted(dst, data []byte, sortedEnds []uint32, d
 	return append(dst, '}'), nil
 }
 
+// appendJSONFloat and appendJSONString are adapted from Go's encoding/json.
 // TODO(go1.27): replace custom JSON float and string formatting below with
 // encoding/json/jsontext.Encoder once the minimum Go version is 1.27.
 func appendJSONFloat(dst []byte, f float64, bits int) []byte {
