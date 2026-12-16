@@ -1009,6 +1009,29 @@ func arrayApproxEqualSingleMapEntry(left, right *Struct, opt equalOption) bool {
 		return true
 	}
 
+	// A unique string key identifies a single candidate. Keep the general
+	// matching loop for duplicate keys, including collisions after trimming.
+	if lk, ok := left.Field(0).(*String); ok && left.NullN() == 0 {
+		rk := right.Field(0).(*String)
+		if lk.NullN() == 0 && rk.NullN() == 0 {
+			index := make(map[string]int, rk.Len())
+			for j := 0; j < rk.Len(); j++ {
+				index[stripNulls(rk.Value(j))] = j
+			}
+			if len(index) == rk.Len() {
+				for i := 0; i < lk.Len(); i++ {
+					key := stripNulls(lk.Value(i))
+					j, found := index[key]
+					if !found || !sliceApproxEqual(left.Field(1), int64(i), int64(i+1), right.Field(1), int64(j), int64(j+1), opt) {
+						return false
+					}
+					delete(index, key)
+				}
+				return true
+			}
+		}
+	}
+
 	used := make(map[int]bool, right.Len())
 	for i := 0; i < left.Len(); i++ {
 		if left.IsNull(i) {

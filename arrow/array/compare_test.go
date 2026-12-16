@@ -19,6 +19,7 @@ package array_test
 import (
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"sort"
 	"testing"
 
@@ -1452,6 +1453,61 @@ func TestListApproxEqualValidRunsOptions(t *testing.T) {
 			assert.False(t, array.ApproxEqual(left, right, array.WithNaNsEqual(true)))
 			assert.False(t, array.ApproxEqual(left, right, array.WithAbsTolerance(0.1)))
 			assert.False(t, array.ApproxEqual(left, mismatch, opts...))
+		})
+	}
+}
+
+func BenchmarkUnorderedStringMap(b *testing.B) {
+	for _, n := range []int{8, 64, 512} {
+		keys := make([]string, n)
+		reversed := make([]string, n)
+		values := make(map[string]string, n)
+		for i := range keys {
+			k := fmt.Sprintf("key-%d", i)
+			keys[i] = k
+			reversed[n-1-i] = k
+			values[k] = k
+		}
+		shuffled := append([]string(nil), keys...)
+		rand.New(rand.NewPCG(1, 2)).Shuffle(n, func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+		left := testStringMap(memory.DefaultAllocator, values, keys)
+		defer left.Release()
+		for _, order := range []struct {
+			name string
+			keys []string
+		}{{"same", keys}, {"shuffle", shuffled}, {"reverse", reversed}} {
+			right := testStringMap(memory.DefaultAllocator, values, order.keys)
+			defer right.Release()
+			b.Run(fmt.Sprintf("%s/%d", order.name, n), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					if !array.ApproxEqual(left, right, array.WithUnorderedMapKeys(true)) {
+						b.Fatal("unequal")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestUnorderedStringMapKeyMatching(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		left, right []string
+		equal       bool
+	}{
+		{"trimmed", []string{"a", "b"}, []string{"b", "a\x00"}, true},
+		{"reuse", []string{"a", "a"}, []string{"a", "b"}, false},
+		{"duplicate", []string{"a", "b", "a"}, []string{"a", "a", "b"}, true},
+		{"trimmed collision", []string{"a", "a\x00"}, []string{"a\x00", "a"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]string{"a": "first", "a\x00": "first", "b": "second"}
+			left := testStringMap(memory.DefaultAllocator, values, tc.left)
+			defer left.Release()
+			right := testStringMap(memory.DefaultAllocator, values, tc.right)
+			defer right.Release()
+			assert.Equal(t, tc.equal, array.ApproxEqual(left, right, array.WithUnorderedMapKeys(true)))
 		})
 	}
 }
