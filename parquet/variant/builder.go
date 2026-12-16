@@ -830,6 +830,10 @@ func (b *Builder) UnsafeAppendEncoded(v []byte) error {
 // method. Otherwise, the byte slice used by the value will be invalidated upon calling
 // this method.
 //
+// Because Reset retains the allocated capacity of the buffer, dictionary map, and
+// key slice, a builder that encodes a very large variant or dictionary keeps that
+// peak memory across later Reset calls; allocate a new Builder to release it.
+//
 // For trivial cases where the builder is not reused, this method never needs to be called,
 // and the variant built by the builder gets to avoid having to copy the buffer, just referring
 // to it directly.
