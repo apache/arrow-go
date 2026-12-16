@@ -30,7 +30,11 @@ import (
 
 // PayloadWriter is an interface for injecting a different payloadwriter
 // allowing more reusability with the Writer object with other scenarios,
-// such as with Flight data
+// such as with Flight data.
+//
+// WritePayload receives a Payload that is only valid until WritePayload
+// returns; implementations that need data to outlive the call must copy it or
+// Retain individual buffers before returning.
 type PayloadWriter interface {
 	Start() error
 	WritePayload(Payload) error
@@ -176,6 +180,16 @@ func (p *Payload) Meta() *memory.Buffer {
 		p.meta.Retain()
 	}
 	return p.meta
+}
+
+// BodyBuffers returns a borrowed slice of body buffers for this payload.
+// Elements may be nil or empty. Payload.Release clears the underlying slice's
+// entries, so callers must not mutate the returned slice or buffers, must copy
+// the slice if they retain the slice itself, and must call Retain on any
+// individual buffer that must outlive the Payload (retaining buffers does not
+// preserve the borrowed slice).
+func (p *Payload) BodyBuffers() []*memory.Buffer {
+	return p.body
 }
 
 // SerializeBody serializes the body buffers and writes them to the provided
