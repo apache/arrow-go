@@ -35,7 +35,17 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/decimal"
 )
 
-const hexDigits = "0123456789abcdef"
+const (
+	hexDigits                  = "0123456789abcdef"
+	maxInitialContainerJSONCap = 64 << 10
+)
+
+func estimateContainerJSONCap(valueLen int) int {
+	if valueLen >= maxInitialContainerJSONCap/2 {
+		return maxInitialContainerJSONCap
+	}
+	return max(valueLen*2, 64)
+}
 
 // invalidUTF8Replacement matches the active Go toolchain's encoding/json output
 // for invalid UTF-8 bytes ("\ufffd" in json v1, literal U+FFFD in json v2).
@@ -57,7 +67,7 @@ func (v Value) MarshalJSON() ([]byte, error) {
 func (v ArrayValue) MarshalJSON() ([]byte, error) {
 	var dst []byte
 	if v.numElements > 0 {
-		dst = make([]byte, 0, max(len(v.value)*2, 64))
+		dst = make([]byte, 0, estimateContainerJSONCap(len(v.value)))
 	}
 	return v.appendJSON(dst, 0)
 }
@@ -66,7 +76,7 @@ func (v ArrayValue) MarshalJSON() ([]byte, error) {
 func (v ObjectValue) MarshalJSON() ([]byte, error) {
 	var dst []byte
 	if v.numElements > 0 {
-		dst = make([]byte, 0, max(len(v.value)*2, 64))
+		dst = make([]byte, 0, estimateContainerJSONCap(len(v.value)))
 	}
 	return v.appendJSON(dst, 0)
 }
@@ -76,7 +86,7 @@ func estimateValueJSONCap(value []byte) int {
 	case BasicShortString:
 		return int(value[0]>>basicTypeBits) + 2
 	case BasicObject, BasicArray:
-		return max(len(value)*2, 64)
+		return estimateContainerJSONCap(len(value))
 	case BasicPrimitive:
 		switch primitiveTypeFromHeader(value[0]) {
 		case PrimitiveNull, PrimitiveBoolTrue:

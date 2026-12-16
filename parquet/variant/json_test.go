@@ -17,6 +17,8 @@
 package variant
 
 import (
+	"encoding/json"
+	"fmt"
 	"math"
 	"testing"
 
@@ -272,4 +274,84 @@ func TestMarshalJSONZeroAndCorruptValues(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "maximum nesting depth exceeded")
 	})
+}
+
+func TestEstimateContainerJSONCapAndOversizedFailFast(t *testing.T) {
+	assert.Equal(t, 64, estimateContainerJSONCap(0))
+	assert.Equal(t, 64, estimateContainerJSONCap(32))
+	assert.Equal(t, 200, estimateContainerJSONCap(100))
+	assert.Equal(t, maxInitialContainerJSONCap-2, estimateContainerJSONCap(maxInitialContainerJSONCap/2-1))
+	assert.Equal(t, maxInitialContainerJSONCap, estimateContainerJSONCap(maxInitialContainerJSONCap/2))
+	assert.Equal(t, maxInitialContainerJSONCap, estimateContainerJSONCap(10<<20))
+	assert.Equal(t, maxInitialContainerJSONCap, estimateContainerJSONCap(math.MaxInt))
+
+	var b Builder
+	require.NoError(t, b.Append([]any{math.NaN(), make([]byte, 2<<20)}))
+	v, err := b.Build()
+	require.NoError(t, err)
+	require.Greater(t, len(v.Bytes()), 2<<20)
+
+	_, err = v.MarshalJSON()
+	require.Error(t, err)
+
+	arr := v.Value().(ArrayValue)
+	_, err = arr.MarshalJSON()
+	require.Error(t, err)
+}
+
+func TestMarshalJSONContainerSizeBoundaries(t *testing.T) {
+	for _, n := range []int{31, 32, 255, 256, 257} {
+		t.Run(fmt.Sprintf("object_reverse_keys_%d", n), func(t *testing.T) {
+			var b Builder
+			start := b.Offset()
+			fields := make([]FieldEntry, 0, n)
+			expected := make(map[string]any, n)
+			for i := n - 1; i >= 0; i-- {
+				k := fmt.Sprintf("k%03d", i)
+				fields = append(fields, b.NextField(start, k))
+				require.NoError(t, b.AppendInt(int64(i)))
+				expected[k] = i
+			}
+			require.NoError(t, b.FinishObject(start, fields))
+			v, err := b.Build()
+			require.NoError(t, err)
+
+			want, err := json.Marshal(expected)
+			require.NoError(t, err)
+
+			got, err := v.MarshalJSON()
+			require.NoError(t, err)
+			assert.Equal(t, string(want), string(got))
+
+			obj := v.Value().(ObjectValue)
+			objGot, err := obj.MarshalJSON()
+			require.NoError(t, err)
+			assert.Equal(t, string(want), string(objGot))
+		})
+	}
+
+	for _, n := range []int{255, 256} {
+		t.Run(fmt.Sprintf("array_%d", n), func(t *testing.T) {
+			expected := make([]int, n)
+			for i := range n {
+				expected[i] = i
+			}
+			var b Builder
+			require.NoError(t, b.Append(expected))
+			v, err := b.Build()
+			require.NoError(t, err)
+
+			want, err := json.Marshal(expected)
+			require.NoError(t, err)
+
+			got, err := v.MarshalJSON()
+			require.NoError(t, err)
+			assert.Equal(t, string(want), string(got))
+
+			arr := v.Value().(ArrayValue)
+			arrGot, err := arr.MarshalJSON()
+			require.NoError(t, err)
+			assert.Equal(t, string(want), string(arrGot))
+		})
+	}
 }
