@@ -406,7 +406,12 @@ func TestReadRowGroupsCanceledDuringFinalColumn(t *testing.T) {
 			require.NoError(t, err)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			reader.Manifest.Fields[0].Field.Type = &cancelingExtensionType{cancel: cancel}
+			reader.Manifest.Fields[0].Field.Type = &cancelingExtensionType{
+				stableExtensionType: stableExtensionType{
+					ExtensionBase: arrow.ExtensionBase{Storage: arrow.PrimitiveTypes.Int32},
+				},
+				cancel: cancel,
+			}
 
 			table, err := reader.ReadTable(ctx)
 			if table != nil {
