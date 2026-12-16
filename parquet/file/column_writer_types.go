@@ -63,7 +63,8 @@ func (w *Int32ColumnChunkWriter) WriteBatchSpacedWithError(values []int32, defLe
 // WriteDictIndices writes indices into the dictionary already supplied to the encoder.
 func (w *Int32ColumnChunkWriter) WriteDictIndices(indices arrow.Array, defLevels, repLevels []int16) (err error) {
 	defer recoverDictIndexError(&err)
-	return w.writeDictIndices(indices, defLevels, repLevels)
+	w.writeDictIndices(indices, defLevels, repLevels)
+	return nil
 }
 
 // Int64ColumnChunkWriter writes Int64 columns.
@@ -97,7 +98,8 @@ func (w *Int64ColumnChunkWriter) WriteBatchSpacedWithError(values []int64, defLe
 // WriteDictIndices writes indices into the dictionary already supplied to the encoder.
 func (w *Int64ColumnChunkWriter) WriteDictIndices(indices arrow.Array, defLevels, repLevels []int16) (err error) {
 	defer recoverDictIndexError(&err)
-	return w.writeDictIndices(indices, defLevels, repLevels)
+	w.writeDictIndices(indices, defLevels, repLevels)
+	return nil
 }
 
 // Int96ColumnChunkWriter writes Int96 columns.
@@ -131,7 +133,8 @@ func (w *Int96ColumnChunkWriter) WriteBatchSpacedWithError(values []parquet.Int9
 // WriteDictIndices writes indices into the dictionary already supplied to the encoder.
 func (w *Int96ColumnChunkWriter) WriteDictIndices(indices arrow.Array, defLevels, repLevels []int16) (err error) {
 	defer recoverDictIndexError(&err)
-	return w.writeDictIndices(indices, defLevels, repLevels)
+	w.writeDictIndices(indices, defLevels, repLevels)
+	return nil
 }
 
 // Float32ColumnChunkWriter writes Float32 columns.
@@ -165,7 +168,8 @@ func (w *Float32ColumnChunkWriter) WriteBatchSpacedWithError(values []float32, d
 // WriteDictIndices writes indices into the dictionary already supplied to the encoder.
 func (w *Float32ColumnChunkWriter) WriteDictIndices(indices arrow.Array, defLevels, repLevels []int16) (err error) {
 	defer recoverDictIndexError(&err)
-	return w.writeDictIndices(indices, defLevels, repLevels)
+	w.writeDictIndices(indices, defLevels, repLevels)
+	return nil
 }
 
 // Float64ColumnChunkWriter writes Float64 columns.
@@ -199,7 +203,8 @@ func (w *Float64ColumnChunkWriter) WriteBatchSpacedWithError(values []float64, d
 // WriteDictIndices writes indices into the dictionary already supplied to the encoder.
 func (w *Float64ColumnChunkWriter) WriteDictIndices(indices arrow.Array, defLevels, repLevels []int16) (err error) {
 	defer recoverDictIndexError(&err)
-	return w.writeDictIndices(indices, defLevels, repLevels)
+	w.writeDictIndices(indices, defLevels, repLevels)
+	return nil
 }
 
 // BooleanColumnChunkWriter writes Boolean columns.
@@ -236,7 +241,8 @@ func (w *BooleanColumnChunkWriter) WriteBatchSpacedWithError(values []bool, defL
 // WriteDictIndices writes indices into the dictionary already supplied to the encoder.
 func (w *BooleanColumnChunkWriter) WriteDictIndices(indices arrow.Array, defLevels, repLevels []int16) (err error) {
 	defer recoverDictIndexError(&err)
-	return w.writeDictIndices(indices, defLevels, repLevels)
+	w.writeDictIndices(indices, defLevels, repLevels)
+	return nil
 }
 
 // ByteArrayColumnChunkWriter writes ByteArray columns.
@@ -270,7 +276,8 @@ func (w *ByteArrayColumnChunkWriter) WriteBatchSpacedWithError(values []parquet.
 // WriteDictIndices writes indices into the dictionary already supplied to the encoder.
 func (w *ByteArrayColumnChunkWriter) WriteDictIndices(indices arrow.Array, defLevels, repLevels []int16) (err error) {
 	defer recoverDictIndexError(&err)
-	return w.writeDictIndices(indices, defLevels, repLevels)
+	w.writeDictIndices(indices, defLevels, repLevels)
+	return nil
 }
 
 // FixedLenByteArrayColumnChunkWriter writes FixedLenByteArray columns.
@@ -310,7 +317,8 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchSpacedWithError(values []
 // WriteDictIndices writes indices into the dictionary already supplied to the encoder.
 func (w *FixedLenByteArrayColumnChunkWriter) WriteDictIndices(indices arrow.Array, defLevels, repLevels []int16) (err error) {
 	defer recoverDictIndexError(&err)
-	return w.writeDictIndices(indices, defLevels, repLevels)
+	w.writeDictIndices(indices, defLevels, repLevels)
+	return nil
 }
 
 // WriteBitmapBatch writes boolean values directly from a bitmap without converting to []bool.
@@ -605,7 +613,8 @@ func recoverDictIndexError(err *error) {
 	}
 }
 
-func (w *columnWriter) writeDictIndices(indices arrow.Array, defLevels, repLevels []int16) error {
+// writeDictIndices panics on failure. WriteDictIndices turns that into an error.
+func (w *columnWriter) writeDictIndices(indices arrow.Array, defLevels, repLevels []int16) {
 	valueOffset := int64(0)
 	length := len(defLevels)
 	if defLevels == nil {
@@ -649,8 +658,6 @@ func (w *columnWriter) writeDictIndices(indices arrow.Array, defLevels, repLevel
 
 		valueOffset += info.numSpaced()
 	})
-
-	return nil
 }
 
 // Keep the concrete statistics type in the assertion so a mismatched
@@ -663,6 +670,7 @@ type valueStatistics[T parquet.ColumnTypes] interface {
 func writeValues[S valueStatistics[T], T parquet.ColumnTypes](w *columnWriter, values []T, numNulls int64) {
 	w.currentEncoder.(encoding.Encoder[T]).Put(values)
 	if w.geoStatistics != nil {
+		// Only BYTE_ARRAY columns have geospatial statistics.
 		w.geoStatistics.Update(any(values).([]parquet.ByteArray))
 	}
 	if w.pageStatistics != nil {
@@ -680,6 +688,7 @@ func writeValuesSpaced[S valueStatistics[T], T parquet.ColumnTypes](w *columnWri
 		w.currentEncoder.(encoding.Encoder[T]).Put(spacedValues)
 	}
 	if w.geoStatistics != nil {
+		// Only BYTE_ARRAY columns have geospatial statistics.
 		values := any(spacedValues).([]parquet.ByteArray)
 		if len(spacedValues) != int(numRead) {
 			w.geoStatistics.UpdateSpaced(values, validBits, validBitsOffset)
