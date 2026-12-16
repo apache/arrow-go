@@ -35,7 +35,7 @@ import (
 )
 
 // ValidateViewMetadata checks offset/length bounds, buffer layout (including
-// header buffer coverage when length > 0), and validity bitmap consistency for
+// header buffer coverage when length > 0), and validity bitmap bounds for
 // a BinaryView or StringView ArrayData.
 func ValidateViewMetadata(data arrow.ArrayData) ([]*memory.Buffer, []arrow.ViewHeader, []byte, int, error) {
 	offset, n := data.Offset(), data.Len()
@@ -77,12 +77,6 @@ func ViewHeaderBytes(dataBufs []*memory.Buffer, h *arrow.ViewHeader) ([]byte, er
 		return nil, fmt.Errorf("%w: negative view header length %d", arrow.ErrInvalid, length)
 	}
 	if h.IsInline() {
-		raw := (*[arrow.ViewHeaderSizeBytes]byte)(unsafe.Pointer(h))
-		for _, b := range raw[4+length:] {
-			if b != 0 {
-				return nil, fmt.Errorf("%w: inline view header has non-zero padding byte", arrow.ErrInvalid)
-			}
-		}
 		return h.InlineBytes(), nil
 	}
 	bufIdx := int(h.BufferIndex())
@@ -95,12 +89,7 @@ func ViewHeaderBytes(dataBufs []*memory.Buffer, h *arrow.ViewHeader) ([]byte, er
 		return nil, fmt.Errorf("%w: view header slice [%d:%d] out of range for buffer of length %d",
 			arrow.ErrInvalid, boff, int64(boff)+int64(length), len(dataBuf))
 	}
-	v := dataBuf[boff : boff+length]
-	if [arrow.ViewPrefixLen]byte(v[:arrow.ViewPrefixLen]) != h.Prefix() {
-		return nil, fmt.Errorf("%w: view header prefix %x does not match data %x",
-			arrow.ErrInvalid, h.Prefix(), v[:arrow.ViewPrefixLen])
-	}
-	return v, nil
+	return dataBuf[boff : boff+length], nil
 }
 
 func viewHeaderBytesUnchecked(bufs []*memory.Buffer, h *arrow.ViewHeader) []byte {
@@ -121,7 +110,7 @@ func ValidateUTF8ViewData(data arrow.ArrayData) (int, error) {
 		return 0, err
 	}
 	n := data.Len()
-	if n == 0 || nulls == n {
+	if n == 0 {
 		return nulls, nil
 	}
 	offset := int64(data.Offset())
@@ -145,7 +134,7 @@ func copyValidityBitmap(mem memory.Allocator, validity []byte, offset, n int) *m
 }
 
 // ValidateValidityBitmap checks offset/length bounds, bitmap length, and null
-// count consistency. When nulls == 0 or buf is empty, it returns a nil slice.
+// count bounds. When nulls == 0 or buf is empty, it returns a nil slice.
 func ValidateValidityBitmap(buf []byte, off, length, cachedNulls int) ([]byte, int, error) {
 	if off < 0 || length < 0 || off > math.MaxInt-length {
 		return nil, 0, fmt.Errorf("%w: invalid validity offset %d or length %d", arrow.ErrInvalid, off, length)
@@ -163,14 +152,14 @@ func ValidateValidityBitmap(buf []byte, off, length, cachedNulls int) ([]byte, i
 	if cachedNulls < array.UnknownNullCount || cachedNulls > length {
 		return nil, 0, fmt.Errorf("%w: null count %d out of range for length %d", arrow.ErrInvalid, cachedNulls, length)
 	}
-	actualNulls := length - bitutil.CountSetBits(buf, off, length)
-	if cachedNulls != array.UnknownNullCount && cachedNulls != actualNulls {
-		return nil, 0, fmt.Errorf("%w: null count %d does not match validity bitmap null count %d", arrow.ErrInvalid, cachedNulls, actualNulls)
+	nulls := cachedNulls
+	if nulls == array.UnknownNullCount {
+		nulls = length - bitutil.CountSetBits(buf, off, length)
 	}
-	if actualNulls == 0 {
+	if nulls == 0 {
 		return nil, 0, nil
 	}
-	return buf, actualNulls, nil
+	return buf, nulls, nil
 }
 
 // sliceOrReuseBuffer returns a zero-copy view of [minOff, maxEnd) in buf.
@@ -185,9 +174,12 @@ func sliceOrReuseBuffer(buf *memory.Buffer, values []byte, minOff, maxEnd int64)
 	return memory.SliceBuffer(buf, int(minOff), int(maxEnd-minOff)), true
 }
 
-// MaxViewHeaderCount leaves headroom for Buffer.Reserve's 64-byte rounding and
+// MaxAllocBytes leaves headroom for Buffer.Reserve's 64-byte rounding and
 // GoAllocator's 64-byte alignment padding so 32-bit int allocations cannot overflow.
-const MaxViewHeaderCount = (math.MaxInt - 127) / arrow.ViewHeaderSizeBytes
+const (
+	MaxAllocBytes      = math.MaxInt - 127
+	MaxViewHeaderCount = MaxAllocBytes / arrow.ViewHeaderSizeBytes
+)
 
 // AllocViewHeaders allocates a zeroed buffer sized for n ViewHeaders.
 func AllocViewHeaders(n int, mem memory.Allocator) (*memory.Buffer, []arrow.ViewHeader, error) {
@@ -236,7 +228,7 @@ func checkedSpanOffsets[OffsetT int32 | int64](input *exec.ArraySpan) ([]OffsetT
 func copyOutOfLineFallback(mem memory.Allocator, inType, outType arrow.DataType,
 	outOfLineBytes int64, headers []arrow.ViewHeader, validity []byte,
 	start, end int, valueAt func(int) []byte) (*memory.Buffer, bool, error) {
-	if outOfLineBytes > math.MaxInt32 {
+	if outOfLineBytes > math.MaxInt32 || outOfLineBytes > int64(MaxAllocBytes) {
 		return nil, false, errOutOfLineLimit(inType, outType, outOfLineBytes)
 	}
 	dataBuf := memory.NewResizableBuffer(mem)
@@ -378,6 +370,13 @@ func validateFixedSizeBinaryBounds(input *exec.ArraySpan, byteWidth int, srcVali
 		for lastValid >= firstValid && bitutil.BitIsNotSet(srcValidity, off+lastValid) {
 			lastValid--
 		}
+		if firstValid > lastValid {
+			return fixedSizeBinaryBounds{
+				byteWidth:  byteWidth,
+				firstValid: firstValid,
+				lastValid:  lastValid,
+			}, nil
+		}
 	}
 
 	widthU := uint64(byteWidth)
@@ -404,6 +403,9 @@ func castFixedSizeBinaryToView(input *exec.ArraySpan, outType arrow.DataType, me
 	headers []arrow.ViewHeader, validity []byte, bounds fixedSizeBinaryBounds, validateUTF8, allowCopy bool) (*memory.Buffer, bool, error) {
 	byteWidth := bounds.byteWidth
 	firstValid, lastValid := bounds.firstValid, bounds.lastValid
+	if firstValid > lastValid {
+		return nil, false, nil
+	}
 	minOff, maxEnd := bounds.minOff, bounds.maxEnd
 	width := int64(byteWidth)
 	widthU := uint64(byteWidth)
@@ -641,8 +643,7 @@ func CastViewToBinaryData[OffsetT int32 | int64](mem memory.Allocator, data arro
 		return nil, fmt.Errorf("%w: failed casting from %s to %s: input array too large",
 			arrow.ErrInvalid, data.DataType(), toType)
 	}
-	maxInt := int64(^uint(0) >> 1)
-	if totalBytes > maxInt {
+	if totalBytes > int64(MaxAllocBytes) {
 		return nil, fmt.Errorf("%w: failed casting from %s to %s: output data buffer too large for this platform",
 			arrow.ErrInvalid, data.DataType(), toType)
 	}

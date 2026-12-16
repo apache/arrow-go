@@ -1029,74 +1029,6 @@ func TestCastBinaryAndDictToViewInvalidMetadata(t *testing.T) {
 				return array.NewDataWithDictionary(dictType, 1, []*memory.Buffer{nil, idxBuf}, 0, 0, badDict)
 			},
 		},
-		{
-			name: "binary/contradictory-nulln-hides-invalid-utf8",
-			data: func() arrow.ArrayData {
-				validBmp := memory.NewBufferBytes([]byte{0x01})
-				badUTF8 := memory.NewBufferBytes([]byte{0xff})
-				return array.NewData(arrow.BinaryTypes.Binary, 1, []*memory.Buffer{validBmp, offBuf, badUTF8}, nil, 1, 0)
-			},
-		},
-		{
-			name: "binary/contradictory-zero-nulln-with-null-bit",
-			data: func() arrow.ArrayData {
-				nullBmp := memory.NewBufferBytes([]byte{0x00})
-				return array.NewData(arrow.BinaryTypes.Binary, 1, []*memory.Buffer{nullBmp, offBuf, valBuf}, nil, 0, 0)
-			},
-		},
-		{
-			name: "dict/contradictory-index-nulln-hides-invalid-utf8",
-			data: func() arrow.ArrayData {
-				validBmp := memory.NewBufferBytes([]byte{0x01})
-				badUTF8 := memory.NewBufferBytes([]byte{0xff})
-				binDict := array.NewData(arrow.BinaryTypes.Binary, 1, []*memory.Buffer{nil, offBuf, badUTF8}, nil, 0, 0)
-				defer binDict.Release()
-				binDictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.Binary}
-				return array.NewDataWithDictionary(binDictType, 1, []*memory.Buffer{validBmp, idxBuf}, 1, 0, binDict)
-			},
-		},
-		{
-			name: "dict/contradictory-values-nulln-hides-invalid-utf8",
-			data: func() arrow.ArrayData {
-				validBmp := memory.NewBufferBytes([]byte{0x01})
-				badUTF8 := memory.NewBufferBytes([]byte{0xff})
-				binDict := array.NewData(arrow.BinaryTypes.Binary, 1, []*memory.Buffer{validBmp, offBuf, badUTF8}, nil, 1, 0)
-				defer binDict.Release()
-				binDictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.Binary}
-				return array.NewDataWithDictionary(binDictType, 1, []*memory.Buffer{nil, idxBuf}, 0, 0, binDict)
-			},
-		},
-		{
-			name: "dict/view-malformed-inline-padding",
-			data: func() arrow.ArrayData {
-				var hdr [1]arrow.ViewHeader
-				hdr[0].SetBytes([]byte("abc"))
-				raw := append([]byte(nil), arrow.ViewHeaderTraits.CastToBytes(hdr[:])...)
-				raw[10] = 0xff // non-zero trailing inline padding
-				hdrBuf := memory.NewBufferBytes(raw)
-				viewDict := array.NewData(arrow.BinaryTypes.BinaryView, 1, []*memory.Buffer{nil, hdrBuf}, nil, 0, 0)
-				defer viewDict.Release()
-				viewDictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.BinaryView}
-				return array.NewDataWithDictionary(viewDictType, 1, []*memory.Buffer{nil, idxBuf}, 0, 0, viewDict)
-			},
-		},
-		{
-			name: "dict/view-malformed-prefix",
-			data: func() arrow.ArrayData {
-				val := []byte("0123456789abcdef")
-				var hdr [1]arrow.ViewHeader
-				hdr[0].SetBytes(val)
-				hdr[0].SetIndexOffset(0, 0)
-				raw := append([]byte(nil), arrow.ViewHeaderTraits.CastToBytes(hdr[:])...)
-				copy(raw[4:8], "XXXX") // mismatched 4-byte prefix
-				hdrBuf := memory.NewBufferBytes(raw)
-				dataBuf := memory.NewBufferBytes(val)
-				viewDict := array.NewData(arrow.BinaryTypes.BinaryView, 1, []*memory.Buffer{nil, hdrBuf, dataBuf}, nil, 0, 0)
-				defer viewDict.Release()
-				viewDictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.BinaryView}
-				return array.NewDataWithDictionary(viewDictType, 1, []*memory.Buffer{nil, idxBuf}, 0, 0, viewDict)
-			},
-		},
 	}
 
 	for _, chunkSize := range []int64{0, 1} {
@@ -1114,10 +1046,6 @@ func TestCastBinaryAndDictToViewInvalidMetadata(t *testing.T) {
 				defer d.Release()
 				_, err := compute.CastDatum(runCtx, &compute.ArrayDatum{Value: d}, compute.SafeCastOptions(arrow.BinaryTypes.StringView))
 				assert.ErrorIs(t, err, arrow.ErrInvalid)
-				if strings.HasPrefix(tc.name, "dict/view-malformed-") {
-					_, err = compute.CastDatum(runCtx, &compute.ArrayDatum{Value: d}, compute.SafeCastOptions(arrow.BinaryTypes.BinaryView))
-					assert.ErrorIs(t, err, arrow.ErrInvalid)
-				}
 			})
 		}
 	}
@@ -1586,7 +1514,8 @@ func TestCastViewToViewInvalidMetadataNoUTF8Check(t *testing.T) {
 		{"empty-nonzero-nulln", array.NewData(arrow.BinaryTypes.StringView, 0, []*memory.Buffer{nil, nil}, nil, 1, 0)},
 		{"nonempty-nil-headers", array.NewData(arrow.BinaryTypes.StringView, 1, []*memory.Buffer{nil, nil}, nil, 0, 0)},
 		{"nonempty-truncated-headers", array.NewData(arrow.BinaryTypes.StringView, 1, []*memory.Buffer{nil, shortHdrBuf}, nil, 0, 0)},
-		{"contradictory-nulln", array.NewData(arrow.BinaryTypes.StringView, 2, []*memory.Buffer{allValidBmp, hdr2Buf}, nil, 2, 0)},
+		{"nulln-exceeds-len", array.NewData(arrow.BinaryTypes.StringView, 2, []*memory.Buffer{allValidBmp, hdr2Buf}, nil, 3, 0)},
+		{"nulln-below-unknown", array.NewData(arrow.BinaryTypes.StringView, 2, []*memory.Buffer{allValidBmp, hdr2Buf}, nil, -2, 0)},
 	} {
 		defer tc.data.Release()
 		for _, toType := range []arrow.DataType{arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.Binary} {
@@ -1600,5 +1529,83 @@ func TestCastViewToViewInvalidMetadataNoUTF8Check(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestCastViewSpecConformanceCompatibility(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	targets := []arrow.DataType{
+		arrow.BinaryTypes.StringView,
+		arrow.BinaryTypes.String,
+		arrow.BinaryTypes.Binary,
+		arrow.BinaryTypes.LargeBinary,
+		arrow.BinaryTypes.LargeString,
+	}
+
+	cases := []struct {
+		name string
+		want string
+		make func() *array.Data
+	}{
+		{
+			name: "nonzero-inline-padding",
+			want: "abc",
+			make: func() *array.Data {
+				var hdr [1]arrow.ViewHeader
+				hdr[0].SetBytes([]byte("abc"))
+				raw := append([]byte(nil), arrow.ViewHeaderTraits.CastToBytes(hdr[:])...)
+				raw[10] = 0xff // non-zero trailing inline padding (as from non-zeroing allocators)
+				return array.NewData(arrow.BinaryTypes.BinaryView, 1, []*memory.Buffer{nil, memory.NewBufferBytes(raw)}, nil, 0, 0)
+			},
+		},
+		{
+			name: "mismatched-out-of-line-prefix",
+			want: "0123456789abcdef",
+			make: func() *array.Data {
+				val := []byte("0123456789abcdef")
+				var hdr [1]arrow.ViewHeader
+				hdr[0].SetBytes(val)
+				hdr[0].SetIndexOffset(0, 0)
+				raw := append([]byte(nil), arrow.ViewHeaderTraits.CastToBytes(hdr[:])...)
+				copy(raw[4:8], "XXXX")
+				return array.NewData(arrow.BinaryTypes.BinaryView, 1, []*memory.Buffer{nil, memory.NewBufferBytes(raw), memory.NewBufferBytes(val)}, nil, 0, 0)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := tc.make()
+			defer data.Release()
+
+			inArr := array.NewBinaryViewData(data)
+			defer inArr.Release()
+			require.Error(t, inArr.ValidateFull())
+
+			for _, toType := range targets {
+				t.Run(toType.String(), func(t *testing.T) {
+					out, err := compute.CastArray(ctx, inArr, compute.SafeCastOptions(toType))
+					require.NoError(t, err)
+					defer out.Release()
+					assert.Equal(t, 1, out.Len())
+					assert.Equal(t, 0, out.NullN())
+					assert.Equal(t, tc.want, castBufferTestValue(out, 0))
+				})
+			}
+
+			dictArr := makeDictArray(mem, arrow.PrimitiveTypes.Int32, inArr, []int64{0}, []bool{true})
+			defer dictArr.Release()
+			for _, toType := range []arrow.DataType{arrow.BinaryTypes.StringView, arrow.BinaryTypes.BinaryView} {
+				t.Run("dict->"+toType.String(), func(t *testing.T) {
+					out, err := compute.CastArray(ctx, dictArr, compute.SafeCastOptions(toType))
+					require.NoError(t, err)
+					defer out.Release()
+					assert.Equal(t, tc.want, castBufferTestValue(out, 0))
+				})
+			}
+		})
 	}
 }

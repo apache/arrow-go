@@ -432,7 +432,7 @@ func (p *preparedDictView) materializeDictChunkToView(data arrow.ArrayData, idxT
 		validCount++
 		if !arrow.IsViewInline(len(v)) {
 			vlen := int64(len(v))
-			if vlen > math.MaxInt32-totalOutOfLine {
+			if vlen > min(int64(math.MaxInt32), int64(kernels.MaxAllocBytes))-totalOutOfLine {
 				firstDataErr = fmt.Errorf("cast from %s to %s: %w", dictData.DataType(), p.toType, kernels.ErrViewOutOfLineLimit)
 			} else {
 				totalOutOfLine += vlen
