@@ -167,6 +167,46 @@ func (ss *ScalarSetLookupSuite) TestIsInPrimitive() {
 	}
 }
 
+func (ss *ScalarSetLookupSuite) TestIsInBoolean() {
+	tests := []struct {
+		name     string
+		input    string
+		valueset string
+		expected string
+		matching compute.NullMatchingBehavior
+	}{
+		{"no nulls", `[true, false, true, false]`, `[false]`, `[false, true, false, true]`, compute.NullMatchingMatch},
+		{"nulls on left", `[true, null, false, null]`, `[true]`, `[true, false, false, false]`, compute.NullMatchingMatch},
+		{"nulls on right", `[true, false, null]`, `[true, null]`, `[true, false, true]`, compute.NullMatchingMatch},
+		{"nulls in both match", `[true, null, false, null]`, `[true, null]`, `[true, true, false, true]`, compute.NullMatchingMatch},
+		{"nulls in both skip", `[true, null, false, null]`, `[true, null]`, `[true, false, false, false]`, compute.NullMatchingSkip},
+		{"nulls in both emit null", `[true, null, false, null]`, `[true, null]`, `[true, null, false, null]`, compute.NullMatchingEmitNull},
+		{"nulls in both inconclusive", `[true, null, false, null]`, `[true, null]`, `[true, null, null, null]`, compute.NullMatchingInconclusive},
+		{"duplicates in right", `[true, false, null]`, `[null, true, true, null]`, `[true, false, true]`, compute.NullMatchingMatch},
+	}
+	for _, tt := range tests {
+		ss.Run(tt.name, func() {
+			ss.checkIsInFromJSON(arrow.FixedWidthTypes.Boolean, tt.input, tt.valueset, tt.expected, tt.matching)
+		})
+	}
+
+	ss.Run("sliced input and valueset", func() {
+		inputBase := ss.getArr(arrow.FixedWidthTypes.Boolean,
+			`[true, true, true, true, true, true, true, true, true, false, true]`)
+		defer inputBase.Release()
+		input := array.NewSlice(inputBase, 9, int64(inputBase.Len()))
+		defer input.Release()
+
+		vsBase := ss.getArr(arrow.FixedWidthTypes.Boolean,
+			`[true, true, true, true, true, true, true, true, true, false, false]`)
+		defer vsBase.Release()
+		valueSet := array.NewSlice(vsBase, 9, int64(vsBase.Len()))
+		defer valueSet.Release()
+
+		ss.checkIsIn(input, valueSet, `[true, false]`, compute.NullMatchingMatch)
+	})
+}
+
 func (ss *ScalarSetLookupSuite) TestDurationCasts() {
 	vals := ss.getArr(arrow.FixedWidthTypes.Duration_s, `[0, 1, 2]`)
 	defer vals.Release()
