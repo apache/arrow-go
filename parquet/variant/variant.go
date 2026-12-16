@@ -19,14 +19,11 @@ package variant
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
-	"maps"
 	"slices"
 	"strings"
-	"time"
 	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -347,11 +344,6 @@ type ArrayValue struct {
 	offsetStart uint64
 }
 
-// MarshalJSON implements the json.Marshaler interface for ArrayValue.
-func (v ArrayValue) MarshalJSON() ([]byte, error) {
-	return json.Marshal(slices.AppendSeq([]Value{}, v.Values()))
-}
-
 // Len returns the number of elements in the array.
 func (v ArrayValue) Len() uint32 { return v.numElements }
 
@@ -504,16 +496,6 @@ func (v ObjectValue) Values() iter.Seq2[string, Value] {
 			}
 		}
 	}
-}
-
-// MarshalJSON implements the json.Marshaler interface for ObjectValue.
-func (v ObjectValue) MarshalJSON() ([]byte, error) {
-	// for now we'll use a naive approach and just build a map
-	// then marshal it. This is not the most efficient way to do this
-	// but it is the simplest and most straightforward.
-	mapping := make(map[string]Value)
-	maps.Insert(mapping, v.Values())
-	return json.Marshal(mapping)
 }
 
 var NullValue = Value{meta: Metadata{data: EmptyMetadataBytes[:]}, value: []byte{0}}
@@ -988,7 +970,7 @@ func New(meta, value []byte) (Value, error) {
 }
 
 func (v Value) String() string {
-	b, _ := json.Marshal(v)
+	b, _ := v.MarshalJSON()
 	return string(b)
 }
 
@@ -1150,85 +1132,15 @@ func (v Value) Value() any {
 		}
 		return ""
 	case BasicObject:
-		valueHdr := (v.value[0] >> basicTypeBits)
-		fieldOffsetSz := (valueHdr & 0b11) + 1
-		fieldIdSz := ((valueHdr >> 2) & 0b11) + 1
-		isLarge := ((valueHdr >> 4) & 0b1) == 1
-
-		var nelemSize uint8 = 1
-		if isLarge {
-			nelemSize = 4
-		}
-
-		debug.Assert(len(v.value) >= int(1+nelemSize), "invalid object value: too short")
-		numElements := readLEU32(v.value[1 : 1+nelemSize])
-		idStart := uint64(1 + nelemSize)
-		offsetStart := idStart + uint64(numElements)*uint64(fieldIdSz)
-		dataStart := offsetStart + (uint64(numElements)+1)*uint64(fieldOffsetSz)
-
-		debug.Assert(dataStart <= uint64(len(v.value)), "invalid object value: dataStart out of range")
-		return ObjectValue{
-			value:       v.value,
-			meta:        v.meta,
-			numElements: numElements,
-			offsetStart: offsetStart,
-			dataStart:   dataStart,
-			idSize:      fieldIdSz,
-			offsetSize:  fieldOffsetSz,
-			idStart:     idStart,
-		}
+		obj, err := parseObjectHeader(v.meta, v.value)
+		debug.Assert(err == nil, "invalid object value")
+		return obj
 	case BasicArray:
-		valueHdr := (v.value[0] >> basicTypeBits)
-		fieldOffsetSz := (valueHdr & 0b11) + 1
-		isLarge := ((valueHdr >> 2) & 0b1) == 1
-
-		var (
-			sz          uint32
-			offsetStart uint64
-		)
-
-		if isLarge {
-			sz, offsetStart = readLEU32(v.value[1:5]), 5
-		} else {
-			sz, offsetStart = uint32(v.value[1]), 2
-		}
-
-		dataStart := offsetStart + (uint64(sz)+1)*uint64(fieldOffsetSz)
-		debug.Assert(dataStart <= uint64(len(v.value)), "invalid array value: dataStart out of range")
-		return ArrayValue{
-			value:       v.value,
-			meta:        v.meta,
-			numElements: sz,
-			dataStart:   dataStart,
-			offsetSize:  fieldOffsetSz,
-			offsetStart: offsetStart,
-		}
+		arr, err := parseArrayHeader(v.meta, v.value)
+		debug.Assert(err == nil, "invalid array value")
+		return arr
 	}
 
 	debug.Assert(false, "unsupported type")
 	return nil
-}
-
-// MarshalJSON implements the json.Marshaler interface for Value.
-func (v Value) MarshalJSON() ([]byte, error) {
-	result := v.Value()
-	switch t := result.(type) {
-	case arrow.Date32:
-		result = t.FormattedString()
-	case arrow.Timestamp:
-		switch primType := primitiveTypeFromHeader(v.value[0]); primType {
-		case PrimitiveTimestampMicros:
-			result = t.ToTime(arrow.Microsecond).Format("2006-01-02 15:04:05.999999Z0700")
-		case PrimitiveTimestampMicrosNTZ:
-			result = t.ToTime(arrow.Microsecond).In(time.Local).Format("2006-01-02 15:04:05.999999Z0700")
-		case PrimitiveTimestampNanos:
-			result = t.ToTime(arrow.Nanosecond).Format("2006-01-02 15:04:05.999999999Z0700")
-		case PrimitiveTimestampNanosNTZ:
-			result = t.ToTime(arrow.Nanosecond).In(time.Local).Format("2006-01-02 15:04:05.999999999Z0700")
-		}
-	case arrow.Time64:
-		result = t.ToTime(arrow.Microsecond).In(time.Local).Format("15:04:05.999999Z0700")
-	}
-
-	return json.Marshal(result)
 }

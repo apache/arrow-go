@@ -1,0 +1,233 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package variant
+
+import (
+	"math"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestMarshalJSONUnsortedAndDuplicateObjectKeys(t *testing.T) {
+	// Build a valid two-field object {"a": 1, "b": 2}, then mutate field IDs
+	// to construct non-spec unsorted and duplicate-key objects.
+	var b Builder
+	start := b.Offset()
+	fields := []FieldEntry{b.NextField(start, "a")}
+	require.NoError(t, b.AppendInt(1))
+	fields = append(fields, b.NextField(start, "b"))
+	require.NoError(t, b.AppendInt(2))
+	require.NoError(t, b.FinishObject(start, fields))
+	base, err := b.Build()
+	require.NoError(t, err)
+
+	t.Run("unsorted_keys", func(t *testing.T) {
+		raw := append([]byte(nil), base.Bytes()...)
+		// Swap field IDs (at bytes 2 and 3) and their offsets (at bytes 4 and 5)
+		// so the object stores ("b": 2, "a": 1) in descending key order.
+		raw[2], raw[3] = raw[3], raw[2]
+		raw[4], raw[5] = raw[5], raw[4]
+
+		v := Value{meta: base.Metadata(), value: raw}
+		out, err := v.MarshalJSON()
+		require.NoError(t, err)
+		assert.Equal(t, `{"a":1,"b":2}`, string(out))
+
+		obj := v.Value().(ObjectValue)
+		objOut, err := obj.MarshalJSON()
+		require.NoError(t, err)
+		assert.Equal(t, `{"a":1,"b":2}`, string(objOut))
+	})
+
+	t.Run("duplicate_keys_last_wins", func(t *testing.T) {
+		raw := append([]byte(nil), base.Bytes()...)
+		// Set second field ID equal to first ("a": 1, "a": 2); last-wins => {"a":2}.
+		raw[3] = raw[2]
+
+		v := Value{meta: base.Metadata(), value: raw}
+		out, err := v.MarshalJSON()
+		require.NoError(t, err)
+		assert.Equal(t, `{"a":2}`, string(out))
+
+		obj := v.Value().(ObjectValue)
+		objOut, err := obj.MarshalJSON()
+		require.NoError(t, err)
+		assert.Equal(t, `{"a":2}`, string(objOut))
+	})
+
+	t.Run("duplicate_keys_overwritten_nan_succeeds", func(t *testing.T) {
+		var nb Builder
+		nStart := nb.Offset()
+		nFields := []FieldEntry{nb.NextField(nStart, "a")}
+		require.NoError(t, nb.AppendFloat64(math.NaN()))
+		nFields = append(nFields, nb.NextField(nStart, "b"))
+		require.NoError(t, nb.AppendInt(2))
+		require.NoError(t, nb.FinishObject(nStart, nFields))
+		nanBase, err := nb.Build()
+		require.NoError(t, err)
+
+		// Rewrite second field ID to match first ("a": NaN, "a": 2); last-wins => {"a":2}.
+		raw := append([]byte(nil), nanBase.Bytes()...)
+		raw[3] = raw[2]
+
+		v := Value{meta: nanBase.Metadata(), value: raw}
+		out, err := v.MarshalJSON()
+		require.NoError(t, err)
+		assert.Equal(t, `{"a":2}`, string(out))
+	})
+
+	t.Run("non_monotonic_object_offsets", func(t *testing.T) {
+		raw := append([]byte(nil), base.Bytes()...)
+		// Swap field offsets while keeping keys sorted ("a", "b") so "a" points to 2 and "b" to 0.
+		raw[4], raw[5] = raw[5], raw[4]
+
+		v := Value{meta: base.Metadata(), value: raw}
+		out, err := v.MarshalJSON()
+		require.NoError(t, err)
+		assert.Equal(t, `{"a":2,"b":1}`, string(out))
+	})
+
+	t.Run("corrupt_field_id_returns_error", func(t *testing.T) {
+		raw := append([]byte(nil), base.Bytes()...)
+		raw[2] = 0xff
+
+		v := Value{meta: base.Metadata(), value: raw}
+		_, err := v.MarshalJSON()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not in metadata")
+	})
+}
+
+func TestMarshalJSONZeroAndCorruptValues(t *testing.T) {
+	t.Run("zero_value", func(t *testing.T) {
+		var zero Value
+		_, err := zero.MarshalJSON()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "empty")
+	})
+
+	t.Run("zero_object_and_array", func(t *testing.T) {
+		var obj ObjectValue
+		out, err := obj.MarshalJSON()
+		require.NoError(t, err)
+		assert.Equal(t, `{}`, string(out))
+
+		var arr ArrayValue
+		out, err = arr.MarshalJSON()
+		require.NoError(t, err)
+		assert.Equal(t, `[]`, string(out))
+	})
+
+	t.Run("truncated_array_element", func(t *testing.T) {
+		// Array with 1 element whose offset points to a truncated int64.
+		raw := []byte{
+			arrayHeader(false, 1),
+			1,    // numElements
+			0, 1, // offsets
+			primitiveHeader(PrimitiveInt64),
+		}
+		v := Value{meta: Metadata{data: EmptyMetadataBytes[:]}, value: raw}
+		_, err := v.MarshalJSON()
+		require.Error(t, err)
+	})
+
+	t.Run("truncated_object_field_does_not_read_next_field", func(t *testing.T) {
+		var b Builder
+		idA := b.AddKey("a")
+		idB := b.AddKey("b")
+		require.NoError(t, b.AppendNull())
+		built, err := b.Build()
+		require.NoError(t, err)
+
+		raw := []byte{
+			objectHeader(false, 1, 1),
+			2,                    // numElements
+			byte(idA), byte(idB), // field IDs
+			0, 2, 11, // offsets: field 0 in [0:2), field 1 in [2:11)
+			primitiveHeader(PrimitiveInt64), 0, // truncated int64 for "a"
+			primitiveHeader(PrimitiveInt64), 1, 0, 0, 0, 0, 0, 0, 0,
+		}
+		v := Value{meta: built.Metadata(), value: raw}
+		_, err = v.MarshalJSON()
+		require.Error(t, err)
+	})
+
+	t.Run("duplicate_physical_object_offsets", func(t *testing.T) {
+		var b Builder
+		idA := b.AddKey("a")
+		idB := b.AddKey("b")
+		require.NoError(t, b.AppendNull())
+		built, err := b.Build()
+		require.NoError(t, err)
+
+		raw := []byte{
+			objectHeader(false, 1, 1),
+			2,
+			byte(idA), byte(idB),
+			0, 0, 2, // duplicate physical offset 0
+			primitiveHeader(PrimitiveInt8), 1,
+		}
+		_, err = (Value{meta: built.Metadata(), value: raw}).MarshalJSON()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "duplicate field offset")
+	})
+
+	t.Run("empty_container_with_invalid_terminal_offset", func(t *testing.T) {
+		rawArr := []byte{
+			arrayHeader(false, 1),
+			0,  // numElements
+			99, // out-of-range terminal offset
+		}
+		vArr := Value{meta: Metadata{data: EmptyMetadataBytes[:]}, value: rawArr}
+		_, err := vArr.MarshalJSON()
+		require.Error(t, err)
+		arr, err := parseArrayHeader(vArr.meta, rawArr)
+		require.NoError(t, err)
+		_, err = arr.MarshalJSON()
+		require.Error(t, err)
+
+		rawObj := []byte{
+			objectHeader(false, 1, 1),
+			0,  // numElements
+			99, // out-of-range terminal offset
+		}
+		vObj := Value{meta: Metadata{data: EmptyMetadataBytes[:]}, value: rawObj}
+		_, err = vObj.MarshalJSON()
+		require.Error(t, err)
+		obj, err := parseObjectHeader(vObj.meta, rawObj)
+		require.NoError(t, err)
+		_, err = obj.MarshalJSON()
+		require.Error(t, err)
+	})
+
+	t.Run("excessive_nesting_returns_error", func(t *testing.T) {
+		var nested any = int64(1)
+		for range maxValidationDepth + 2 {
+			nested = []any{nested}
+		}
+		var b Builder
+		require.NoError(t, b.Append(nested))
+		v, err := b.Build()
+		require.NoError(t, err)
+
+		_, err = v.MarshalJSON()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "maximum nesting depth exceeded")
+	})
+}
