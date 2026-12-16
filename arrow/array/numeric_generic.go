@@ -141,11 +141,12 @@ func appendFloatValue(out []byte, v float64, bitSize int) []byte {
 		return append(out, `"-Inf"`...)
 	}
 	format := byte('f')
+	abs := math.Abs(v)
 	if bitSize == 32 {
-		if abs := float32(math.Abs(v)); abs != 0 && (abs < 1e-6 || abs >= 1e21) {
+		if a := float32(abs); a != 0 && (a < 1e-6 || a >= 1e21) {
 			format = 'e'
 		}
-	} else if abs := math.Abs(v); abs != 0 && (abs < 1e-6 || abs >= 1e21) {
+	} else if abs != 0 && (abs < 1e-6 || abs >= 1e21) {
 		format = 'e'
 	}
 	out = strconv.AppendFloat(out, v, format, -1, bitSize)
