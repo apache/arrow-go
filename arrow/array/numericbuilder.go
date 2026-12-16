@@ -524,6 +524,8 @@ func NewInt64Builder(mem memory.Allocator) *Int64Builder {
 	return b
 }
 
+func (b *Int64Builder) Type() arrow.DataType { return arrow.PrimitiveTypes.Int64 }
+
 // NewInt64Array creates a Int64 array from the memory buffers used by the builder and resets the Int64Builder
 // so it can be used to build a new array.
 func (b *Int64Builder) NewInt64Array() *Int64 {
@@ -539,6 +541,8 @@ func NewUint64Builder(mem memory.Allocator) *Uint64Builder {
 	initNumericBuilder(&b.numericBuilder, mem, arrow.PrimitiveTypes.Uint64, &uint64Parser)
 	return b
 }
+
+func (b *Uint64Builder) Type() arrow.DataType { return arrow.PrimitiveTypes.Uint64 }
 
 // NewUint64Array creates a Uint64 array from the memory buffers used by the builder and resets the Uint64Builder
 // so it can be used to build a new array.
@@ -556,6 +560,8 @@ func NewInt32Builder(mem memory.Allocator) *Int32Builder {
 	return b
 }
 
+func (b *Int32Builder) Type() arrow.DataType { return arrow.PrimitiveTypes.Int32 }
+
 // NewInt32Array creates a Int32 array from the memory buffers used by the builder and resets the Int32Builder
 // so it can be used to build a new array.
 func (b *Int32Builder) NewInt32Array() *Int32 {
@@ -571,6 +577,8 @@ func NewUint32Builder(mem memory.Allocator) *Uint32Builder {
 	initNumericBuilder(&b.numericBuilder, mem, arrow.PrimitiveTypes.Uint32, &uint32Parser)
 	return b
 }
+
+func (b *Uint32Builder) Type() arrow.DataType { return arrow.PrimitiveTypes.Uint32 }
 
 // NewUint32Array creates a Uint32 array from the memory buffers used by the builder and resets the Uint32Builder
 // so it can be used to build a new array.
@@ -588,6 +596,8 @@ func NewInt16Builder(mem memory.Allocator) *Int16Builder {
 	return b
 }
 
+func (b *Int16Builder) Type() arrow.DataType { return arrow.PrimitiveTypes.Int16 }
+
 // NewInt16Array creates a Int16 array from the memory buffers used by the builder and resets the Int16Builder
 // so it can be used to build a new array.
 func (b *Int16Builder) NewInt16Array() *Int16 {
@@ -603,6 +613,8 @@ func NewUint16Builder(mem memory.Allocator) *Uint16Builder {
 	initNumericBuilder(&b.numericBuilder, mem, arrow.PrimitiveTypes.Uint16, &uint16Parser)
 	return b
 }
+
+func (b *Uint16Builder) Type() arrow.DataType { return arrow.PrimitiveTypes.Uint16 }
 
 // NewUint16Array creates a Uint16 array from the memory buffers used by the builder and resets the Uint16Builder
 // so it can be used to build a new array.
@@ -620,6 +632,8 @@ func NewInt8Builder(mem memory.Allocator) *Int8Builder {
 	return b
 }
 
+func (b *Int8Builder) Type() arrow.DataType { return arrow.PrimitiveTypes.Int8 }
+
 // NewInt8Array creates a Int8 array from the memory buffers used by the builder and resets the Int8Builder
 // so it can be used to build a new array.
 func (b *Int8Builder) NewInt8Array() *Int8 {
@@ -635,6 +649,8 @@ func NewUint8Builder(mem memory.Allocator) *Uint8Builder {
 	initNumericBuilder(&b.numericBuilder, mem, arrow.PrimitiveTypes.Uint8, &uint8Parser)
 	return b
 }
+
+func (b *Uint8Builder) Type() arrow.DataType { return arrow.PrimitiveTypes.Uint8 }
 
 // NewUint8Array creates a Uint8 array from the memory buffers used by the builder and resets the Uint8Builder
 // so it can be used to build a new array.
@@ -652,6 +668,8 @@ func NewFloat64Builder(mem memory.Allocator) *Float64Builder {
 	return b
 }
 
+func (b *Float64Builder) Type() arrow.DataType { return arrow.PrimitiveTypes.Float64 }
+
 // NewFloat64Array creates a Float64 array from the memory buffers used by the builder and resets the Float64Builder
 // so it can be used to build a new array.
 func (b *Float64Builder) NewFloat64Array() *Float64 {
@@ -667,6 +685,8 @@ func NewFloat32Builder(mem memory.Allocator) *Float32Builder {
 	initNumericBuilder(&b.numericBuilder, mem, arrow.PrimitiveTypes.Float32, &float32Parser)
 	return b
 }
+
+func (b *Float32Builder) Type() arrow.DataType { return arrow.PrimitiveTypes.Float32 }
 
 // NewFloat32Array creates a Float32 array from the memory buffers used by the builder and resets the Float32Builder
 // so it can be used to build a new array.
@@ -684,6 +704,8 @@ func NewDate32Builder(mem memory.Allocator) *Date32Builder {
 	return b
 }
 
+func (b *Date32Builder) Type() arrow.DataType { return arrow.PrimitiveTypes.Date32 }
+
 // NewDate32Array creates a Date32 array from the memory buffers used by the builder and resets the Date32Builder
 // so it can be used to build a new array.
 func (b *Date32Builder) NewDate32Array() *Date32 {
@@ -699,6 +721,8 @@ func NewDate64Builder(mem memory.Allocator) *Date64Builder {
 	initNumericBuilder(&b.numericBuilder, mem, arrow.PrimitiveTypes.Date64, &date64Parser)
 	return b
 }
+
+func (b *Date64Builder) Type() arrow.DataType { return arrow.PrimitiveTypes.Date64 }
 
 // NewDate64Array creates a Date64 array from the memory buffers used by the builder and resets the Date64Builder
 // so it can be used to build a new array.
