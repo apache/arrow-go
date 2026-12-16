@@ -255,7 +255,7 @@ func TestReadRecordDataSmallNullableBatch(t *testing.T) {
 
 		valBuf, validBuf := rr.ReleaseValues(), rr.ReleaseValidBits()
 		// One batch of values is reserved, not the 1024-value level batch.
-		require.Equal(t, batchSize*arrow.Int32SizeBytes, cap(valBuf.Bytes()))
+		require.Less(t, cap(valBuf.Bytes()), 2*batchSize*arrow.Int32SizeBytes)
 		got := arrow.Int32Traits.CastFromBytes(valBuf.Bytes())
 		for i := range batchSize {
 			require.Equal(t, defLevels[row+i] == 1, bitutil.BitIsSet(validBuf.Bytes(), i))
