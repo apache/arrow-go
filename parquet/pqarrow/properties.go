@@ -115,14 +115,17 @@ func WithStoreSchema() WriterOption {
 	}
 }
 
-// WithFiniteVectorLogicalType enables experimental FINITE_VECTOR writes. The
-// option is off by default. A fixed-size list is eligible when its size is
-// positive and its elements are booleans, integers, floats, or decimals. Other
-// fixed-size lists are written as plain LIST. A present vector cannot contain
-// null elements, NaN, or infinity.
+// WithFiniteVectorLogicalType enables experimental FINITE_VECTOR writes for
+// every eligible fixed-size list in the file. The option is off by default.
+// A fixed-size list is eligible when its size is positive and its elements
+// are booleans, integers, floats, or decimals. Other fixed-size lists are
+// written as plain LIST. A present vector cannot contain null elements, NaN,
+// or infinity.
 //
-// Older Arrow Go versions that lack FINITE_VECTOR support cannot open files
-// containing this annotation and may panic when reading the schema.
+// Older Arrow Go versions may panic when reading an unrecognized FINITE_VECTOR
+// annotation. Arrow Go versions with the unknown logical type fix can skip
+// the annotation. Readers that honor the legacy LIST tag can read the column
+// as a plain list.
 func WithFiniteVectorLogicalType() WriterOption {
 	return func(c *config) {
 		c.props.writeFiniteVector = true
