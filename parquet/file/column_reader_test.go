@@ -1348,6 +1348,28 @@ func TestSeekToRowDictionaryAtDataPageOffset(t *testing.T) {
 	})
 }
 
+// parquet-java writes a V2 data page whose values are all null with an empty
+// (zero byte) compressed value section, which is not valid snappy input.
+func TestDataPageV2EmptyCompressedValues(t *testing.T) {
+	dir := os.Getenv("PARQUET_TEST_DATA")
+	if dir == "" {
+		dir = "../../parquet-testing/data"
+		t.Log("PARQUET_TEST_DATA not set, using ../../parquet-testing/data")
+	}
+	require.DirExists(t, dir)
+
+	fr, err := file.OpenParquetFile(filepath.Join(dir, "datapage_v2_empty_datapage.snappy.parquet"), false)
+	require.NoError(t, err)
+	defer fr.Close()
+	require.EqualValues(t, 1, fr.NumRows())
+
+	cr, err := fr.RowGroup(0).Column(0)
+	require.NoError(t, err)
+	maxDef := fr.MetaData().Schema.Column(0).MaxDefinitionLevel()
+	got := readRows[float32](t, cr.(*file.Float32ColumnChunkReader), 1, maxDef)
+	require.Equal(t, []*float32{nil}, got)
+}
+
 func sharedOffsetFile(t *testing.T, values []int32, pageIndex bool) []byte {
 	t.Helper()
 	sc := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
