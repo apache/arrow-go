@@ -552,6 +552,32 @@ func TestArrayApproxEqualFloats(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "f16-inf",
+			a1:   f16sFrom([]float64{1, math.Inf(1), math.Inf(-1)}),
+			a2:   f16sFrom([]float64{1, math.Inf(1), math.Inf(-1)}),
+			want: true,
+		},
+		{
+			name: "f16-inf-nan-ok",
+			a1:   f16sFrom([]float64{math.Inf(1), math.NaN()}),
+			a2:   f16sFrom([]float64{math.Inf(1), math.NaN()}),
+			opts: []array.EqualOption{array.WithNaNsEqual(true)},
+			want: true,
+		},
+		{
+			name: "f16-inf-sign",
+			a1:   f16sFrom([]float64{math.Inf(1)}),
+			a2:   f16sFrom([]float64{math.Inf(-1)}),
+			want: false,
+		},
+		{
+			name: "f16-inf-finite",
+			a1:   f16sFrom([]float64{math.Inf(1)}),
+			a2:   f16sFrom([]float64{65504}),
+			opts: []array.EqualOption{array.WithAbsTolerance(1)},
+			want: false,
+		},
+		{
 			name: "f32",
 			a1:   []float32{1, 2, 3, 4, 5, 6},
 			a2:   []float32{1, 2, 3, 4, 5, 6},

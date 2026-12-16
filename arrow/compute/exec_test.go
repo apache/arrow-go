@@ -648,3 +648,63 @@ func (c *CallScalarFuncSuite) TestScalarFunction() {
 func TestCallScalarFunctions(t *testing.T) {
 	suite.Run(t, new(CallScalarFuncSuite))
 }
+
+// A string view array whose values fill more than one data buffer, as the
+// builder makes once they pass its 32KB block size, must not panic in
+// exec.ArraySpan.SetMembers, which has room for a single data buffer.
+func TestCallFunctionMultiBufferViewInput(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := exec.WithAllocator(context.Background(), mem)
+
+	const n = 500
+	value := strings.Repeat("x", 100)
+	bldr := array.NewStringViewBuilder(mem)
+	defer bldr.Release()
+	nullsBldr := array.NewBooleanBuilder(mem)
+	defer nullsBldr.Release()
+	for i := 0; i < n; i++ {
+		if i%5 == 0 {
+			bldr.AppendNull()
+		} else {
+			bldr.Append(value)
+		}
+		nullsBldr.Append(i%5 == 0)
+	}
+	arr := bldr.NewArray()
+	defer arr.Release()
+	require.Greater(t, len(arr.Data().Buffers()), 3, "input must have more than one data buffer")
+	wantNulls := nullsBldr.NewArray()
+	defer wantNulls.Release()
+	chunked := arrow.NewChunked(arr.DataType(), []arrow.Array{arr, arr})
+	defer chunked.Release()
+
+	t.Run("is_null", func(t *testing.T) {
+		out, err := CallFunction(ctx, "is_null", nil, NewDatumWithoutOwning(arr))
+		require.NoError(t, err)
+		defer out.Release()
+		got := out.(*ArrayDatum).MakeArray()
+		defer got.Release()
+		require.Truef(t, array.Equal(wantNulls, got), "got %s", got)
+	})
+
+	t.Run("is_not_null chunked", func(t *testing.T) {
+		out, err := CallFunction(ctx, "is_not_null", nil, NewDatumWithoutOwning(chunked))
+		require.NoError(t, err)
+		defer out.Release()
+		require.Equal(t, int64(2*n), out.(ArrayLikeDatum).Len())
+	})
+
+	for _, in := range []Datum{NewDatumWithoutOwning(arr), NewDatumWithoutOwning(chunked)} {
+		t.Run("count "+in.Kind().String(), func(t *testing.T) {
+			out, err := CallFunction(ctx, "count", nil, in)
+			require.NoError(t, err)
+			defer out.Release()
+			want := int64(n - n/5)
+			if in.Kind() == KindChunked {
+				want *= 2
+			}
+			require.Equal(t, want, out.(*ScalarDatum).Value.(*scalar.Int64).Value)
+		})
+	}
+}

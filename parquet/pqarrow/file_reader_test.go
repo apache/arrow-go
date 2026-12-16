@@ -31,6 +31,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -250,6 +251,42 @@ func TestGetFieldReadersReleasesPartialReadersOnError(t *testing.T) {
 	require.Nil(t, readers)
 	require.Nil(t, resultSchema)
 	require.Zero(t, mem.CurrentAlloc())
+}
+
+func TestPartialVariantProjection(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: extensions.NewDefaultVariantType()}}, nil)
+	record, _, err := array.RecordFromJSON(mem, schema, strings.NewReader(`[{"v": {"a": 42}}]`))
+	require.NoError(t, err)
+	defer record.Release()
+
+	data := writeRecords(t, mem, nil, false, record)
+	pq, err := file.NewParquetReader(bytes.NewReader(data))
+	require.NoError(t, err)
+	defer pq.Close()
+	reader, err := pqarrow.NewFileReader(pq, pqarrow.ArrowReadProperties{}, mem)
+	require.NoError(t, err)
+
+	t.Run("all leaves", func(t *testing.T) {
+		table, err := reader.ReadRowGroups(context.Background(), []int{0, 1}, []int{0})
+		require.NoError(t, err)
+		defer table.Release()
+		require.True(t, arrow.TypeEqual(schema.Field(0).Type, table.Column(0).DataType()))
+	})
+
+	for i, name := range []string{"metadata", "value"} {
+		t.Run(name, func(t *testing.T) {
+			col, err := reader.GetFieldReader(context.Background(), 0, map[int]bool{i: true}, []int{0})
+			if col != nil {
+				defer col.Release()
+			}
+			require.ErrorIs(t, err, arrow.ErrInvalid)
+			require.ErrorContains(t, err, "arrow.parquet.variant")
+			require.ErrorContains(t, err, "select all storage columns")
+		})
+	}
 }
 
 func TestGetFieldReadersPrunesNestedFields(t *testing.T) {

@@ -196,6 +196,48 @@ func TestDecimalScalarStringCastUsesExactScaling(t *testing.T) {
 	assert.Equal(t, "...", past256.String(), "decimal256 String at scale 77")
 }
 
+func TestNumericScalarCastToDecimal(t *testing.T) {
+	uint64MaxType := &arrow.Decimal256Type{Precision: 22, Scale: 2}
+	uint64Max, err := scalar.ParseScalar(uint64MaxType, "18446744073709551615")
+	require.NoError(t, err)
+
+	casts := []struct {
+		in   scalar.Scalar
+		to   arrow.DataType
+		want scalar.Scalar
+	}{
+		{scalar.NewInt64Scalar(5), &arrow.Decimal128Type{Precision: 21, Scale: 2},
+			scalar.NewDecimal128Scalar(decimal128.FromI64(500), &arrow.Decimal128Type{Precision: 21, Scale: 2})},
+		{scalar.NewInt8Scalar(-7), &arrow.Decimal128Type{Precision: 5, Scale: 2},
+			scalar.NewDecimal128Scalar(decimal128.FromI64(-700), &arrow.Decimal128Type{Precision: 5, Scale: 2})},
+		{scalar.NewInt64Scalar(5), &arrow.Decimal128Type{Precision: 19, Scale: 0},
+			scalar.NewDecimal128Scalar(decimal128.FromI64(5), &arrow.Decimal128Type{Precision: 19, Scale: 0})},
+		{scalar.NewInt64Scalar(5), &arrow.Decimal256Type{Precision: 21, Scale: 2},
+			scalar.NewDecimal256Scalar(decimal256.FromI64(500), &arrow.Decimal256Type{Precision: 21, Scale: 2})},
+		{scalar.NewUint64Scalar(math.MaxUint64), uint64MaxType, uint64Max},
+	}
+	for _, tc := range casts {
+		got, err := tc.in.CastTo(tc.to)
+		require.NoError(t, err, "%s cast to %s", tc.in.DataType(), tc.to)
+		assertScalarsEqual(t, tc.want, got)
+	}
+
+	// The check is on the types, so these fail even though the values would fit.
+	for _, tc := range []struct {
+		in scalar.Scalar
+		to arrow.DataType
+	}{
+		{scalar.NewInt64Scalar(5), &arrow.Decimal128Type{Precision: 10, Scale: 2}},
+		{scalar.NewInt64Scalar(5), &arrow.Decimal256Type{Precision: 10, Scale: 2}},
+		{scalar.NewInt8Scalar(-7), &arrow.Decimal128Type{Precision: 4, Scale: 2}},
+		{scalar.NewInt64Scalar(500), &arrow.Decimal128Type{Precision: 10, Scale: -2}},
+		{scalar.NewInt64Scalar(500), &arrow.Decimal256Type{Precision: 10, Scale: -2}},
+	} {
+		_, err := tc.in.CastTo(tc.to)
+		assert.ErrorIs(t, err, arrow.ErrInvalid, "%s cast to %s", tc.in.DataType(), tc.to)
+	}
+}
+
 func TestDecimal32And64Scalars(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)

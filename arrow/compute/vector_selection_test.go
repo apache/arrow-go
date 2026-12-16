@@ -1174,7 +1174,7 @@ func (f *FilterKernelWithTable) filterWithArray(sc *arrow.Schema, values []strin
 	filterArr, _, _ := array.FromJSON(f.mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(filter))
 	defer filterArr.Release()
 
-	out, err := compute.Filter(context.TODO(), &compute.TableDatum{Value: tbl}, &compute.ArrayDatum{Value: filterArr.Data()}, opts)
+	out, err := compute.Filter(compute.WithAllocator(context.TODO(), f.mem), &compute.TableDatum{Value: tbl}, &compute.ArrayDatum{Value: filterArr.Data()}, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1192,7 +1192,7 @@ func (f *FilterKernelWithTable) filterWithChunked(sc *arrow.Schema, values, filt
 	f.Require().NoError(err)
 	defer filtChk.Release()
 
-	out, err := compute.Filter(context.TODO(), &compute.TableDatum{Value: tbl}, &compute.ChunkedDatum{Value: filtChk}, opts)
+	out, err := compute.Filter(compute.WithAllocator(context.TODO(), f.mem), &compute.TableDatum{Value: tbl}, &compute.ChunkedDatum{Value: filtChk}, opts)
 	if err != nil {
 		return nil, err
 	}

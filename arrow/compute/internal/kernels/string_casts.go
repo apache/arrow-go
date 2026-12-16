@@ -34,12 +34,21 @@ import (
 
 // validateUTF8Sequence walks non-null positions in bitmap and validates
 // the byte slice returned by valueAt against utf8.Valid. Shared skeleton
-// for validateUtf8, validateUtf8Fsb, and validateUtf8View so they stay
+// for validateUtf8, validateUtf8Fsb, and ValidateUTF8ViewData so they stay
 // consistent on iteration, error format, and null handling.
 func validateUTF8Sequence(bitmap []byte, off, n int64, valueAt func(pos int64) []byte) error {
+	return validateUTF8SequenceErr(bitmap, off, n, func(pos int64) ([]byte, error) {
+		return valueAt(pos), nil
+	})
+}
+
+func validateUTF8SequenceErr(bitmap []byte, off, n int64, valueAt func(pos int64) ([]byte, error)) error {
 	return bitutils.VisitBitBlocksShort(bitmap, off, n,
 		func(pos int64) error {
-			v := valueAt(pos)
+			v, err := valueAt(pos)
+			if err != nil {
+				return err
+			}
 			if !utf8.Valid(v) {
 				return fmt.Errorf("%w: invalid UTF8 bytes: %x", arrow.ErrInvalid, v)
 			}
@@ -47,13 +56,13 @@ func validateUTF8Sequence(bitmap []byte, off, n int64, valueAt func(pos int64) [
 		}, func() error { return nil })
 }
 
-// shouldValidateUTF8 reports whether a cast from input to output must
+// ShouldValidateUTF8 reports whether a cast from input to output must
 // reject invalid UTF-8 sequences in the input. Validation is required
 // only when the output is utf8, the input is not already known to be
 // utf8, and the caller has not opted into accepting invalid bytes via
 // CastOptions.AllowInvalidUtf8. Inputs that don't implement
 // BinaryDataType (e.g., FixedSizeBinary) are treated as non-utf8.
-func shouldValidateUTF8(input arrow.DataType, output arrow.BinaryDataType, allowInvalid bool) bool {
+func ShouldValidateUTF8(input arrow.DataType, output arrow.BinaryDataType, allowInvalid bool) bool {
 	if allowInvalid || !output.IsUtf8() {
 		return false
 	}
@@ -102,7 +111,7 @@ func CastBinaryToBinary[InOffsetsT, OutOffsetsT int32 | int64](ctx *exec.KernelC
 	opts := ctx.State.(CastState)
 	input := &batch.Values[0].Array
 
-	if shouldValidateUTF8(input.Type, out.Type.(arrow.BinaryDataType), opts.AllowInvalidUtf8) {
+	if ShouldValidateUTF8(input.Type, out.Type.(arrow.BinaryDataType), opts.AllowInvalidUtf8) {
 		if err := validateUtf8[InOffsetsT](input); err != nil {
 			return err
 		}
@@ -155,7 +164,7 @@ func CastFsbToBinary[OffsetsT int32 | int64](ctx *exec.KernelCtx, batch *exec.Ex
 	opts := ctx.State.(CastState)
 	input := &batch.Values[0].Array
 
-	if shouldValidateUTF8(input.Type, out.Type.(arrow.BinaryDataType), opts.AllowInvalidUtf8) {
+	if ShouldValidateUTF8(input.Type, out.Type.(arrow.BinaryDataType), opts.AllowInvalidUtf8) {
 		if err := validateUtf8Fsb(input); err != nil {
 			return err
 		}

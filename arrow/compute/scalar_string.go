@@ -69,37 +69,19 @@ var matchSubstringDoc = FunctionDoc{
 }
 
 // unaryStringFunc is a scalar function over a single string-like argument.
-// View inputs that carry more than one data buffer are coalesced before
-// execution, so kernel implementations can read out-of-line values from
-// Buffers[2]. Header-only kernels can skip this step.
+// View inputs that carry more than one data buffer are coalesced by
+// execInternal, except when only the view headers are needed.
 type unaryStringFunc struct {
 	ScalarFunction
 	skipViewCoalescing bool
 }
 
 func (fn *unaryStringFunc) Execute(ctx context.Context, opts FunctionOptions, args ...Datum) (Datum, error) {
-	if len(args) == 1 {
-		needsCoalescing := !fn.skipViewCoalescing
-		if input, ok := args[0].(ArrayLikeDatum); ok {
-			typ := input.Type()
-			if ext, ok := typ.(arrow.ExtensionType); ok {
-				typ = ext.StorageType()
-			}
-			// Dictionary decoding reads the payload before the length kernel runs.
-			needsCoalescing = needsCoalescing || typ.ID() == arrow.DICTIONARY
-		}
-		if needsCoalescing {
-			coalesced, err := coalesceMultiBufferViewDatum(ctx, args[0])
-			if err != nil {
-				return nil, err
-			}
-			if coalesced != nil {
-				defer coalesced.Release()
-				args = []Datum{coalesced}
-			}
-		}
-	}
 	return execInternal(ctx, fn, opts, -1, args...)
+}
+
+func (fn *unaryStringFunc) needsViewCoalescing() bool {
+	return !fn.skipViewCoalescing
 }
 
 func (fn *unaryStringFunc) DispatchBest(vals ...arrow.DataType) (exec.Kernel, error) {

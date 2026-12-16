@@ -462,6 +462,166 @@ func TestNewTruncatedBitmap(t *testing.T) {
 	assert.Equal(t, 8, bitutil.CountSetBits(result.Bytes(), 0, 8))
 }
 
+func TestNewTruncatedBitmapAlignedZeroCopy(t *testing.T) {
+	alloc := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer alloc.AssertSize(t, 0)
+
+	parent := memory.NewResizableBuffer(alloc)
+	parent.Resize(256)
+	defer parent.Release()
+	for i := range parent.Bytes() {
+		parent.Bytes()[i] = byte(0x81 | (i % 0x7f))
+	}
+
+	for _, tc := range []struct {
+		name     string
+		offset   int64
+		length   int64
+		zeroCopy bool
+		wantLen  int
+	}{
+		{"offset0_len512", 0, 512, true, 64},
+		{"offset8_len512", 8, 512, true, 64},
+		{"offset512_len1024", 512, 1024, true, 128},
+		{"offset1536_len512_exact_end", 1536, 512, true, 64},
+		{"unaligned_offset1_len512", 1, 512, false, 64},
+		{"partial_trailing_byte", 8, 509, false, 64},
+		{"non_64b_padded_offset8", 8, 8, false, 64},
+		{"zero_length", 512, 0, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeAlloc := alloc.CurrentAlloc()
+			res := newTruncatedBitmap(alloc, tc.offset, tc.length, parent)
+			defer res.Release()
+
+			assert.Equal(t, tc.wantLen, res.Len())
+			if tc.zeroCopy {
+				assert.Equal(t, beforeAlloc, alloc.CurrentAlloc())
+				assert.Same(t, parent, res.Parent())
+				assert.Same(t, &parent.Bytes()[tc.offset/8], &res.Bytes()[0])
+				assert.Equal(t, parent.Bytes()[tc.offset/8:tc.offset/8+tc.length/8], res.Bytes())
+				return
+			}
+			assert.Nil(t, res.Parent())
+			for i := range int(tc.length) {
+				assert.Equal(t, bitutil.BitIsSet(parent.Bytes(), int(tc.offset)+i), bitutil.BitIsSet(res.Bytes(), i))
+			}
+			if paddingBits := res.Len()*8 - int(tc.length); paddingBits > 0 {
+				assert.Zero(t, bitutil.CountSetBits(res.Bytes(), int(tc.length), paddingBits))
+			}
+		})
+	}
+}
+
+func TestIPCWriteSlicedAlignedBitmaps(t *testing.T) {
+	alloc := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer alloc.AssertSize(t, 0)
+
+	const totalRows = 2048
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "ints", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		{Name: "bools", Type: arrow.FixedWidthTypes.Boolean, Nullable: true},
+	}, nil)
+
+	buildBatch := func(mem memory.Allocator) arrow.RecordBatch {
+		ib, bb := array.NewInt32Builder(mem), array.NewBooleanBuilder(mem)
+		defer ib.Release()
+		defer bb.Release()
+		for i := range totalRows {
+			if i%7 == 0 {
+				ib.AppendNull()
+			} else {
+				ib.Append(int32(i))
+			}
+			if i%11 == 0 {
+				bb.AppendNull()
+			} else {
+				bb.Append(i%3 != 0)
+			}
+		}
+		ia, ba := ib.NewArray(), bb.NewArray()
+		defer ia.Release()
+		defer ba.Release()
+		return array.NewRecordBatch(schema, []arrow.Array{ia, ba}, totalRows)
+	}
+
+	assertRoundTrip := func(t *testing.T, batch arrow.RecordBatch, opts ...Option) {
+		t.Helper()
+		var wire bytes.Buffer
+		w := NewWriter(&wire, append([]Option{WithSchema(batch.Schema()), WithAllocator(alloc)}, opts...)...)
+		require.NoError(t, w.Write(batch))
+		require.NoError(t, w.Close())
+
+		r, err := NewReader(&wire, WithAllocator(alloc))
+		require.NoError(t, err)
+		defer r.Release()
+		require.True(t, r.Next())
+		assert.True(t, array.RecordEqual(batch, r.RecordBatch()))
+		assert.False(t, r.Next())
+		require.NoError(t, r.Err())
+	}
+
+	batch := buildBatch(alloc)
+	defer batch.Release()
+
+	for _, tc := range []struct {
+		name     string
+		offset   int64
+		length   int64
+		zeroCopy bool
+	}{
+		{"offset512_len512", 512, 512, true},
+		{"offset8_len512", 8, 512, true},
+		{"offset5_len512_unaligned", 5, 512, false},
+		{"offset512_len500_unpadded", 512, 500, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sliced := batch.NewSlice(tc.offset, tc.offset+tc.length)
+			defer sliced.Release()
+
+			payload, err := GetRecordBatchPayload(sliced, WithAllocator(alloc))
+			require.NoError(t, err)
+			defer payload.Release()
+
+			require.Len(t, payload.body, 4)
+			if tc.zeroCopy {
+				start := tc.offset / 8
+				assert.Same(t, &sliced.Column(0).Data().Buffers()[0].Bytes()[start], &payload.body[0].Bytes()[0])
+				assert.Same(t, &sliced.Column(1).Data().Buffers()[0].Bytes()[start], &payload.body[2].Bytes()[0])
+				assert.Same(t, &sliced.Column(1).Data().Buffers()[1].Bytes()[start], &payload.body[3].Bytes()[0])
+			} else {
+				assert.Nil(t, payload.body[0].Parent())
+				assert.Nil(t, payload.body[2].Parent())
+				assert.Nil(t, payload.body[3].Parent())
+			}
+			assertRoundTrip(t, sliced)
+		})
+	}
+
+	t.Run("compressed_aligned_slice", func(t *testing.T) {
+		sliced := batch.NewSlice(512, 512+1024)
+		defer sliced.Release()
+		assertRoundTrip(t, sliced, WithZstd())
+	})
+
+	t.Run("release_source_before_payload", func(t *testing.T) {
+		subAlloc := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer subAlloc.AssertSize(t, 0)
+
+		src := buildBatch(subAlloc)
+		sliced := src.NewSlice(512, 512+512)
+		payload, err := GetRecordBatchPayload(sliced, WithAllocator(subAlloc))
+		require.NoError(t, err)
+		wantVal := append([]byte(nil), sliced.Column(1).Data().Buffers()[1].Bytes()[64:128]...)
+		sliced.Release()
+		src.Release()
+
+		assert.Greater(t, subAlloc.CurrentAlloc(), 0)
+		assert.Equal(t, wantVal, payload.body[3].Bytes())
+		payload.Release()
+	})
+}
+
 func TestGetTruncatedBuffer(t *testing.T) {
 	assert.Nil(t, getTruncatedBuffer(0, 0, 1, nil), "input buffer is null")
 

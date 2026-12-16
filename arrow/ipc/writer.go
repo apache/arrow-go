@@ -1127,7 +1127,12 @@ func newTruncatedBitmap(mem memory.Allocator, offset, length int64, input *memor
 	minLength := paddedLength(bitutil.BytesForBits(length), kArrowAlignment)
 	switch {
 	case offset != 0 || minLength < int64(input.Len()):
-		// with a sliced array / non-zero offset, we must copy the bitmap
+		if offset >= 0 && length > 0 && offset%8 == 0 && length%(kArrowAlignment*8) == 0 {
+			start := offset / 8
+			if start+minLength <= int64(input.Len()) {
+				return memory.SliceBuffer(input, int(start), int(minLength))
+			}
+		}
 		buf := memory.NewResizableBuffer(mem)
 		buf.Resize(int(minLength))
 		bitutil.CopyBitmap(input.Bytes(), int(offset), int(length), buf.Bytes(), 0)

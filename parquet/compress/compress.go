@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 
+	internalcompress "github.com/apache/arrow-go/v18/parquet/internal/compress"
 	"github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 )
 
@@ -196,6 +197,21 @@ func (nocodec) CompressBound(len int64) int64 { return len }
 
 func init() {
 	codecs[Codecs.Uncompressed] = nocodec{}
+	internalcompress.IsNoCodec = func(c any) bool {
+		_, ok := c.(nocodec)
+		return ok
+	}
+	internalcompress.PreservesDecodeSrc = func(c any) bool {
+		// Every built-in codec listed here leaves src unmodified during
+		// Decode and DecodeWithError. Any future built-in codec that decodes
+		// in place must be excluded.
+		switch c.(type) {
+		case nocodec, snappyCodec, zstdCodec, gzipCodec, brotliCodec, lz4RawCodec:
+			return true
+		default:
+			return false
+		}
+	}
 }
 
 // GetCodec returns a Codec interface for the requested Compression type

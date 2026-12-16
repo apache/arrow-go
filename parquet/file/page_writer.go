@@ -41,7 +41,8 @@ type PageWriter interface {
 	// Closes the current page, flushing any buffered data pages/dictionary pages
 	// based on the input parameters. Subsequent calls have no effect.
 	Close(hasDict, fallback bool) error
-	// Write the provided datapage out to the underlying writer
+	// Write the provided datapage out to the underlying writer.
+	// The slice returned by page.Data() is only valid until WriteDataPage returns.
 	WriteDataPage(page DataPage) (int64, error)
 	// Write the provided dictionary page out to the underlying writer
 	WriteDictionaryPage(page *DictionaryPage) (int64, error)
