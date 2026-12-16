@@ -248,6 +248,104 @@ func TestPrimitiveVariants(t *testing.T) {
 	}
 }
 
+func TestValueRejectsTruncatedEncodedLengths(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value []byte
+	}{
+		{"long string", []byte{primitiveHeader(variant.PrimitiveString), 40, 0, 0, 0, 'a'}},
+		{"long string prefix", []byte{primitiveHeader(variant.PrimitiveString), 1, 0, 0}},
+		{"short string", []byte{(4 << 2) | uint8(variant.BasicShortString), 'a'}},
+		{"binary", []byte{primitiveHeader(variant.PrimitiveBinary), 40, 0, 0, 0, 'a'}},
+		{"binary prefix", []byte{primitiveHeader(variant.PrimitiveBinary), 1, 0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b variant.Builder
+			require.NoError(t, b.UnsafeAppendEncoded(tc.value))
+			v, err := b.Build()
+			require.NoError(t, err)
+			_, err = variant.NewWithMetadata(v.Metadata(), v.Bytes())
+			require.Error(t, err)
+			require.Panics(t, func() { _ = v.Value() })
+		})
+	}
+}
+
+func TestCompoundValuesRejectTruncatedEncodedLengths(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value []byte
+	}{
+		{"short string", []byte{(4 << 2) | uint8(variant.BasicShortString), 'a'}},
+		{"long string", []byte{primitiveHeader(variant.PrimitiveString), 4, 0, 0, 0, 'a'}},
+		{"binary", []byte{primitiveHeader(variant.PrimitiveBinary), 4, 0, 0, 0, 'a'}},
+		// Adding a uint32 maximum length or offset to the header size must not wrap on 32-bit.
+		{"oversized long string", []byte{primitiveHeader(variant.PrimitiveString), 0xff, 0xff, 0xff, 0xff}},
+		{"oversized binary", []byte{primitiveHeader(variant.PrimitiveBinary), 0xff, 0xff, 0xff, 0xff}},
+		{"oversized array", []byte{(3 << 2) | uint8(variant.BasicArray), 0, 0xff, 0xff, 0xff, 0xff}},
+		{"oversized object", []byte{(3 << 2) | uint8(variant.BasicObject), 0, 0xff, 0xff, 0xff, 0xff}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, layout := range []struct {
+				name        string
+				withSibling bool
+			}{
+				{"last child", false},
+				{"before another child", true},
+			} {
+				t.Run(layout.name, func(t *testing.T) {
+					var b variant.Builder
+					// Reuse a larger buffer so the last child has spare capacity.
+					require.NoError(t, b.AppendString(strings.Repeat("x", 64)))
+					b.Reset()
+
+					t.Run("array", func(t *testing.T) {
+						offsets := []int{b.NextElement(0)}
+						require.NoError(t, b.UnsafeAppendEncoded(tc.value))
+						if layout.withSibling {
+							offsets = append(offsets, b.NextElement(0))
+							require.NoError(t, b.AppendString("neighbor"))
+						}
+						require.NoError(t, b.FinishArray(0, offsets))
+						v, err := b.Build()
+						require.NoError(t, err)
+						arr := v.Value().(variant.ArrayValue)
+
+						// Check the bounds at extraction, without decoding the child.
+						require.Panics(t, func() { _, _ = arr.Value(0) })
+						require.Panics(t, func() {
+							for range arr.Values() {
+							}
+						})
+					})
+					b.Reset()
+
+					t.Run("object", func(t *testing.T) {
+						fields := []variant.FieldEntry{b.NextField(0, "z")}
+						require.NoError(t, b.UnsafeAppendEncoded(tc.value))
+						if layout.withSibling {
+							// The next physical field precedes "z" in key order.
+							fields = append(fields, b.NextField(0, "a"))
+							require.NoError(t, b.AppendString("neighbor"))
+						}
+						require.NoError(t, b.FinishObject(0, fields))
+						v, err := b.Build()
+						require.NoError(t, err)
+						obj := v.Value().(variant.ObjectValue)
+
+						require.Panics(t, func() { _, _ = obj.FieldAt(obj.NumElements() - 1) })
+						require.Panics(t, func() { _, _ = obj.ValueByKey("z") })
+						require.Panics(t, func() {
+							for range obj.Values() {
+							}
+						})
+					})
+				})
+			}
+		})
+	}
+}
+
 func primitiveHeader(p variant.PrimitiveType) uint8 {
 	return (uint8(p) << 2)
 }
@@ -852,6 +950,57 @@ func TestValidateObjectPhysicalOffsets(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tt.value, field.Value.Value())
 	}
+	out, err := json.Marshal(parsed)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"a":1,"b":2,"c":3}`, string(out))
+}
+
+func TestConcurrentUnorderedObjectLookup(t *testing.T) {
+	var b variant.Builder
+	start := b.Offset()
+	fields := []variant.FieldEntry{b.NextField(start, "c")}
+	require.NoError(t, b.AppendInt(3))
+	fields = append(fields, b.NextField(start, "a"))
+	require.NoError(t, b.AppendInt(1))
+	fields = append(fields, b.NextField(start, "b"))
+	require.NoError(t, b.AppendInt(2))
+	require.NoError(t, b.FinishObject(start, fields))
+	v, err := b.Build()
+	require.NoError(t, err)
+
+	parsed, err := variant.NewWithMetadata(v.Metadata(), v.Bytes())
+	require.NoError(t, err)
+	obj := parsed.Value().(variant.ObjectValue)
+	const workers = 16
+	startReads := make(chan struct{})
+	results := make(chan error, workers)
+	for range workers {
+		copyOfObject := obj
+		go func() {
+			<-startReads
+			for range 128 {
+				byKey, err := copyOfObject.ValueByKey("c")
+				if err != nil {
+					results <- err
+					return
+				}
+				byIndex, err := copyOfObject.FieldAt(1)
+				if err != nil {
+					results <- err
+					return
+				}
+				if byKey.Value.Value() != int8(3) || byIndex.Key != "b" || byIndex.Value.Value() != int8(2) {
+					results <- fmt.Errorf("unexpected fields: by key %v, by index %v", byKey, byIndex)
+					return
+				}
+			}
+			results <- nil
+		}()
+	}
+	close(startReads)
+	for range workers {
+		require.NoError(t, <-results)
+	}
 }
 
 func TestValidateObjectMetadataAndRanges(t *testing.T) {
@@ -1175,26 +1324,42 @@ func TestVariantJSONRoundTrip(t *testing.T) {
 }
 
 func TestObjectBinarySearch(t *testing.T) {
-	var b variant.Builder
-	start := b.Offset()
-	fields := make([]variant.FieldEntry, 32)
-	for i := 0; i < 32; i++ {
-		key := fmt.Sprintf("key%02d", i)
-		fields[i] = b.NextField(start, key)
-		require.NoError(t, b.AppendInt(int64(i)))
-	}
-	require.NoError(t, b.FinishObject(start, fields))
-	v, err := b.Build()
-	require.NoError(t, err)
+	const numFields = 32
+	for _, tc := range []struct {
+		name         string
+		reverseOrder bool
+	}{
+		{"ordered offsets", false},
+		{"unordered offsets", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b variant.Builder
+			fields := make([]variant.FieldEntry, numFields)
+			for i := range fields {
+				j := i
+				if tc.reverseOrder {
+					j = numFields - 1 - i
+				}
+				fields[i] = b.NextField(0, fmt.Sprintf("key%02d", j))
+				require.NoError(t, b.AppendInt(int64(j)))
+			}
+			require.NoError(t, b.FinishObject(0, fields))
+			v, err := b.Build()
+			require.NoError(t, err)
+			obj := v.Value().(variant.ObjectValue)
 
-	obj := v.Value().(variant.ObjectValue)
-	assert.EqualValues(t, 32, obj.NumElements())
+			for i := range fields {
+				key := fmt.Sprintf("key%02d", i)
+				byKey, err := obj.ValueByKey(key)
+				require.NoError(t, err, "failed to find key: %s", key)
+				assert.Equal(t, int8(i), byKey.Value.Value())
 
-	for i := 0; i < 32; i++ {
-		key := fmt.Sprintf("key%02d", i)
-		field, err := obj.ValueByKey(key)
-		require.NoError(t, err, "failed to find key: %s", key)
-		assert.Equal(t, int8(i), field.Value.Value())
+				byIndex, err := obj.FieldAt(uint32(i))
+				require.NoError(t, err)
+				assert.Equal(t, key, byIndex.Key)
+				assert.Equal(t, int8(i), byIndex.Value.Value())
+			}
+		})
 	}
 }
 
