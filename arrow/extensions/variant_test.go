@@ -2417,5 +2417,39 @@ func TestVariantBuilderOmittedValueOrTypedValue(t *testing.T) {
 				bldr.Append(v)
 			})
 		})
+
+		t.Run("unmarshal_error/"+tc.name, func(t *testing.T) {
+			vt, err := extensions.NewVariantType(tc.storage)
+			require.NoError(t, err)
+			bldr := extensions.NewVariantBuilder(mem, vt)
+			defer bldr.Release()
+
+			data := []byte("[" + tc.input + "]")
+			err = bldr.UnmarshalJSON(data)
+			require.ErrorContains(t, err, "variant builder: "+tc.wantMsg)
+
+			arr, _, err := array.FromJSON(mem, vt, bytes.NewReader(data))
+			if arr != nil {
+				arr.Release()
+			}
+			require.ErrorContains(t, err, "variant builder: "+tc.wantMsg)
+		})
 	}
+
+	t.Run("unmarshal_error/root int64 typed_value without value", func(t *testing.T) {
+		vt, err := extensions.NewVariantType(arrow.StructOf(meta, typed(arrow.PrimitiveTypes.Int64)))
+		require.NoError(t, err)
+
+		data := []byte(`[1, "str"]`)
+		bldr := extensions.NewVariantBuilder(mem, vt)
+		defer bldr.Release()
+		err = bldr.UnmarshalJSON(data)
+		require.ErrorContains(t, err, "without a 'value' field")
+
+		arr, _, err := array.FromJSON(mem, vt, bytes.NewReader(data))
+		if arr != nil {
+			arr.Release()
+		}
+		require.ErrorContains(t, err, "without a 'value' field")
+	})
 }
