@@ -484,8 +484,11 @@ func (lr *listReader) buildArray(lenBound int64) (*arrow.Chunked, error) {
 	}
 
 	validityIO := file.ValidityBitmapInputOutput{ReadUpperBound: lenBound}
-	// Required fixed-size lists can still be absent under a null struct.
-	if lr.field.Nullable || lr.field.Type.ID() == arrow.FIXED_SIZE_LIST {
+	// The list's repeated group contributes one definition level. Any
+	// additional levels since the repeated ancestor can make a fixed-size
+	// list slot absent, even when the list is required.
+	if lr.field.Nullable || (lr.field.Type.ID() == arrow.FIXED_SIZE_LIST &&
+		lr.info.DefLevel > lr.info.RepeatedAncestorDefLevel+1) {
 		validityBuffer = memory.NewResizableBuffer(lr.rctx.mem)
 		validityBuffer.Resize(int(bitutil.BytesForBits(lenBound)))
 		defer validityBuffer.Release()

@@ -33,18 +33,20 @@ import (
 
 func TestReadFiniteVectorWithoutArrowSchema(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		defs    []int16
-		reps    []int16
-		values  []float32
-		badSize bool
+		name       string
+		repetition parquet.Repetition
+		defs       []int16
+		reps       []int16
+		values     []float32
+		want       string
 	}{
-		{"fixed size and null vector", []int16{2, 2, 2, 0}, []int16{0, 1, 1, 0}, []float32{1, 2, 3}, false},
-		{"wrong size", []int16{2, 2}, []int16{0, 1}, []float32{1, 2}, true},
+		{"required vector", parquet.Repetitions.Required, []int16{1, 1, 1}, []int16{0, 1, 1}, []float32{1, 2, 3}, "[[1, 2, 3]]"},
+		{"fixed size and null vector", parquet.Repetitions.Optional, []int16{2, 2, 2, 0}, []int16{0, 1, 1, 0}, []float32{1, 2, 3}, "[[1, 2, 3], null]"},
+		{"wrong size", parquet.Repetitions.Optional, []int16{2, 2}, []int16{0, 1}, []float32{1, 2}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			element := schema.NewFloat32Node("element", parquet.Repetitions.Required, -1)
-			vector := schema.MustGroup(schema.FiniteVectorOf("v", element, parquet.Repetitions.Optional, 3, -1))
+			vector := schema.MustGroup(schema.FiniteVectorOf("v", element, tc.repetition, 3, -1))
 			root := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{vector}, -1))
 
 			var sink bytes.Buffer
@@ -61,7 +63,7 @@ func TestReadFiniteVectorWithoutArrowSchema(t *testing.T) {
 			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 			defer mem.AssertSize(t, 0)
 			got, err := pqarrow.ReadTable(context.Background(), bytes.NewReader(sink.Bytes()), nil, pqarrow.ArrowReadProperties{}, mem)
-			if tc.badSize {
+			if tc.want == "" {
 				require.ErrorContains(t, err, "expected all lists to be of size=3")
 				return
 			}
@@ -69,7 +71,8 @@ func TestReadFiniteVectorWithoutArrowSchema(t *testing.T) {
 			defer got.Release()
 			wantType := arrow.FixedSizeListOfField(3, arrow.Field{Name: "element", Type: arrow.PrimitiveTypes.Float32})
 			require.True(t, arrow.TypeEqual(wantType, got.Schema().Field(0).Type))
-			want, _, err := array.FromJSON(mem, wantType, bytes.NewBufferString("[[1, 2, 3], null]"))
+			require.Equal(t, tc.repetition == parquet.Repetitions.Optional, got.Schema().Field(0).Nullable)
+			want, _, err := array.FromJSON(mem, wantType, bytes.NewBufferString(tc.want))
 			require.NoError(t, err)
 			defer want.Release()
 			require.True(t, array.Equal(want, got.Column(0).Data().Chunk(0)))
