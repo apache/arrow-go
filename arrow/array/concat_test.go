@@ -473,6 +473,55 @@ func TestConcatenateBinarySlices(t *testing.T) {
 	}
 }
 
+func TestConcatenateBinaryViewSharedBuffers(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	makeArray := func(prefix string) *array.StringView {
+		bldr := array.NewStringViewBuilder(mem)
+		defer bldr.Release()
+		bldr.SetBlockSize(64)
+		for i := range 8 {
+			bldr.Append(fmt.Sprintf("%s value that is not inlined %d", prefix, i))
+		}
+		bldr.AppendNull()
+		bldr.Append("inline")
+		return bldr.NewStringViewArray()
+	}
+
+	first, second := makeArray("first"), makeArray("second")
+	defer first.Release()
+	defer second.Release()
+
+	var (
+		chunks []arrow.Array
+		want   []string
+	)
+	for _, part := range []struct {
+		arr        *array.StringView
+		start, end int
+	}{{first, 0, 5}, {first, 5, 10}, {second, 4, 10}, {second, 0, 4}} {
+		slice := array.NewSlice(part.arr, int64(part.start), int64(part.end))
+		defer slice.Release()
+		chunks = append(chunks, slice)
+		for i := range slice.Len() {
+			want = append(want, slice.ValueStr(i))
+		}
+	}
+
+	out, err := array.Concatenate(chunks, mem)
+	require.NoError(t, err)
+	defer out.Release()
+	require.NoError(t, array.ValidateFull(out))
+
+	got := make([]string, out.Len())
+	for i := range got {
+		got[i] = out.ValueStr(i)
+	}
+	require.Equal(t, want, got)
+	require.Len(t, out.Data().Buffers(), len(first.Data().Buffers())+len(second.Data().Buffers())-2)
+}
+
 func makeConcatenateBinaryArray(mem memory.Allocator, dt arrow.BinaryDataType, length, valueSize int) arrow.Array {
 	builder := array.NewBinaryBuilder(mem, dt)
 	builder.Reserve(length)
