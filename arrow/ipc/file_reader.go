@@ -323,14 +323,25 @@ func validateFooterBlocks(footer *flatbuf.Footer) error {
 		recordBatchesSlot = 10
 	)
 	tbl := footer.Table()
+	size := int64(len(tbl.Bytes))
 	for _, slot := range []flatbuffers.VOffsetT{dictionariesSlot, recordBatchesSlot} {
 		o := flatbuffers.UOffsetT(tbl.Offset(slot))
 		if o == 0 {
 			continue
 		}
-		n := int64(tbl.VectorLen(o))
-		if end := int64(tbl.Vector(o)) + n*flatbufBlockSize; n < 0 || end > int64(len(tbl.Bytes)) {
-			return fmt.Errorf("arrow/ipc: footer block vector of %d entries exceeds footer size %d", n, len(tbl.Bytes))
+		// The field holds the offset of the vector, whose first word is its
+		// length. Check both words lie inside the buffer before reading them.
+		field := int64(tbl.Pos) + int64(o)
+		if field+flatbuffers.SizeUOffsetT > size {
+			return fmt.Errorf("arrow/ipc: footer block vector offset %d exceeds footer size %d", field, size)
+		}
+		vec := field + int64(flatbuffers.GetUOffsetT(tbl.Bytes[field:]))
+		if vec+flatbuffers.SizeUOffsetT > size {
+			return fmt.Errorf("arrow/ipc: footer block vector at %d exceeds footer size %d", vec, size)
+		}
+		n := int64(flatbuffers.GetUOffsetT(tbl.Bytes[vec:]))
+		if end := vec + flatbuffers.SizeUOffsetT + n*flatbufBlockSize; end > size {
+			return fmt.Errorf("arrow/ipc: footer block vector of %d entries exceeds footer size %d", n, size)
 		}
 	}
 	return nil
