@@ -71,20 +71,32 @@ var matchSubstringDoc = FunctionDoc{
 // unaryStringFunc is a scalar function over a single string-like argument.
 // View inputs that carry more than one data buffer are coalesced before
 // execution, so kernel implementations can read out-of-line values from
-// Buffers[2].
+// Buffers[2]. Header-only kernels can skip this step.
 type unaryStringFunc struct {
 	ScalarFunction
+	skipViewCoalescing bool
 }
 
 func (fn *unaryStringFunc) Execute(ctx context.Context, opts FunctionOptions, args ...Datum) (Datum, error) {
 	if len(args) == 1 {
-		coalesced, err := coalesceMultiBufferViewDatum(ctx, args[0])
-		if err != nil {
-			return nil, err
+		needsCoalescing := !fn.skipViewCoalescing
+		if input, ok := args[0].(ArrayLikeDatum); ok {
+			typ := input.Type()
+			if ext, ok := typ.(arrow.ExtensionType); ok {
+				typ = ext.StorageType()
+			}
+			// Dictionary decoding reads the payload before the length kernel runs.
+			needsCoalescing = needsCoalescing || typ.ID() == arrow.DICTIONARY
 		}
-		if coalesced != nil {
-			defer coalesced.Release()
-			args = []Datum{coalesced}
+		if needsCoalescing {
+			coalesced, err := coalesceMultiBufferViewDatum(ctx, args[0])
+			if err != nil {
+				return nil, err
+			}
+			if coalesced != nil {
+				defer coalesced.Release()
+				args = []Datum{coalesced}
+			}
 		}
 	}
 	return execInternal(ctx, fn, opts, -1, args...)
@@ -126,19 +138,22 @@ func RegisterScalarString(reg FunctionRegistry) {
 		fn      *unaryStringFunc
 		kernels []exec.ScalarKernel
 	}{
-		{&unaryStringFunc{*NewScalarFunction("starts_with", Unary(), startsWithDoc)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("starts_with", Unary(), startsWithDoc)},
 			kernels.GetMatchSubstringKernels(kernels.MatchPrefix)},
-		{&unaryStringFunc{*NewScalarFunction("ends_with", Unary(), endsWithDoc)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("ends_with", Unary(), endsWithDoc)},
 			kernels.GetMatchSubstringKernels(kernels.MatchSuffix)},
-		{&unaryStringFunc{*NewScalarFunction("match_substring", Unary(), matchSubstringDoc)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("match_substring", Unary(), matchSubstringDoc)},
 			kernels.GetMatchSubstringKernels(kernels.MatchContains)},
-		{&unaryStringFunc{*NewScalarFunction("binary_length", Unary(), binaryLengthDoc)},
+		{&unaryStringFunc{
+			ScalarFunction:     *NewScalarFunction("binary_length", Unary(), binaryLengthDoc),
+			skipViewCoalescing: true,
+		},
 			kernels.GetBinaryLengthKernels()},
-		{&unaryStringFunc{*NewScalarFunction("utf8_length", Unary(), utf8LengthDoc)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("utf8_length", Unary(), utf8LengthDoc)},
 			kernels.GetUtf8LengthKernels()},
-		{&unaryStringFunc{*NewScalarFunction("utf8_upper", Unary(), utf8UpperDoc)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("utf8_upper", Unary(), utf8UpperDoc)},
 			kernels.GetUtf8CaseKernels(unicode.ToUpper)},
-		{&unaryStringFunc{*NewScalarFunction("utf8_lower", Unary(), utf8LowerDoc)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("utf8_lower", Unary(), utf8LowerDoc)},
 			kernels.GetUtf8CaseKernels(unicode.ToLower)},
 	}
 	for _, f := range fns {

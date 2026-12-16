@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -28,6 +29,21 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stretchr/testify/require"
 )
+
+type binaryLengthAllocator struct {
+	memory.Allocator
+	allocated atomic.Int64
+}
+
+func (a *binaryLengthAllocator) Allocate(size int) []byte {
+	a.allocated.Add(int64(size))
+	return a.Allocator.Allocate(size)
+}
+
+func (a *binaryLengthAllocator) Reallocate(size int, b []byte) []byte {
+	a.allocated.Add(int64(size))
+	return a.Allocator.Reallocate(size, b)
+}
 
 func TestBinaryLength(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
@@ -118,11 +134,41 @@ func TestBinaryLength(t *testing.T) {
 		full := builder.NewArray()
 		defer full.Release()
 		require.Greater(t, len(full.Data().Buffers()), 3)
-		input := array.NewSlice(full, 1, 4)
-		defer input.Release()
 		want := makeArray(arrow.PrimitiveTypes.Int32, `[20000, 20001, null]`)
 		defer want.Release()
-		checkScalarUnary(t, "binary_length", compute.NewDatumWithoutOwning(input), compute.NewDatumWithoutOwning(want), nil)
+		for _, dt := range []arrow.DataType{arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.StringView} {
+			t.Run(dt.String(), func(t *testing.T) {
+				data := array.NewData(dt, full.Len(), full.Data().Buffers(), nil, full.NullN(), 0)
+				defer data.Release()
+				view := array.MakeFromData(data)
+				defer view.Release()
+				input := array.NewSlice(view, 1, 4)
+				defer input.Release()
+				check := func(input, expected compute.Datum) {
+					alloc := &binaryLengthAllocator{Allocator: mem}
+					got, err := compute.BinaryLength(compute.WithAllocator(ctx, alloc), input)
+					require.NoError(t, err)
+					defer got.Release()
+					assertDatumsEqual(t, expected, got, nil, nil)
+					// Only the small output buffers are needed, not a copy of the 40 KB payload.
+					require.Less(t, alloc.allocated.Load(), int64(1024))
+				}
+				check(compute.NewDatumWithoutOwning(input), compute.NewDatumWithoutOwning(want))
+				chunked := arrow.NewChunked(dt, []arrow.Array{input})
+				defer chunked.Release()
+				chunkedWant := arrow.NewChunked(arrow.PrimitiveTypes.Int32, []arrow.Array{want})
+				defer chunkedWant.Release()
+				check(compute.NewDatumWithoutOwning(chunked), compute.NewDatumWithoutOwning(chunkedWant))
+				indices := makeArray(arrow.PrimitiveTypes.Int8, `[1, 2, 3]`)
+				defer indices.Release()
+				dict := array.NewDictionaryArray(&arrow.DictionaryType{
+					IndexType: arrow.PrimitiveTypes.Int8, ValueType: dt,
+				}, indices, view)
+				defer dict.Release()
+				checkScalarUnary(t, "binary_length", compute.NewDatumWithoutOwning(dict), compute.NewDatumWithoutOwning(want), nil)
+				checkScalarUnary(t, "binary_length", compute.NewDatumWithoutOwning(input), compute.NewDatumWithoutOwning(want), nil)
+			})
+		}
 	})
 
 	t.Run("chunked", func(t *testing.T) {

@@ -679,6 +679,8 @@ func fixedSizeBinaryLength(_ *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecR
 // GetBinaryLengthKernels returns byte-length kernels for binary, string and
 // view types, plus fixed-size binary. Output width follows the input's offset
 // width; view and fixed-size binary inputs use int32.
+// The view kernels are Go additions; C++ registers the regular, large and
+// fixed-size binary types only.
 func GetBinaryLengthKernels() []exec.ScalarKernel {
 	types := append(slices.Clip(baseBinaryTypes), arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.StringView)
 	kernels := make([]exec.ScalarKernel, 0, len(types)+1)

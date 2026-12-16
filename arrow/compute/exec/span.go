@@ -546,7 +546,10 @@ func (a *ArraySpan) SetMembers(data arrow.ArrayData) {
 	}
 	a.Offset = int64(data.Offset())
 
-	for i, b := range data.Buffers() {
+	// View arrays can have additional overflow buffers that do not fit in a
+	// span. Kernels reading view payloads must coalesce those buffers first;
+	// header-only kernels do not need them.
+	for i, b := range data.Buffers()[:min(len(data.Buffers()), len(a.Buffers))] {
 		if b != nil {
 			a.Buffers[i].SetBuffer(b)
 		} else {

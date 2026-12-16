@@ -29,6 +29,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	"github.com/apache/arrow-go/v18/arrow/compute/internal/kernels"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/arrow/scalar"
 )
 
 var (
@@ -86,10 +87,27 @@ func RegisterScalarCast(reg FunctionRegistry) {
 // coalescing. Both ArrayDatum and ChunkedDatum view inputs are handled,
 // including dictionaries whose values are multi-buffer view arrays (the
 // recursive check matches what exec.ArraySpan.SetMembers traverses).
+// Dictionary scalars are also coalesced before their values are decoded.
 // Other datums are never coalesced. Callers are responsible for
 // releasing the returned datum when it is non-nil.
 func coalesceMultiBufferViewDatum(ctx context.Context, d Datum) (Datum, error) {
 	switch v := d.(type) {
+	case *ScalarDatum:
+		dict, ok := v.Value.(*scalar.Dictionary)
+		if !ok || dict.Value.Dict == nil || !needsViewCoalesce(dict.Value.Dict.Data()) {
+			return nil, nil
+		}
+		data, err := coalesceArrayData(exec.GetAllocator(ctx), dict.Value.Dict.Data())
+		if err != nil {
+			return nil, err
+		}
+		values := array.MakeFromData(data)
+		data.Release()
+		defer values.Release()
+		coalesced := scalar.NewDictScalar(dict.Value.Index, values)
+		coalesced.Type = dict.DataType()
+		return &ScalarDatum{Value: coalesced}, nil
+
 	case *ArrayDatum:
 		if !needsViewCoalesce(v.Value) {
 			return nil, nil
