@@ -274,7 +274,7 @@ func (p *preparedDictView) prepare(data arrow.ArrayData) error {
 
 	dictViewData := dictData
 	if id := dictData.DataType().ID(); id != arrow.BINARY_VIEW && id != arrow.STRING_VIEW {
-		if p.inputLen < dictData.Len() {
+		if p.inputLen < dictData.Len() || dictData.Len() > kernels.MaxViewHeaderCount {
 			return p.tryPrepareSparseDict(dictData)
 		}
 		var dictSpan exec.ArraySpan
@@ -460,7 +460,7 @@ func (p *preparedDictView) materializeDictChunkToView(data arrow.ArrayData, idxT
 		dst = dataBuf.Bytes()
 	}
 
-	if p.needUTF8 && p.inputLen >= dictLen && p.validated == nil {
+	if p.needUTF8 && p.inputLen >= dictLen && dictLen <= kernels.MaxViewHeaderCount && p.validated == nil {
 		p.validated = make([]bool, dictLen)
 	}
 
