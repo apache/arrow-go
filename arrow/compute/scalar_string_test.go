@@ -38,6 +38,30 @@ func checkStartsWith(t *testing.T, ctx context.Context, opts compute.MatchSubstr
 	assertDatumsEqual(t, expected, got, nil, nil)
 }
 
+func BenchmarkStartsWithMultiBufferView(b *testing.B) {
+	bldr := array.NewStringViewBuilder(memory.DefaultAllocator)
+	defer bldr.Release()
+	value := strings.Repeat("abcdefgh", 32)
+	for range 4096 {
+		bldr.Append(value)
+	}
+	arr := bldr.NewArray()
+	defer arr.Release()
+	require.Greater(b, len(arr.Data().Buffers()), 3)
+
+	ctx := context.Background()
+	in := compute.NewDatumWithoutOwning(arr)
+	opts := compute.MatchSubstringOptions{Pattern: "abcdef"}
+	b.ReportAllocs()
+	for b.Loop() {
+		out, err := compute.StartsWith(ctx, opts, in)
+		if err != nil {
+			b.Fatal(err)
+		}
+		out.Release()
+	}
+}
+
 func TestStartsWith(t *testing.T) {
 	newCtx := func(t *testing.T) (context.Context, memory.Allocator) {
 		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
@@ -503,9 +527,7 @@ func TestUtf8CaseConversion(t *testing.T) {
 }
 
 // TestUtf8CaseViewSingleBuffer verifies that the string_view kernels
-// return their output in one data buffer. A kernel result cannot carry the
-// second buffer a view builder allocates once its out-of-line values
-// outgrow the reservation, so the reservation has to cover the whole
+// return their output in one data buffer. The reservation covers the whole
 // input, inline values included: a 12-byte inline value of two-byte code
 // points maps to 18 bytes. Every code point is checked against
 // strings.ToUpper and strings.ToLower, which apply the same simple case

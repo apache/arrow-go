@@ -69,9 +69,6 @@ var matchSubstringDoc = FunctionDoc{
 }
 
 // unaryStringFunc is a scalar function over a single string-like argument.
-// View inputs that carry more than one data buffer are coalesced by
-// execInternal, so kernel implementations can read out-of-line values from
-// Buffers[2].
 type unaryStringFunc struct {
 	ScalarFunction
 }

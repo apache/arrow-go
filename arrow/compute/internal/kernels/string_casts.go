@@ -445,8 +445,7 @@ func formattedDataLimit(bldr array.StringLikeBuilder) int64 {
 // maxFormattedBytes returns an upper bound on the textual representation
 // of a single value of dt used by the numeric/temporal-to-string kernels.
 // The bound is used to pre-reserve the builder's data buffer so StringView
-// outputs stay within a single overflow block (compute's ArraySpan can
-// carry only one view data buffer).
+// outputs stay within a single overflow block.
 func maxFormattedBytes(dt arrow.DataType) int {
 	switch dt.ID() {
 	case arrow.INT8, arrow.UINT8:

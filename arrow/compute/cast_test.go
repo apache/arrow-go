@@ -2126,9 +2126,7 @@ func (c *CastSuite) TestCanCastViewTypes() {
 
 // TestBinaryLikeToBinaryViewLargePayload verifies that when the cast
 // output's out-of-line payload would exceed the builder's default 32KB
-// block size, the kernel must still produce a single-data-buffer view so
-// the result fits in ArraySpan's fixed 3-buffer layout. A multi-buffer
-// result would panic in out.TakeOwnership.
+// block size, the kernel still produces a single-data-buffer view.
 func (c *CastSuite) TestBinaryLikeToBinaryViewLargePayload() {
 	const (
 		perValue = 200
@@ -2264,8 +2262,7 @@ func (c *CastSuite) TestMultiBufferViewInput() {
 // TestNumericToStringViewLargePayload verifies that casting a
 // numeric/temporal column with enough values to produce >32KB of
 // non-inline formatted output must still produce a single-buffer
-// string_view rather than spilling into a second overflow block (which
-// would panic in out.TakeOwnership).
+// string_view rather than spilling into a second overflow block.
 func (c *CastSuite) TestNumericToStringViewLargePayload() {
 	const count = 5000
 
@@ -2577,15 +2574,7 @@ func (c *CastSuite) TestViewDictionaryUnpackCast() {
 		c.True(bv.IsNull(3))
 	})
 
-	// When the top-level input is a dictionary whose *values* are a
-	// multi-buffer view array, exec.ArraySpan.SetMembers recurses into
-	// the dictionary child and hits the fixed [3]BufferSpan before
-	// unpackViewDictionary ever runs. coalesceMultiBufferViewDatum must
-	// therefore rebuild the dictionary values into a single overflow
-	// buffer up front. Build dictionary values that are large enough to
-	// span multiple overflow buffers via the default 32KB block size
-	// (two 20,000-byte entries are enough to trip the multi-buffer
-	// condition).
+	// Two 20,000-byte entries span multiple default 32KB data buffers.
 	c.Run("dict<string_view multi-buffer values> to utf8", func() {
 		const valBytes = 20000
 		a := strings.Repeat("a", valBytes)
@@ -2618,12 +2607,6 @@ func (c *CastSuite) TestViewDictionaryUnpackCast() {
 		c.Equal(b, sv.Value(3))
 	})
 
-	// exec.ArraySpan.SetMembers recurses through ordinary nested children
-	// as well as dictionary children, so a list<string_view> (or
-	// struct-of-view) whose descendant is multi-buffer also panics
-	// before dispatch. coalesceMultiBufferViewDatum must therefore
-	// recurse through Children() to rebuild any descendant view array
-	// in place.
 	c.Run("list<string_view multi-buffer child> to list<utf8>", func() {
 		const valBytes = 20000
 		a := strings.Repeat("a", valBytes)
@@ -2669,12 +2652,6 @@ func (c *CastSuite) TestViewDictionaryUnpackCast() {
 		c.Equal(b, child.Value(3))
 	})
 
-	// Extension arrays reuse their storage buffers/children in place,
-	// so an extension over a multi-buffer view hit
-	// exec.ArraySpan.SetMembers before CastFromExtension unwrapped the
-	// storage. coalesce must therefore traverse extensions through
-	// their StorageType and re-wrap after rebuilding so the extension
-	// datatype survives.
 	c.Run("extension<string_view multi-buffer> to utf8", func() {
 		extType := types.NewStringViewExtType()
 		arrow.RegisterExtensionType(extType)
@@ -2784,8 +2761,7 @@ func (c *CastSuite) TestViewDictionaryUnpackCast() {
 // TestBoolToStringViewStaysSingleBuffer verifies that boolToStringCastExec
 // (which joined the numeric/temporal-to-string kernels) carries the
 // matching pre-reservation path: large bool -> string_view casts must
-// not allocate multiple overflow data buffers and exceed
-// exec.ArraySpan's fixed [3]BufferSpan. The kernel counts exact
+// not allocate multiple overflow data buffers. The kernel counts exact
 // formatted bytes ("true"=4, "false"=5) and pre-reserves that amount on
 // the builder, so the output always has <= 3 buffers and all-true casts
 // near the int32 limit are not over-rejected relative to the tight bound.

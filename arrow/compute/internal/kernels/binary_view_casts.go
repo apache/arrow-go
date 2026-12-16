@@ -322,10 +322,8 @@ func CastViewToBinaryData[OffsetT int32 | int64](mem memory.Allocator, data arro
 // SumOutOfLineBytes returns the total non-inline payload (in bytes) that
 // would be written to a view array's overflow buffer when iterating n
 // positions with the given predicates, and arrow.ErrInvalid if the total
-// exceeds the single-overflow-buffer limit (math.MaxInt32). Used both by
-// the binary-to-view cast kernel here and by the cast meta function's
-// view-coalescing helpers (where the closures translate dictionary or
-// chunk positions into value-level lookups).
+// exceeds the single-overflow-buffer limit (math.MaxInt32). Used by the
+// binary-to-view cast kernel and when unpacking view dictionaries.
 func SumOutOfLineBytes(n int, isNull func(int) bool, valueLen func(int) int) (int64, error) {
 	var total int64
 	for i := 0; i < n; i++ {
@@ -380,8 +378,7 @@ func CastBinaryToBinaryView(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec
 			arrow.ErrNotImplemented, out.Type, input.Type)
 	}
 
-	// ArraySpan has only one overflow data buffer, so reject casts that
-	// cannot fit the complete out-of-line payload into that buffer.
+	// This cast packs the out-of-line payload into one data buffer.
 	outOfLineTotal, err := SumOutOfLineBytes(arr.Len(), arr.IsNull,
 		func(i int) int { return len(getVal(i)) })
 	if err != nil {

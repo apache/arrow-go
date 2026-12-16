@@ -112,7 +112,7 @@ func endsWith(ctx *exec.KernelCtx, v []byte, _ *error) bool {
 
 // viewStartsWith decides from the view header alone when it can, and
 // reads the data buffer only for the part of pattern past the prefix.
-func viewStartsWith(h *arrow.ViewHeader, data, pattern []byte) bool {
+func viewStartsWith(h *arrow.ViewHeader, input *exec.ArraySpan, pattern []byte) bool {
 	if h.Len() < len(pattern) {
 		return false
 	}
@@ -124,33 +124,32 @@ func viewStartsWith(h *arrow.ViewHeader, data, pattern []byte) bool {
 	if !bytes.Equal(prefix[:n], pattern[:n]) {
 		return false
 	}
+	data := input.GetBuffer(2 + int(h.BufferIndex())).Bytes()
 	off := int(h.BufferOffset())
 	return bytes.Equal(data[off+n:off+len(pattern)], pattern[n:])
 }
 
-func viewBytes(h *arrow.ViewHeader, data []byte) []byte {
+func viewBytes(h *arrow.ViewHeader, input *exec.ArraySpan) []byte {
 	if h.IsInline() {
 		return h.InlineBytes()
 	}
+	data := input.GetBuffer(2 + int(h.BufferIndex())).Bytes()
 	off := int(h.BufferOffset())
 	return data[off : off+h.Len()]
 }
 
-// matchSubstringView reads out-of-line values from Buffers[2], so inputs
-// with more than one data buffer must be coalesced before execution.
 func matchSubstringView(mode SubstringMatch) exec.ArrayKernelExec {
 	literal, foldUTF8, foldASCII := mode.matchers()
 	return func(ctx *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
 		var (
 			arg0    = &in.Values[0].Array
 			views   = arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
-			data    = arg0.Buffers[2].Buf
 			outData = out.Buffers[1].Buf
 			outPos  = int(out.Offset)
 		)
 		visitMatch := func(match func(*exec.KernelCtx, []byte, *error) bool) func(int64) {
 			return func(pos int64) {
-				bitutil.SetBitTo(outData, outPos, match(ctx, viewBytes(&views[pos], data), nil))
+				bitutil.SetBitTo(outData, outPos, match(ctx, viewBytes(&views[pos], arg0), nil))
 				outPos++
 			}
 		}
@@ -162,7 +161,7 @@ func matchSubstringView(mode SubstringMatch) exec.ArrayKernelExec {
 			} else {
 				pattern := st.pattern
 				visitValid = func(pos int64) {
-					bitutil.SetBitTo(outData, outPos, viewStartsWith(&views[pos], data, pattern))
+					bitutil.SetBitTo(outData, outPos, viewStartsWith(&views[pos], arg0, pattern))
 					outPos++
 				}
 			}
@@ -384,21 +383,18 @@ func utf8Length64(_ *exec.KernelCtx, v []byte, _ *error) int64 {
 	return int64(utf8Length(v))
 }
 
-// utf8LengthView is the string_view kernel of the utf8_length function. It
-// reads out-of-line values from Buffers[2], so inputs with more than one
-// data buffer must be coalesced before execution.
+// utf8LengthView is the string_view kernel of the utf8_length function.
 func utf8LengthView(_ *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
 	var (
 		arg0    = &in.Values[0].Array
 		views   = arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
-		data    = arg0.Buffers[2].Buf
 		outVals = exec.GetSpanValues[int32](out, 1)
 		outPos  int
 	)
 
 	bitutils.VisitBitBlocks(arg0.Buffers[0].Buf, arg0.Offset, arg0.Len,
 		func(pos int64) {
-			outVals[outPos] = int32(utf8Length(viewBytes(&views[pos], data)))
+			outVals[outPos] = int32(utf8Length(viewBytes(&views[pos], arg0)))
 			outPos++
 		}, func() { outPos++ })
 	return nil
@@ -576,14 +572,11 @@ func utf8CaseExecOffset[OffsetT int32 | int64](mapRune utf8CodePointMapper) exec
 }
 
 // utf8CaseExecView is the string_view kernel of the utf8_upper and
-// utf8_lower functions. It reads out-of-line values from Buffers[2], so
-// inputs with more than one data buffer must be coalesced before
-// execution.
+// utf8_lower functions.
 func utf8CaseExecView(mapRune utf8CodePointMapper) exec.ArrayKernelExec {
 	return func(ctx *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
 		arg0 := &in.Values[0].Array
 		views := arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
-		data := arg0.Buffers[2].Buf
 		bldr := array.NewBuilder(exec.GetAllocator(ctx.Ctx), out.Type).(array.StringLikeBuilder)
 		defer bldr.Release()
 
@@ -608,7 +601,7 @@ func utf8CaseExecView(mapRune utf8CodePointMapper) exec.ArrayKernelExec {
 				if err != nil {
 					return
 				}
-				if scratch, err = appendMapped(scratch[:0], viewBytes(&views[pos], data), mapRune); err == nil {
+				if scratch, err = appendMapped(scratch[:0], viewBytes(&views[pos], arg0), mapRune); err == nil {
 					err = resv.append(scratch)
 				}
 			}, bldr.AppendNull)
