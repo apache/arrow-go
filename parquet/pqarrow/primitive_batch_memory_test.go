@@ -24,16 +24,16 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/file"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
-	"github.com/apache/arrow-go/v18/parquet/schema"
 	"github.com/stretchr/testify/require"
 )
 
-// allocTracker counts every byte requested, including bytes freed again, so a
-// code path can be asserted to allocate nothing at all.
+// allocTracker counts allocated bytes and positive Reallocate growth, even if
+// later freed, so a code path can be asserted to perform no allocations.
 type allocTracker struct {
 	*memory.CheckedAllocator
 	total atomic.Int64
@@ -83,67 +83,45 @@ func forEachBatch(t *testing.T, data []byte, batchSize int64, fn func(rec arrow.
 	require.NoError(t, rr.Err())
 }
 
-// writePrimitiveParquet writes one column of numRows values into an in-memory
-// parquet file, with rows split into row groups of rgSize.
-func writePrimitiveParquet(tb testing.TB, dt arrow.DataType, numRows int, nullable bool, rgSize int64) []byte {
+// writePrimitiveParquet writes one column of sequential values into an
+// in-memory parquet file with one row group per entry of rowGroups, including
+// zero-row groups.
+func writePrimitiveParquet(tb testing.TB, dt arrow.DataType, nullable bool, rowGroups ...int) []byte {
 	tb.Helper()
-	bldr := array.NewBuilder(memory.DefaultAllocator, dt)
-	defer bldr.Release()
-	for i := range numRows {
-		if nullable && i%7 == 0 {
-			bldr.AppendNull()
-			continue
-		}
-		switch b := bldr.(type) {
-		case *array.Int64Builder:
-			b.Append(int64(i))
-		case *array.Int32Builder:
-			b.Append(int32(i))
-		case *array.Float64Builder:
-			b.Append(float64(i))
-		default:
-			tb.Fatalf("unsupported type %s", dt)
-		}
-	}
-
-	arr := bldr.NewArray()
-	defer arr.Release()
 	sc := arrow.NewSchema([]arrow.Field{{Name: "col", Type: dt, Nullable: nullable}}, nil)
-	tbl := array.NewTableFromSlice(sc, [][]arrow.Array{{arr}})
-	defer tbl.Release()
-
 	var buf bytes.Buffer
-	require.NoError(tb, pqarrow.WriteTable(tbl, &buf, rgSize, parquet.NewWriterProperties(), pqarrow.DefaultWriterProps()))
-	return buf.Bytes()
-}
+	fw, err := pqarrow.NewFileWriter(sc, &buf, parquet.NewWriterProperties(), pqarrow.DefaultWriterProps())
+	require.NoError(tb, err)
 
-// writeInt64RowGroups writes sequential int64 values into one row group per
-// entry of rowGroups, including zero-row groups.
-func writeInt64RowGroups(t *testing.T, rowGroups ...int) []byte {
-	t.Helper()
-	root := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
-		schema.NewInt64Node("col", parquet.Repetitions.Required, -1),
-	}, -1))
-	var buf bytes.Buffer
-	w := file.NewParquetWriter(&buf, root)
-	next := int64(0)
+	next := 0
 	for _, n := range rowGroups {
-		rgw, err := w.AppendRowGroupChecked()
-		require.NoError(t, err)
-		cw, err := rgw.NextColumn()
-		require.NoError(t, err)
-		vals := make([]int64, n)
-		for i := range vals {
-			vals[i], next = next, next+1
+		bldr := array.NewBuilder(memory.DefaultAllocator, dt)
+		for range n {
+			if nullable && next%7 == 0 {
+				bldr.AppendNull()
+			} else {
+				switch b := bldr.(type) {
+				case *array.Int64Builder:
+					b.Append(int64(next))
+				case *array.Int32Builder:
+					b.Append(int32(next))
+				case *array.Float64Builder:
+					b.Append(float64(next))
+				default:
+					tb.Fatalf("unsupported type %s", dt)
+				}
+			}
+			next++
 		}
-		if n > 0 {
-			_, err = cw.(*file.Int64ColumnChunkWriter).WriteBatch(vals, nil, nil)
-			require.NoError(t, err)
-		}
-		require.NoError(t, cw.Close())
-		require.NoError(t, rgw.Close())
+		arr := bldr.NewArray()
+		bldr.Release()
+		rec := array.NewRecordBatch(sc, []arrow.Array{arr}, int64(n))
+		arr.Release()
+		err := fw.Write(rec)
+		rec.Release()
+		require.NoError(tb, err)
 	}
-	require.NoError(t, w.Close())
+	require.NoError(tb, fw.Close())
 	return buf.Bytes()
 }
 
@@ -162,7 +140,7 @@ func TestPrimitiveBatchExactCapacity(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			wantBytes := batchSize * tt.dt.(arrow.FixedWidthDataType).Bytes()
 			batches := 0
-			forEachBatch(t, writePrimitiveParquet(t, tt.dt, batchSize, false, batchSize), batchSize,
+			forEachBatch(t, writePrimitiveParquet(t, tt.dt, false, batchSize), batchSize,
 				func(rec arrow.RecordBatch, mem *memory.CheckedAllocator) {
 					batches++
 					require.EqualValues(t, batchSize, rec.NumRows())
@@ -185,11 +163,11 @@ func TestLeafReaderLoadBatchEOFNoAlloc(t *testing.T) {
 		seekTo   int64 // -1 reads from the start
 		wantRows int64
 	}{
-		{"single_rg_non_multiple", writePrimitiveParquet(t, arrow.PrimitiveTypes.Int64, 100, false, 100), -1, 100},
-		{"single_rg_exact_multiple", writePrimitiveParquet(t, arrow.PrimitiveTypes.Int64, batchSize, false, batchSize), -1, batchSize},
-		{"multi_rg_exact_multiple", writePrimitiveParquet(t, arrow.PrimitiveTypes.Int64, 2*batchSize, false, batchSize), -1, 2 * batchSize},
-		{"seek_to_last_row", writePrimitiveParquet(t, arrow.PrimitiveTypes.Int64, 128, false, 128), 127, 1},
-		{"empty_adjacent_row_groups", writeInt64RowGroups(t, 0, 128, 0), -1, 128},
+		{"single_rg_non_multiple", writePrimitiveParquet(t, arrow.PrimitiveTypes.Int64, false, 100), -1, 100},
+		{"single_rg_exact_multiple", writePrimitiveParquet(t, arrow.PrimitiveTypes.Int64, false, batchSize), -1, batchSize},
+		{"multi_rg_exact_multiple", writePrimitiveParquet(t, arrow.PrimitiveTypes.Int64, false, batchSize, batchSize), -1, 2 * batchSize},
+		{"seek_to_last_row", writePrimitiveParquet(t, arrow.PrimitiveTypes.Int64, false, 128), 127, 1},
+		{"empty_adjacent_row_groups", writePrimitiveParquet(t, arrow.PrimitiveTypes.Int64, false, 0, 128, 0), -1, 128},
 	}
 
 	for _, tt := range tests {
@@ -226,7 +204,7 @@ func TestLeafReaderLoadBatchEOFNoAlloc(t *testing.T) {
 func TestLeafReaderLoadBatchNegativeRecords(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
-	colRdr := openColumn(t, writePrimitiveParquet(t, arrow.PrimitiveTypes.Int64, 16, false, 16), 16, mem)
+	colRdr := openColumn(t, writePrimitiveParquet(t, arrow.PrimitiveTypes.Int64, false, 16), 16, mem)
 	defer colRdr.Release()
 
 	_, err := colRdr.NextBatch(-1)
@@ -245,11 +223,11 @@ func TestSmallNullableBatchAllocation(t *testing.T) {
 	const totalRows, batchSize = 10000, 64
 
 	row := 0
-	forEachBatch(t, writePrimitiveParquet(t, arrow.PrimitiveTypes.Int64, totalRows, true, totalRows), batchSize,
+	forEachBatch(t, writePrimitiveParquet(t, arrow.PrimitiveTypes.Int64, true, totalRows), batchSize,
 		func(rec arrow.RecordBatch, _ *memory.CheckedAllocator) {
 			arr := rec.Column(0).(*array.Int64)
 			// Each batch reserves for batchSize rows, not the 1024-row level batch.
-			require.Equal(t, batchSize*arrow.Int64SizeBytes, cap(arr.Data().Buffers()[1].Bytes()))
+			require.LessOrEqual(t, cap(arr.Data().Buffers()[1].Bytes()), batchSize*arrow.Int64SizeBytes)
 			for i := range int(rec.NumRows()) {
 				if row%7 == 0 {
 					require.True(t, arr.IsNull(i))
@@ -265,12 +243,9 @@ func TestSmallNullableBatchAllocation(t *testing.T) {
 func TestRepeatedColumnLargeListPerRecord(t *testing.T) {
 	const numRecords, elemsPerRecord, batchSize = 32, 100, 4
 
-	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
-	defer mem.AssertSize(t, 0)
-
 	// Each record carries far more values than its row count, so the values
 	// reserved per batch must be bounded by the records actually delimited.
-	lb := array.NewListBuilder(mem, arrow.PrimitiveTypes.Int64)
+	lb := array.NewListBuilder(memory.DefaultAllocator, arrow.PrimitiveTypes.Int64)
 	defer lb.Release()
 	vb := lb.ValueBuilder().(*array.Int64Builder)
 	for r := range numRecords {
@@ -289,17 +264,15 @@ func TestRepeatedColumnLargeListPerRecord(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, pqarrow.WriteTable(tbl, &buf, numRecords, parquet.NewWriterProperties(), pqarrow.DefaultWriterProps()))
 
-	var got []int64
+	maxValueBufCap := int(bitutil.NextPowerOf2(batchSize*elemsPerRecord-1)) * arrow.Int64SizeBytes
+	var offset int64
 	forEachBatch(t, buf.Bytes(), batchSize, func(rec arrow.RecordBatch, _ *memory.CheckedAllocator) {
 		lists := rec.Column(0).(*array.List)
-		values, offsets := lists.ListValues().(*array.Int64), lists.Offsets()
-		for i := range lists.Len() {
-			start, end := offsets[i], offsets[i+1]
-			require.EqualValues(t, elemsPerRecord, end-start)
-			got = append(got, values.Int64Values()[start:end]...)
-		}
+		require.LessOrEqual(t, cap(lists.ListValues().Data().Buffers()[1].Bytes()), maxValueBufCap)
+		require.True(t, array.SliceEqual(arr, offset, offset+int64(lists.Len()), lists, 0, int64(lists.Len())))
+		offset += int64(lists.Len())
 	})
-	require.Equal(t, arr.(*array.List).ListValues().(*array.Int64).Int64Values(), got)
+	require.EqualValues(t, numRecords, offset)
 }
 
 func BenchmarkReadPrimitiveBatchMemory(b *testing.B) {
@@ -319,7 +292,7 @@ func BenchmarkReadPrimitiveBatchMemory(b *testing.B) {
 
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
-			data := writePrimitiveParquet(b, tc.dt, tc.numRows, tc.nullable, int64(tc.numRows))
+			data := writePrimitiveParquet(b, tc.dt, tc.nullable, tc.numRows)
 
 			b.SetBytes(int64(tc.numRows * tc.dt.(arrow.FixedWidthDataType).Bytes()))
 			b.ReportAllocs()

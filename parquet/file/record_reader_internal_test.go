@@ -90,8 +90,9 @@ func newInt32RecordReader(t *testing.T, data []byte) *recordReader {
 	t.Cleanup(func() { pf.Close() })
 	descr := pf.MetaData().Schema.Column(0)
 	rr := newRecordReader(descr, LevelInfo{
-		DefLevel: descr.MaxDefinitionLevel(),
-		RepLevel: descr.MaxRepetitionLevel(),
+		DefLevel:                 descr.MaxDefinitionLevel(),
+		RepLevel:                 descr.MaxRepetitionLevel(),
+		RepeatedAncestorDefLevel: descr.MaxRepetitionLevel(),
 	}, memory.DefaultAllocator, nil).(*recordReader)
 	t.Cleanup(rr.Release)
 	pr, err := pf.RowGroup(0).GetColumnPageReader(0)
@@ -300,4 +301,30 @@ func TestReadRecordDataRepeatedExceedsNumRecords(t *testing.T) {
 		read += n
 	}
 	require.Equal(t, values, got)
+}
+
+func TestRecordReaderReserveAlignmentOverflow(t *testing.T) {
+	t.Run("required_int64_values", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		descr := schema.NewColumn(schema.NewInt64Node("values", parquet.Repetitions.Required, -1), 0, 0)
+		rr := newRecordReader(descr, LevelInfo{}, mem, nil)
+		defer rr.Release()
+
+		require.ErrorContains(t, rr.Reserve(math.MaxInt/8), "allocation size too large")
+		require.Zero(t, mem.CurrentAlloc())
+	})
+
+	t.Run("optional_levels", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		descr := schema.NewColumn(schema.NewInt32Node("values", parquet.Repetitions.Optional, -1), 1, 0)
+		rr := newRecordReader(descr, LevelInfo{DefLevel: 1}, mem, nil)
+		defer rr.Release()
+
+		require.ErrorContains(t, rr.Reserve((int64(1)<<(bits.UintSize-2))-1), "allocation size too large")
+		require.Zero(t, mem.CurrentAlloc())
+	})
 }

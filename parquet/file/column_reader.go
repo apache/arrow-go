@@ -311,8 +311,10 @@ func (c *columnChunkReader) HasNext() bool {
 	if c.err != nil {
 		return false
 	}
-	if c.numBuffered == 0 || c.numDecoded == c.numBuffered {
-		return c.readNewPage() && c.numBuffered != 0
+	for c.numBuffered == 0 || c.numDecoded == c.numBuffered {
+		if !c.readNewPage() {
+			return false
+		}
 	}
 	return true
 }

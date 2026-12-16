@@ -307,6 +307,10 @@ func (pr *primitiveRecordReader) numBytesForValues(nitems int64) (num int64, err
 	return
 }
 
+// memory.Buffer rounds capacity up to a multiple of 64 and GoAllocator adds
+// 64 bytes of alignment padding, so sizes above MaxInt-127 overflow int.
+const maxResizedBufferBytes = int64(math.MaxInt - 127)
+
 func (pr *primitiveRecordReader) ReserveValues(extra int64, hasNullable bool) error {
 	newCap, err := updateCapacity(pr.valuesCap, pr.valuesWritten, extra)
 	if err != nil {
@@ -317,7 +321,7 @@ func (pr *primitiveRecordReader) ReserveValues(extra int64, hasNullable bool) er
 		if err != nil {
 			return err
 		}
-		if capBytes > int64(math.MaxInt) {
+		if capBytes > maxResizedBufferBytes {
 			return errors.New("allocation size too large (corrupt file?)")
 		}
 		if pr.useValues {
@@ -551,7 +555,7 @@ func (rr *recordReader) reserveLevels(extra int64) error {
 
 		if newCap > rr.levelsCap {
 			capBytes, ok := utils.Mul64(newCap, int64(arrow.Int16SizeBytes))
-			if !ok || capBytes > int64(math.MaxInt) {
+			if !ok || capBytes > maxResizedBufferBytes {
 				return fmt.Errorf("allocation size too large (corrupt file?)")
 			}
 			rr.defLevels.ResizeNoShrink(int(capBytes))
