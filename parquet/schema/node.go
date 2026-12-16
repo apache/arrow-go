@@ -19,6 +19,7 @@ package schema
 import (
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/apache/arrow-go/v18/parquet"
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
@@ -419,15 +420,16 @@ func NewGroupNodeConverted(name string, repetition parquet.Repetition, fields Fi
 }
 
 // NewGroupNodeLogical constructs a group node with the provided fields and logical type,
-// determining the converted type from the provided logical type.
+// determining the converted type from the provided logical type. A pointer whose
+// element implements LogicalType is stored as a value. A nil pointer is rejected.
 func NewGroupNodeLogical(name string, repetition parquet.Repetition, fields FieldList, logical LogicalType, id int32) (n *GroupNode, err error) {
-	// Use the value form throughout the schema so validation and type mapping
-	// handle vectors the same way regardless of how the caller passes them.
-	if vector, ok := logical.(*FiniteVectorLogicalType); ok {
-		if vector == nil {
-			return nil, fmt.Errorf("FINITE_VECTOR %q is nil", name)
+	if value := reflect.ValueOf(logical); value.Kind() == reflect.Ptr {
+		if value.IsNil() {
+			return nil, fmt.Errorf("parquet: group %q has a nil logical type (%T)", name, logical)
 		}
-		logical = *vector
+		if underlying, ok := value.Elem().Interface().(LogicalType); ok {
+			logical = underlying
+		}
 	}
 	n = &GroupNode{
 		node:   node{typ: Group, name: name, repetition: repetition, logicalType: logical, fieldID: id},

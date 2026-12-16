@@ -26,6 +26,29 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestNewGroupNodeLogicalPointer(t *testing.T) {
+	element := schema.NewInt32Node("element", parquet.Repetitions.Required, -1)
+	list := schema.MustGroup(schema.NewGroupNode("list", parquet.Repetitions.Repeated, schema.FieldList{element}, -1))
+	fields := schema.FieldList{list}
+
+	_, err := schema.NewGroupNodeLogical("items", parquet.Repetitions.Optional, fields, (*schema.ListLogicalType)(nil), -1)
+	assert.ErrorContains(t, err, "nil logical type")
+	assert.Nil(t, list.Parent())
+
+	logical := schema.ListLogicalType{}
+	group, err := schema.NewGroupNodeLogical("items", parquet.Repetitions.Optional, fields, &logical, -1)
+	if !assert.NoError(t, err) {
+		return
+	}
+	assert.Equal(t, logical, group.LogicalType())
+	assert.Equal(t, schema.ConvertedTypes.List, group.ConvertedType())
+
+	unannotated, err := schema.NewGroupNodeLogical("root", parquet.Repetitions.Required, schema.FieldList{group}, nil, -1)
+	if assert.NoError(t, err) {
+		assert.IsType(t, schema.NoLogicalType{}, unannotated.LogicalType())
+	}
+}
+
 func TestListOf(t *testing.T) {
 	n := schema.NewByteArrayNode("str", parquet.Repetitions.Required, 1)
 	list, err := schema.ListOf(n, parquet.Repetitions.Optional, 2)
