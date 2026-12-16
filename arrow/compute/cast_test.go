@@ -4482,3 +4482,41 @@ func BenchmarkCasting(b *testing.B) {
 		}
 	}
 }
+
+func TestIntegerToDecimalScalarMatchesArray(t *testing.T) {
+	ctx := context.Background()
+	for _, from := range []arrow.DataType{
+		arrow.PrimitiveTypes.Int8, arrow.PrimitiveTypes.Uint8,
+		arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Uint16,
+		arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Uint32,
+		arrow.PrimitiveTypes.Int64, arrow.PrimitiveTypes.Uint64,
+	} {
+		val, err := scalar.ParseScalar(from, "7")
+		require.NoError(t, err)
+		arr, err := scalar.MakeArrayFromScalar(val, 1, memory.DefaultAllocator)
+		require.NoError(t, err)
+		defer arr.Release()
+
+		for _, scale := range []int32{-2, 0, 2} {
+			for precision := int32(1); precision <= 38; precision++ {
+				for _, to := range []arrow.DataType{
+					&arrow.Decimal128Type{Precision: precision, Scale: scale},
+					&arrow.Decimal256Type{Precision: precision, Scale: scale},
+				} {
+					got, scalarErr := val.CastTo(to)
+					out, arrayErr := compute.CastArray(ctx, arr, compute.SafeCastOptions(to))
+					if arrayErr != nil {
+						assert.ErrorIs(t, scalarErr, arrow.ErrInvalid, "%s to %s", from, to)
+						continue
+					}
+					want, err := scalar.GetScalar(out, 0)
+					out.Release()
+					require.NoError(t, err)
+					if assert.NoError(t, scalarErr, "%s to %s", from, to) {
+						assert.True(t, scalar.Equals(want, got), "%s to %s: want %s, got %s", from, to, want, got)
+					}
+				}
+			}
+		}
+	}
+}
