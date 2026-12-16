@@ -592,6 +592,12 @@ func init() {
 	numericMap[arrow.FLOAT16] = f
 }
 
+func getListScalar(arr array.ListLike, idx int) *List {
+	start, end := arr.ValueOffsets(idx)
+	// The child slice alone doesn't carry the parent field metadata or map ordering.
+	return &List{scalar{arr.DataType(), true}, array.NewSlice(arr.ListValues(), start, end)}
+}
+
 // GetScalar creates a scalar object from the value at a given index in the
 // passed in array, returns an error if unable to do so.
 func GetScalar(arr arrow.Array, idx int) (Scalar, error) {
@@ -672,15 +678,9 @@ func GetScalar(arr arrow.Array, idx int) (Scalar, error) {
 	case *array.Uint64:
 		return NewUint64Scalar(arr.Value(idx)), nil
 	case *array.List:
-		start, end := arr.ValueOffsets(idx)
-		slice := array.NewSlice(arr.ListValues(), start, end)
-		defer slice.Release()
-		return NewListScalar(slice), nil
+		return getListScalar(arr, idx), nil
 	case *array.LargeList:
-		start, end := arr.ValueOffsets(idx)
-		slice := array.NewSlice(arr.ListValues(), start, end)
-		defer slice.Release()
-		return NewLargeListScalar(slice), nil
+		return &LargeList{getListScalar(arr, idx)}, nil
 	case *array.ListView:
 		start, end := arr.ValueOffsets(idx)
 		slice := array.NewSlice(arr.ListValues(), start, end)
@@ -692,10 +692,7 @@ func GetScalar(arr arrow.Array, idx int) (Scalar, error) {
 		defer slice.Release()
 		return NewLargeListViewScalarWithType(slice, arr.DataType()), nil
 	case *array.Map:
-		start, end := arr.ValueOffsets(idx)
-		slice := array.NewSlice(arr.ListValues(), start, end)
-		defer slice.Release()
-		return NewMapScalar(slice), nil
+		return &Map{getListScalar(arr, idx)}, nil
 	case *array.MonthInterval:
 		return NewMonthIntervalScalar(arr.Value(idx)), nil
 	case *array.MonthDayNanoInterval:
