@@ -829,36 +829,14 @@ func prepareValidationFrame(meta Metadata, frame *validationFrame) error {
 
 func prepareArrayValidationFrame(frame *validationFrame) error {
 	value := frame.value
-	typeInfo := value[0] >> basicTypeBits
-	offsetSize := uint8(typeInfo&0b11) + 1
-	isLarge := ((typeInfo >> 2) & 0x1) != 0
-
-	var (
-		numElements uint32
-		offsetStart uint64
-	)
-	if isLarge {
-		if len(value) < 5 {
-			return fmt.Errorf("invalid variant value: array size requires 5 bytes, got %d", len(value))
-		}
-		numElements = readLEU32(value[1:5])
-		offsetStart = 5
-	} else {
-		if len(value) < 2 {
-			return fmt.Errorf("invalid variant value: array size requires 2 bytes, got %d", len(value))
-		}
-		numElements = uint32(value[1])
-		offsetStart = 2
-	}
-
-	dataStart := offsetStart + (uint64(numElements)+1)*uint64(offsetSize)
-	if dataStart > uint64(len(value)) {
-		return fmt.Errorf("invalid variant value: array offset table ends at %d, got %d bytes", dataStart, len(value))
+	numElements, offsetSize, offsetStart, dataStart, err := parseArrayHeader(value)
+	if err != nil {
+		return err
 	}
 
 	var previousOffset uint32
 	for i := uint64(0); i <= uint64(numElements); i++ {
-		pos := offsetStart + uint64(i)*uint64(offsetSize)
+		pos := offsetStart + i*uint64(offsetSize)
 		offset := readLEU32(value[int(pos) : int(pos)+int(offsetSize)])
 		if i == 0 && offset != 0 {
 			return fmt.Errorf("invalid variant value: array first offset must be zero, got %d", offset)
@@ -881,40 +859,18 @@ func prepareArrayValidationFrame(frame *validationFrame) error {
 }
 
 func prepareObjectValidationFrame(meta Metadata, frame *validationFrame) error {
-	value := frame.value
-	typeInfo := value[0] >> basicTypeBits
-	offsetSize := uint8(typeInfo&0b11) + 1
-	idSize := uint8((typeInfo>>2)&0b11) + 1
-	isLarge := ((typeInfo >> 4) & 0x1) != 0
-
-	var (
-		numElements uint32
-		elementSize uint64 = 1
-	)
-	if isLarge {
-		elementSize = 4
+	obj, err := parseObjectHeader(meta, frame.value)
+	if err != nil {
+		return err
 	}
-	if uint64(len(value)) < 1+elementSize {
-		return fmt.Errorf("invalid variant value: object size requires %d bytes, got %d", 1+elementSize, len(value))
-	}
-	numElements = readLEU32(value[1 : 1+elementSize])
-
-	idStart := 1 + elementSize
-	offsetStart := idStart + uint64(numElements)*uint64(idSize)
-	dataStart := offsetStart + (uint64(numElements)+1)*uint64(offsetSize)
-	if dataStart > uint64(len(value)) {
-		return fmt.Errorf("invalid variant value: object offset table ends at %d, got %d bytes", dataStart, len(value))
-	}
-	finalOffsetPos := offsetStart + uint64(numElements)*uint64(offsetSize)
-	dataSize := readLEU32(value[int(finalOffsetPos) : int(finalOffsetPos)+int(offsetSize)])
-	if dataStart+uint64(dataSize) > uint64(len(value)) {
-		return fmt.Errorf("invalid variant value: object data ends at %d, got %d bytes", dataStart+uint64(dataSize), len(value))
+	dataSize := obj.fieldOffsetAt(obj.numElements)
+	if obj.dataStart+uint64(dataSize) > uint64(len(obj.value)) {
+		return fmt.Errorf("invalid variant value: object data ends at %d, got %d bytes", obj.dataStart+uint64(dataSize), len(obj.value))
 	}
 
 	var previousKey string
-	for i := range numElements {
-		idPos := idStart + uint64(i)*uint64(idSize)
-		id := readLEU32(value[int(idPos) : int(idPos)+int(idSize)])
+	for i := range obj.numElements {
+		id := obj.fieldIDAt(i)
 		key, err := meta.KeyAt(id)
 		if err != nil {
 			return fmt.Errorf("invalid variant value: object field %d has invalid field ID %d: %w", i, id, err)
@@ -924,19 +880,18 @@ func prepareObjectValidationFrame(meta Metadata, frame *validationFrame) error {
 		}
 		previousKey = key
 
-		offsetPos := offsetStart + uint64(i)*uint64(offsetSize)
-		offset := readLEU32(value[int(offsetPos) : int(offsetPos)+int(offsetSize)])
+		offset := obj.fieldOffsetAt(i)
 		if uint64(offset) > uint64(dataSize) {
 			return fmt.Errorf("invalid variant value: object field %d offset %d is out of range", i, offset)
 		}
 	}
 
-	frame.dataStart = dataStart
-	frame.offsetStart = offsetStart
-	frame.offsetSize = offsetSize
-	frame.numChildren = numElements
+	frame.dataStart = obj.dataStart
+	frame.offsetStart = obj.offsetStart
+	frame.offsetSize = obj.offsetSize
+	frame.numChildren = obj.numElements
 	frame.dataSize = dataSize
-	frame.size = dataStart + uint64(dataSize)
+	frame.size = obj.dataStart + uint64(dataSize)
 	return nil
 }
 
@@ -1136,9 +1091,16 @@ func (v Value) Value() any {
 		debug.Assert(err == nil, "invalid object value")
 		return obj
 	case BasicArray:
-		arr, err := parseArrayHeader(v.meta, v.value)
+		numElements, offsetSize, offsetStart, dataStart, err := parseArrayHeader(v.value)
 		debug.Assert(err == nil, "invalid array value")
-		return arr
+		return ArrayValue{
+			value:       v.value,
+			meta:        v.meta,
+			numElements: numElements,
+			dataStart:   dataStart,
+			offsetSize:  offsetSize,
+			offsetStart: offsetStart,
+		}
 	}
 
 	debug.Assert(false, "unsupported type")

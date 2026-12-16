@@ -103,6 +103,40 @@ func TestMarshalJSONUnsortedAndDuplicateObjectKeys(t *testing.T) {
 		assert.Equal(t, `{"a":2,"b":1}`, string(out))
 	})
 
+	t.Run("unsorted_and_duplicate_metadata_dictionary", func(t *testing.T) {
+		// Unsorted dictionary with duplicate key "a": ID 0="b", ID 1="a", ID 2="a".
+		meta, err := NewMetadata([]byte{0x01, 0x03, 0x00, 0x01, 0x02, 0x03, 'b', 'a', 'a'})
+		require.NoError(t, err)
+		require.False(t, meta.SortedAndUnique())
+
+		// Sorted object keys referencing unsorted metadata IDs: "a"(1):1, "b"(0):2.
+		sortedRaw := []byte{
+			objectHeader(false, 1, 1),
+			2,
+			1, 0,
+			0, 2, 4,
+			primitiveHeader(PrimitiveInt8), 1,
+			primitiveHeader(PrimitiveInt8), 2,
+		}
+		out, err := (Value{meta: meta, value: sortedRaw}).MarshalJSON()
+		require.NoError(t, err)
+		assert.Equal(t, `{"a":1,"b":2}`, string(out))
+
+		// Distinct field IDs mapping to the same key string ("a" at ID 1 and ID 2): last wins.
+		dupRaw := []byte{
+			objectHeader(false, 1, 1),
+			3,
+			0, 1, 2,
+			0, 2, 4, 6,
+			primitiveHeader(PrimitiveInt8), 1,
+			primitiveHeader(PrimitiveInt8), 2,
+			primitiveHeader(PrimitiveInt8), 3,
+		}
+		out, err = (Value{meta: meta, value: dupRaw}).MarshalJSON()
+		require.NoError(t, err)
+		assert.Equal(t, `{"a":3,"b":1}`, string(out))
+	})
+
 	t.Run("corrupt_field_id_returns_error", func(t *testing.T) {
 		raw := append([]byte(nil), base.Bytes()...)
 		raw[2] = 0xff
@@ -197,8 +231,16 @@ func TestMarshalJSONZeroAndCorruptValues(t *testing.T) {
 		vArr := Value{meta: Metadata{data: EmptyMetadataBytes[:]}, value: rawArr}
 		_, err := vArr.MarshalJSON()
 		require.Error(t, err)
-		arr, err := parseArrayHeader(vArr.meta, rawArr)
+		numElements, offsetSize, offsetStart, dataStart, err := parseArrayHeader(rawArr)
 		require.NoError(t, err)
+		arr := ArrayValue{
+			value:       rawArr,
+			meta:        vArr.meta,
+			numElements: numElements,
+			dataStart:   dataStart,
+			offsetSize:  offsetSize,
+			offsetStart: offsetStart,
+		}
 		_, err = arr.MarshalJSON()
 		require.Error(t, err)
 

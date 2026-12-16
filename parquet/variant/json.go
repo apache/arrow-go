@@ -17,6 +17,7 @@
 package variant
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -131,9 +132,17 @@ func appendValueJSON(dst []byte, meta Metadata, value []byte, depth int) ([]byte
 		}
 		return obj.appendJSON(dst, depth)
 	case BasicArray:
-		arr, err := parseArrayHeader(meta, value)
+		numElements, offsetSize, offsetStart, dataStart, err := parseArrayHeader(value)
 		if err != nil {
 			return nil, err
+		}
+		arr := ArrayValue{
+			value:       value,
+			meta:        meta,
+			numElements: numElements,
+			dataStart:   dataStart,
+			offsetSize:  offsetSize,
+			offsetStart: offsetStart,
 		}
 		return arr.appendJSON(dst, depth)
 	default:
@@ -204,7 +213,8 @@ func appendPrimitiveJSON(dst, value []byte) ([]byte, error) {
 		return appendJSONUUID(dst, value[1:17]), nil
 	case PrimitiveBinary:
 		b := value[5:size]
-		if uint64(len(b)) > uint64(math.MaxInt/4)*3 {
+		rem := math.MaxInt - len(dst)
+		if rem < 2 || len(b) > ((rem-2)/4)*3 {
 			return nil, fmt.Errorf("invalid variant value: binary length %d exceeds base64 capacity", len(b))
 		}
 		dst = append(dst, '"')
@@ -270,58 +280,36 @@ func parseObjectHeader(meta Metadata, value []byte) (ObjectValue, error) {
 	}, nil
 }
 
-func parseArrayHeader(meta Metadata, value []byte) (ArrayValue, error) {
+func parseArrayHeader(value []byte) (numElements uint32, offsetSize uint8, offsetStart, dataStart uint64, err error) {
 	valueHdr := value[0] >> basicTypeBits
 	fieldOffsetSz := (valueHdr & 0b11) + 1
 	isLarge := ((valueHdr >> 2) & 0b1) == 1
 
-	var (
-		sz          uint32
-		offsetStart uint64
-	)
 	if isLarge {
 		if len(value) < 5 {
-			return ArrayValue{}, fmt.Errorf("invalid variant value: array size requires 5 bytes, got %d", len(value))
+			return 0, 0, 0, 0, fmt.Errorf("invalid variant value: array size requires 5 bytes, got %d", len(value))
 		}
-		sz, offsetStart = readLEU32(value[1:5]), 5
+		numElements, offsetStart = readLEU32(value[1:5]), 5
 	} else {
 		if len(value) < 2 {
-			return ArrayValue{}, fmt.Errorf("invalid variant value: array size requires 2 bytes, got %d", len(value))
+			return 0, 0, 0, 0, fmt.Errorf("invalid variant value: array size requires 2 bytes, got %d", len(value))
 		}
-		sz, offsetStart = uint32(value[1]), 2
+		numElements, offsetStart = uint32(value[1]), 2
 	}
 
-	dataStart := offsetStart + (uint64(sz)+1)*uint64(fieldOffsetSz)
+	dataStart = offsetStart + (uint64(numElements)+1)*uint64(fieldOffsetSz)
 	if dataStart > uint64(len(value)) {
-		return ArrayValue{}, fmt.Errorf("invalid variant value: array offset table ends at %d, got %d bytes", dataStart, len(value))
+		return 0, 0, 0, 0, fmt.Errorf("invalid variant value: array offset table ends at %d, got %d bytes", dataStart, len(value))
 	}
-
-	return ArrayValue{
-		value:       value,
-		meta:        meta,
-		numElements: sz,
-		dataStart:   dataStart,
-		offsetSize:  fieldOffsetSz,
-		offsetStart: offsetStart,
-	}, nil
+	return numElements, fieldOffsetSz, offsetStart, dataStart, nil
 }
 
 func (v ArrayValue) appendJSON(dst []byte, depth int) ([]byte, error) {
-	if depth > maxValidationDepth {
-		return nil, errors.New("invalid variant value: maximum nesting depth exceeded")
-	}
 	if len(v.value) == 0 {
 		if v.numElements == 0 {
 			return append(dst, '[', ']'), nil
 		}
 		return nil, errors.New("invalid array value: empty buffer")
-	}
-	if v.offsetSize < minOffsetSizeBytes || v.offsetSize > maxOffsetSizeBytes {
-		return nil, fmt.Errorf("invalid array value: offset size %d out of range", v.offsetSize)
-	}
-	offsetEnd := v.offsetStart + (uint64(v.numElements)+1)*uint64(v.offsetSize)
-	if offsetEnd > uint64(len(v.value)) || v.dataStart > uint64(len(v.value)) {
-		return nil, errors.New("invalid array value: offset table out of range")
 	}
 	finalPos := v.offsetStart + uint64(v.numElements)*uint64(v.offsetSize)
 	dataSize := readLEU32(v.value[finalPos : finalPos+uint64(v.offsetSize)])
@@ -420,29 +408,20 @@ func (v ObjectValue) fillSortedFieldEnds(ends []uint32, dataSize uint32) error {
 	return nil
 }
 
-func fieldEndOffset(offset uint32, sortedEnds []uint32) uint32 {
+func (v ObjectValue) fieldEnd(i, offset uint32, sortedEnds []uint32) uint32 {
+	if sortedEnds == nil {
+		return v.fieldOffsetAt(i + 1)
+	}
 	idx, _ := slices.BinarySearch(sortedEnds, offset)
 	return sortedEnds[idx+1]
 }
 
 func (v ObjectValue) appendJSON(dst []byte, depth int) ([]byte, error) {
-	if depth > maxValidationDepth {
-		return nil, errors.New("invalid variant value: maximum nesting depth exceeded")
-	}
 	if len(v.value) == 0 {
 		if v.numElements == 0 {
 			return append(dst, '{', '}'), nil
 		}
 		return nil, errors.New("invalid object value: empty buffer")
-	}
-	if v.idSize < minOffsetSizeBytes || v.idSize > maxOffsetSizeBytes ||
-		v.offsetSize < minOffsetSizeBytes || v.offsetSize > maxOffsetSizeBytes {
-		return nil, errors.New("invalid object value: table entry width out of range")
-	}
-	idEnd := v.idStart + uint64(v.numElements)*uint64(v.idSize)
-	offsetEnd := v.offsetStart + (uint64(v.numElements)+1)*uint64(v.offsetSize)
-	if idEnd > uint64(len(v.value)) || offsetEnd > uint64(len(v.value)) || v.dataStart > uint64(len(v.value)) {
-		return nil, errors.New("invalid object value: table out of range")
 	}
 	dataSize := v.fieldOffsetAt(v.numElements)
 	if v.dataStart+uint64(dataSize) > uint64(len(v.value)) {
@@ -471,7 +450,7 @@ func (v ObjectValue) appendJSON(dst []byte, depth int) ([]byte, error) {
 		}
 	}
 	if !sortedKeys {
-		return v.appendJSONUnsorted(dst, data, monotonicOffsets, sortedEnds, depth)
+		return v.appendJSONUnsorted(dst, data, sortedEnds, depth)
 	}
 
 	dst = append(dst, '{')
@@ -479,17 +458,9 @@ func (v ObjectValue) appendJSON(dst []byte, depth int) ([]byte, error) {
 		if i > 0 {
 			dst = append(dst, ',')
 		}
-		key, err := v.meta.KeyAt(v.fieldIDAt(i))
-		if err != nil {
-			return nil, fmt.Errorf("invalid object value: field %d: %w", i, err)
-		}
+		key, _ := v.meta.KeyAt(v.fieldIDAt(i))
 		offset := v.fieldOffsetAt(i)
-		var end uint32
-		if monotonicOffsets {
-			end = v.fieldOffsetAt(i + 1)
-		} else {
-			end = fieldEndOffset(offset, sortedEnds)
-		}
+		end := v.fieldEnd(i, offset, sortedEnds)
 		dst = appendJSONString(dst, key)
 		dst = append(dst, ':')
 		dst, err = appendValueJSON(dst, v.meta, data[offset:end], depth+1)
@@ -500,43 +471,40 @@ func (v ObjectValue) appendJSON(dst []byte, depth int) ([]byte, error) {
 	return append(dst, '}'), nil
 }
 
-func (v ObjectValue) appendJSONUnsorted(dst, data []byte, monotonicOffsets bool, sortedEnds []uint32, depth int) ([]byte, error) {
-	type fieldSpan struct {
+func (v ObjectValue) appendJSONUnsorted(dst, data []byte, sortedEnds []uint32, depth int) ([]byte, error) {
+	type fieldEntry struct {
+		key   string
 		start uint32
 		end   uint32
 	}
-	fields := make(map[string]fieldSpan, v.numElements)
+	entries := make([]fieldEntry, v.numElements)
 	for i := range v.numElements {
-		key, err := v.meta.KeyAt(v.fieldIDAt(i))
-		if err != nil {
-			return nil, fmt.Errorf("invalid object value: field %d: %w", i, err)
-		}
+		key, _ := v.meta.KeyAt(v.fieldIDAt(i))
 		offset := v.fieldOffsetAt(i)
-		var end uint32
-		if monotonicOffsets {
-			end = v.fieldOffsetAt(i + 1)
-		} else {
-			end = fieldEndOffset(offset, sortedEnds)
+		entries[i] = fieldEntry{
+			key:   key,
+			start: offset,
+			end:   v.fieldEnd(i, offset, sortedEnds),
 		}
-		fields[key] = fieldSpan{start: offset, end: end}
 	}
-
-	keys := make([]string, 0, len(fields))
-	for k := range fields {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
+	slices.SortStableFunc(entries, func(a, b fieldEntry) int {
+		return cmp.Compare(a.key, b.key)
+	})
 
 	dst = append(dst, '{')
-	for i, key := range keys {
-		if i > 0 {
+	wrote := false
+	for i, e := range entries {
+		if i+1 < len(entries) && entries[i+1].key == e.key {
+			continue
+		}
+		if wrote {
 			dst = append(dst, ',')
 		}
-		span := fields[key]
-		dst = appendJSONString(dst, key)
+		wrote = true
+		dst = appendJSONString(dst, e.key)
 		dst = append(dst, ':')
 		var err error
-		dst, err = appendValueJSON(dst, v.meta, data[span.start:span.end], depth+1)
+		dst, err = appendValueJSON(dst, v.meta, data[e.start:e.end], depth+1)
 		if err != nil {
 			return nil, err
 		}

@@ -1476,15 +1476,6 @@ func referenceMarshalJSON(v variant.Value) ([]byte, error) {
 	return json.Marshal(referenceToJSONValue(v))
 }
 
-func mustBuildVariant(t *testing.T, fn func(*variant.Builder) error) variant.Value {
-	t.Helper()
-	var b variant.Builder
-	require.NoError(t, fn(&b))
-	v, err := b.Build()
-	require.NoError(t, err)
-	return v
-}
-
 func makeRawPrimitive(t *testing.T, p variant.PrimitiveType, payload []byte) variant.Value {
 	t.Helper()
 	raw := make([]byte, 1+len(payload))
@@ -1527,8 +1518,8 @@ func TestMarshalJSONDifferentialOracle(t *testing.T) {
 
 	t.Run("null_and_bool", func(t *testing.T) {
 		assertParity(t, variant.NullValue)
-		assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendBool(true) }))
-		assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendBool(false) }))
+		assertParity(t, buildVar(t, true))
+		assertParity(t, buildVar(t, false))
 	})
 
 	t.Run("integers", func(t *testing.T) {
@@ -1540,7 +1531,7 @@ func TestMarshalJSONDifferentialOracle(t *testing.T) {
 			math.MinInt64, math.MaxInt64,
 		}
 		for _, n := range ints {
-			assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendInt(n) }))
+			assertParity(t, buildVar(t, n))
 		}
 	})
 
@@ -1556,7 +1547,7 @@ func TestMarshalJSONDifferentialOracle(t *testing.T) {
 			float32(math.Inf(1)), float32(math.Inf(-1)), float32(math.NaN()),
 		}
 		for _, f := range f32s {
-			assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendFloat32(f) }))
+			assertParity(t, buildVar(t, f))
 		}
 	})
 
@@ -1572,7 +1563,7 @@ func TestMarshalJSONDifferentialOracle(t *testing.T) {
 			math.Inf(1), math.Inf(-1), math.NaN(),
 		}
 		for _, f := range f64s {
-			assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendFloat64(f) }))
+			assertParity(t, buildVar(t, f))
 		}
 	})
 
@@ -1598,7 +1589,7 @@ func TestMarshalJSONDifferentialOracle(t *testing.T) {
 			strings.Repeat("long-string-<>&\"\\\n\u2028", 10),
 		}
 		for _, s := range cases {
-			assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendString(s) }))
+			assertParity(t, buildVar(t, s))
 		}
 		// Long-form empty string (PrimitiveString with len 0).
 		assertParity(t, makeRawPrimitive(t, variant.PrimitiveString, []byte{0, 0, 0, 0}))
@@ -1619,34 +1610,30 @@ func TestMarshalJSONDifferentialOracle(t *testing.T) {
 	})
 
 	t.Run("binary", func(t *testing.T) {
-		assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendBinary([]byte{}) }))
-		assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendBinary([]byte{0x00}) }))
-		assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error {
-			return b.AppendBinary([]byte{0x03, 0x13, 0x37, 0xde, 0xad, 0xbe, 0xef, 0xca, 0xfe})
-		}))
+		assertParity(t, buildVar(t, []byte{}))
+		assertParity(t, buildVar(t, []byte{0x00}))
+		assertParity(t, buildVar(t, []byte{0x03, 0x13, 0x37, 0xde, 0xad, 0xbe, 0xef, 0xca, 0xfe}))
 	})
 
 	t.Run("uuid", func(t *testing.T) {
-		assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendUUID(uuid.Nil) }))
-		assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error {
-			return b.AppendUUID(uuid.MustParse("00112233-4455-6677-8899-aabbccddeeff"))
-		}))
+		assertParity(t, buildVar(t, uuid.Nil))
+		assertParity(t, buildVar(t, uuid.MustParse("00112233-4455-6677-8899-aabbccddeeff")))
 	})
 
 	t.Run("temporal", func(t *testing.T) {
 		for _, d := range []arrow.Date32{0, -1, 20194, -25567, -719529, 2932897} {
-			assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendDate(d) }))
+			assertParity(t, buildVar(t, d))
 		}
 		for _, ts := range []arrow.Timestamp{0, -1, 1744821296780000, 1744821296000000} {
-			assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendTimestamp(ts, true, true) }))
-			assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendTimestamp(ts, true, false) }))
+			assertParity(t, buildVar(t, ts, variant.OptTimestampUTC))
+			assertParity(t, buildVar(t, ts))
 		}
 		for _, ts := range []arrow.Timestamp{0, -1, 1744877350123456789, 1744877350000000000} {
-			assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendTimestamp(ts, false, true) }))
-			assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendTimestamp(ts, false, false) }))
+			assertParity(t, buildVar(t, ts, variant.OptTimestampNano, variant.OptTimestampUTC))
+			assertParity(t, buildVar(t, ts, variant.OptTimestampNano))
 		}
 		for _, tm := range []arrow.Time64{-1, 0, 123456789, 86399999999} {
-			assertParity(t, mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendTimeMicro(tm) }))
+			assertParity(t, buildVar(t, tm))
 		}
 	})
 
@@ -1694,6 +1681,10 @@ func TestMarshalJSONDifferentialOracle(t *testing.T) {
 			{6, decimal128.FromI64(-1234567891234567890)},
 			{0, decimal128.FromI64(math.MinInt64)},
 			{2, decimal128.FromI64(math.MinInt64)},
+			{0, decimal.NewDecimal128(0, math.MaxInt64)},
+			{2, decimal.NewDecimal128(0, math.MaxInt64)},
+			{0, decimal.NewDecimal128(0, 1<<63)},
+			{0, decimal.NewDecimal128(-1, math.MaxInt64)},
 			{0, decimal.NewDecimal128(1, 0)},
 			{6, decimal.NewDecimal128(-2, 123456789)},
 			{10, decimal.NewDecimal128(0x0000000000000005, 0xffffffffffffffff)},
@@ -1718,31 +1709,20 @@ func TestMarshalJSONDifferentialOracle(t *testing.T) {
 	})
 
 	t.Run("non_finite_float_error_types_and_string", func(t *testing.T) {
-		f32NaN := mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendFloat32(float32(math.NaN())) })
-		_, wantF32Err := json.Marshal(float32(math.NaN()))
-		var wantF32UVE *json.UnsupportedValueError
-		require.ErrorAs(t, wantF32Err, &wantF32UVE)
+		for _, raw := range []any{float32(math.NaN()), math.Inf(1)} {
+			v := buildVar(t, raw)
+			_, wantErr := json.Marshal(raw)
+			var wantUVE *json.UnsupportedValueError
+			require.ErrorAs(t, wantErr, &wantUVE)
 
-		_, err := f32NaN.MarshalJSON()
-		var uve *json.UnsupportedValueError
-		require.ErrorAs(t, err, &uve)
-		assert.Equal(t, wantF32UVE.Value.IsValid(), uve.Value.IsValid())
-		if wantF32UVE.Value.IsValid() {
-			assert.Equal(t, wantF32UVE.Value.Type(), uve.Value.Type())
-		}
-		assert.Empty(t, f32NaN.String())
-
-		f64Inf := mustBuildVariant(t, func(b *variant.Builder) error { return b.AppendFloat64(math.Inf(1)) })
-		_, wantF64Err := json.Marshal(math.Inf(1))
-		var wantF64UVE *json.UnsupportedValueError
-		require.ErrorAs(t, wantF64Err, &wantF64UVE)
-
-		_, err = f64Inf.MarshalJSON()
-		uve = nil
-		require.ErrorAs(t, err, &uve)
-		assert.Equal(t, wantF64UVE.Value.IsValid(), uve.Value.IsValid())
-		if wantF64UVE.Value.IsValid() {
-			assert.Equal(t, wantF64UVE.Value.Type(), uve.Value.Type())
+			_, err := v.MarshalJSON()
+			var uve *json.UnsupportedValueError
+			require.ErrorAs(t, err, &uve)
+			assert.Equal(t, wantUVE.Value.IsValid(), uve.Value.IsValid())
+			if wantUVE.Value.IsValid() {
+				assert.Equal(t, wantUVE.Value.Type(), uve.Value.Type())
+			}
+			assert.Empty(t, v.String())
 		}
 
 		var zero variant.Value
@@ -1766,7 +1746,13 @@ func TestMarshalJSONDifferentialOracle(t *testing.T) {
 }
 
 func BenchmarkMarshalJSON(b *testing.B) {
-	nestedJSON := `{
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "NestedObject",
+			raw: `{
 		"id": 9876543210,
 		"name": "arrow-go-variant-benchmark",
 		"active": true,
@@ -1786,40 +1772,29 @@ func BenchmarkMarshalJSON(b *testing.B) {
 			{"sku": "item-004", "qty": 2, "price": 89.0, "meta": {"color": "black", "size": "XL"}}
 		],
 		"notes": "This is a longer string value exceeding sixty-three bytes to exercise PrimitiveString encoding in the benchmark payload."
-	}`
-
-	nestedVal, err := variant.ParseJSON(nestedJSON, false)
-	if err != nil {
-		b.Fatal(err)
+	}`,
+		},
+		{
+			name: "MixedArray",
+			raw:  `[1,2,3,4,5,6,7,8,9,10,"alpha","beta","gamma","delta",true,false,null,{"k1":100,"k2":"v2"},{"k3":200,"k4":"v4"}]`,
+		},
 	}
 
-	b.Run("NestedObject", func(b *testing.B) {
-		b.ReportAllocs()
-		b.ResetTimer()
-		for range b.N {
-			out, err := nestedVal.MarshalJSON()
-			if err != nil {
-				b.Fatal(err)
-			}
-			_ = out
+	for _, tc := range cases {
+		val, err := variant.ParseJSON(tc.raw, false)
+		if err != nil {
+			b.Fatal(err)
 		}
-	})
-
-	arrJSON := `[1,2,3,4,5,6,7,8,9,10,"alpha","beta","gamma","delta",true,false,null,{"k1":100,"k2":"v2"},{"k3":200,"k4":"v4"}]`
-	arrVal, err := variant.ParseJSON(arrJSON, false)
-	if err != nil {
-		b.Fatal(err)
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				out, err := val.MarshalJSON()
+				if err != nil {
+					b.Fatal(err)
+				}
+				_ = out
+			}
+		})
 	}
-
-	b.Run("MixedArray", func(b *testing.B) {
-		b.ReportAllocs()
-		b.ResetTimer()
-		for range b.N {
-			out, err := arrVal.MarshalJSON()
-			if err != nil {
-				b.Fatal(err)
-			}
-			_ = out
-		}
-	})
 }
