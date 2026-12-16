@@ -360,4 +360,6 @@ func TestBool8BuilderNumericJSON(t *testing.T) {
 		require.Error(t, b.UnmarshalJSON([]byte(input)), input)
 		require.Zero(t, b.Len())
 	}
+	require.ErrorContains(t, b.UnmarshalJSON([]byte(`["x"]`)), "ParseBool")
+	require.ErrorContains(t, b.UnmarshalJSON([]byte(`true`)), "found true")
 }

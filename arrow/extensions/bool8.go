@@ -196,10 +196,13 @@ func (b *Bool8Builder) UnmarshalOne(dec *json.Decoder) error {
 		b.AppendNull()
 		return nil
 	case string:
-		if err := b.AppendValueFromString(v); err == nil {
+		boolErr := b.AppendValueFromString(v)
+		if boolErr == nil {
 			return nil
 		}
-		n, err = strconv.ParseFloat(v, 64)
+		if n, err = strconv.ParseFloat(v, 64); err != nil {
+			return boolErr
+		}
 	case json.Number:
 		n, err = v.Float64()
 	case float64:
@@ -232,7 +235,7 @@ func (b *Bool8Builder) UnmarshalJSON(data []byte) error {
 	}
 
 	if delim, ok := t.(json.Delim); !ok || delim != '[' {
-		return fmt.Errorf("bool8 builder must unpack from json array, found %s", delim)
+		return fmt.Errorf("bool8 builder must unpack from json array, found %v", t)
 	}
 
 	return b.Unmarshal(dec)

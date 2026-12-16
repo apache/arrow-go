@@ -741,3 +741,40 @@ func TestTimestampWithOffsetBuilderUnmarshalJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestTimestampWithOffsetBuilderUnmarshalJSONObject(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	for name, offsetType := range allAllowedOffsetTypes {
+		t.Run(name, func(t *testing.T) {
+			b, err := extensions.NewTimestampWithOffsetBuilder(mem, arrow.Second, offsetType)
+			require.NoError(t, err)
+			defer b.Release()
+
+			// Strings and storage objects can be mixed, also within an offset run.
+			require.NoError(t, b.UnmarshalJSON([]byte(`[
+				"1970-01-01T01:00:01+01:00",
+				{"timestamp": 2, "offset_minutes": 60},
+				{"offset_minutes": 60, "timestamp": 3},
+				"1970-01-01T01:00:04+01:00",
+				null,
+				{"timestamp": 5, "offset_minutes": -90}
+			]`)))
+			arr := b.NewArray().(*extensions.TimestampWithOffsetArray)
+			defer arr.Release()
+			require.NoError(t, array.ValidateFull(arr))
+			require.Equal(t, 6, arr.Len())
+			require.True(t, arr.IsNull(4))
+			for i, want := range map[int][2]int64{0: {1, 60}, 1: {2, 60}, 2: {3, 60}, 3: {4, 60}, 5: {5, -90}} {
+				_, offset := arr.Value(i).Zone()
+				assert.Equal(t, want, [2]int64{arr.Value(i).Unix(), int64(offset / 60)}, i)
+			}
+
+			for _, input := range []string{`[{"timestamp": 1}]`, `[{"offset_minutes": 1}]`, `[true]`, `["bad"]`, `true`} {
+				require.Error(t, b.UnmarshalJSON([]byte(input)), input)
+				require.Zero(t, b.Len(), input)
+			}
+		})
+	}
+}
