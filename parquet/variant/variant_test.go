@@ -927,6 +927,16 @@ func TestValidateObjectMetadataAndRanges(t *testing.T) {
 		assert.Contains(t, err.Error(), "trailing bytes")
 	})
 
+	t.Run("unsorted metadata rejects unsorted fields", func(t *testing.T) {
+		unsortedMeta, err := variant.NewMetadata([]byte{0x01, 0x02, 0x00, 0x01, 0x02, 'b', 'a'})
+		require.NoError(t, err)
+		require.False(t, unsortedMeta.SortedAndUnique())
+		// base has field IDs [0, 1] -> keys ["b", "a"] under unsortedMeta.
+		_, err = variant.NewWithMetadata(unsortedMeta, base.Bytes())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not strictly sorted")
+	})
+
 	assert.Greater(t, dataStart, offsetStart)
 }
 
@@ -1311,6 +1321,11 @@ func TestMetadataZeroValueSizeBytes(t *testing.T) {
 	var zero variant.Metadata
 	assert.Equal(t, 0, zero.SizeBytes())
 	assert.False(t, zero.SortedAndUnique())
+	assert.Zero(t, zero.DictionarySize())
+	_, err := zero.KeyAt(0)
+	require.Error(t, err)
+	assert.Nil(t, zero.IdFor("a"))
+	assert.Zero(t, zero.Clone().DictionarySize())
 }
 
 func TestMetadataInconsistentSortedFlagFallsBackToLinearIdFor(t *testing.T) {
@@ -1797,4 +1812,23 @@ func BenchmarkMarshalJSON(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestMetadataIdFor(t *testing.T) {
+	sorted, err := variant.NewMetadata([]byte{0x11, 0x03, 0x00, 0x01, 0x02, 0x03, 'a', 'm', 'z'})
+	require.NoError(t, err)
+	require.True(t, sorted.SortedAndUnique())
+	assert.Equal(t, []uint32{0}, sorted.IdFor("a"))
+	assert.Equal(t, []uint32{1}, sorted.IdFor("m"))
+	assert.Equal(t, []uint32{2}, sorted.IdFor("z"))
+	assert.Nil(t, sorted.IdFor(""))
+	assert.Nil(t, sorted.IdFor("b"))
+	assert.Nil(t, sorted.IdFor("zz"))
+
+	unsorted, err := variant.NewMetadata([]byte{0x01, 0x03, 0x00, 0x01, 0x02, 0x03, 'b', 'a', 'b'})
+	require.NoError(t, err)
+	require.False(t, unsorted.SortedAndUnique())
+	assert.Equal(t, []uint32{0, 2}, unsorted.IdFor("b"))
+	assert.Equal(t, []uint32{1}, unsorted.IdFor("a"))
+	assert.Nil(t, unsorted.IdFor("c"))
 }

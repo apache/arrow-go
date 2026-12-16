@@ -29,11 +29,18 @@ func readLEU32(b []byte) uint32 {
 	debug.Assert(len(b) <= 4, "buffer too large")
 	debug.Assert(len(b) >= 1, "buffer too small")
 
-	var result uint32
-	v := (*[4]byte)(unsafe.Pointer(&result))
-	copy(v[:], b)
-
-	return endian.FromLE(result)
+	switch len(b) {
+	case 1:
+		return uint32(b[0])
+	case 2:
+		return uint32(binary.LittleEndian.Uint16(b))
+	case 3:
+		return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16
+	case 4:
+		return binary.LittleEndian.Uint32(b)
+	default:
+		return 0
+	}
 }
 
 func readLEU64(b []byte) uint64 {

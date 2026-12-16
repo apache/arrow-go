@@ -51,10 +51,12 @@ type Builder struct {
 func NewBuilderFromMeta(m Metadata) *Builder {
 	b := new(Builder)
 
-	b.dictKeys = slices.Clone(m.keys)
-	b.dict = make(map[string]uint32, len(m.keys))
-	for i, key := range m.keys {
-		b.dict[string(key)] = uint32(i)
+	b.dictKeys = make([][]byte, m.dictSize)
+	b.dict = make(map[string]uint32, m.dictSize)
+	for i := range m.dictSize {
+		key := m.keyBytesAt(i)
+		b.dictKeys[i] = key
+		b.dict[string(key)] = i
 		b.totalDictSize += len(key)
 	}
 
@@ -891,7 +893,7 @@ func (b *Builder) Build() (Value, error) {
 		value: b.buf.Bytes(),
 		meta: Metadata{
 			data:         meta,
-			keys:         b.dictKeys,
+			dictSize:     uint32(nkeys),
 			sortedUnique: sortedUnique,
 		},
 	}, nil
