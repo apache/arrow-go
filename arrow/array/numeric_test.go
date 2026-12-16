@@ -810,3 +810,41 @@ func TestUInt64MarshalJSON(t *testing.T) {
 		t.Fatalf("got=%s, want=%s", got, want)
 	}
 }
+
+func TestNumericMarshalJSONNullsAndBoundaries(t *testing.T) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(t, 0)
+
+	b8 := array.NewInt8Builder(pool)
+	defer b8.Release()
+	b8.Append(-128)
+	b8.AppendNull()
+	b8.Append(127)
+	a8 := b8.NewArray()
+	defer a8.Release()
+	out, err := json.Marshal(a8)
+	assert.NoError(t, err)
+	assert.Equal(t, `[-128,null,127]`, string(out))
+
+	bu8 := array.NewUint8Builder(pool)
+	defer bu8.Release()
+	bu8.Append(0)
+	bu8.AppendNull()
+	bu8.Append(255)
+	au8 := bu8.NewArray()
+	defer au8.Release()
+	out, err = json.Marshal(au8)
+	assert.NoError(t, err)
+	assert.Equal(t, `[0,null,255]`, string(out))
+
+	bf := array.NewFloat32Builder(pool)
+	defer bf.Release()
+	bf.Append(float32(1e-6))
+	bf.AppendNull()
+	bf.Append(float32(1e21))
+	af := bf.NewArray()
+	defer af.Release()
+	out, err = json.Marshal(af)
+	assert.NoError(t, err)
+	assert.Equal(t, `[0.000001,null,1e+21]`, string(out))
+}
