@@ -693,6 +693,8 @@ func concat(data []arrow.ArrayData, mem memory.Allocator) (arr arrow.ArrayData, 
 			}
 
 			end := i + d.Len()
+			// With an offset of 0 the buffers of d come first in the output, or
+			// no buffers were added yet, so the header indices are already right.
 			if bufOffset == 0 {
 				i = end
 				continue
