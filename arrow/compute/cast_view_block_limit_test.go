@@ -34,25 +34,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type peakAllocator struct {
-	memory.Allocator
-	peak int
-}
-
-func (a *peakAllocator) Allocate(size int) []byte {
-	if size > a.peak {
-		a.peak = size
-	}
-	return a.Allocator.Allocate(size)
-}
-
-func (a *peakAllocator) Reallocate(size int, b []byte) []byte {
-	if size > a.peak {
-		a.peak = size
-	}
-	return a.Allocator.Reallocate(size, b)
-}
-
 func TestCastBinaryViewToStringViewChecksUTF8OfValueEndingAtInt32Limit(t *testing.T) {
 	if strconv.IntSize < 64 {
 		t.Skip("blocks above the int32 range require a 64-bit int")
@@ -211,6 +192,13 @@ func TestCastLargeBinarySpanOverInt32FallsBackToCopy(t *testing.T) {
 	_, err = compute.CastArray(ctx, oobAfterOversized, compute.SafeCastOptions(arrow.BinaryTypes.BinaryView))
 	assert.ErrorIs(t, err, arrow.ErrIndex)
 
+	// Negative OOB index formats with its signed value on the oversized materializer path.
+	negOversized := makeDictArray(mem, arrow.PrimitiveTypes.Int32, mixedIn, []int64{-1}, nil)
+	defer negOversized.Release()
+	_, err = compute.CastArray(ctx, negOversized, compute.SafeCastOptions(arrow.BinaryTypes.BinaryView))
+	assert.ErrorIs(t, err, arrow.ErrIndex)
+	assert.Contains(t, err.Error(), "-1")
+
 	// Sparse dictionary with an unreferenced 64 MiB entry + >2GiB gap + 13-byte
 	// referenced entry and ChunkSize=1 must not copy the unreferenced 64 MiB entry.
 	const unrefBigLen = 64 << 20
@@ -227,8 +215,16 @@ func TestCastLargeBinarySpanOverInt32FallsBackToCopy(t *testing.T) {
 
 	sparseChecked := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer sparseChecked.AssertSize(t, 0)
-	sparsePeak := &peakAllocator{Allocator: sparseChecked}
-	sparseCtx := compute.WithAllocator(context.Background(), sparsePeak)
+	sparsePeak := 0
+	sparseAlloc := &funcAllocator{
+		Allocator: sparseChecked,
+		onAlloc: func(size int) {
+			if size > sparsePeak {
+				sparsePeak = size
+			}
+		},
+	}
+	sparseCtx := compute.WithAllocator(context.Background(), sparseAlloc)
 	sparseExecCtx := compute.GetExecCtx(sparseCtx)
 	sparseExecCtx.ChunkSize = 1
 	sparseCtx = compute.SetExecCtx(sparseCtx, sparseExecCtx)
@@ -253,7 +249,7 @@ func TestCastLargeBinarySpanOverInt32FallsBackToCopy(t *testing.T) {
 		assert.Equal(t, len(ref13), bv.Data().Buffers()[2].Len())
 		assert.LessOrEqual(t, cap(bv.Data().Buffers()[2].Bytes()), 128, "must not retain over-allocated variadic buffer")
 	}
-	assert.Less(t, sparsePeak.peak, 1<<12, "must allocate only for referenced 13-byte values")
+	assert.Less(t, sparsePeak, 1<<12, "must allocate only for referenced 13-byte values")
 
 	// Oversized dictionary with a non-nil zero-length index validity bitmap and NullN=0
 	// must materialize cleanly without panicking or leaking.
@@ -323,12 +319,25 @@ func TestCastLargeBinarySpanOverInt32FallsBackToCopy(t *testing.T) {
 	assert.Equal(t, fsbLast, fbv.Value(fsbCount-1))
 	assert.Equal(t, 2*fsbWidth, fbv.Data().Buffers()[2].Len())
 
-	// Mostly-null dictionary over >2GiB FixedSizeBinary must allocate only for referenced non-null values.
+	// Mostly-null dictionary over >2GiB FixedSizeBinary must allocate only for referenced non-null values,
+	// never converting or allocating view headers for the full dictionary.
 	fsbDictIdx := []int64{0, 1, 1, 1, 1, 1, 1, fsbCount - 1}
 	fsbDictValid := []bool{true, true, false, false, false, false, false, true}
 	fsbDictArr := makeDictArray(mem, arrow.PrimitiveTypes.Int32, fsbIn, fsbDictIdx, fsbDictValid)
 	defer fsbDictArr.Release()
-	fsbDictOut, err := compute.CastArray(ctx, fsbDictArr, compute.SafeCastOptions(arrow.BinaryTypes.BinaryView))
+	fsbDictChecked := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer fsbDictChecked.AssertSize(t, 0)
+	fsbDictPeak := 0
+	fsbDictAlloc := &funcAllocator{
+		Allocator: fsbDictChecked,
+		onAlloc: func(size int) {
+			if size > fsbDictPeak {
+				fsbDictPeak = size
+			}
+		},
+	}
+	fsbDictCtx := compute.WithAllocator(context.Background(), fsbDictAlloc)
+	fsbDictOut, err := compute.CastArray(fsbDictCtx, fsbDictArr, compute.SafeCastOptions(arrow.BinaryTypes.BinaryView))
 	require.NoError(t, err)
 	defer fsbDictOut.Release()
 	fdbv := fsbDictOut.(*array.BinaryView)
@@ -340,4 +349,5 @@ func TestCastLargeBinarySpanOverInt32FallsBackToCopy(t *testing.T) {
 	assert.Equal(t, fsbLast, fdbv.Value(len(fsbDictIdx)-1))
 	assert.Equal(t, 2*fsbWidth, fdbv.Data().Buffers()[2].Len())
 	assert.LessOrEqual(t, cap(fdbv.Data().Buffers()[2].Bytes()), 2*fsbWidth+128)
+	assert.Less(t, fsbDictPeak, 1<<12, "peak allocation must stay bounded to output size, not the >2GiB dictionary")
 }

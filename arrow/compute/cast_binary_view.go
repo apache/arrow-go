@@ -92,161 +92,51 @@ func validatedDictFSB(dictData arrow.ArrayData) (int, *memory.Buffer, []byte, er
 	return bw, valuesBuf, values, nil
 }
 
-type dictViewGatherer struct {
-	idxValidity  []byte
-	idxOff       int
-	dictLen      int
-	dictValidity []byte
-	dictOff      int
-	srcHeaders   []arrow.ViewHeader
-	srcDataBufs  []*memory.Buffer
-	outHeaders   []arrow.ViewHeader
-	outValidity  []byte
-	validated    []bool
-}
-
-func gatherDictView[T arrow.IntType | arrow.UintType](g *dictViewGatherer, idxBytes []byte, n int) (validCount int, hasOutOfLine bool, err error) {
-	hi, needBytes := bits.Mul64(uint64(g.idxOff)+uint64(n), uint64(unsafe.Sizeof(T(0))))
-	if hi != 0 || needBytes > uint64(len(idxBytes)) {
-		return 0, false, fmt.Errorf("%w: dictionary index buffer too short: need %d bytes, have %d",
-			arrow.ErrInvalid, needBytes, len(idxBytes))
-	}
-	indices := arrow.GetData[T](idxBytes)[g.idxOff : g.idxOff+n]
-	upper := uint64(g.dictLen)
-	var firstUTF8Err error
-
-	for i, raw := range indices {
-		if g.idxValidity != nil && bitutil.BitIsNotSet(g.idxValidity, g.idxOff+i) {
-			continue
-		}
-		// Negative signed values wrap to >= 2^63 in uint64, which is always >= upper.
-		if uint64(raw) >= upper {
-			return 0, false, fmt.Errorf("%w: %d out of bounds", arrow.ErrIndex, raw)
-		}
-		if firstUTF8Err != nil {
-			continue
-		}
-		idx := int(raw)
-		if g.dictValidity != nil && bitutil.BitIsNotSet(g.dictValidity, g.dictOff+idx) {
-			continue
-		}
-		h := &g.srcHeaders[idx]
-		if h.Len() < 0 {
-			return 0, false, fmt.Errorf("%w: negative view header length %d", arrow.ErrInvalid, h.Len())
-		}
-		var outOfLineSlice []byte
-		if !h.IsInline() {
-			bufIdx := int(h.BufferIndex())
-			if bufIdx < 0 || bufIdx >= len(g.srcDataBufs) || g.srcDataBufs[bufIdx] == nil {
-				return 0, false, fmt.Errorf("%w: invalid view header reference (buf=%d, off=%d, len=%d)",
-					arrow.ErrInvalid, h.BufferIndex(), h.BufferOffset(), h.Len())
-			}
-			buf := g.srcDataBufs[bufIdx].Bytes()
-			boff := int(h.BufferOffset())
-			if boff < 0 || boff > len(buf) || h.Len() > len(buf)-boff {
-				return 0, false, fmt.Errorf("%w: invalid view header reference (buf=%d, off=%d, len=%d)",
-					arrow.ErrInvalid, h.BufferIndex(), h.BufferOffset(), h.Len())
-			}
-			outOfLineSlice = buf[boff : boff+h.Len()]
-			hasOutOfLine = true
-		}
-		if g.validated != nil && !g.validated[idx] {
-			var v []byte
-			if h.IsInline() {
-				v = h.InlineBytes()
-			} else {
-				v = outOfLineSlice
-			}
-			if !utf8.Valid(v) {
-				firstUTF8Err = fmt.Errorf("%w: invalid UTF8 bytes: %x", arrow.ErrInvalid, v)
-				continue
-			}
-			g.validated[idx] = true
-		}
-		if g.outValidity != nil {
-			bitutil.SetBit(g.outValidity, i)
-		}
-		g.outHeaders[i] = *h
-		validCount++
-	}
-	if firstUTF8Err != nil {
-		return 0, false, firstUTF8Err
-	}
-	return validCount, hasOutOfLine, nil
-}
-
-func (g *dictViewGatherer) gather(data arrow.ArrayData, idxType arrow.DataType) (int, bool, error) {
-	if len(data.Buffers()) < 2 || data.Buffers()[1] == nil {
-		return 0, false, fmt.Errorf("%w: missing dictionary index buffer", arrow.ErrInvalid)
-	}
-	idxBytes := data.Buffers()[1].Bytes()
-	n := data.Len()
-	switch idxType.ID() {
-	case arrow.INT8:
-		return gatherDictView[int8](g, idxBytes, n)
-	case arrow.UINT8:
-		return gatherDictView[uint8](g, idxBytes, n)
-	case arrow.INT16:
-		return gatherDictView[int16](g, idxBytes, n)
-	case arrow.UINT16:
-		return gatherDictView[uint16](g, idxBytes, n)
-	case arrow.INT32:
-		return gatherDictView[int32](g, idxBytes, n)
-	case arrow.UINT32:
-		return gatherDictView[uint32](g, idxBytes, n)
-	case arrow.INT64:
-		return gatherDictView[int64](g, idxBytes, n)
-	case arrow.UINT64:
-		return gatherDictView[uint64](g, idxBytes, n)
-	default:
-		return 0, false, fmt.Errorf("%w: unsupported dictionary index type %s", arrow.ErrInvalid, idxType)
-	}
-}
-
-func dictIndexReader(idxType arrow.DataType, idxBytes []byte, idxOff, n int) (func(int) uint64, error) {
-	var elemSize uint64
-	switch idxType.ID() {
-	case arrow.INT8, arrow.UINT8:
-		elemSize = 1
-	case arrow.INT16, arrow.UINT16:
-		elemSize = 2
-	case arrow.INT32, arrow.UINT32:
-		elemSize = 4
-	case arrow.INT64, arrow.UINT64:
-		elemSize = 8
-	default:
-		return nil, fmt.Errorf("%w: unsupported dictionary index type %s", arrow.ErrInvalid, idxType)
-	}
-	hi, needBytes := bits.Mul64(uint64(idxOff)+uint64(n), elemSize)
+func checkedDictIndices[T arrow.IntType | arrow.UintType](idxBytes []byte, idxOff, n int) ([]T, error) {
+	hi, needBytes := bits.Mul64(uint64(idxOff)+uint64(n), uint64(unsafe.Sizeof(T(0))))
 	if hi != 0 || needBytes > uint64(len(idxBytes)) {
 		return nil, fmt.Errorf("%w: dictionary index buffer too short: need %d bytes, have %d",
 			arrow.ErrInvalid, needBytes, len(idxBytes))
 	}
+	return arrow.GetData[T](idxBytes)[idxOff : idxOff+n], nil
+}
+
+func makeDictIndexAccessor[T arrow.IntType | arrow.UintType](idxBytes []byte, idxOff, n int, upper uint64) (func(int) (int, error), error) {
+	s, err := checkedDictIndices[T](idxBytes, idxOff, n)
+	if err != nil {
+		return nil, err
+	}
+	return func(i int) (int, error) {
+		raw := s[i]
+		// Negative signed values wrap to >= 2^63 in uint64, which is always >= upper.
+		if uint64(raw) >= upper {
+			return 0, fmt.Errorf("%w: %d out of bounds", arrow.ErrIndex, raw)
+		}
+		return int(raw), nil
+	}, nil
+}
+
+func dictIndexReader(idxType arrow.DataType, idxBytes []byte, idxOff, n, dictLen int) (func(int) (int, error), error) {
+	upper := uint64(dictLen)
 	switch idxType.ID() {
 	case arrow.INT8:
-		s := arrow.GetData[int8](idxBytes)[idxOff : idxOff+n]
-		return func(i int) uint64 { return uint64(s[i]) }, nil
+		return makeDictIndexAccessor[int8](idxBytes, idxOff, n, upper)
 	case arrow.UINT8:
-		s := arrow.GetData[uint8](idxBytes)[idxOff : idxOff+n]
-		return func(i int) uint64 { return uint64(s[i]) }, nil
+		return makeDictIndexAccessor[uint8](idxBytes, idxOff, n, upper)
 	case arrow.INT16:
-		s := arrow.GetData[int16](idxBytes)[idxOff : idxOff+n]
-		return func(i int) uint64 { return uint64(s[i]) }, nil
+		return makeDictIndexAccessor[int16](idxBytes, idxOff, n, upper)
 	case arrow.UINT16:
-		s := arrow.GetData[uint16](idxBytes)[idxOff : idxOff+n]
-		return func(i int) uint64 { return uint64(s[i]) }, nil
+		return makeDictIndexAccessor[uint16](idxBytes, idxOff, n, upper)
 	case arrow.INT32:
-		s := arrow.GetData[int32](idxBytes)[idxOff : idxOff+n]
-		return func(i int) uint64 { return uint64(s[i]) }, nil
+		return makeDictIndexAccessor[int32](idxBytes, idxOff, n, upper)
 	case arrow.UINT32:
-		s := arrow.GetData[uint32](idxBytes)[idxOff : idxOff+n]
-		return func(i int) uint64 { return uint64(s[i]) }, nil
+		return makeDictIndexAccessor[uint32](idxBytes, idxOff, n, upper)
 	case arrow.INT64:
-		s := arrow.GetData[int64](idxBytes)[idxOff : idxOff+n]
-		return func(i int) uint64 { return uint64(s[i]) }, nil
+		return makeDictIndexAccessor[int64](idxBytes, idxOff, n, upper)
+	case arrow.UINT64:
+		return makeDictIndexAccessor[uint64](idxBytes, idxOff, n, upper)
 	default:
-		s := arrow.GetData[uint64](idxBytes)[idxOff : idxOff+n]
-		return func(i int) uint64 { return s[i] }, nil
+		return nil, fmt.Errorf("%w: unsupported dictionary index type %s", arrow.ErrInvalid, idxType)
 	}
 }
 
@@ -279,7 +169,8 @@ type preparedDictView struct {
 	dictOff       int
 	srcHeaders    []arrow.ViewHeader
 	srcDataBufs   []*memory.Buffer
-	viewValidity  []byte
+	needViewCheck bool
+	needUTF8      bool
 	validated     []bool
 
 	sparseKind      arrow.Type
@@ -288,7 +179,6 @@ type preparedDictView struct {
 	sparseOffsets32 []int32
 	sparseOffsets64 []int64
 	sparseByteWidth int
-	sparseNeedUTF8  bool
 }
 
 func (p *preparedDictView) release() {
@@ -298,7 +188,7 @@ func (p *preparedDictView) release() {
 	}
 }
 
-func (p *preparedDictView) tryPrepareSparseDict(dictData arrow.ArrayData) (bool, error) {
+func (p *preparedDictView) tryPrepareSparseDict(dictData arrow.ArrayData) error {
 	id := dictData.DataType().ID()
 	var (
 		valuesBuf *memory.Buffer
@@ -308,10 +198,7 @@ func (p *preparedDictView) tryPrepareSparseDict(dictData arrow.ArrayData) (bool,
 	case arrow.BINARY, arrow.STRING:
 		offsets, vb, vals, err := validatedDictOffsets[int32](dictData)
 		if err != nil {
-			return false, err
-		}
-		if uint64(len(vals)) > math.MaxInt32 {
-			return false, nil
+			return err
 		}
 		p.sparseOffsets32 = offsets
 		valuesBuf, values = vb, vals
@@ -319,10 +206,7 @@ func (p *preparedDictView) tryPrepareSparseDict(dictData arrow.ArrayData) (bool,
 	case arrow.LARGE_BINARY, arrow.LARGE_STRING:
 		offsets, vb, vals, err := validatedDictOffsets[int64](dictData)
 		if err != nil {
-			return false, err
-		}
-		if uint64(len(vals)) > math.MaxInt32 {
-			return false, nil
+			return err
 		}
 		p.sparseOffsets64 = offsets
 		valuesBuf, values = vb, vals
@@ -330,16 +214,21 @@ func (p *preparedDictView) tryPrepareSparseDict(dictData arrow.ArrayData) (bool,
 	case arrow.FIXED_SIZE_BINARY:
 		bw, vb, vals, err := validatedDictFSB(dictData)
 		if err != nil {
-			return false, err
-		}
-		if uint64(len(vals)) > math.MaxInt32 {
-			return false, nil
+			return err
 		}
 		p.sparseByteWidth = bw
 		valuesBuf, values = vb, vals
 
 	default:
-		return false, nil
+		return fmt.Errorf("%w: unsupported dictionary value type %s", arrow.ErrInvalid, dictData.DataType())
+	}
+
+	if uint64(len(values)) > math.MaxInt32 {
+		// Direct zero-copy view offsets are 32-bit; materialize only referenced
+		// entries per chunk rather than allocating headers for the full dictionary.
+		p.needsFallback = true
+		p.initialized = true
+		return nil
 	}
 
 	p.sparseDirect = true
@@ -347,10 +236,10 @@ func (p *preparedDictView) tryPrepareSparseDict(dictData arrow.ArrayData) (bool,
 	p.dictLen = dictData.Len()
 	p.dictOff = dictData.Offset()
 	p.sparseDataBufs[0] = valuesBuf
+	p.srcDataBufs = p.sparseDataBufs[:]
 	p.sparseValues = values
-	p.sparseNeedUTF8 = kernels.ShouldValidateUTF8(dictData.DataType(), p.toType, p.allowInvalidUtf8)
 	p.initialized = true
-	return true, nil
+	return nil
 }
 
 func (p *preparedDictView) prepare(data arrow.ArrayData) error {
@@ -360,6 +249,11 @@ func (p *preparedDictView) prepare(data arrow.ArrayData) error {
 	dictData := data.Dictionary()
 	if dictData == nil || dictData == (*array.Data)(nil) {
 		return fmt.Errorf("%w: missing dictionary values", arrow.ErrInvalid)
+	}
+	dictType := data.DataType().(*arrow.DictionaryType)
+	if !arrow.TypeEqual(dictData.DataType(), dictType.ValueType) {
+		return fmt.Errorf("%w: dictionary values type %v does not match declared value type %v",
+			arrow.ErrInvalid, dictData.DataType(), dictType.ValueType)
 	}
 	if err := validateNonViewBufferCount(dictData); err != nil {
 		return err
@@ -376,17 +270,12 @@ func (p *preparedDictView) prepare(data arrow.ArrayData) error {
 
 	p.dictData = dictData
 	p.dictValidity = rawDictValidity
+	p.needUTF8 = kernels.ShouldValidateUTF8(dictData.DataType(), p.toType, p.allowInvalidUtf8)
 
 	dictViewData := dictData
 	if id := dictData.DataType().ID(); id != arrow.BINARY_VIEW && id != arrow.STRING_VIEW {
 		if p.inputLen < dictData.Len() {
-			handled, err := p.tryPrepareSparseDict(dictData)
-			if err != nil {
-				return err
-			}
-			if handled {
-				return nil
-			}
+			return p.tryPrepareSparseDict(dictData)
 		}
 		var dictSpan exec.ArraySpan
 		dictSpan.SetMembers(dictData)
@@ -426,12 +315,13 @@ func (p *preparedDictView) prepare(data arrow.ArrayData) error {
 		srcDataBufs = dictViewData.Buffers()[2:]
 	}
 
-	var viewValidity []byte
+	var dictValidity []byte
 	if dictNulls > 0 && len(dictViewData.Buffers()) > 0 && dictViewData.Buffers()[0] != nil {
-		viewValidity = dictViewData.Buffers()[0].Bytes()
+		dictValidity = dictViewData.Buffers()[0].Bytes()
 	}
 
-	if kernels.ShouldValidateUTF8(dictData.DataType(), p.toType, p.allowInvalidUtf8) {
+	p.needViewCheck = p.ownedViewData == nil
+	if (p.needViewCheck || p.needUTF8) && p.inputLen >= dictLen {
 		p.validated = make([]bool, dictLen)
 	}
 
@@ -439,48 +329,51 @@ func (p *preparedDictView) prepare(data arrow.ArrayData) error {
 	p.dictOff = dictOff
 	p.srcHeaders = srcHeaders
 	p.srcDataBufs = srcDataBufs
-	p.viewValidity = viewValidity
+	p.dictValidity = dictValidity
 	p.initialized = true
 	return nil
+}
+
+func dictOffsetEntryBytes[OffsetT int32 | int64](dictData arrow.ArrayData) (func(int) ([]byte, error), error) {
+	offsets, _, values, err := validatedDictOffsets[OffsetT](dictData)
+	if err != nil {
+		return nil, err
+	}
+	valuesLen := int64(len(values))
+	return func(idx int) ([]byte, error) {
+		off, end := int64(offsets[idx]), int64(offsets[idx+1])
+		if off < 0 || end < off || end > valuesLen {
+			return nil, fmt.Errorf("%w: offset range [%d, %d) out of bounds", arrow.ErrInvalid, off, end)
+		}
+		return values[off:end], nil
+	}, nil
 }
 
 // materializeDictChunkToView unpacks a single dictionary chunk into an
 // exact-sized view array when the full dictionary's out-of-line span exceeds
 // math.MaxInt32 and cannot be windowed zero-copy.
 func (p *preparedDictView) materializeDictChunkToView(data arrow.ArrayData, idxType arrow.DataType, idxValidity []byte) (arrow.ArrayData, error) {
-	if len(data.Buffers()) != 2 || data.Buffers()[1] == nil {
-		return nil, fmt.Errorf("%w: missing dictionary index buffer", arrow.ErrInvalid)
-	}
-	n := data.Len()
-	idxOff := data.Offset()
-	indexAt, err := dictIndexReader(idxType, data.Buffers()[1].Bytes(), idxOff, n)
-	if err != nil {
-		return nil, err
-	}
-
 	dictData := p.dictData
 	dictLen := dictData.Len()
 	dictOff := dictData.Offset()
 
+	n := data.Len()
+	idxOff := data.Offset()
+	indexAt, err := dictIndexReader(idxType, data.Buffers()[1].Bytes(), idxOff, n, dictLen)
+	if err != nil {
+		return nil, err
+	}
+
 	var entryBytes func(int) ([]byte, error)
 	switch dictData.DataType().ID() {
+	case arrow.BINARY, arrow.STRING:
+		entryBytes, err = dictOffsetEntryBytes[int32](dictData)
 	case arrow.LARGE_BINARY, arrow.LARGE_STRING:
-		offsets, _, values, err := validatedDictOffsets[int64](dictData)
-		if err != nil {
-			return nil, err
-		}
-		valuesLen := int64(len(values))
-		entryBytes = func(idx int) ([]byte, error) {
-			off, end := offsets[idx], offsets[idx+1]
-			if off < 0 || end < off || end > valuesLen {
-				return nil, fmt.Errorf("%w: offset range [%d, %d) out of bounds", arrow.ErrInvalid, off, end)
-			}
-			return values[off:end], nil
-		}
+		entryBytes, err = dictOffsetEntryBytes[int64](dictData)
 	case arrow.FIXED_SIZE_BINARY:
-		bw, _, values, err := validatedDictFSB(dictData)
-		if err != nil {
-			return nil, err
+		bw, _, values, ferr := validatedDictFSB(dictData)
+		if ferr != nil {
+			return nil, ferr
 		}
 		bw64 := int64(bw)
 		entryBytes = func(idx int) ([]byte, error) {
@@ -490,8 +383,10 @@ func (p *preparedDictView) materializeDictChunkToView(data arrow.ArrayData, idxT
 	default:
 		return nil, fmt.Errorf("%w: unsupported dictionary value type %s", arrow.ErrInvalid, dictData.DataType())
 	}
+	if err != nil {
+		return nil, err
+	}
 
-	upper := uint64(dictLen)
 	var (
 		validCount        int
 		totalOutOfLine    int64
@@ -501,14 +396,13 @@ func (p *preparedDictView) materializeDictChunkToView(data arrow.ArrayData, idxT
 		if idxValidity != nil && bitutil.BitIsNotSet(idxValidity, idxOff+i) {
 			continue
 		}
-		raw := indexAt(i)
-		if raw >= upper {
-			return nil, fmt.Errorf("%w: %d out of bounds", arrow.ErrIndex, raw)
+		idx, err := indexAt(i)
+		if err != nil {
+			return nil, err
 		}
 		if outOfLineOverflow {
 			continue
 		}
-		idx := int(raw)
 		if p.dictValidity != nil && bitutil.BitIsNotSet(p.dictValidity, dictOff+idx) {
 			continue
 		}
@@ -566,8 +460,7 @@ func (p *preparedDictView) materializeDictChunkToView(data arrow.ArrayData, idxT
 		dst = dataBuf.Bytes()
 	}
 
-	needUTF8 := kernels.ShouldValidateUTF8(dictData.DataType(), p.toType, p.allowInvalidUtf8)
-	if needUTF8 && p.validated == nil {
+	if p.needUTF8 && p.inputLen >= dictLen && p.validated == nil {
 		p.validated = make([]bool, dictLen)
 	}
 
@@ -576,7 +469,7 @@ func (p *preparedDictView) materializeDictChunkToView(data arrow.ArrayData, idxT
 		if idxValidity != nil && bitutil.BitIsNotSet(idxValidity, idxOff+i) {
 			continue
 		}
-		idx := int(indexAt(i))
+		idx, _ := indexAt(i)
 		if p.dictValidity != nil && bitutil.BitIsNotSet(p.dictValidity, dictOff+idx) {
 			continue
 		}
@@ -584,11 +477,13 @@ func (p *preparedDictView) materializeDictChunkToView(data arrow.ArrayData, idxT
 		if err != nil {
 			return nil, err
 		}
-		if needUTF8 && !p.validated[idx] {
+		if p.needUTF8 && (p.validated == nil || !p.validated[idx]) {
 			if !utf8.Valid(v) {
 				return nil, fmt.Errorf("%w: invalid UTF8 bytes: %x", arrow.ErrInvalid, v)
 			}
-			p.validated[idx] = true
+			if p.validated != nil {
+				p.validated[idx] = true
+			}
 		}
 		if outValidity != nil {
 			bitutil.SetBit(outValidity, i)
@@ -607,56 +502,132 @@ func (p *preparedDictView) materializeDictChunkToView(data arrow.ArrayData, idxT
 	return array.NewData(p.toType, n, buffers, nil, n-validCount, 0), nil
 }
 
-func (p *preparedDictView) buildGatheredViewData(
-	n int,
-	mayHaveNulls bool,
-	dataBufs []*memory.Buffer,
-	gather func(outHeaders []arrow.ViewHeader, outValidity []byte) (validCount int, hasOutOfLine bool, err error),
-) (arrow.ArrayData, error) {
-	var (
-		nullBitmap  *memory.Buffer
-		outValidity []byte
-	)
-	if mayHaveNulls {
-		nullBitmap = memory.NewResizableBuffer(p.mem)
-		defer nullBitmap.Release()
-		nullBitmap.Resize(int(bitutil.BytesForBits(int64(n))))
-		clear(nullBitmap.Bytes())
-		outValidity = nullBitmap.Bytes()
-	}
-
-	headersBuf, outHeaders, err := kernels.AllocViewHeaders(n, p.mem)
+func gatherDict[T arrow.IntType | arrow.UintType](
+	p *preparedDictView,
+	idxBytes, idxValidity []byte,
+	idxOff, n int,
+	outHeaders []arrow.ViewHeader,
+	outValidity []byte,
+) (validCount int, hasOutOfLine bool, err error) {
+	indices, err := checkedDictIndices[T](idxBytes, idxOff, n)
 	if err != nil {
-		return nil, err
+		return 0, false, err
 	}
-	defer headersBuf.Release()
+	upper := uint64(p.dictLen)
+	dictOff := p.dictOff
+	dictValidity := p.dictValidity
+	needUTF8 := p.needUTF8
+	var firstUTF8Err error
 
-	validCount, hasOutOfLine, err := gather(outHeaders, outValidity)
-	if err != nil {
-		return nil, err
-	}
+	if p.sparseDirect {
+		values := p.sparseValues
+		valuesLen := len(values)
+		valuesLen64 := int64(valuesLen)
+		kind := p.sparseKind
+		offsets32 := p.sparseOffsets32
+		offsets64 := p.sparseOffsets64
+		bw := p.sparseByteWidth
 
-	nulls := n - validCount
-	if nulls == 0 {
-		nullBitmap = nil
-	}
-
-	buffers := []*memory.Buffer{nullBitmap, headersBuf}
-	if hasOutOfLine {
-		buffers = append(buffers, dataBufs...)
-		for len(buffers) > 2 && buffers[len(buffers)-1] == nil {
-			buffers = buffers[:len(buffers)-1]
-		}
-		// Replace any unreferenced interior nil variadic buffers with an empty
-		// buffer so buffer numbering stays intact for array.Concatenate and IPC.
-		for i := 2; i < len(buffers); i++ {
-			if buffers[i] == nil {
-				buffers[i] = memory.NewBufferBytes(nil)
+		for i, raw := range indices {
+			if idxValidity != nil && bitutil.BitIsNotSet(idxValidity, idxOff+i) {
+				continue
 			}
+			// Negative signed values wrap to >= 2^63 in uint64, which is always >= upper.
+			if uint64(raw) >= upper {
+				return 0, false, fmt.Errorf("%w: %d out of bounds", arrow.ErrIndex, raw)
+			}
+			if firstUTF8Err != nil {
+				continue
+			}
+			idx := int(raw)
+			if dictValidity != nil && bitutil.BitIsNotSet(dictValidity, dictOff+idx) {
+				continue
+			}
+
+			var off, end int
+			switch kind {
+			case arrow.BINARY, arrow.STRING:
+				off, end = int(offsets32[idx]), int(offsets32[idx+1])
+				if off < 0 || end < off || end > valuesLen {
+					return 0, false, fmt.Errorf("%w: offset range [%d, %d) out of bounds", arrow.ErrInvalid, off, end)
+				}
+			case arrow.LARGE_BINARY, arrow.LARGE_STRING:
+				off64, end64 := offsets64[idx], offsets64[idx+1]
+				if off64 < 0 || end64 < off64 || end64 > valuesLen64 {
+					return 0, false, fmt.Errorf("%w: offset range [%d, %d) out of bounds", arrow.ErrInvalid, off64, end64)
+				}
+				off, end = int(off64), int(end64)
+			default:
+				off = (dictOff + idx) * bw
+				end = off + bw
+			}
+
+			v := values[off:end]
+			if needUTF8 && !utf8.Valid(v) {
+				firstUTF8Err = fmt.Errorf("%w: invalid UTF8 bytes: %x", arrow.ErrInvalid, v)
+				continue
+			}
+			if outValidity != nil {
+				bitutil.SetBit(outValidity, i)
+			}
+			h := &outHeaders[i]
+			h.SetBytes(v)
+			if !h.IsInline() {
+				h.SetIndexOffset(0, int32(off))
+				hasOutOfLine = true
+			}
+			validCount++
+		}
+	} else {
+		srcHeaders := p.srcHeaders
+		srcDataBufs := p.srcDataBufs
+		needValidate := p.needViewCheck || needUTF8
+		validated := p.validated
+
+		for i, raw := range indices {
+			if idxValidity != nil && bitutil.BitIsNotSet(idxValidity, idxOff+i) {
+				continue
+			}
+			if uint64(raw) >= upper {
+				return 0, false, fmt.Errorf("%w: %d out of bounds", arrow.ErrIndex, raw)
+			}
+			if firstUTF8Err != nil {
+				continue
+			}
+			idx := int(raw)
+			if dictValidity != nil && bitutil.BitIsNotSet(dictValidity, dictOff+idx) {
+				continue
+			}
+			h := &srcHeaders[idx]
+			if needValidate && (validated == nil || !validated[idx]) {
+				v, err := kernels.ViewHeaderBytes(srcDataBufs, h)
+				if err != nil {
+					return 0, false, err
+				}
+				if needUTF8 && !utf8.Valid(v) {
+					firstUTF8Err = fmt.Errorf("%w: invalid UTF8 bytes: %x", arrow.ErrInvalid, v)
+					continue
+				}
+				if validated != nil {
+					validated[idx] = true
+				}
+			}
+			if !h.IsInline() {
+				hasOutOfLine = true
+			}
+			if outValidity != nil {
+				bitutil.SetBit(outValidity, i)
+			}
+			outHeaders[i] = *h
+			validCount++
 		}
 	}
 
-	return array.NewData(p.toType, n, buffers, nil, nulls, 0), nil
+	// Within a chunk, index-bounds errors take precedence over UTF-8 errors.
+	if firstUTF8Err != nil {
+		return 0, false, firstUTF8Err
+	}
+	return validCount, hasOutOfLine, nil
 }
 
 func (p *preparedDictView) unpackChunk(data arrow.ArrayData) (arrow.ArrayData, error) {
@@ -694,146 +665,83 @@ func (p *preparedDictView) unpackChunk(data arrow.ArrayData) (arrow.ArrayData, e
 	if err := p.prepare(data); err != nil {
 		return nil, err
 	}
+	if data.Buffers()[1] == nil {
+		return nil, fmt.Errorf("%w: missing dictionary index buffer", arrow.ErrInvalid)
+	}
 
 	idxType := data.DataType().(*arrow.DictionaryType).IndexType
-	if p.sparseDirect {
-		return p.gatherSparseDictChunkToView(data, idxType, idxValidity)
-	}
 	if p.needsFallback {
 		return p.materializeDictChunkToView(data, idxType, idxValidity)
 	}
 
-	return p.buildGatheredViewData(n, idxValidity != nil || p.viewValidity != nil, p.srcDataBufs,
-		func(outHeaders []arrow.ViewHeader, outValidity []byte) (int, bool, error) {
-			g := dictViewGatherer{
-				idxValidity:  idxValidity,
-				idxOff:       idxOff,
-				dictLen:      p.dictLen,
-				dictValidity: p.viewValidity,
-				dictOff:      p.dictOff,
-				srcHeaders:   p.srcHeaders,
-				srcDataBufs:  p.srcDataBufs,
-				outHeaders:   outHeaders,
-				outValidity:  outValidity,
-				validated:    p.validated,
-			}
-			return g.gather(data, idxType)
-		})
-}
-
-func gatherSparseDict[T arrow.IntType | arrow.UintType](
-	p *preparedDictView,
-	idxBytes []byte,
-	idxValidity []byte,
-	idxOff, n int,
-	outHeaders []arrow.ViewHeader,
-	outValidity []byte,
-) (validCount int, hasOutOfLine bool, err error) {
-	hi, needBytes := bits.Mul64(uint64(idxOff)+uint64(n), uint64(unsafe.Sizeof(T(0))))
-	if hi != 0 || needBytes > uint64(len(idxBytes)) {
-		return 0, false, fmt.Errorf("%w: dictionary index buffer too short: need %d bytes, have %d",
-			arrow.ErrInvalid, needBytes, len(idxBytes))
+	var (
+		nullBitmap  *memory.Buffer
+		outValidity []byte
+	)
+	if idxValidity != nil || p.dictValidity != nil {
+		nullBitmap = memory.NewResizableBuffer(p.mem)
+		defer nullBitmap.Release()
+		nullBitmap.Resize(int(bitutil.BytesForBits(int64(n))))
+		clear(nullBitmap.Bytes())
+		outValidity = nullBitmap.Bytes()
 	}
-	indices := arrow.GetData[T](idxBytes)[idxOff : idxOff+n]
-	upper := uint64(p.dictLen)
-	values := p.sparseValues
-	valuesLen := len(values)
-	valuesLen64 := int64(valuesLen)
-	dictValidity := p.dictValidity
-	dictOff := p.dictOff
-	needUTF8 := p.sparseNeedUTF8
-	kind := p.sparseKind
-	offsets32 := p.sparseOffsets32
-	offsets64 := p.sparseOffsets64
-	bw := p.sparseByteWidth
 
-	var firstUTF8Err error
-	for i, raw := range indices {
-		if idxValidity != nil && bitutil.BitIsNotSet(idxValidity, idxOff+i) {
-			continue
-		}
-		if uint64(raw) >= upper {
-			return 0, false, fmt.Errorf("%w: %d out of bounds", arrow.ErrIndex, raw)
-		}
-		if firstUTF8Err != nil {
-			continue
-		}
-		idx := int(raw)
-		if dictValidity != nil && bitutil.BitIsNotSet(dictValidity, dictOff+idx) {
-			continue
-		}
-
-		var off, end int
-		switch kind {
-		case arrow.BINARY, arrow.STRING:
-			off, end = int(offsets32[idx]), int(offsets32[idx+1])
-			if off < 0 || end < off || end > valuesLen {
-				return 0, false, fmt.Errorf("%w: offset range [%d, %d) out of bounds", arrow.ErrInvalid, off, end)
-			}
-		case arrow.LARGE_BINARY, arrow.LARGE_STRING:
-			off64, end64 := offsets64[idx], offsets64[idx+1]
-			if off64 < 0 || end64 < off64 || end64 > valuesLen64 {
-				return 0, false, fmt.Errorf("%w: offset range [%d, %d) out of bounds", arrow.ErrInvalid, off64, end64)
-			}
-			off, end = int(off64), int(end64)
-		default:
-			off = (dictOff + idx) * bw
-			end = off + bw
-		}
-
-		v := values[off:end]
-		if needUTF8 && !utf8.Valid(v) {
-			firstUTF8Err = fmt.Errorf("%w: invalid UTF8 bytes: %x", arrow.ErrInvalid, v)
-			continue
-		}
-		if outValidity != nil {
-			bitutil.SetBit(outValidity, i)
-		}
-		h := &outHeaders[i]
-		h.SetBytes(v)
-		if !h.IsInline() {
-			h.SetIndexOffset(0, int32(off))
-			hasOutOfLine = true
-		}
-		validCount++
+	headersBuf, outHeaders, err := kernels.AllocViewHeaders(n, p.mem)
+	if err != nil {
+		return nil, err
 	}
-	if firstUTF8Err != nil {
-		return 0, false, firstUTF8Err
-	}
-	return validCount, hasOutOfLine, nil
-}
+	defer headersBuf.Release()
 
-func (p *preparedDictView) gatherSparseDictChunkToView(data arrow.ArrayData, idxType arrow.DataType, idxValidity []byte) (arrow.ArrayData, error) {
-	if len(data.Buffers()) < 2 || data.Buffers()[1] == nil {
-		return nil, fmt.Errorf("%w: missing dictionary index buffer", arrow.ErrInvalid)
-	}
-	n := data.Len()
-	idxOff := data.Offset()
 	idxBytes := data.Buffers()[1].Bytes()
+	var (
+		validCount   int
+		hasOutOfLine bool
+	)
+	switch idxType.ID() {
+	case arrow.INT8:
+		validCount, hasOutOfLine, err = gatherDict[int8](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
+	case arrow.UINT8:
+		validCount, hasOutOfLine, err = gatherDict[uint8](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
+	case arrow.INT16:
+		validCount, hasOutOfLine, err = gatherDict[int16](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
+	case arrow.UINT16:
+		validCount, hasOutOfLine, err = gatherDict[uint16](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
+	case arrow.INT32:
+		validCount, hasOutOfLine, err = gatherDict[int32](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
+	case arrow.UINT32:
+		validCount, hasOutOfLine, err = gatherDict[uint32](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
+	case arrow.INT64:
+		validCount, hasOutOfLine, err = gatherDict[int64](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
+	case arrow.UINT64:
+		validCount, hasOutOfLine, err = gatherDict[uint64](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
+	default:
+		return nil, fmt.Errorf("%w: unsupported dictionary index type %s", arrow.ErrInvalid, idxType)
+	}
+	if err != nil {
+		return nil, err
+	}
 
-	return p.buildGatheredViewData(n, idxValidity != nil || p.dictValidity != nil, p.sparseDataBufs[:],
-		func(outHeaders []arrow.ViewHeader, outValidity []byte) (int, bool, error) {
-			switch idxType.ID() {
-			case arrow.INT8:
-				return gatherSparseDict[int8](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
-			case arrow.UINT8:
-				return gatherSparseDict[uint8](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
-			case arrow.INT16:
-				return gatherSparseDict[int16](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
-			case arrow.UINT16:
-				return gatherSparseDict[uint16](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
-			case arrow.INT32:
-				return gatherSparseDict[int32](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
-			case arrow.UINT32:
-				return gatherSparseDict[uint32](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
-			case arrow.INT64:
-				return gatherSparseDict[int64](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
-			case arrow.UINT64:
-				return gatherSparseDict[uint64](p, idxBytes, idxValidity, idxOff, n, outHeaders, outValidity)
-			default:
-				return 0, false, fmt.Errorf("%w: unsupported dictionary index type %s", arrow.ErrInvalid, idxType)
+	nulls := n - validCount
+	if nulls == 0 {
+		nullBitmap = nil
+	}
+
+	buffers := []*memory.Buffer{nullBitmap, headersBuf}
+	if hasOutOfLine {
+		buffers = append(buffers, p.srcDataBufs...)
+		for len(buffers) > 2 && buffers[len(buffers)-1] == nil {
+			buffers = buffers[:len(buffers)-1]
+		}
+		// Replace any unreferenced interior nil variadic buffers with an empty
+		// buffer so buffer numbering stays intact for array.Concatenate and IPC.
+		for i := 2; i < len(buffers); i++ {
+			if buffers[i] == nil {
+				buffers[i] = memory.NewBufferBytes(nil)
 			}
-		})
+		}
+	}
+
+	return array.NewData(p.toType, n, buffers, nil, nulls, 0), nil
 }
 
 func unpackBinaryLikeDictionaryToViewData(mem memory.Allocator, data arrow.ArrayData,

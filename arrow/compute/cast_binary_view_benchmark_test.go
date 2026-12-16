@@ -164,7 +164,7 @@ func BenchmarkCastDictToBinaryView(b *testing.B) {
 	}
 }
 
-func BenchmarkCastSparseLargeDictToBinaryView(b *testing.B) {
+func BenchmarkCastSparseLargeDictToStringView(b *testing.B) {
 	const (
 		dictSize = 16 * 1024
 		count    = 1024

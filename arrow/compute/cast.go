@@ -109,26 +109,12 @@ func tryFastPathCast(ctx context.Context, d Datum, inType arrow.DataType, castOp
 		(outID == arrow.BINARY_VIEW || outID == arrow.STRING_VIEW):
 		mem := exec.GetAllocator(ctx)
 		return mapArrayDataDatumPerInput(ctx, d, castOpts.ToType, true, func(in arrow.ArrayData) (func(arrow.ArrayData) (arrow.ArrayData, error), func(), error) {
-			inNulls, err := validateArrayDataHeader(in)
-			if err != nil {
+			if err := validateArrayDataHeader(in); err != nil {
 				return nil, nil, err
 			}
 			return func(data arrow.ArrayData) (arrow.ArrayData, error) {
-				var (
-					nulls int
-					err   error
-				)
-				if data.Offset() == in.Offset() && data.Len() == in.Len() {
-					nulls = inNulls
-				} else {
-					nulls, err = validateArrayDataHeader(data)
-					if err != nil {
-						return nil, err
-					}
-				}
 				var span exec.ArraySpan
 				span.SetMembers(data)
-				span.Nulls = int64(nulls)
 				return kernels.CastBinaryToViewData(mem, &span, castOpts.ToType, castOpts.AllowInvalidUtf8)
 			}, nil, nil
 		})
@@ -139,7 +125,7 @@ func tryFastPathCast(ctx context.Context, d Datum, inType arrow.DataType, castOp
 			mem := exec.GetAllocator(ctx)
 			toType := castOpts.ToType.(arrow.BinaryDataType)
 			return mapArrayDataDatumPerInput(ctx, d, castOpts.ToType, true, func(in arrow.ArrayData) (func(arrow.ArrayData) (arrow.ArrayData, error), func(), error) {
-				if _, err := validateArrayDataHeader(in); err != nil {
+				if err := validateArrayDataHeader(in); err != nil {
 					return nil, nil, err
 				}
 				prep := &preparedDictView{
@@ -203,16 +189,16 @@ func validateNonViewBufferCount(data arrow.ArrayData) error {
 	return nil
 }
 
-func validateArrayDataHeader(data arrow.ArrayData) (int, error) {
+func validateArrayDataHeader(data arrow.ArrayData) error {
 	if err := validateNonViewBufferCount(data); err != nil {
-		return 0, err
+		return err
 	}
 	var rawValidity []byte
 	if len(data.Buffers()) > 0 && data.Buffers()[0] != nil {
 		rawValidity = data.Buffers()[0].Bytes()
 	}
-	_, nulls, err := kernels.ValidateValidityBitmap(rawValidity, data.Offset(), data.Len(), data.NullN())
-	return nulls, err
+	_, _, err := kernels.ValidateValidityBitmap(rawValidity, data.Offset(), data.Len(), data.NullN())
+	return err
 }
 
 func mapArrayDataDatum(ctx context.Context, d Datum, toType arrow.DataType, splitChunks bool, fn func(arrow.ArrayData) (arrow.ArrayData, error)) (Datum, error) {
