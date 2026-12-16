@@ -648,28 +648,57 @@ func TestCSVReaderDefaultNullValues(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)
 
-	schema := arrow.NewSchema([]arrow.Field{{Name: "a", Type: arrow.PrimitiveTypes.Int64}}, nil)
-	r := csv.NewReader(strings.NewReader("a\n1\nNULL\nnull\n\n"), schema,
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "a", Type: arrow.PrimitiveTypes.Int64},
+		{Name: "s", Type: arrow.BinaryTypes.String},
+	}, nil)
+
+	// Numeric columns use DefaultNullValues without WithNullReader. Strings
+	// remain opt-in, so "NULL" is kept as a literal string.
+	r := csv.NewReader(strings.NewReader("a,s\n1,NULL\nNULL,null\nnull,\n"), schema,
 		csv.WithAllocator(mem), csv.WithHeader(true), csv.WithChunk(-1))
 	defer r.Release()
-
 	require.True(t, r.Next())
 	require.NoError(t, r.Err())
-	col := r.RecordBatch().Column(0)
-	require.Equal(t, 3, col.Len())
-	require.Equal(t, int64(1), col.(*array.Int64).Value(0))
-	require.True(t, col.IsNull(1))
-	require.True(t, col.IsNull(2))
+	rec := r.RecordBatch()
+	require.Equal(t, int64(3), rec.NumRows())
+	a := rec.Column(0).(*array.Int64)
+	require.Equal(t, int64(1), a.Value(0))
+	require.True(t, a.IsNull(1))
+	require.True(t, a.IsNull(2))
+	s := rec.Column(1).(*array.String)
+	require.Equal(t, "NULL", s.Value(0))
+	require.Equal(t, "null", s.Value(1))
+	require.Equal(t, "", s.Value(2))
+	require.False(t, s.IsNull(0) || s.IsNull(1) || s.IsNull(2))
 
-	// WithNullReader with explicit values still overrides the defaults.
-	r2 := csv.NewReader(strings.NewReader("a\nN/A\n"), schema,
-		csv.WithAllocator(mem), csv.WithHeader(true), csv.WithNullReader(false, "N/A"))
-	defer r2.Release()
-	require.True(t, r2.Next())
-	require.NoError(t, r2.Err())
-	require.True(t, r2.RecordBatch().Column(0).IsNull(0))
+	// WithNullReader(true) with no values enables string nulls using the
+	// default set.
+	rDefaults := csv.NewReader(strings.NewReader("a,s\nNULL,NULL\n"), schema,
+		csv.WithAllocator(mem), csv.WithHeader(true), csv.WithNullReader(true))
+	defer rDefaults.Release()
+	require.True(t, rDefaults.Next())
+	require.NoError(t, rDefaults.Err())
+	require.True(t, rDefaults.RecordBatch().Column(0).IsNull(0))
+	require.True(t, rDefaults.RecordBatch().Column(1).IsNull(0))
 
-	// NewInferringReader uses the same defaults.
+	// WithNullReader with explicit values replaces the defaults for both
+	// readers.
+	rOverride := csv.NewReader(strings.NewReader("a,s\nN/A,N/A\nNULL,NULL\n"), schema,
+		csv.WithAllocator(mem), csv.WithHeader(true), csv.WithNullReader(true, "N/A"))
+	defer rOverride.Release()
+	require.True(t, rOverride.Next())
+	require.NoError(t, rOverride.Err())
+	rec = rOverride.RecordBatch()
+	require.True(t, rec.Column(0).IsNull(0))
+	require.True(t, rec.Column(1).IsNull(0))
+	require.True(t, rOverride.Next())
+	require.Error(t, rOverride.Err())
+	rec = rOverride.RecordBatch()
+	require.True(t, rec.Column(0).IsNull(0))
+	require.Equal(t, "NULL", rec.Column(1).(*array.String).Value(0))
+
+	// NewInferringReader uses the same defaults and supports overrides.
 	r3 := csv.NewInferringReader(strings.NewReader("a,b\n1,x\nNULL,y\n"),
 		csv.WithAllocator(mem), csv.WithHeader(true), csv.WithChunk(-1))
 	defer r3.Release()
@@ -677,6 +706,43 @@ func TestCSVReaderDefaultNullValues(t *testing.T) {
 	require.NoError(t, r3.Err())
 	require.Equal(t, arrow.PrimitiveTypes.Int64, r3.RecordBatch().Schema().Field(0).Type)
 	require.True(t, r3.RecordBatch().Column(0).IsNull(1))
+
+	r3Override := csv.NewInferringReader(strings.NewReader("a,b\n1,x\nN/A,y\nN/A,NULL\n"),
+		csv.WithAllocator(mem), csv.WithHeader(true), csv.WithChunk(-1),
+		csv.WithColumnTypes(map[string]arrow.DataType{"a": arrow.PrimitiveTypes.Int64}),
+		csv.WithNullReader(true, "N/A"))
+	defer r3Override.Release()
+	require.True(t, r3Override.Next())
+	rec = r3Override.RecordBatch()
+	require.NoError(t, r3Override.Err())
+	require.True(t, rec.Column(0).IsNull(1))
+	require.Equal(t, "NULL", rec.Column(1).(*array.String).Value(2))
+	require.True(t, rec.Column(0).IsNull(2))
+
+	// Empty binary fields are NULL when "" is in the null list, but decode to
+	// valid empty byte slices when an override removes "".
+	binSchema := arrow.NewSchema([]arrow.Field{
+		{Name: "a", Type: arrow.BinaryTypes.Binary},
+		{Name: "b", Type: arrow.BinaryTypes.String},
+	}, nil)
+	rBinDefaults := csv.NewReader(strings.NewReader("a,b\n,x\nNULL,y\n"), binSchema,
+		csv.WithAllocator(mem), csv.WithHeader(true), csv.WithChunk(-1))
+	defer rBinDefaults.Release()
+	require.True(t, rBinDefaults.Next())
+	bin := rBinDefaults.RecordBatch().Column(0).(*array.Binary)
+	require.True(t, bin.IsNull(0))
+	require.True(t, bin.IsNull(1))
+
+	rBinOverride := csv.NewReader(strings.NewReader("a,b\n,x\nNULL,y\n"), binSchema,
+		csv.WithAllocator(mem), csv.WithHeader(true), csv.WithChunk(-1),
+		csv.WithNullReader(false, "NULL"))
+	defer rBinOverride.Release()
+	require.True(t, rBinOverride.Next())
+	require.NoError(t, rBinOverride.Err())
+	bin = rBinOverride.RecordBatch().Column(0).(*array.Binary)
+	require.False(t, bin.IsNull(0))
+	require.Empty(t, bin.Value(0))
+	require.True(t, bin.IsNull(1))
 }
 
 var defaultNullValues = []string{"", "NULL", "null", "N/A"}

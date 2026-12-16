@@ -135,16 +135,20 @@ func WithLazyQuotes(useLazyQuotes bool) Option {
 }
 
 // DefaultNullValues is the set of values considered as NULL values by default
-// when Reader is configured to handle NULL values.
+// by NewReader and NewInferringReader. Numeric and binary columns are always
+// checked against the null values. String columns are checked only when
+// stringsCanBeNull is enabled with WithNullReader.
 var DefaultNullValues = []string{"", "NULL", "null"}
 
 // WithNullReader sets options for a CSV Reader pertaining to NULL value
 // handling. If stringsCanBeNull is true, then a string that matches one of the
-// nullValues set will be interpreted as NULL. Numeric columns will be checked
-// for nulls in all cases. If no nullValues arguments are passed in, the
-// defaults set in NewReader() will be kept.
+// nullValues set will be interpreted as NULL. Numeric and binary columns will
+// be checked for nulls in all cases.
 //
-// When no NULL values is given, the default set is taken from DefaultNullValues.
+// Calling WithNullReader without nullValues keeps the default set from
+// DefaultNullValues. Passing nullValues replaces the default set, so values
+// not in the list are parsed normally. In particular, an empty field is NULL
+// only if the empty string is in the active null value set.
 //
 // Quoted items inside a list value are never interpreted as NULL.
 func WithNullReader(stringsCanBeNull bool, nullValues ...string) Option {
