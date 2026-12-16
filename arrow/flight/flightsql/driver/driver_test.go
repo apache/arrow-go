@@ -1850,6 +1850,44 @@ func TestNoPreparedStatementImplemented(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestQueryDrainsBufferedRowsBeforeStreamError(t *testing.T) {
+	backend := &MockServer{
+		DataSchema: arrow.NewSchema([]arrow.Field{
+			{Name: "value", Type: &arrow.Int64Type{}, Nullable: false},
+		}, nil),
+		Data:      `[{"value": 1}]`,
+		DataError: "stream failed",
+	}
+
+	server := flight.NewServerWithMiddleware(nil)
+	server.RegisterFlightService(flightsql.NewFlightServer(backend))
+	require.NoError(t, server.Init("localhost:0"))
+	server.SetShutdownOnSignals(os.Interrupt, os.Kill)
+	go server.Serve()
+	defer server.Shutdown()
+
+	cfg := driver.DriverConfig{Timeout: 5 * time.Second, Address: server.Addr().String()}
+	db, err := sql.Open("flightsql", cfg.DSN())
+	require.NoError(t, err)
+	defer db.Close()
+
+	rows, err := db.Query("SELECT * FROM foo")
+	require.NoError(t, err)
+	defer rows.Close()
+
+	// Wait for the server to send its row and the trailing error before reading.
+	time.Sleep(200 * time.Millisecond)
+
+	var got []int64
+	for rows.Next() {
+		var v int64
+		require.NoError(t, rows.Scan(&v))
+		got = append(got, v)
+	}
+	require.ErrorContains(t, rows.Err(), "stream failed")
+	require.Equal(t, []int64{1}, got)
+}
+
 // Mockup database server
 type MockServer struct {
 	flightsql.BaseServer
@@ -1857,6 +1895,7 @@ type MockServer struct {
 	PreparedStatementParameterSchema *arrow.Schema
 	PreparedStatementError           string
 	Data                             string
+	DataError                        string
 
 	ExpectedPreparedStatementSchema *arrow.Schema
 }
@@ -1915,6 +1954,9 @@ func (s *MockServer) DoGetStatement(ctx context.Context, ticket flightsql.Statem
 			Data: record,
 			Desc: nil,
 			Err:  nil,
+		}
+		if s.DataError != "" {
+			chunk <- flight.StreamChunk{Err: errors.New(s.DataError)}
 		}
 	}()
 	return s.DataSchema, chunk, nil
