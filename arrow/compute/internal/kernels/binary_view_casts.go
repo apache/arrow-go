@@ -34,29 +34,39 @@ import (
 	"github.com/apache/arrow-go/v18/internal/bitutils"
 )
 
-func viewBuffersAndHeaders(data arrow.ArrayData) ([]*memory.Buffer, []arrow.ViewHeader, []byte, error) {
+// ValidateViewMetadata checks offset/length bounds, buffer layout (including
+// header buffer coverage when length > 0), and validity bitmap consistency for
+// a BinaryView or StringView ArrayData.
+func ValidateViewMetadata(data arrow.ArrayData) ([]*memory.Buffer, []arrow.ViewHeader, []byte, int, error) {
 	offset, n := data.Offset(), data.Len()
 	if offset < 0 || n < 0 {
-		return nil, nil, nil, fmt.Errorf("%w: negative view offset %d or length %d", arrow.ErrInvalid, offset, n)
+		return nil, nil, nil, 0, fmt.Errorf("%w: negative view offset %d or length %d", arrow.ErrInvalid, offset, n)
 	}
 	bufs := data.Buffers()
-	if len(bufs) < 2 || bufs[1] == nil {
-		return nil, nil, nil, fmt.Errorf("%w: view array missing headers buffer", arrow.ErrInvalid)
+	if len(bufs) < 2 {
+		return nil, nil, nil, 0, fmt.Errorf("%w: view array expected at least 2 buffers, got %d", arrow.ErrInvalid, len(bufs))
 	}
-	views := arrow.ViewHeaderTraits.CastFromBytes(bufs[1].Bytes())
-	if offset > len(views) || n > len(views)-offset {
-		return nil, nil, nil, fmt.Errorf("%w: view headers buffer too small for offset %d and length %d",
-			arrow.ErrInvalid, offset, n)
-	}
-	var validity []byte
-	if bufs[0] != nil && bufs[0].Len() > 0 {
-		validity = bufs[0].Bytes()
-		if len(validity) < int(bitutil.BytesForBits(int64(offset)+int64(n))) {
-			return nil, nil, nil, fmt.Errorf("%w: validity bitmap too small for offset %d and length %d",
+	var views []arrow.ViewHeader
+	if n > 0 {
+		if bufs[1] == nil {
+			return nil, nil, nil, 0, fmt.Errorf("%w: view array missing headers buffer", arrow.ErrInvalid)
+		}
+		hdrBytes := bufs[1].Bytes()
+		if offset > math.MaxInt-n || offset+n > MaxViewHeaderCount || len(hdrBytes) < arrow.ViewHeaderTraits.BytesRequired(offset+n) {
+			return nil, nil, nil, 0, fmt.Errorf("%w: view headers buffer too small for offset %d and length %d",
 				arrow.ErrInvalid, offset, n)
 		}
+		views = arrow.ViewHeaderTraits.CastFromBytes(hdrBytes)
 	}
-	return bufs, views, validity, nil
+	var rawValidity []byte
+	if bufs[0] != nil {
+		rawValidity = bufs[0].Bytes()
+	}
+	validity, nulls, err := ValidateValidityBitmap(rawValidity, offset, n, data.NullN())
+	if err != nil {
+		return nil, nil, nil, 0, err
+	}
+	return bufs, views, validity, nulls, nil
 }
 
 // ViewHeaderBytes validates h against variadic dataBufs (buffers[2:]) and
@@ -104,25 +114,23 @@ func viewHeaderBytesUnchecked(bufs []*memory.Buffer, h *arrow.ViewHeader) []byte
 
 // ValidateUTF8ViewData validates that every non-null element of a BinaryView
 // or StringView ArrayData is valid UTF-8, handling both inline and multi-buffer
-// variadic payloads.
-func ValidateUTF8ViewData(data arrow.ArrayData) error {
-	n := data.Len()
-	if n == 0 {
-		if data.Offset() < 0 {
-			return fmt.Errorf("%w: negative view offset %d", arrow.ErrInvalid, data.Offset())
-		}
-		return nil
-	}
-	bufs, views, validity, err := viewBuffersAndHeaders(data)
+// variadic payloads, and returns the resolved null count.
+func ValidateUTF8ViewData(data arrow.ArrayData) (int, error) {
+	bufs, views, validity, nulls, err := ValidateViewMetadata(data)
 	if err != nil {
-		return err
+		return 0, err
+	}
+	n := data.Len()
+	if n == 0 || nulls == n {
+		return nulls, nil
 	}
 	offset := int64(data.Offset())
 	dataBufs := bufs[2:]
-	return validateUTF8SequenceErr(validity, offset, int64(n),
+	err = validateUTF8SequenceErr(validity, offset, int64(n),
 		func(pos int64) ([]byte, error) {
 			return ViewHeaderBytes(dataBufs, &views[offset+pos])
 		})
+	return nulls, err
 }
 
 func copyValidityBitmap(mem memory.Allocator, validity []byte, offset, n int) *memory.Buffer {
@@ -361,15 +369,7 @@ type fixedSizeBinaryBounds struct {
 	maxEnd     int64
 }
 
-func validateFixedSizeBinaryBounds(input *exec.ArraySpan, outType arrow.DataType, srcValidity []byte, off, n int) (fixedSizeBinaryBounds, error) {
-	byteWidth := input.Type.(*arrow.FixedSizeBinaryType).ByteWidth
-	if byteWidth < 0 {
-		return fixedSizeBinaryBounds{}, fmt.Errorf("%w: negative byte width (%d)", arrow.ErrInvalid, byteWidth)
-	}
-	if int64(byteWidth) > math.MaxInt32 {
-		return fixedSizeBinaryBounds{}, errOutOfLineLimit(input.Type, outType, int64(byteWidth))
-	}
-
+func validateFixedSizeBinaryBounds(input *exec.ArraySpan, byteWidth int, srcValidity []byte, off, n int) (fixedSizeBinaryBounds, error) {
 	firstValid, lastValid := 0, n-1
 	if srcValidity != nil {
 		for firstValid < n && bitutil.BitIsNotSet(srcValidity, off+firstValid) {
@@ -501,21 +501,32 @@ func castBinaryToViewData(mem memory.Allocator, input *exec.ArraySpan, outType a
 		offsets64 []int64
 		fsbBounds fixedSizeBinaryBounds
 	)
-	if n > 0 && nulls < n {
-		switch input.Type.ID() {
-		case arrow.BINARY, arrow.STRING:
+	switch input.Type.ID() {
+	case arrow.BINARY, arrow.STRING:
+		if n > 0 && nulls < n {
 			offsets32, err = checkedSpanOffsets[int32](input)
-		case arrow.LARGE_BINARY, arrow.LARGE_STRING:
+		}
+	case arrow.LARGE_BINARY, arrow.LARGE_STRING:
+		if n > 0 && nulls < n {
 			offsets64, err = checkedSpanOffsets[int64](input)
-		case arrow.FIXED_SIZE_BINARY:
-			fsbBounds, err = validateFixedSizeBinaryBounds(input, outType, srcValidity, off, n)
-		default:
-			return nil, fmt.Errorf("%w: unsupported input type for cast to %s: %s",
-				arrow.ErrNotImplemented, outType, input.Type)
 		}
-		if err != nil {
-			return nil, err
+	case arrow.FIXED_SIZE_BINARY:
+		byteWidth := input.Type.(*arrow.FixedSizeBinaryType).ByteWidth
+		if byteWidth < 0 {
+			return nil, fmt.Errorf("%w: negative byte width (%d)", arrow.ErrInvalid, byteWidth)
 		}
+		if int64(byteWidth) > math.MaxInt32 {
+			return nil, errOutOfLineLimit(input.Type, outType, int64(byteWidth))
+		}
+		if n > 0 && nulls < n {
+			fsbBounds, err = validateFixedSizeBinaryBounds(input, byteWidth, srcValidity, off, n)
+		}
+	default:
+		return nil, fmt.Errorf("%w: unsupported input type for cast to %s: %s",
+			arrow.ErrNotImplemented, outType, input.Type)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	var nullBitmap *memory.Buffer
@@ -574,10 +585,11 @@ func castBinaryToViewData(mem memory.Allocator, input *exec.ArraySpan, outType a
 // (including multi-buffer views) into a Binary, LargeBinary, String, or
 // LargeString ArrayData without coalescing the input view buffers.
 func CastViewToBinaryData[OffsetT int32 | int64](mem memory.Allocator, data arrow.ArrayData, toType arrow.DataType, validateUTF8 bool) (arrow.ArrayData, error) {
-	n := data.Len()
-	if n < 0 || data.Offset() < 0 {
-		return nil, fmt.Errorf("%w: negative view offset %d or length %d", arrow.ErrInvalid, data.Offset(), n)
+	bufs, views, validity, nulls, err := ValidateViewMetadata(data)
+	if err != nil {
+		return nil, err
 	}
+	n := data.Len()
 	if n == 0 {
 		offsetsBuf := memory.NewResizableBuffer(mem)
 		defer offsetsBuf.Release()
@@ -591,23 +603,7 @@ func CastViewToBinaryData[OffsetT int32 | int64](mem memory.Allocator, data arro
 		return array.NewData(toType, 0, []*memory.Buffer{nil, offsetsBuf, valuesBuf}, nil, 0, 0), nil
 	}
 
-	bufs, views, validity, err := viewBuffersAndHeaders(data)
-	if err != nil {
-		return nil, err
-	}
 	offset := data.Offset()
-
-	var nulls int
-	if validity != nil {
-		if data.NullN() >= 0 {
-			nulls = data.NullN()
-		} else {
-			nulls = n - bitutil.CountSetBits(validity, offset, n)
-		}
-		if nulls > n {
-			return nil, fmt.Errorf("%w: null count %d exceeds array length %d", arrow.ErrInvalid, nulls, n)
-		}
-	}
 
 	var totalBytes int64
 	dataBufs := bufs[2:]
@@ -762,7 +758,7 @@ func CastBinaryViewToBinaryView(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *
 	if ShouldValidateUTF8(input.Type, outputType, opts.AllowInvalidUtf8) {
 		data := input.MakeData()
 		defer data.Release()
-		if err := ValidateUTF8ViewData(data); err != nil {
+		if _, err := ValidateUTF8ViewData(data); err != nil {
 			return err
 		}
 	}

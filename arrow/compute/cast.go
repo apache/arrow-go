@@ -78,30 +78,51 @@ func tryFastPathCast(ctx context.Context, d Datum, inType arrow.DataType, castOp
 	case (inID == arrow.BINARY_VIEW && outID == arrow.STRING_VIEW) ||
 		(inID == arrow.STRING_VIEW && outID == arrow.BINARY_VIEW):
 		validateUTF8 := kernels.ShouldValidateUTF8(inType, castOpts.ToType.(arrow.BinaryDataType), castOpts.AllowInvalidUtf8)
-		return mapArrayDataDatum(ctx, d, castOpts.ToType, true, func(data arrow.ArrayData) (arrow.ArrayData, error) {
-			if validateUTF8 {
-				if err := kernels.ValidateUTF8ViewData(data); err != nil {
-					return nil, err
+		chunkSize := GetExecCtx(ctx).ChunkSize
+		return mapArrayDataDatumPerInput(ctx, d, castOpts.ToType, true, func(in arrow.ArrayData) (func(arrow.ArrayData) (arrow.ArrayData, error), func(), error) {
+			inNulls := array.UnknownNullCount
+			if !validateUTF8 || (chunkSize > 0 && int64(in.Len()) > chunkSize) {
+				var err error
+				if _, _, _, inNulls, err = kernels.ValidateViewMetadata(in); err != nil {
+					return nil, nil, err
 				}
 			}
-			return rewrapArrayDataType(data, castOpts.ToType), nil
+			return func(data arrow.ArrayData) (arrow.ArrayData, error) {
+				nulls := array.UnknownNullCount
+				if data == in {
+					nulls = inNulls
+				}
+				if validateUTF8 {
+					var err error
+					if nulls, err = kernels.ValidateUTF8ViewData(data); err != nil {
+						return nil, err
+					}
+				}
+				return rewrapArrayDataType(data, castOpts.ToType, nulls), nil
+			}, nil, nil
 		})
 
 	case (inID == arrow.BINARY_VIEW || inID == arrow.STRING_VIEW) &&
 		(outID == arrow.BINARY || outID == arrow.STRING ||
 			outID == arrow.LARGE_BINARY || outID == arrow.LARGE_STRING):
 		validateUTF8 := kernels.ShouldValidateUTF8(inType, castOpts.ToType.(arrow.BinaryDataType), castOpts.AllowInvalidUtf8)
+		chunkSize := GetExecCtx(ctx).ChunkSize
 		mem := exec.GetAllocator(ctx)
-		switch outID {
-		case arrow.BINARY, arrow.STRING:
-			return mapArrayDataDatum(ctx, d, castOpts.ToType, true, func(data arrow.ArrayData) (arrow.ArrayData, error) {
-				return kernels.CastViewToBinaryData[int32](mem, data, castOpts.ToType, validateUTF8)
-			})
-		default:
-			return mapArrayDataDatum(ctx, d, castOpts.ToType, true, func(data arrow.ArrayData) (arrow.ArrayData, error) {
+		return mapArrayDataDatumPerInput(ctx, d, castOpts.ToType, true, func(in arrow.ArrayData) (func(arrow.ArrayData) (arrow.ArrayData, error), func(), error) {
+			if chunkSize > 0 && int64(in.Len()) > chunkSize {
+				if _, _, _, _, err := kernels.ValidateViewMetadata(in); err != nil {
+					return nil, nil, err
+				}
+			}
+			if outID == arrow.BINARY || outID == arrow.STRING {
+				return func(data arrow.ArrayData) (arrow.ArrayData, error) {
+					return kernels.CastViewToBinaryData[int32](mem, data, castOpts.ToType, validateUTF8)
+				}, nil, nil
+			}
+			return func(data arrow.ArrayData) (arrow.ArrayData, error) {
 				return kernels.CastViewToBinaryData[int64](mem, data, castOpts.ToType, validateUTF8)
-			})
-		}
+			}, nil, nil
+		})
 
 	case (inID == arrow.BINARY || inID == arrow.STRING ||
 		inID == arrow.LARGE_BINARY || inID == arrow.LARGE_STRING ||
@@ -144,7 +165,7 @@ func tryFastPathCast(ctx context.Context, d Datum, inType arrow.DataType, castOp
 		if inTS.Unit == outTS.Unit {
 			splitChunks := !GetExecCtx(ctx).PreallocContiguous
 			return mapArrayDataDatum(ctx, d, castOpts.ToType, splitChunks, func(data arrow.ArrayData) (arrow.ArrayData, error) {
-				return rewrapArrayDataType(data, castOpts.ToType), nil
+				return rewrapArrayDataType(data, castOpts.ToType, array.UnknownNullCount), nil
 			})
 		}
 	}
@@ -152,7 +173,7 @@ func tryFastPathCast(ctx context.Context, d Datum, inType arrow.DataType, castOp
 	return nil, nil
 }
 
-func rewrapArrayDataType(d arrow.ArrayData, toType arrow.DataType) arrow.ArrayData {
+func rewrapArrayDataType(d arrow.ArrayData, toType arrow.DataType, resolvedNulls int) arrow.ArrayData {
 	bufs := append([]*memory.Buffer(nil), d.Buffers()...)
 	if toType.ID() == arrow.BINARY_VIEW || toType.ID() == arrow.STRING_VIEW {
 		// Trim trailing nil variadic buffers without renumbering earlier ones;
@@ -161,7 +182,10 @@ func rewrapArrayDataType(d arrow.ArrayData, toType arrow.DataType) arrow.ArrayDa
 			bufs = bufs[:len(bufs)-1]
 		}
 	}
-	nulls := d.NullN()
+	nulls := resolvedNulls
+	if nulls == array.UnknownNullCount {
+		nulls = d.NullN()
+	}
 	if nulls == array.UnknownNullCount {
 		if d.Len() == 0 || len(bufs) == 0 || bufs[0] == nil || bufs[0].Len() == 0 {
 			nulls = 0

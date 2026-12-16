@@ -201,6 +201,15 @@ func (a dirtyAllocator) Allocate(size int) []byte {
 	return buf
 }
 
+func (a dirtyAllocator) Reallocate(size int, b []byte) []byte {
+	oldLen := len(b)
+	buf := a.Allocator.Reallocate(size, b)
+	for i := oldLen; i < len(buf); i++ {
+		buf[i] = 0xff
+	}
+	return buf
+}
+
 // TestCastBinaryViewValidityPadding checks that the bits past the array length
 // in the last byte of the validity bitmap are zero, even when the allocator
 // does not zero its memory.
@@ -1432,5 +1441,164 @@ func TestCastDictViewOutOfBoundsIndexPrecedesMalformedHeader(t *testing.T) {
 			_, err := compute.CastDatum(ctx, &compute.ArrayDatum{Value: arrData}, compute.SafeCastOptions(toType))
 			assert.ErrorIs(t, err, arrow.ErrIndex)
 		})
+	}
+}
+
+func TestBinaryViewBuilderDirtyAllocatorCast(t *testing.T) {
+	checked := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer checked.AssertSize(t, 0)
+	mem := dirtyAllocator{checked}
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	b := array.NewBinaryViewBuilder(mem)
+	defer b.Release()
+	b.Append([]byte("hi"))
+	b.AppendNull()
+	b.AppendEmptyValue()
+	b.Append([]byte("out-of-line-binary-value"))
+	b.Resize(64)
+	b.AppendEmptyValues(30)
+	b.Append([]byte("ok"))
+	src := b.NewArray()
+	defer src.Release()
+
+	out, err := compute.CastArray(ctx, src, compute.SafeCastOptions(arrow.BinaryTypes.StringView))
+	require.NoError(t, err)
+	defer out.Release()
+	require.NoError(t, out.(*array.StringView).ValidateFull())
+	assert.Equal(t, "hi", castBufferTestValue(out, 0))
+	assert.True(t, out.IsNull(1))
+	assert.Equal(t, "ok", castBufferTestValue(out, out.Len()-1))
+}
+
+func TestCastDictToViewInvalidMetadataEmptyAndAllNull(t *testing.T) {
+	offBuf := memory.NewBufferBytes(append([]byte(nil), arrow.Int32Traits.CastToBytes([]int32{0, 1})...))
+	valBuf := memory.NewBufferBytes([]byte("a"))
+	emptyBuf := memory.NewBufferBytes([]byte{})
+	allNullBmp := memory.NewBufferBytes([]byte{0x00})
+	idxBuf := memory.NewBufferBytes(append([]byte(nil), arrow.Int32Traits.CastToBytes([]int32{0, 0})...))
+	strDictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
+
+	validStrDict := array.NewData(arrow.BinaryTypes.String, 1, []*memory.Buffer{nil, offBuf, valBuf}, nil, 0, 0)
+	defer validStrDict.Release()
+	mismatchedBinDict := array.NewData(arrow.BinaryTypes.Binary, 1, []*memory.Buffer{nil, offBuf, valBuf}, nil, 0, 0)
+	defer mismatchedBinDict.Release()
+	badBmpDict := array.NewData(arrow.BinaryTypes.String, 1, []*memory.Buffer{nil, offBuf, valBuf}, nil, 1, 0)
+	defer badBmpDict.Release()
+	badBufCountDict := array.NewData(arrow.BinaryTypes.String, 1, []*memory.Buffer{nil, offBuf, valBuf, emptyBuf}, nil, 0, 0)
+	defer badBufCountDict.Release()
+	shortViewDict := array.NewData(arrow.BinaryTypes.BinaryView, 0, []*memory.Buffer{nil}, nil, 0, 0)
+	defer shortViewDict.Release()
+	negFSBType := &arrow.FixedSizeBinaryType{ByteWidth: -1}
+	negFSBDict := array.NewData(negFSBType, 0, []*memory.Buffer{nil, emptyBuf}, nil, 0, 0)
+	defer negFSBDict.Release()
+
+	// Empty dictionary with nil Dictionary() is valid in Arrow.
+	t.Run("empty/missing-dictionary-succeeds", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		d := array.NewDataWithDictionary(strDictType, 0, []*memory.Buffer{nil, emptyBuf}, 0, 0, nil)
+		defer d.Release()
+		res, err := compute.CastDatum(compute.WithAllocator(context.Background(), mem),
+			&compute.ArrayDatum{Value: d}, compute.SafeCastOptions(arrow.BinaryTypes.StringView))
+		require.NoError(t, err)
+		defer res.Release()
+		out := res.(*compute.ArrayDatum).Value
+		assert.Equal(t, 0, out.Len())
+		assert.Equal(t, 0, out.NullN())
+	})
+
+	cases := []struct {
+		name       string
+		dtype      *arrow.DictionaryType
+		dict       *array.Data
+		emptyValid bool
+	}{
+		{"missing-dictionary", strDictType, nil, true},
+		{"mismatched-value-type", strDictType, mismatchedBinDict, false},
+		{"bad-dict-validity-bitmap", strDictType, badBmpDict, false},
+		{"bad-nonview-buffer-count", strDictType, badBufCountDict, false},
+		{"bad-view-buffer-count", &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.BinaryView}, shortViewDict, false},
+		{"negative-fsb-byte-width", &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: negFSBType}, negFSBDict, false},
+		{"unsupported-index-type", &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Float32, ValueType: arrow.BinaryTypes.String}, validStrDict, false},
+	}
+	if int64(math.MaxInt) > math.MaxInt32 {
+		width := int64(math.MaxInt32) + 1
+		oversizedFSB := &arrow.FixedSizeBinaryType{ByteWidth: int(width)}
+		oversizedDict := array.NewData(oversizedFSB, 0, []*memory.Buffer{nil, emptyBuf}, nil, 0, 0)
+		defer oversizedDict.Release()
+		cases = append(cases, struct {
+			name       string
+			dtype      *arrow.DictionaryType
+			dict       *array.Data
+			emptyValid bool
+		}{"oversized-fsb-byte-width", &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: oversizedFSB}, oversizedDict, false})
+	}
+
+	for _, shape := range []struct {
+		name   string
+		length int
+		nulls  int
+		bufs   []*memory.Buffer
+	}{
+		{"empty", 0, 0, []*memory.Buffer{nil, emptyBuf}},
+		{"all-null", 2, 2, []*memory.Buffer{allNullBmp, idxBuf}},
+	} {
+		for _, tc := range cases {
+			if shape.length == 0 && tc.emptyValid {
+				continue
+			}
+			t.Run(shape.name+"/"+tc.name, func(t *testing.T) {
+				allocCalls := 0
+				alloc := &funcAllocator{Allocator: memory.DefaultAllocator, onAlloc: func(int) { allocCalls++ }}
+				d := array.NewDataWithDictionary(tc.dtype, shape.length, shape.bufs, shape.nulls, 0, tc.dict)
+				defer d.Release()
+
+				_, err := compute.CastDatum(compute.WithAllocator(context.Background(), alloc),
+					&compute.ArrayDatum{Value: d}, compute.SafeCastOptions(arrow.BinaryTypes.StringView))
+				require.ErrorIs(t, err, arrow.ErrInvalid)
+				assert.Zero(t, allocCalls)
+			})
+		}
+	}
+}
+
+func TestCastViewToViewInvalidMetadataNoUTF8Check(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+	execCtx := compute.GetExecCtx(ctx)
+	execCtx.ChunkSize = 1
+	chunkedCtx := compute.SetExecCtx(ctx, execCtx)
+
+	var hdrs [2]arrow.ViewHeader
+	hdrs[0].SetBytes([]byte("a"))
+	hdrs[1].SetBytes([]byte("b"))
+	hdr2Buf := memory.NewBufferBytes(append([]byte(nil), arrow.ViewHeaderTraits.CastToBytes(hdrs[:])...))
+	shortHdrBuf := memory.NewBufferBytes([]byte{0, 0, 0, 0})
+	allValidBmp := memory.NewBufferBytes([]byte{0b0000_0011})
+
+	for _, tc := range []struct {
+		name string
+		data *array.Data
+	}{
+		{"fewer-than-2-buffers", array.NewData(arrow.BinaryTypes.StringView, 0, []*memory.Buffer{nil}, nil, 0, 0)},
+		{"empty-nonzero-nulln", array.NewData(arrow.BinaryTypes.StringView, 0, []*memory.Buffer{nil, nil}, nil, 1, 0)},
+		{"nonempty-nil-headers", array.NewData(arrow.BinaryTypes.StringView, 1, []*memory.Buffer{nil, nil}, nil, 0, 0)},
+		{"nonempty-truncated-headers", array.NewData(arrow.BinaryTypes.StringView, 1, []*memory.Buffer{nil, shortHdrBuf}, nil, 0, 0)},
+		{"contradictory-nulln", array.NewData(arrow.BinaryTypes.StringView, 2, []*memory.Buffer{allValidBmp, hdr2Buf}, nil, 2, 0)},
+	} {
+		defer tc.data.Release()
+		for _, toType := range []arrow.DataType{arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.Binary} {
+			for _, run := range []struct {
+				suffix string
+				ctx    context.Context
+			}{{"", ctx}, {"/chunked", chunkedCtx}} {
+				t.Run(tc.name+"/"+toType.String()+run.suffix, func(t *testing.T) {
+					_, err := compute.CastDatum(run.ctx, &compute.ArrayDatum{Value: tc.data}, compute.SafeCastOptions(toType))
+					require.ErrorIs(t, err, arrow.ErrInvalid)
+				})
+			}
+		}
 	}
 }

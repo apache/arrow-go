@@ -147,6 +147,9 @@ type preparedDictView struct {
 	allowInvalidUtf8 bool
 	inputLen         int
 
+	idxFW     arrow.FixedWidthDataType
+	dictNulls int
+
 	initialized   bool
 	needsFallback bool
 	sparseDirect  bool
@@ -230,20 +233,37 @@ func (p *preparedDictView) tryPrepareSparseDict(dictData arrow.ArrayData) error 
 	return nil
 }
 
-func (p *preparedDictView) prepare(data arrow.ArrayData) error {
-	if p.initialized {
+func (p *preparedDictView) validateMetadata(data arrow.ArrayData) error {
+	if p.dictData != nil {
 		return nil
+	}
+	dictType := data.DataType().(*arrow.DictionaryType)
+	idxFW, ok := dictType.IndexType.(arrow.FixedWidthDataType)
+	if !ok || !arrow.IsInteger(dictType.IndexType.ID()) {
+		return fmt.Errorf("%w: unsupported dictionary index type %v", arrow.ErrInvalid, dictType.IndexType)
+	}
+	if fsb, ok := dictType.ValueType.(*arrow.FixedSizeBinaryType); ok {
+		if fsb.ByteWidth < 0 || int64(fsb.ByteWidth) > math.MaxInt32 {
+			return fmt.Errorf("%w: invalid fixed-size binary byte width %d", arrow.ErrInvalid, fsb.ByteWidth)
+		}
 	}
 	dictData := data.Dictionary()
 	if dictData == nil || dictData == (*array.Data)(nil) {
+		if data.Len() == 0 {
+			return nil
+		}
 		return fmt.Errorf("%w: missing dictionary values", arrow.ErrInvalid)
 	}
-	dictType := data.DataType().(*arrow.DictionaryType)
 	if !arrow.TypeEqual(dictData.DataType(), dictType.ValueType) {
 		return fmt.Errorf("%w: dictionary values type %v does not match declared value type %v",
 			arrow.ErrInvalid, dictData.DataType(), dictType.ValueType)
 	}
-	if err := validateNonViewBufferCount(dictData); err != nil {
+	if id := dictData.DataType().ID(); id == arrow.BINARY_VIEW || id == arrow.STRING_VIEW {
+		if len(dictData.Buffers()) < 2 {
+			return fmt.Errorf("%w: expected at least 2 buffers for %s, got %d",
+				arrow.ErrInvalid, dictData.DataType(), len(dictData.Buffers()))
+		}
+	} else if err := validateNonViewBufferCount(dictData); err != nil {
 		return err
 	}
 
@@ -255,9 +275,19 @@ func (p *preparedDictView) prepare(data arrow.ArrayData) error {
 	if err != nil {
 		return err
 	}
-
 	p.dictData = dictData
 	p.dictValidity = rawDictValidity
+	p.dictNulls = dictNulls
+	p.idxFW = idxFW
+	return nil
+}
+
+func (p *preparedDictView) prepare() error {
+	if p.initialized {
+		return nil
+	}
+	dictData := p.dictData
+	dictNulls := p.dictNulls
 	p.needUTF8 = kernels.ShouldValidateUTF8(dictData.DataType(), p.toType, p.allowInvalidUtf8)
 
 	dictViewData := dictData
@@ -635,6 +665,10 @@ func (p *preparedDictView) unpackChunk(data arrow.ArrayData) (arrow.ArrayData, e
 		return nil, err
 	}
 
+	if err := p.validateMetadata(data); err != nil {
+		return nil, err
+	}
+
 	if n == 0 {
 		headersBuf, _, err := kernels.AllocViewHeaders(0, p.mem)
 		if err != nil {
@@ -651,19 +685,15 @@ func (p *preparedDictView) unpackChunk(data arrow.ArrayData) (arrow.ArrayData, e
 	if data.Buffers()[1] == nil {
 		return nil, fmt.Errorf("%w: missing dictionary index buffer", arrow.ErrInvalid)
 	}
-	idxType := data.DataType().(*arrow.DictionaryType).IndexType
-	fw, ok := idxType.(arrow.FixedWidthDataType)
-	if !ok || !arrow.IsInteger(idxType.ID()) {
-		return nil, fmt.Errorf("%w: unsupported dictionary index type %v", arrow.ErrInvalid, idxType)
-	}
+	idxType := p.idxFW
 	idxBytes := data.Buffers()[1].Bytes()
-	hi, needBytes := bits.Mul64(uint64(idxOff)+uint64(n), uint64(fw.Bytes()))
+	hi, needBytes := bits.Mul64(uint64(idxOff)+uint64(n), uint64(idxType.Bytes()))
 	if hi != 0 || needBytes > uint64(len(idxBytes)) {
 		return nil, fmt.Errorf("%w: dictionary index buffer too short: need %d bytes, have %d",
 			arrow.ErrInvalid, needBytes, len(idxBytes))
 	}
 
-	if err := p.prepare(data); err != nil {
+	if err := p.prepare(); err != nil {
 		return nil, err
 	}
 
