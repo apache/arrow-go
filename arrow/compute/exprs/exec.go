@@ -561,7 +561,10 @@ func execFieldRef(ctx context.Context, e *expr.FieldReference, input compute.Exe
 // typeEqualIgnoringFieldNames is like arrow.TypeEqual, but it does not compare
 // the names of struct fields. A Substrait type has no field names, so
 // FromSubstraitType gives struct fields made-up names that never match the
-// names in the data.
+// names in the data. It only looks into struct, list and map types. A struct
+// inside a fixed size list, large list or union still goes through
+// arrow.TypeEqual, but FromSubstraitType does not make those types for
+// Substrait base types.
 func typeEqualIgnoringFieldNames(left, right arrow.DataType) bool {
 	switch l := left.(type) {
 	case *arrow.StructType:
