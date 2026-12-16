@@ -17,6 +17,7 @@
 package extensions
 
 import (
+	"bytes"
 	"fmt"
 	"iter"
 	"math"
@@ -621,6 +622,20 @@ func (b *TimestampWithOffsetBuilder) Unmarshal(dec *json.Decoder) error {
 		}
 	}
 	return nil
+}
+
+func (b *TimestampWithOffsetBuilder) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	t, err := dec.Token()
+	if err != nil {
+		return err
+	}
+
+	if delim, ok := t.(json.Delim); !ok || delim != '[' {
+		return fmt.Errorf("timestamp_with_offset builder must unpack from json array, found %s", delim)
+	}
+
+	return b.Unmarshal(dec)
 }
 
 var (

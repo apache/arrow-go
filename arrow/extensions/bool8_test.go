@@ -314,3 +314,24 @@ func BenchmarkReadBooleanArray(b *testing.B) {
 		})
 	}
 }
+
+func TestBool8BuilderUnmarshalJSON(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	source := extensions.NewBool8Builder(mem)
+	defer source.Release()
+	source.AppendValues([]bool{true, false, true}, []bool{true, true, false})
+	arr := source.NewArray()
+	defer arr.Release()
+
+	data, err := arr.MarshalJSON()
+	require.NoError(t, err)
+
+	roundTrip := extensions.NewBool8Builder(mem)
+	defer roundTrip.Release()
+	require.NoError(t, roundTrip.UnmarshalJSON(data))
+	got := roundTrip.NewArray()
+	defer got.Release()
+	assert.Truef(t, array.Equal(arr, got), "want %s, got %s", arr, got)
+}
