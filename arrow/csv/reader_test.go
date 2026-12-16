@@ -644,6 +644,41 @@ func TestCSVReader(t *testing.T) {
 	}
 }
 
+func TestCSVReaderDefaultNullValues(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	schema := arrow.NewSchema([]arrow.Field{{Name: "a", Type: arrow.PrimitiveTypes.Int64}}, nil)
+	r := csv.NewReader(strings.NewReader("a\n1\nNULL\nnull\n\n"), schema,
+		csv.WithAllocator(mem), csv.WithHeader(true), csv.WithChunk(-1))
+	defer r.Release()
+
+	require.True(t, r.Next())
+	require.NoError(t, r.Err())
+	col := r.RecordBatch().Column(0)
+	require.Equal(t, 3, col.Len())
+	require.Equal(t, int64(1), col.(*array.Int64).Value(0))
+	require.True(t, col.IsNull(1))
+	require.True(t, col.IsNull(2))
+
+	// WithNullReader with explicit values still overrides the defaults.
+	r2 := csv.NewReader(strings.NewReader("a\nN/A\n"), schema,
+		csv.WithAllocator(mem), csv.WithHeader(true), csv.WithNullReader(false, "N/A"))
+	defer r2.Release()
+	require.True(t, r2.Next())
+	require.NoError(t, r2.Err())
+	require.True(t, r2.RecordBatch().Column(0).IsNull(0))
+
+	// NewInferringReader uses the same defaults.
+	r3 := csv.NewInferringReader(strings.NewReader("a,b\n1,x\nNULL,y\n"),
+		csv.WithAllocator(mem), csv.WithHeader(true), csv.WithChunk(-1))
+	defer r3.Release()
+	require.True(t, r3.Next())
+	require.NoError(t, r3.Err())
+	require.Equal(t, arrow.PrimitiveTypes.Int64, r3.RecordBatch().Schema().Field(0).Type)
+	require.True(t, r3.RecordBatch().Column(0).IsNull(1))
+}
+
 var defaultNullValues = []string{"", "NULL", "null", "N/A"}
 
 func testCSVReader(t *testing.T, filepath string, withHeader bool, stringsCanBeNull bool) {
