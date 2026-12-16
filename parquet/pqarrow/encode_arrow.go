@@ -234,6 +234,11 @@ func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *Sch
 	if err != nil {
 		return arrowColumnWriter{}, err
 	}
+	remaining := manifest.descr.NumColumns() - leafColIdx
+	if leafCount > remaining {
+		return arrowColumnWriter{}, fmt.Errorf("%w: array needs %d Parquet columns starting at index %d, with %d remaining",
+			arrow.ErrInvalid, leafCount, leafColIdx, remaining)
+	}
 	isNullable = nullableRoot(manifest, schemaField)
 
 	vectorLeaves := finiteVectorLeaves(manifest.descr, leafColIdx, leafCount)
