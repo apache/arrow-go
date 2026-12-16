@@ -1333,3 +1333,104 @@ func TestCastSparseDictNilValuesBuffer(t *testing.T) {
 		})
 	}
 }
+
+func TestCastBinaryToViewRejectsTruncatedBuffersWithoutAllocating(t *testing.T) {
+	const largeLen = 1 << 20
+
+	off32 := memory.NewBufferBytes(append([]byte(nil), arrow.Int32Traits.CastToBytes([]int32{0, 0})...))
+	off64 := memory.NewBufferBytes(append([]byte(nil), arrow.Int64Traits.CastToBytes([]int64{0, 0})...))
+	emptyBuf := memory.NewBufferBytes(nil)
+	idx32 := memory.NewBufferBytes(append([]byte(nil), arrow.Int32Traits.CastToBytes([]int32{0})...))
+
+	dictVal := array.NewData(arrow.BinaryTypes.Binary, 1, []*memory.Buffer{nil, off32, emptyBuf}, nil, 0, 0)
+	defer dictVal.Release()
+
+	cases := []struct {
+		name    string
+		wantMsg string
+		data    func() arrow.ArrayData
+	}{
+		{
+			name:    "binary",
+			wantMsg: "offset buffer too short",
+			data: func() arrow.ArrayData {
+				return array.NewData(arrow.BinaryTypes.Binary, largeLen, []*memory.Buffer{nil, off32, emptyBuf}, nil, 0, 0)
+			},
+		},
+		{
+			name:    "large_binary",
+			wantMsg: "offset buffer too short",
+			data: func() arrow.ArrayData {
+				return array.NewData(arrow.BinaryTypes.LargeBinary, largeLen, []*memory.Buffer{nil, off64, emptyBuf}, nil, 0, 0)
+			},
+		},
+		{
+			name:    "fixed_size_binary_16",
+			wantMsg: "out of bounds for values buffer",
+			data: func() arrow.ArrayData {
+				return array.NewData(&arrow.FixedSizeBinaryType{ByteWidth: 16}, largeLen, []*memory.Buffer{nil, emptyBuf}, nil, 0, 0)
+			},
+		},
+		{
+			name:    "dict_int32_binary",
+			wantMsg: "dictionary index buffer too short",
+			data: func() arrow.ArrayData {
+				dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.Binary}
+				return array.NewDataWithDictionary(dt, largeLen, []*memory.Buffer{nil, idx32}, 0, 0, dictVal)
+			},
+		},
+		{
+			name:    "dict_nil_index_type",
+			wantMsg: "unsupported dictionary index type",
+			data: func() arrow.ArrayData {
+				dt := &arrow.DictionaryType{IndexType: nil, ValueType: arrow.BinaryTypes.Binary}
+				return array.NewDataWithDictionary(dt, 1, []*memory.Buffer{nil, idx32}, 0, 0, dictVal)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			allocCalls := 0
+			alloc := &funcAllocator{
+				Allocator: memory.DefaultAllocator,
+				onAlloc:   func(int) { allocCalls++ },
+			}
+			ctx := compute.WithAllocator(context.Background(), alloc)
+
+			d := tc.data()
+			defer d.Release()
+
+			_, err := compute.CastDatum(ctx, &compute.ArrayDatum{Value: d}, compute.SafeCastOptions(arrow.BinaryTypes.BinaryView))
+			require.ErrorIs(t, err, arrow.ErrInvalid)
+			assert.ErrorContains(t, err, tc.wantMsg)
+			assert.Zero(t, allocCalls, "expected 0 allocator calls on malformed input")
+		})
+	}
+}
+
+func TestCastDictViewOutOfBoundsIndexPrecedesMalformedHeader(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	var hdr [1]arrow.ViewHeader
+	hdr[0].SetBytes([]byte("out-of-line-value-for-bad-buffer-index"))
+	hdr[0].SetIndexOffset(5, 0)
+	hdrBuf := memory.NewBufferBytes(append([]byte(nil), arrow.ViewHeaderTraits.CastToBytes(hdr[:])...))
+
+	dictData := array.NewData(arrow.BinaryTypes.BinaryView, 1, []*memory.Buffer{nil, hdrBuf}, nil, 0, 0)
+	defer dictData.Release()
+
+	idxBuf := memory.NewBufferBytes(append([]byte(nil), arrow.Int32Traits.CastToBytes([]int32{0, 1})...))
+	dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.BinaryView}
+	arrData := array.NewDataWithDictionary(dt, 2, []*memory.Buffer{nil, idxBuf}, 0, 0, dictData)
+	defer arrData.Release()
+
+	for _, toType := range []arrow.DataType{arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.StringView} {
+		t.Run(toType.String(), func(t *testing.T) {
+			_, err := compute.CastDatum(ctx, &compute.ArrayDatum{Value: arrData}, compute.SafeCastOptions(toType))
+			assert.ErrorIs(t, err, arrow.ErrIndex)
+		})
+	}
+}
