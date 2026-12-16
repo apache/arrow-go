@@ -1191,7 +1191,7 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 			return
 		}
 
-		if modified && !arrow.TypeEqual(extType, inferred.Field.Type) {
+		if !arrow.TypeEqual(extType, inferred.Field.Type) {
 			// The inferred type may itself be an extension (e.g. recovered from
 			// a Parquet logical type); compare storage types in that case and
 			// let the stored schema win.
@@ -1200,12 +1200,13 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 				inf.ExtensionName() == extType.ExtensionName() {
 				inferredStorage = inf.StorageType()
 			}
-			if !arrow.TypeEqual(extType.StorageType(), inferredStorage) {
+			if arrow.TypeEqual(extType.StorageType(), inferredStorage) {
+				inferred.Field.Type = extType
+				modified = true
+			} else if modified {
 				return modified, fmt.Errorf("%w: mismatch storage type '%s' for extension type '%s'",
 					arrow.ErrInvalid, inferred.Field.Type, extType)
 			}
-
-			inferred.Field.Type = extType
 		}
 	case arrow.SPARSE_UNION, arrow.DENSE_UNION:
 		err = errors.New("unimplemented type")

@@ -19,6 +19,7 @@ package pqarrow
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"reflect"
 	"sync"
 	"testing"
@@ -26,6 +27,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
+	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/file"
@@ -76,24 +78,22 @@ func (*panickingExtensionType) Deserialize(arrow.DataType, string) (arrow.Extens
 	}, nil
 }
 
-func (*stableExtensionType) StorageType() arrow.DataType { return arrow.PrimitiveTypes.Int32 }
-
 func (*stableExtensionType) ArrayType() reflect.Type {
 	return reflect.TypeFor[stableExtensionArray]()
 }
 
 func (*stableExtensionType) ExtensionName() string { return "test.stable" }
 
-func (*stableExtensionType) ExtensionEquals(other arrow.ExtensionType) bool {
-	_, ok := other.(*stableExtensionType)
-	return ok
+func (t *stableExtensionType) ExtensionEquals(other arrow.ExtensionType) bool {
+	o, ok := other.(*stableExtensionType)
+	return ok && arrow.TypeEqual(t.StorageType(), o.StorageType())
 }
 
 func (*stableExtensionType) Serialize() string { return "" }
 
-func (*stableExtensionType) Deserialize(arrow.DataType, string) (arrow.ExtensionType, error) {
+func (*stableExtensionType) Deserialize(storage arrow.DataType, _ string) (arrow.ExtensionType, error) {
 	return &stableExtensionType{
-		ExtensionBase: arrow.ExtensionBase{Storage: arrow.PrimitiveTypes.Int32},
+		ExtensionBase: arrow.ExtensionBase{Storage: storage},
 	}, nil
 }
 
@@ -131,6 +131,76 @@ type chunkedColumnReader struct {
 
 func (r *chunkedColumnReader) BuildArray(int64) (*arrow.Chunked, error) {
 	return r.chunks, nil
+}
+
+func TestReadFiniteVectorRestoresStoredExtension(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	element := arrow.Field{Name: "element", Type: arrow.PrimitiveTypes.Int32}
+	storage := arrow.FixedSizeListOfField(3, element)
+	field := arrow.Field{Name: "v", Type: storage}
+	physicalSchema := arrow.NewSchema([]arrow.Field{field}, nil)
+	values, _, err := array.FromJSON(mem, storage, bytes.NewBufferString("[[1, 2, 3], [4, 5, 6]]"))
+	require.NoError(t, err)
+	defer values.Release()
+	batch := array.NewRecordBatch(physicalSchema, []arrow.Array{values}, int64(values.Len()))
+	defer batch.Release()
+
+	vectorExt := &stableExtensionType{ExtensionBase: arrow.ExtensionBase{Storage: storage}}
+	elementExt := &stableExtensionType{ExtensionBase: arrow.ExtensionBase{Storage: element.Type}}
+	vectorWithExtensionElement := arrow.FixedSizeListOfField(3, arrow.Field{Name: element.Name, Type: elementExt})
+	incompatibleExt := &stableExtensionType{
+		ExtensionBase: arrow.ExtensionBase{Storage: arrow.FixedSizeListOfField(2, element)},
+	}
+	require.NoError(t, arrow.RegisterExtensionType(vectorExt))
+	defer func() {
+		require.NoError(t, arrow.UnregisterExtensionType(vectorExt.ExtensionName()))
+	}()
+
+	for _, tc := range []struct {
+		name   string
+		stored arrow.DataType
+		want   arrow.DataType
+	}{
+		{"vector extension", vectorExt, vectorExt},
+		{"extension element", vectorWithExtensionElement, vectorWithExtensionElement},
+		{"incompatible extension storage", incompatibleExt, storage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sink bytes.Buffer
+			writer, err := NewFileWriter(physicalSchema, &sink, nil,
+				NewArrowWriterProperties(WithFiniteVectorLogicalType(), WithAllocator(mem)))
+			require.NoError(t, err)
+			defer writer.Close()
+
+			// Simulate a file whose Parquet column describes the storage and whose
+			// saved Arrow schema describes the original extension.
+			storedField := field
+			storedField.Type = tc.stored
+			storedSchema := arrow.NewSchema([]arrow.Field{storedField}, nil)
+			serialized := flight.SerializeSchema(storedSchema, mem)
+			require.NoError(t, writer.AppendKeyValueMetadata("ARROW:schema",
+				base64.StdEncoding.EncodeToString(serialized)))
+			require.NoError(t, writer.Write(batch))
+			require.NoError(t, writer.Close())
+
+			table, err := ReadTable(context.Background(), bytes.NewReader(sink.Bytes()), nil, ArrowReadProperties{}, mem)
+			require.NoError(t, err)
+			defer table.Release()
+			got := table.Column(0).Data().Chunk(0)
+			require.True(t, arrow.TypeEqual(tc.want, got.DataType()), "got %s, want %s", got.DataType(), tc.want)
+
+			if ext, ok := got.(array.ExtensionArray); ok {
+				got = ext.Storage()
+			}
+			gotElements := got.(*array.FixedSizeList).ListValues()
+			if ext, ok := gotElements.(array.ExtensionArray); ok {
+				gotElements = ext.Storage()
+			}
+			require.True(t, array.Equal(values.(*array.FixedSizeList).ListValues(), gotElements))
+		})
+	}
 }
 
 func TestExtensionReaderBuildArrayReleasesPartialChunksOnPanic(t *testing.T) {
