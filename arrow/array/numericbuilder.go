@@ -160,7 +160,7 @@ func (b *numericBuilder[T]) AppendValues(v []T, valid []bool) {
 
 	b.Reserve(len(v))
 	copy(b.rawData[b.length:], v)
-	b.builder.unsafeAppendBoolsToBitmap(valid, len(v))
+	b.unsafeAppendBoolsToBitmap(valid, len(v))
 }
 
 func (b *numericBuilder[T]) init(capacity int) {
@@ -174,7 +174,7 @@ func (b *numericBuilder[T]) init(capacity int) {
 // Reserve ensures there is enough space for appending n elements
 // by checking the capacity and calling Resize if necessary.
 func (b *numericBuilder[T]) Reserve(n int) {
-	b.builder.reserve(n, b.Resize)
+	b.reserve(n, b.Resize)
 }
 
 // Resize adjusts the space allocated by b to n elements. If n is greater than b.Cap(),
@@ -188,7 +188,7 @@ func (b *numericBuilder[T]) Resize(n int) {
 	if b.capacity == 0 {
 		b.init(n)
 	} else {
-		b.builder.resize(nBuilder, b.init)
+		b.resize(nBuilder, b.init)
 		b.data.Resize(sizeOf[T]() * n)
 		b.rawData = arrow.GetData[T](b.data.Bytes())
 	}
