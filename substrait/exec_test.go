@@ -209,11 +209,16 @@ func TestToArrowSchemaNestedNames(t *testing.T) {
 	t.Run("type variation on a struct", func(t *testing.T) {
 		udtSet := newSet()
 		sc, err := substrait.ToArrowSchema(types.NamedStruct{
-			Names: []string{"v", "b", "s", "a"},
+			Names: []string{"v", "b", "c", "s", "a"},
 			Struct: types.StructType{Nullability: types.NullabilityRequired, Types: []types.Type{
 				&types.StructType{Nullability: types.NullabilityNullable,
 					TypeVariationRef: udtSet.GetSubstraitRegistry().GetTypeVariationAnchor(substraitext.TypeVariationID(textID)),
-					Types:            []types.Type{&types.Int32Type{Nullability: types.NullabilityNullable}}},
+					// The struct inside the map value has a name too. The map
+					// key is nullable, which is not checked because the
+					// variation replaces the whole type.
+					Types: []types.Type{&types.MapType{Nullability: types.NullabilityNullable,
+						Key:   &types.StringType{Nullability: types.NullabilityNullable},
+						Value: nested}}},
 				nested,
 			}},
 		}, udtSet)

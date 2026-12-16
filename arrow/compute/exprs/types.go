@@ -623,28 +623,40 @@ func FieldsFromSubstrait(typeList []types.Type, nextName func() string, ext Exte
 // looks into struct, list and map types in the same depth-first order that
 // Substrait uses for the names of a NamedStruct.
 func namedTypeFromSubstrait(t types.Type, nextName func() string, ext ExtensionIDSet) (arrow.DataType, error) {
-	var dt arrow.DataType
+	// A type variation replaces the whole type, as in FromSubstraitType.
+	// Substrait still lists the names inside it, so they are skipped to keep
+	// the names after it in the right place.
+	if t.GetTypeVariationReference() > 0 {
+		if _, dt, ok := ext.DecodeTypeArrow(t.GetTypeVariationReference()); ok {
+			skip := (&types.StructType{Types: []types.Type{t}}).DepthFirstNameCount() - 1
+			for i := 0; i < skip; i++ {
+				nextName()
+			}
+			return dt, nil
+		}
+	}
+
 	switch t := t.(type) {
 	case *types.StructType:
 		fields, err := FieldsFromSubstrait(t.Types, nextName, ext)
 		if err != nil {
 			return nil, err
 		}
-		dt = arrow.StructOf(fields...)
+		return arrow.StructOf(fields...), nil
 	case *types.ListType:
 		elem, err := namedTypeFromSubstrait(t.Type, nextName, ext)
 		if err != nil {
 			return nil, err
 		}
-		dt = arrow.ListOfField(arrow.Field{Name: "item", Type: elem, Nullable: IsNullable(t.Type)})
+		return arrow.ListOfField(arrow.Field{Name: "item", Type: elem, Nullable: IsNullable(t.Type)}), nil
 	case *types.MapType:
-		if IsNullable(t.Key) {
-			return nil, fmt.Errorf("%w: encountered nullable key field when converting to arrow.Map",
-				arrow.ErrInvalid)
-		}
 		key, err := namedTypeFromSubstrait(t.Key, nextName, ext)
 		if err != nil {
 			return nil, err
+		}
+		if IsNullable(t.Key) {
+			return nil, fmt.Errorf("%w: encountered nullable key field when converting to arrow.Map",
+				arrow.ErrInvalid)
 		}
 		value, err := namedTypeFromSubstrait(t.Value, nextName, ext)
 		if err != nil {
@@ -652,20 +664,11 @@ func namedTypeFromSubstrait(t types.Type, nextName func() string, ext ExtensionI
 		}
 		ret := arrow.MapOf(key, value)
 		ret.SetItemNullable(IsNullable(t.Value))
-		dt = ret
+		return ret, nil
 	default:
 		dt, _, err := FromSubstraitType(t, ext)
 		return dt, err
 	}
-
-	// A type variation can replace the whole type. The names inside it were
-	// still read above, so the names after it stay in the right place.
-	if t.GetTypeVariationReference() > 0 {
-		if _, vdt, ok := ext.DecodeTypeArrow(t.GetTypeVariationReference()); ok {
-			return vdt, nil
-		}
-	}
-	return dt, nil
 }
 
 func substraitToArrowTimeUnit(in types.TimePrecision) arrow.TimeUnit {
