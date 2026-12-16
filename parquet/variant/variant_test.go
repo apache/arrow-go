@@ -18,6 +18,7 @@ package variant_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -1432,4 +1433,368 @@ func TestBuilderFromMetaDuplicateKeysAndIsolation(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "disallowed duplicate key")
 	})
+}
+
+// referenceToJSONValue reproduces the pre-streaming encoding/json path without
+// invoking Value/ObjectValue/ArrayValue.MarshalJSON.
+func referenceToJSONValue(v variant.Value) any {
+	switch res := v.Value().(type) {
+	case variant.ObjectValue:
+		m := make(map[string]any, res.NumElements())
+		for k, fv := range res.Values() {
+			m[k] = referenceToJSONValue(fv)
+		}
+		return m
+	case variant.ArrayValue:
+		out := make([]any, 0, res.Len())
+		for ev := range res.Values() {
+			out = append(out, referenceToJSONValue(ev))
+		}
+		return out
+	case arrow.Date32:
+		return res.FormattedString()
+	case arrow.Timestamp:
+		switch v.Type() {
+		case variant.TimestampMicros:
+			return res.ToTime(arrow.Microsecond).Format("2006-01-02 15:04:05.999999Z0700")
+		case variant.TimestampMicrosNTZ:
+			return res.ToTime(arrow.Microsecond).In(time.Local).Format("2006-01-02 15:04:05.999999Z0700")
+		case variant.TimestampNanos:
+			return res.ToTime(arrow.Nanosecond).Format("2006-01-02 15:04:05.999999999Z0700")
+		case variant.TimestampNanosNTZ:
+			return res.ToTime(arrow.Nanosecond).In(time.Local).Format("2006-01-02 15:04:05.999999999Z0700")
+		}
+	case arrow.Time64:
+		return res.ToTime(arrow.Microsecond).In(time.Local).Format("15:04:05.999999Z0700")
+	default:
+		return res
+	}
+	return nil
+}
+
+func referenceMarshalJSON(v variant.Value) ([]byte, error) {
+	return json.Marshal(referenceToJSONValue(v))
+}
+
+func makeRawPrimitive(t *testing.T, p variant.PrimitiveType, payload []byte) variant.Value {
+	t.Helper()
+	raw := make([]byte, 1+len(payload))
+	raw[0] = primitiveHeader(p)
+	copy(raw[1:], payload)
+	v, err := variant.New(variant.EmptyMetadataBytes[:], raw)
+	require.NoError(t, err)
+	return v
+}
+
+func TestMarshalJSONDifferentialOracle(t *testing.T) {
+	assertParity := func(t *testing.T, v variant.Value) {
+		t.Helper()
+		want, wantErr := referenceMarshalJSON(v)
+		got, gotErr := v.MarshalJSON()
+		if wantErr != nil {
+			require.Error(t, gotErr)
+			return
+		}
+		require.NoError(t, gotErr)
+		assert.Equal(t, string(want), string(got))
+
+		// Also verify encoding/json.Marshal(v) agrees byte-for-byte.
+		viaStdlib, err := json.Marshal(v)
+		require.NoError(t, err)
+		assert.Equal(t, string(want), string(viaStdlib))
+
+		// Exercise ObjectValue.MarshalJSON and ArrayValue.MarshalJSON directly.
+		switch typed := v.Value().(type) {
+		case variant.ObjectValue:
+			objOut, err := typed.MarshalJSON()
+			require.NoError(t, err)
+			assert.Equal(t, string(want), string(objOut))
+		case variant.ArrayValue:
+			arrOut, err := typed.MarshalJSON()
+			require.NoError(t, err)
+			assert.Equal(t, string(want), string(arrOut))
+		}
+	}
+
+	t.Run("null_and_bool", func(t *testing.T) {
+		assertParity(t, variant.NullValue)
+		assertParity(t, buildVar(t, true))
+		assertParity(t, buildVar(t, false))
+	})
+
+	t.Run("integers", func(t *testing.T) {
+		ints := []int64{
+			0, 1, -1,
+			math.MinInt8, math.MaxInt8,
+			math.MinInt16, math.MaxInt16,
+			math.MinInt32, math.MaxInt32,
+			math.MinInt64, math.MaxInt64,
+		}
+		for _, n := range ints {
+			assertParity(t, buildVar(t, n))
+		}
+	})
+
+	t.Run("float32_edges_and_errors", func(t *testing.T) {
+		f32s := []float32{
+			0, float32(math.Copysign(0, -1)),
+			1, -1, 0.5, -0.5,
+			1e-6, 9.999999e-7, -1e-6, -9.999999e-7,
+			1e-7, 1e-9, 1e-10,
+			1e20, 1e21, -1e20, -1e21,
+			math.MaxFloat32, -math.MaxFloat32,
+			math.SmallestNonzeroFloat32, -math.SmallestNonzeroFloat32,
+			float32(math.Inf(1)), float32(math.Inf(-1)), float32(math.NaN()),
+		}
+		for _, f := range f32s {
+			assertParity(t, buildVar(t, f))
+		}
+	})
+
+	t.Run("float64_edges_and_errors", func(t *testing.T) {
+		f64s := []float64{
+			0, math.Copysign(0, -1),
+			1, -1, 0.1, 0.2, 3.141592653589793,
+			1e-6, 9.999999e-7, 9.999999999999999e-7, -1e-6, -9.999999e-7,
+			1e-7, 1e-8, 1e-9, 1e-10,
+			1e20, 1e21, -1e20, -1e21,
+			math.MaxFloat64, -math.MaxFloat64,
+			math.SmallestNonzeroFloat64, -math.SmallestNonzeroFloat64,
+			math.Inf(1), math.Inf(-1), math.NaN(),
+		}
+		for _, f := range f64s {
+			assertParity(t, buildVar(t, f))
+		}
+	})
+
+	t.Run("strings", func(t *testing.T) {
+		var allCtrl strings.Builder
+		for c := byte(0); c < 0x20; c++ {
+			allCtrl.WriteByte(c)
+		}
+		cases := []string{
+			"",
+			"hello",
+			`quote"backslash\slash/`,
+			`<script>&alert("xss")</script>`,
+			"\b\f\n\r\t",
+			allCtrl.String(),
+			"line\u2028sep\u2029para",
+			"unicode 🐢💖日本語",
+			"valid\ufffdreplacement",
+			string([]byte{'a', 0xff, 0xfe, 'b', 0x80}),
+			"\xc0\xaf",     // overlong UTF-8
+			"\xe2\x82",     // truncated 3-byte UTF-8
+			"\xed\xa0\x80", // UTF-16 surrogate half
+			strings.Repeat("long-string-<>&\"\\\n\u2028", 10),
+		}
+		for _, s := range cases {
+			assertParity(t, buildVar(t, s))
+		}
+		// Long-form empty string (PrimitiveString with len 0).
+		assertParity(t, makeRawPrimitive(t, variant.PrimitiveString, []byte{0, 0, 0, 0}))
+
+		// Invalid UTF-8 object keys.
+		var b variant.Builder
+		start := b.Offset()
+		fields := []variant.FieldEntry{
+			b.NextField(start, "bad\xffkey"),
+		}
+		require.NoError(t, b.AppendInt(1))
+		fields = append(fields, b.NextField(start, "surrogate\xed\xa0\x80"))
+		require.NoError(t, b.AppendInt(2))
+		require.NoError(t, b.FinishObject(start, fields))
+		objVal, err := b.Build()
+		require.NoError(t, err)
+		assertParity(t, objVal)
+	})
+
+	t.Run("binary", func(t *testing.T) {
+		assertParity(t, buildVar(t, []byte{}))
+		assertParity(t, buildVar(t, []byte{0x00}))
+		assertParity(t, buildVar(t, []byte{0x03, 0x13, 0x37, 0xde, 0xad, 0xbe, 0xef, 0xca, 0xfe}))
+	})
+
+	t.Run("uuid", func(t *testing.T) {
+		assertParity(t, buildVar(t, uuid.Nil))
+		assertParity(t, buildVar(t, uuid.MustParse("00112233-4455-6677-8899-aabbccddeeff")))
+	})
+
+	t.Run("temporal", func(t *testing.T) {
+		for _, d := range []arrow.Date32{0, -1, 20194, -25567, -719529, 2932897} {
+			assertParity(t, buildVar(t, d))
+		}
+		for _, ts := range []arrow.Timestamp{0, -1, 1744821296780000, 1744821296000000} {
+			assertParity(t, buildVar(t, ts, variant.OptTimestampUTC))
+			assertParity(t, buildVar(t, ts))
+		}
+		for _, ts := range []arrow.Timestamp{0, -1, 1744877350123456789, 1744877350000000000} {
+			assertParity(t, buildVar(t, ts, variant.OptTimestampNano, variant.OptTimestampUTC))
+			assertParity(t, buildVar(t, ts, variant.OptTimestampNano))
+		}
+		for _, tm := range []arrow.Time64{-1, 0, 123456789, 86399999999} {
+			assertParity(t, buildVar(t, tm))
+		}
+	})
+
+	t.Run("decimals", func(t *testing.T) {
+		dec4 := []struct {
+			scale uint8
+			val   int32
+		}{
+			{0, 0}, {2, 0}, {2, 5}, {2, -5}, {2, 150}, {2, -150},
+			{0, 999999999}, {0, -999999999}, {8, 123456789}, {9, -999999999},
+			{0, math.MinInt32}, {2, math.MinInt32},
+		}
+		for _, tc := range dec4 {
+			buf := make([]byte, 5)
+			buf[0] = tc.scale
+			binary.LittleEndian.PutUint32(buf[1:], uint32(tc.val))
+			assertParity(t, makeRawPrimitive(t, variant.PrimitiveDecimal4, buf))
+		}
+
+		dec8 := []struct {
+			scale uint8
+			val   int64
+		}{
+			{0, 0}, {2, 0}, {2, 5}, {2, -5}, {2, 150}, {2, -150},
+			{2, 1234567890}, {0, 999999999999999999}, {18, -999999999999999999},
+			{0, math.MinInt64}, {2, math.MinInt64},
+		}
+		for _, tc := range dec8 {
+			buf := make([]byte, 9)
+			buf[0] = tc.scale
+			binary.LittleEndian.PutUint64(buf[1:], uint64(tc.val))
+			assertParity(t, makeRawPrimitive(t, variant.PrimitiveDecimal8, buf))
+		}
+
+		dec16 := []struct {
+			scale uint8
+			val   decimal.Decimal128
+		}{
+			{0, decimal128.FromI64(0)},
+			{2, decimal128.FromI64(0)},
+			{2, decimal128.FromI64(5)},
+			{2, decimal128.FromI64(-5)},
+			{2, decimal128.FromI64(150)},
+			{2, decimal128.FromU64(1234567891234567890)},
+			{6, decimal128.FromI64(-1234567891234567890)},
+			{0, decimal128.FromI64(math.MinInt64)},
+			{2, decimal128.FromI64(math.MinInt64)},
+			{0, decimal.NewDecimal128(0, math.MaxInt64)},
+			{2, decimal.NewDecimal128(0, math.MaxInt64)},
+			{0, decimal.NewDecimal128(0, 1<<63)},
+			{0, decimal.NewDecimal128(-1, math.MaxInt64)},
+			{0, decimal.NewDecimal128(1, 0)},
+			{6, decimal.NewDecimal128(-2, 123456789)},
+			{10, decimal.NewDecimal128(0x0000000000000005, 0xffffffffffffffff)},
+			{38, decimal128.FromI64(1)},
+			{38, decimal.NewDecimal128(-1, 0)},
+		}
+		for _, tc := range dec16 {
+			buf := make([]byte, 17)
+			buf[0] = tc.scale
+			binary.LittleEndian.PutUint64(buf[1:9], tc.val.LowBits())
+			binary.LittleEndian.PutUint64(buf[9:17], uint64(tc.val.HighBits()))
+			assertParity(t, makeRawPrimitive(t, variant.PrimitiveDecimal16, buf))
+		}
+
+		// Scale > 38 must return an error rather than panicking.
+		invalidDec16 := make([]byte, 17)
+		invalidDec16[0] = 39
+		v := makeRawPrimitive(t, variant.PrimitiveDecimal16, invalidDec16)
+		_, err := v.MarshalJSON()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "scale")
+	})
+
+	t.Run("non_finite_float_error_types_and_string", func(t *testing.T) {
+		for _, raw := range []any{float32(math.NaN()), math.Inf(1)} {
+			v := buildVar(t, raw)
+			_, wantErr := json.Marshal(raw)
+			var wantUVE *json.UnsupportedValueError
+			require.ErrorAs(t, wantErr, &wantUVE)
+
+			_, err := v.MarshalJSON()
+			var uve *json.UnsupportedValueError
+			require.ErrorAs(t, err, &uve)
+			assert.Equal(t, wantUVE.Value.IsValid(), uve.Value.IsValid())
+			if wantUVE.Value.IsValid() {
+				assert.Equal(t, wantUVE.Value.Type(), uve.Value.Type())
+			}
+			assert.Empty(t, v.String())
+		}
+
+		var zero variant.Value
+		assert.Empty(t, zero.String())
+	})
+
+	t.Run("arrays_and_objects", func(t *testing.T) {
+		inputs := []string{
+			`[]`,
+			`[[],[1,2],[null,true,false,"a<b>c"]]`,
+			`{}`,
+			`{"":1,"a<b":2,"z\u2028":3}`,
+			`{"id":42,"meta":{"tags":["alpha","beta",[]],"empty":{},"scores":[0,1e-7,1e22,-3.5]},"ok":true,"nil":null}`,
+		}
+		for _, in := range inputs {
+			v, err := variant.ParseJSON(in, false)
+			require.NoError(t, err)
+			assertParity(t, v)
+		}
+	})
+}
+
+func BenchmarkMarshalJSON(b *testing.B) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "NestedObject",
+			raw: `{
+		"id": 9876543210,
+		"name": "arrow-go-variant-benchmark",
+		"active": true,
+		"ratio": 0.987654321,
+		"tags": ["parquet", "variant", "arrow", "streaming", "json", "performance"],
+		"metrics": {
+			"cpu": 42.5,
+			"mem_mb": 1024,
+			"latency_ms": [1.2, 2.3, 3.4, 4.5, 5.6, 6.7, 7.8, 8.9],
+			"ok": true,
+			"error": null
+		},
+		"items": [
+			{"sku": "item-001", "qty": 3, "price": 19.99, "meta": {"color": "blue", "size": "M"}},
+			{"sku": "item-002", "qty": 1, "price": 149.5, "meta": {"color": "red", "size": "L"}},
+			{"sku": "item-003", "qty": 10, "price": 4.25, "meta": {"color": "green", "size": "S"}},
+			{"sku": "item-004", "qty": 2, "price": 89.0, "meta": {"color": "black", "size": "XL"}}
+		],
+		"notes": "This is a longer string value exceeding sixty-three bytes to exercise PrimitiveString encoding in the benchmark payload."
+	}`,
+		},
+		{
+			name: "MixedArray",
+			raw:  `[1,2,3,4,5,6,7,8,9,10,"alpha","beta","gamma","delta",true,false,null,{"k1":100,"k2":"v2"},{"k3":200,"k4":"v4"}]`,
+		},
+	}
+
+	for _, tc := range cases {
+		val, err := variant.ParseJSON(tc.raw, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				out, err := val.MarshalJSON()
+				if err != nil {
+					b.Fatal(err)
+				}
+				_ = out
+			}
+		})
+	}
 }
