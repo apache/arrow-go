@@ -335,3 +335,29 @@ func TestBool8BuilderUnmarshalJSON(t *testing.T) {
 	defer got.Release()
 	assert.Truef(t, array.Equal(arr, got), "want %s, got %s", arr, got)
 }
+
+func TestBool8BuilderNumericJSON(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	b := extensions.NewBool8Builder(mem)
+	defer b.Release()
+	require.NoError(t, b.UnmarshalJSON([]byte(`[0,1,null,true,false,-128,127,1e1,"-2"]`)))
+	arr := b.NewArray().(*extensions.Bool8Array)
+	defer arr.Release()
+	want, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int8, strings.NewReader(`[0,1,null,1,0,-128,127,10,-2]`))
+	require.NoError(t, err)
+	defer want.Release()
+	require.True(t, array.Equal(want, arr.Storage()))
+
+	// A caller-supplied decoder returns float64 tokens by default.
+	require.NoError(t, b.UnmarshalOne(json.NewDecoder(strings.NewReader("1"))))
+	got := b.NewArray().(*extensions.Bool8Array)
+	defer got.Release()
+	require.True(t, got.Value(0))
+
+	for _, input := range []string{"[128]", "[-129]", "[1.5]"} {
+		require.Error(t, b.UnmarshalJSON([]byte(input)), input)
+		require.Zero(t, b.Len())
+	}
+}
