@@ -324,11 +324,11 @@ func TestColumnChunkRangeSourceSizeBounds(t *testing.T) {
 
 		cc, err := meta.RowGroup(0).ColumnChunk(0)
 		require.NoError(t, err)
-		start, length, err := columnChunkRange(meta, cc)
+		start, length, err := columnChunkRange(meta, cc, rdr.sourceSize)
 		require.NoError(t, err)
 
 		meta.SetSourceFileSize(start + length - 1)
-		_, _, err = columnChunkRange(meta, cc)
+		_, _, err = columnChunkRange(meta, cc, rdr.sourceSize)
 		require.ErrorContains(t, err, "exceed source size")
 
 		// PreBuffer must surface the same error instead of panicking on the slice.
@@ -353,7 +353,7 @@ func TestColumnChunkRangeSourceSizeBounds(t *testing.T) {
 			rawStart = cc.DictionaryPageOffset()
 		}
 
-		start, length, err := columnChunkRange(meta, cc)
+		start, length, err := columnChunkRange(meta, cc, rdr.sourceSize)
 		require.NoError(t, err)
 		require.Equal(t, rawStart, start)
 		require.GreaterOrEqual(t, length, rawLen, "PARQUET-816 padding must not shrink the chunk")
@@ -361,7 +361,7 @@ func TestColumnChunkRangeSourceSizeBounds(t *testing.T) {
 		// A source size inside the chunk must not shrink the length through
 		// negative padding.
 		meta.SetSourceFileSize(rawStart + rawLen - 1)
-		_, _, err = columnChunkRange(meta, cc)
+		_, _, err = columnChunkRange(meta, cc, rdr.sourceSize)
 		require.ErrorContains(t, err, "exceed source size")
 	})
 }
@@ -888,7 +888,7 @@ func TestPreBufferParquet816Overlapping(t *testing.T) {
 	for _, c := range cols {
 		cc, err := rgMeta.ColumnChunk(c)
 		require.NoError(t, err)
-		start, length, err := columnChunkRange(rdr.MetaData(), cc)
+		start, length, err := columnChunkRange(rdr.MetaData(), cc, rdr.sourceSize)
 		require.NoError(t, err)
 		if prevEnd > start {
 			overlapped = true

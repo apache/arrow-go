@@ -50,6 +50,22 @@ func visitBinary[OffsetT int32 | int64](data *exec.ArraySpan, valid func([]byte)
 		}, null)
 }
 
+func visitBool(data *exec.ArraySpan, valid func(uint8) error, null func() error) error {
+	if data.Len == 0 {
+		return nil
+	}
+
+	values := data.Buffers[1].Buf
+	return bitutils.VisitBitBlocksShort(data.Buffers[0].Buf, data.Offset, data.Len,
+		func(pos int64) error {
+			var v uint8
+			if bitutil.BitIsSet(values, int(data.Offset+pos)) {
+				v = 1
+			}
+			return valid(v)
+		}, null)
+}
+
 func visitNumeric[T arrow.FixedWidthType](data *exec.ArraySpan, valid func(T) error, null func() error) error {
 	if data.Len == 0 {
 		return nil
@@ -72,6 +88,7 @@ func visitFSB(data *exec.ArraySpan, valid func([]byte) error, null func() error)
 
 	return bitutils.VisitBitBlocksShort(data.Buffers[0].Buf, data.Offset, data.Len,
 		func(pos int64) error {
+			pos += data.Offset
 			return valid(rawBytes[pos*sz : (pos+1)*sz])
 		}, null)
 }
@@ -95,6 +112,11 @@ func CreateSetLookupState(opts SetLookupOptions, alloc memory.Allocator) (exec.K
 
 	var state lookupState
 	switch ty := valueSetType.(type) {
+	case *arrow.BooleanType:
+		state = &SetLookupState[uint8]{
+			Alloc:   alloc,
+			visitFn: visitBool,
+		}
 	case arrow.BinaryDataType:
 		switch ty.Layout().Buffers[1].ByteWidth {
 		case 4:
@@ -253,6 +275,8 @@ func DispatchIsIn(state lookupState, in *exec.ArraySpan, out *exec.ExecResult) e
 	}
 
 	switch ty := inType.(type) {
+	case *arrow.BooleanType:
+		return isInKernelExec(state.(*SetLookupState[uint8]), in, out)
 	case arrow.BinaryDataType:
 		switch ty.Layout().Buffers[1].ByteWidth {
 		case 8:

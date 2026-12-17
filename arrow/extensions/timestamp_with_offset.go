@@ -17,6 +17,7 @@
 package extensions
 
 import (
+	"bytes"
 	"fmt"
 	"iter"
 	"math"
@@ -592,25 +593,47 @@ func (b *TimestampWithOffsetBuilder) AppendValues(values []time.Time, valids []b
 	}
 }
 
+// UnmarshalOne reads a string in the builder's layout, or an object with the
+// timestamp and offset_minutes fields of the storage type.
 func (b *TimestampWithOffsetBuilder) UnmarshalOne(dec *json.Decoder) error {
-	tok, err := dec.Token()
-	if err != nil {
+	var raw json.RawMessage
+	if err := dec.Decode(&raw); err != nil {
 		return fmt.Errorf("failed to decode json: %w", err)
 	}
 
-	switch raw := tok.(type) {
-	case string:
-		t, err := time.Parse(b.Layout, raw)
-		if err != nil {
-			return fmt.Errorf("failed to parse string \"%s\" as time.Time using layout \"%s\"", raw, b.Layout)
+	if raw = bytes.TrimSpace(raw); len(raw) > 0 && raw[0] == '{' {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return fmt.Errorf("failed to decode json: %w", err)
 		}
-		b.Append(t)
-	case nil:
-		b.AppendNull()
-	default:
-		return fmt.Errorf("expected date string")
+		for _, name := range []string{"timestamp", "offset_minutes"} {
+			if _, ok := fields[name]; !ok {
+				return fmt.Errorf("missing field %s in %s", name, raw)
+			}
+		}
+
+		// The storage builder starts its own offset run, so don't continue
+		// the previous one after it.
+		defer func() { b.lastOffset = noLastOffset }()
+		storage := json.NewDecoder(bytes.NewReader(raw))
+		storage.UseNumber()
+		return b.ExtensionBuilder.UnmarshalOne(storage)
 	}
 
+	var s *string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return fmt.Errorf("expected date string or storage object, found %s", raw)
+	}
+	if s == nil {
+		b.AppendNull()
+		return nil
+	}
+
+	t, err := time.Parse(b.Layout, *s)
+	if err != nil {
+		return fmt.Errorf("failed to parse string \"%s\" as time.Time using layout \"%s\"", *s, b.Layout)
+	}
+	b.Append(t)
 	return nil
 }
 
@@ -621,6 +644,20 @@ func (b *TimestampWithOffsetBuilder) Unmarshal(dec *json.Decoder) error {
 		}
 	}
 	return nil
+}
+
+func (b *TimestampWithOffsetBuilder) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	t, err := dec.Token()
+	if err != nil {
+		return err
+	}
+
+	if delim, ok := t.(json.Delim); !ok || delim != '[' {
+		return fmt.Errorf("timestamp_with_offset builder must unpack from json array, found %v", t)
+	}
+
+	return b.Unmarshal(dec)
 }
 
 var (

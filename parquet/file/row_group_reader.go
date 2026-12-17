@@ -42,6 +42,7 @@ type RowGroupReader struct {
 	rgMetadata    *metadata.RowGroupMetaData
 	rgIdx         int
 	props         *parquet.ReaderProperties
+	sourceSize    int64
 	fileDecryptor encryption.FileDecryptor
 	chunkCache    *chunkCache
 
@@ -85,7 +86,10 @@ func (r *RowGroupReader) Column(i int) (ColumnChunkReader, error) {
 	}), nil
 }
 
-func columnChunkRange(fileMeta *metadata.FileMetaData, col *metadata.ColumnChunkMetaData) (start, length int64, err error) {
+// columnChunkRange returns the byte range of col, bounded by sourceSz, the size
+// of the source being read. Metadata may be supplied by the caller through
+// WithMetadata, so its own recorded source size only tightens the bound.
+func columnChunkRange(fileMeta *metadata.FileMetaData, col *metadata.ColumnChunkMetaData, sourceSz int64) (start, length int64, err error) {
 	colStart := col.DataPageOffset()
 	if col.HasDictionaryPage() && col.DictionaryPageOffset() > 0 && colStart > col.DictionaryPageOffset() {
 		colStart = col.DictionaryPageOffset()
@@ -99,12 +103,13 @@ func columnChunkRange(fileMeta *metadata.FileMetaData, col *metadata.ColumnChunk
 		return 0, 0, fmt.Errorf("invalid column chunk metadata, offset (%d) + length (%d) overflows int64", colStart, colLen)
 	}
 
-	sourceSz := fileMeta.GetSourceFileSize()
+	if metaSz := fileMeta.GetSourceFileSize(); metaSz > 0 && metaSz < sourceSz {
+		sourceSz = metaSz
+	}
 	legacy816 := fileMeta.WriterVersion().LessThan(metadata.Parquet816FixedVersion)
 	// colLen > sourceSz-colStart also rejects colLen > sourceSz without overflow,
-	// keeping the legacy padding below non-negative. Source size is 0 only for
-	// metadata supplied through WithMetadata.
-	if (legacy816 || sourceSz > 0) && (colStart > sourceSz || colLen > sourceSz-colStart) {
+	// keeping the legacy padding below non-negative.
+	if colStart > sourceSz || colLen > sourceSz-colStart {
 		return 0, 0, fmt.Errorf("invalid column chunk metadata, offset (%d) and length (%d) exceed source size (%d)", colStart, colLen, sourceSz)
 	}
 
@@ -143,7 +148,7 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 		}
 	}
 	if stream == nil {
-		colStart, colLen, err := columnChunkRange(r.fileMetadata, col)
+		colStart, colLen, err := columnChunkRange(r.fileMetadata, col, r.sourceSize)
 		if err != nil {
 			return nil, err
 		}

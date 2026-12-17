@@ -55,6 +55,7 @@ type Reader struct {
 	fileDecryptor     encryption.FileDecryptor
 	pageIndexReader   *metadata.PageIndexReader
 	bloomFilterReader *metadata.BloomFilterReader
+	sourceSize        int64
 
 	bufferPool  sync.Pool
 	pageBuffers chan pageReaderBuffers
@@ -148,6 +149,14 @@ func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, er
 	if _, ok := f.props.Allocator().(*memory.GoAllocator); ok && f.fileDecryptor == nil && f.NumRowGroups() > 1 {
 		f.pageBuffers = make(chan pageReaderBuffers, 4)
 	}
+
+	// Column chunk ranges come from the metadata, which may be supplied by the
+	// caller, so bound them by the size of the source actually being read.
+	size, err := f.r.Seek(0, io.SeekEnd)
+	if err != nil {
+		return nil, fmt.Errorf("parquet: could not determine source size: %w", err)
+	}
+	f.sourceSize = size
 
 	f.pageIndexReader = &metadata.PageIndexReader{
 		Input:        f.r,
@@ -353,6 +362,7 @@ func (f *Reader) RowGroup(i int) *RowGroupReader {
 		rgMetadata:      rgMeta,
 		rgIdx:           i,
 		props:           f.props,
+		sourceSize:      f.sourceSize,
 		r:               f.r,
 		fileDecryptor:   f.fileDecryptor,
 		chunkCache:      f.chunkCache,

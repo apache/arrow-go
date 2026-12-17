@@ -26,10 +26,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func buildVar(t *testing.T, v any) variant.Value {
+func buildVar(t *testing.T, v any, opts ...variant.AppendOpt) variant.Value {
 	t.Helper()
 	var b variant.Builder
-	require.NoError(t, b.Append(v))
+	require.NoError(t, b.Append(v, opts...))
 	val, err := b.Build()
 	require.NoError(t, err)
 

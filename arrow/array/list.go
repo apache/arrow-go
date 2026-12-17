@@ -1644,15 +1644,15 @@ func rangeOfValuesUsed(input arrow.ArrayData) (int, int) {
 	case *arrow.ListType:
 		offsets := arrow.Int32Traits.CastFromBytes(input.Buffers()[1].Bytes())[input.Offset():]
 		minOffset = int(offsets[0])
-		maxEnd = int(offsets[len(offsets)-1])
+		maxEnd = int(offsets[input.Len()])
 	case *arrow.LargeListType:
 		offsets := arrow.Int64Traits.CastFromBytes(input.Buffers()[1].Bytes())[input.Offset():]
 		minOffset = int(offsets[0])
-		maxEnd = int(offsets[len(offsets)-1])
+		maxEnd = int(offsets[input.Len()])
 	case *arrow.MapType:
 		offsets := arrow.Int32Traits.CastFromBytes(input.Buffers()[1].Bytes())[input.Offset():]
 		minOffset = int(offsets[0])
-		maxEnd = int(offsets[len(offsets)-1])
+		maxEnd = int(offsets[input.Len()])
 	}
 	return minOffset, maxEnd - minOffset
 }

@@ -208,6 +208,7 @@ weak patent termination clause
 (https://github.com/golang/go/blob/master/PATENTS):
 
    * arrow/flight/cookie_middleware.go
+   * parquet/variant/json.go
 
 Copyright (c) 2009 The Go Authors. All rights reserved.
 
