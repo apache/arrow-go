@@ -1129,6 +1129,26 @@ func TestArraySpan_FillFromScalarRoundTripsViews(t *testing.T) {
 	}
 }
 
+func TestArraySpan_SetMembersRejectsMultiBufferViews(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	builder := array.NewStringViewBuilder(mem)
+	defer builder.Release()
+	builder.Append(strings.Repeat("a", 20000))
+	builder.Append(strings.Repeat("b", 20000))
+	input := builder.NewArray()
+	defer input.Release()
+	require.Greater(t, len(input.Data().Buffers()), 3)
+	for _, dt := range []arrow.DataType{arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.StringView} {
+		t.Run(dt.String(), func(t *testing.T) {
+			data := array.NewData(dt, input.Len(), input.Data().Buffers(), nil, 0, 0)
+			defer data.Release()
+			var span exec.ArraySpan
+			require.Panics(t, func() { span.SetMembers(data) })
+		})
+	}
+}
+
 func TestArraySpan_MakeDataInlineOnlyViews(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)

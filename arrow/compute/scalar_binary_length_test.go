@@ -154,6 +154,12 @@ func TestBinaryLength(t *testing.T) {
 					require.Less(t, alloc.allocated.Load(), int64(1024))
 				}
 				check(compute.NewDatumWithoutOwning(input), compute.NewDatumWithoutOwning(want))
+				require.Greater(t, len(input.Data().Buffers()), 3)
+				if values, ok := input.(*array.StringView); ok {
+					require.Equal(t, strings.Repeat("x", 20001), values.Value(1))
+				} else {
+					require.Equal(t, []byte(strings.Repeat("x", 20001)), input.(*array.BinaryView).Value(1))
+				}
 				chunked := arrow.NewChunked(dt, []arrow.Array{input})
 				defer chunked.Release()
 				chunkedWant := arrow.NewChunked(arrow.PrimitiveTypes.Int32, []arrow.Array{want})

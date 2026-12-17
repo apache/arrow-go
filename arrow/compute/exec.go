@@ -23,6 +23,7 @@ import (
 	"fmt"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 )
@@ -53,6 +54,36 @@ func ExecSpanFromBatch(batch *ExecBatch) *exec.ExecSpan {
 		}
 	}
 	return out
+}
+
+// viewHeaderOnlyDatum creates shallow view inputs for kernels that never read
+// payloads. The trimmed data stays internal to execution; the original arrays
+// retain all their buffers and remain valid for payload-reading callers.
+func viewHeaderOnlyDatum(ctx context.Context, d Datum) (Datum, error) {
+	input, ok := d.(ArrayLikeDatum)
+	if !ok || (input.Type().ID() != arrow.BINARY_VIEW && input.Type().ID() != arrow.STRING_VIEW) {
+		return nil, nil
+	}
+	needsTrim := false
+	switch v := d.(type) {
+	case *ArrayDatum:
+		needsTrim = len(v.Value.Buffers()) > 3
+	case *ChunkedDatum:
+		for _, chunk := range v.Value.Chunks() {
+			needsTrim = needsTrim || len(chunk.Data().Buffers()) > 3
+		}
+	}
+	if !needsTrim {
+		return nil, nil
+	}
+	return mapArrayDataDatum(ctx, d, input.Type(), false, func(data arrow.ArrayData) (arrow.ArrayData, error) {
+		if len(data.Buffers()) <= 3 {
+			data.Retain()
+			return data, nil
+		}
+		return array.NewData(data.DataType(), data.Len(), data.Buffers()[:3],
+			data.Children(), data.NullN(), data.Offset()), nil
+	})
 }
 
 // this is the primary driver of execution
@@ -135,25 +166,28 @@ func execInternal(ctx context.Context, fn Function, opts FunctionOptions, passed
 	if policy, ok := fn.(interface{ needsViewCoalescing() bool }); ok {
 		coalesceViews = policy.needsViewCoalescing()
 	}
-	if coalesceViews {
-		for i, arg := range args {
-			var coalesced Datum
-			if coalesced, err = coalesceMultiBufferViewDatum(ctx, arg); err != nil {
-				return nil, err
-			}
-			if coalesced == nil {
-				continue
-			}
-			defer coalesced.Release()
-			if newArgs == nil {
-				newArgs = make([]Datum, len(args))
-				copy(newArgs, args)
-			}
-			newArgs[i] = coalesced
+	for i, arg := range args {
+		var prepared Datum
+		if coalesceViews {
+			prepared, err = coalesceMultiBufferViewDatum(ctx, arg)
+		} else {
+			prepared, err = viewHeaderOnlyDatum(ctx, arg)
 		}
-		if newArgs != nil {
-			args = newArgs
+		if err != nil {
+			return nil, err
 		}
+		if prepared == nil {
+			continue
+		}
+		defer prepared.Release()
+		if newArgs == nil {
+			newArgs = make([]Datum, len(args))
+			copy(newArgs, args)
+		}
+		newArgs[i] = prepared
+	}
+	if newArgs != nil {
+		args = newArgs
 	}
 
 	kctx := &exec.KernelCtx{Ctx: ctx, Kernel: k}
