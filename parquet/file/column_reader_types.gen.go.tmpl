@@ -70,8 +70,8 @@ func (cr *{{.Name}}ColumnChunkReader) ReadBatch(batchSize int64, values []{{.nam
   return cr.readBatch(batchSize, defLvls, repLvls, func(start, len int64) (int, error) {
 {{- if .isByteArray}}
     n, err := cr.curDecoder.(encoding.{{.Name}}Decoder).Decode(values[start:start+len])
-    if err == nil {
-      cloneByteArray(values[start : start+len])
+    if n > 0 {
+      cloneByteArray(values[start : start+int64(n)])
     }
     return n, err
 {{- else}}

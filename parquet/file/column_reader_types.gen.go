@@ -310,8 +310,8 @@ func (cr *ByteArrayColumnChunkReader) ReadBatchInPage(batchSize int64, values []
 func (cr *ByteArrayColumnChunkReader) ReadBatch(batchSize int64, values []parquet.ByteArray, defLvls, repLvls []int16) (total int64, valuesRead int, err error) {
 	return cr.readBatch(batchSize, defLvls, repLvls, func(start, len int64) (int, error) {
 		n, err := cr.curDecoder.(encoding.ByteArrayDecoder).Decode(values[start : start+len])
-		if err == nil {
-			cloneByteArray(values[start : start+len])
+		if n > 0 {
+			cloneByteArray(values[start : start+int64(n)])
 		}
 		return n, err
 	})
@@ -358,8 +358,8 @@ func (cr *FixedLenByteArrayColumnChunkReader) ReadBatchInPage(batchSize int64, v
 func (cr *FixedLenByteArrayColumnChunkReader) ReadBatch(batchSize int64, values []parquet.FixedLenByteArray, defLvls, repLvls []int16) (total int64, valuesRead int, err error) {
 	return cr.readBatch(batchSize, defLvls, repLvls, func(start, len int64) (int, error) {
 		n, err := cr.curDecoder.(encoding.FixedLenByteArrayDecoder).Decode(values[start : start+len])
-		if err == nil {
-			cloneByteArray(values[start : start+len])
+		if n > 0 {
+			cloneByteArray(values[start : start+int64(n)])
 		}
 		return n, err
 	})
