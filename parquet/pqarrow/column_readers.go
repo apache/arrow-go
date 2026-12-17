@@ -767,15 +767,22 @@ func transferColumnData(rdr file.RecordReader, valueType arrow.DataType, descr *
 		data = transferZeroCopy(rdr, valueType) // can just reference the raw data without copying
 	case arrow.BOOL:
 		data = transferBool(rdr)
+	case arrow.UINT32, arrow.DATE32, arrow.TIME32:
+		if rdr.Type() == parquet.Types.Int32 {
+			data = transferZeroCopy(rdr, valueType)
+		} else {
+			data = transferInt(rdr, valueType)
+		}
+	case arrow.UINT64, arrow.TIME64:
+		if rdr.Type() == parquet.Types.Int64 {
+			data = transferZeroCopy(rdr, valueType)
+		} else {
+			data = transferInt(rdr, valueType)
+		}
 	case arrow.UINT8,
 		arrow.UINT16,
-		arrow.UINT32,
-		arrow.UINT64,
 		arrow.INT8,
-		arrow.INT16,
-		arrow.DATE32,
-		arrow.TIME32,
-		arrow.TIME64:
+		arrow.INT16:
 		data = transferInt(rdr, valueType)
 	case arrow.DATE64:
 		data = transferDate64(rdr, valueType)
