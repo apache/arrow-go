@@ -80,7 +80,6 @@ func NewInferringReader(r io.Reader, opts ...Option) *Reader {
 		r:                csv.NewReader(r),
 		chunk:            1,
 		stringsCanBeNull: false,
-		nulls:            append([]string(nil), DefaultNullValues...),
 	}
 	rr.refs.Add(1)
 	rr.r.ReuseRecord = true
@@ -116,7 +115,6 @@ func NewReader(r io.Reader, schema *arrow.Schema, opts ...Option) *Reader {
 		schema:           schema,
 		chunk:            1,
 		stringsCanBeNull: false,
-		nulls:            append([]string(nil), DefaultNullValues...),
 	}
 	rr.refs.Add(1)
 	rr.r.ReuseRecord = true
