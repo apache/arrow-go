@@ -198,8 +198,8 @@ func errOffsetRangeOutOfBounds(off, end, valuesLen int64) error {
 		arrow.ErrInvalid, off, end, valuesLen)
 }
 
-// ErrViewOutOfLineLimit is returned when out-of-line bytes exceed the
-// single overflow buffer limit (math.MaxInt32) of exec.ArraySpan.
+// ErrViewOutOfLineLimit is returned when a cast cannot fit its out-of-line
+// data in a single buffer of at most math.MaxInt32 bytes.
 var ErrViewOutOfLineLimit = fmt.Errorf("%w: view out-of-line payload exceeds single-buffer limit", arrow.ErrInvalid)
 
 // ErrViewNeedsCopy is returned by CastBinaryToViewDataNoCopy when out-of-line
@@ -683,29 +683,6 @@ func CastViewToBinaryData[OffsetT int32 | int64](mem memory.Allocator, data arro
 	}
 
 	return array.NewData(toType, n, []*memory.Buffer{nullBitmap, offsetsBuf, valuesBuf}, nil, nulls, 0), nil
-}
-
-// SumOutOfLineBytes returns the total non-inline payload (in bytes) that
-// would be written to a view array's overflow buffer when iterating n
-// positions with the given predicates, and arrow.ErrInvalid if the total
-// exceeds the single-overflow-buffer limit (math.MaxInt32). Used by the
-// cast meta function's view-coalescing helper.
-func SumOutOfLineBytes(n int, isNull func(int) bool, valueLen func(int) int) (int64, error) {
-	var total int64
-	for i := 0; i < n; i++ {
-		if isNull(i) {
-			continue
-		}
-		vlen := valueLen(i)
-		if !arrow.IsViewInline(vlen) {
-			total += int64(vlen)
-			if total > math.MaxInt32 {
-				return 0, fmt.Errorf("%w: view out-of-line payload (%d bytes) exceeds single-buffer limit (%d bytes)",
-					arrow.ErrInvalid, total, math.MaxInt32)
-			}
-		}
-	}
-	return total, nil
 }
 
 // CastBinaryToBinaryView casts a Binary, LargeBinary, String, LargeString,

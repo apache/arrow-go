@@ -69,19 +69,12 @@ var matchSubstringDoc = FunctionDoc{
 }
 
 // unaryStringFunc is a scalar function over a single string-like argument.
-// View inputs that carry more than one data buffer are coalesced by
-// execInternal, except when only the view headers are needed.
 type unaryStringFunc struct {
 	ScalarFunction
-	skipViewCoalescing bool
 }
 
 func (fn *unaryStringFunc) Execute(ctx context.Context, opts FunctionOptions, args ...Datum) (Datum, error) {
 	return execInternal(ctx, fn, opts, -1, args...)
-}
-
-func (fn *unaryStringFunc) needsViewCoalescing() bool {
-	return !fn.skipViewCoalescing
 }
 
 func (fn *unaryStringFunc) DispatchBest(vals ...arrow.DataType) (exec.Kernel, error) {
@@ -126,10 +119,7 @@ func RegisterScalarString(reg FunctionRegistry) {
 			kernels.GetMatchSubstringKernels(kernels.MatchSuffix)},
 		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("match_substring", Unary(), matchSubstringDoc)},
 			kernels.GetMatchSubstringKernels(kernels.MatchContains)},
-		{&unaryStringFunc{
-			ScalarFunction:     *NewScalarFunction("binary_length", Unary(), binaryLengthDoc),
-			skipViewCoalescing: true,
-		},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("binary_length", Unary(), binaryLengthDoc)},
 			kernels.GetBinaryLengthKernels()},
 		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("utf8_length", Unary(), utf8LengthDoc)},
 			kernels.GetUtf8LengthKernels()},

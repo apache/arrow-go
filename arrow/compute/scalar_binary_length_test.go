@@ -27,6 +27,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/compute"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/stretchr/testify/require"
 )
 
@@ -124,7 +125,7 @@ func TestBinaryLength(t *testing.T) {
 		})
 	}
 
-	t.Run("sliced multi-buffer view", func(t *testing.T) {
+	t.Run("multi-buffer view", func(t *testing.T) {
 		builder := array.NewStringViewBuilder(mem)
 		defer builder.Release()
 		builder.Append("unused")
@@ -134,7 +135,9 @@ func TestBinaryLength(t *testing.T) {
 		full := builder.NewArray()
 		defer full.Release()
 		require.Greater(t, len(full.Data().Buffers()), 3)
-		want := makeArray(arrow.PrimitiveTypes.Int32, `[20000, 20001, null]`)
+		fullWant := makeArray(arrow.PrimitiveTypes.Int32, `[6, 20000, 20001, null]`)
+		defer fullWant.Release()
+		want := array.NewSlice(fullWant, 1, 4)
 		defer want.Release()
 		for _, dt := range []arrow.DataType{arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.StringView} {
 			t.Run(dt.String(), func(t *testing.T) {
@@ -153,6 +156,7 @@ func TestBinaryLength(t *testing.T) {
 					// Only the small output buffers are needed, not a copy of the 40 KB payload.
 					require.Less(t, alloc.allocated.Load(), int64(1024))
 				}
+				check(compute.NewDatumWithoutOwning(view), compute.NewDatumWithoutOwning(fullWant))
 				check(compute.NewDatumWithoutOwning(input), compute.NewDatumWithoutOwning(want))
 				require.Greater(t, len(input.Data().Buffers()), 3)
 				if values, ok := input.(*array.StringView); ok {
@@ -165,6 +169,13 @@ func TestBinaryLength(t *testing.T) {
 				chunkedWant := arrow.NewChunked(arrow.PrimitiveTypes.Int32, []arrow.Array{want})
 				defer chunkedWant.Release()
 				check(compute.NewDatumWithoutOwning(chunked), compute.NewDatumWithoutOwning(chunkedWant))
+
+				// Decoding a scalar that selects the second data buffer should
+				// not require copying the entire dictionary first.
+				sc := scalar.NewDictScalar(scalar.NewInt8Scalar(2), view)
+				defer sc.Release()
+				check(compute.NewDatumWithoutOwning(sc), compute.NewDatumWithoutOwning(scalar.NewInt32Scalar(20001)))
+
 				indices := makeArray(arrow.PrimitiveTypes.Int8, `[1, 2, 3]`)
 				defer indices.Release()
 				dict := array.NewDictionaryArray(&arrow.DictionaryType{

@@ -110,9 +110,23 @@ func endsWith(ctx *exec.KernelCtx, v []byte, _ *error) bool {
 	return bytes.HasSuffix(v, ctx.State.(matchSubstringState).pattern)
 }
 
+// viewDataBuffers collects the byte slices once per batch. View headers
+// index the data buffers starting at zero, after the validity and view buffers.
+func viewDataBuffers(input *exec.ArraySpan) [][]byte {
+	if len(input.ExtraBuffers) == 0 {
+		return [][]byte{input.Buffers[2].Buf}
+	}
+	data := make([][]byte, 1+len(input.ExtraBuffers))
+	data[0] = input.Buffers[2].Buf
+	for i := range input.ExtraBuffers {
+		data[i+1] = input.ExtraBuffers[i].Buf
+	}
+	return data
+}
+
 // viewStartsWith decides from the view header alone when it can, and
 // reads the data buffer only for the part of pattern past the prefix.
-func viewStartsWith(h *arrow.ViewHeader, data, pattern []byte) bool {
+func viewStartsWith(h *arrow.ViewHeader, buffers [][]byte, pattern []byte) bool {
 	if h.Len() < len(pattern) {
 		return false
 	}
@@ -120,51 +134,62 @@ func viewStartsWith(h *arrow.ViewHeader, data, pattern []byte) bool {
 		return bytes.HasPrefix(h.InlineBytes(), pattern)
 	}
 	prefix := h.Prefix()
-	n := min(len(pattern), arrow.ViewPrefixLen)
-	if !bytes.Equal(prefix[:n], pattern[:n]) {
+	if len(pattern) <= arrow.ViewPrefixLen {
+		return bytes.HasPrefix(prefix[:], pattern)
+	}
+	if prefix != [arrow.ViewPrefixLen]byte(pattern) {
 		return false
 	}
+	data := buffers[h.BufferIndex()]
 	off := int(h.BufferOffset())
-	return bytes.Equal(data[off+n:off+len(pattern)], pattern[n:])
+	return bytes.Equal(data[off+arrow.ViewPrefixLen:off+len(pattern)], pattern[arrow.ViewPrefixLen:])
 }
 
-func viewBytes(h *arrow.ViewHeader, data []byte) []byte {
+func viewBytes(h *arrow.ViewHeader, buffers [][]byte) []byte {
 	if h.IsInline() {
 		return h.InlineBytes()
+	}
+	data := buffers[0]
+	if len(buffers) > 1 {
+		data = buffers[h.BufferIndex()]
 	}
 	off := int(h.BufferOffset())
 	return data[off : off+h.Len()]
 }
 
-// matchSubstringView reads out-of-line values from Buffers[2], so inputs
-// with more than one data buffer must be coalesced before execution.
 func matchSubstringView(mode SubstringMatch) exec.ArrayKernelExec {
 	literal, foldUTF8, foldASCII := mode.matchers()
 	return func(ctx *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
 		var (
 			arg0    = &in.Values[0].Array
 			views   = arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
-			data    = arg0.Buffers[2].Buf
+			buffers = viewDataBuffers(arg0)
 			outData = out.Buffers[1].Buf
 			outPos  = int(out.Offset)
 		)
 		visitMatch := func(match func(*exec.KernelCtx, []byte, *error) bool) func(int64) {
 			return func(pos int64) {
-				bitutil.SetBitTo(outData, outPos, match(ctx, viewBytes(&views[pos], data), nil))
+				bitutil.SetBitTo(outData, outPos, match(ctx, viewBytes(&views[pos], buffers), nil))
 				outPos++
 			}
 		}
 		var visitValid func(pos int64)
 		switch st := ctx.State.(type) {
 		case matchSubstringState:
-			if mode != MatchPrefix {
-				visitValid = visitMatch(literal)
-			} else {
-				pattern := st.pattern
+			pattern := st.pattern
+			switch mode {
+			case MatchPrefix:
 				visitValid = func(pos int64) {
-					bitutil.SetBitTo(outData, outPos, viewStartsWith(&views[pos], data, pattern))
+					bitutil.SetBitTo(outData, outPos, viewStartsWith(&views[pos], buffers, pattern))
 					outPos++
 				}
+			case MatchContains:
+				visitValid = func(pos int64) {
+					bitutil.SetBitTo(outData, outPos, bytes.Contains(viewBytes(&views[pos], buffers), pattern))
+					outPos++
+				}
+			default:
+				visitValid = visitMatch(literal)
 			}
 		case foldUTF8State:
 			visitValid = visitMatch(foldUTF8)
@@ -384,28 +409,35 @@ func utf8Length64(_ *exec.KernelCtx, v []byte, _ *error) int64 {
 	return int64(utf8Length(v))
 }
 
-func utf8LengthView(h *arrow.ViewHeader, data []byte) int32 {
-	return int32(utf8Length(viewBytes(h, data)))
+func utf8LengthView(h *arrow.ViewHeader, buffers [][]byte) int32 {
+	return int32(utf8Length(viewBytes(h, buffers)))
 }
 
-// viewLengthExec applies length to each valid view. Length functions that
-// read out-of-line data use Buffers[2], so multi-buffer inputs must be
-// coalesced before execution.
-func viewLengthExec(length func(*arrow.ViewHeader, []byte) int32) exec.ArrayKernelExec {
+// viewLengthExec reads byte lengths directly from the headers. Only
+// counting UTF-8 code points needs the out-of-line data buffers.
+func viewLengthExec(countRunes bool) exec.ArrayKernelExec {
 	return func(_ *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
-		var (
-			arg0    = &in.Values[0].Array
-			views   = arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
-			data    = arg0.Buffers[2].Buf
-			outVals = exec.GetSpanValues[int32](out, 1)
-			outPos  int
-		)
-
-		bitutils.VisitBitBlocks(arg0.Buffers[0].Buf, arg0.Offset, arg0.Len,
+		input := &in.Values[0].Array
+		views := arrow.ViewHeaderTraits.CastFromBytes(input.Buffers[1].Buf)[input.Offset:]
+		outVals := exec.GetSpanValues[int32](out, 1)
+		if !countRunes {
+			// NullIntersection propagates validity separately.
+			for i := range input.Len {
+				outVals[i] = int32(views[i].Len())
+			}
+			return nil
+		}
+		buffers := viewDataBuffers(input)
+		if !input.MayHaveNulls() {
+			for i := range input.Len {
+				outVals[i] = utf8LengthView(&views[i], buffers)
+			}
+			return nil
+		}
+		bitutils.VisitBitBlocks(input.Buffers[0].Buf, input.Offset, input.Len,
 			func(pos int64) {
-				outVals[outPos] = length(&views[pos], data)
-				outPos++
-			}, func() { outPos++ })
+				outVals[pos] = utf8LengthView(&views[pos], buffers)
+			}, func() {})
 		return nil
 	}
 }
@@ -429,7 +461,7 @@ func GetUtf8LengthKernels() []exec.ScalarKernel {
 		lengthKernel(exec.NewExactInput(arrow.BinaryTypes.LargeString), arrow.PrimitiveTypes.Int64,
 			ScalarUnaryNotNullBinaryArg[int64, int64](utf8Length64)),
 		lengthKernel(exec.NewExactInput(arrow.BinaryTypes.StringView), arrow.PrimitiveTypes.Int32,
-			viewLengthExec(utf8LengthView)),
+			viewLengthExec(true)),
 	}
 }
 
@@ -583,14 +615,12 @@ func utf8CaseExecOffset[OffsetT int32 | int64](mapRune utf8CodePointMapper) exec
 }
 
 // utf8CaseExecView is the string_view kernel of the utf8_upper and
-// utf8_lower functions. It reads out-of-line values from Buffers[2], so
-// inputs with more than one data buffer must be coalesced before
-// execution.
+// utf8_lower functions.
 func utf8CaseExecView(mapRune utf8CodePointMapper) exec.ArrayKernelExec {
 	return func(ctx *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
 		arg0 := &in.Values[0].Array
 		views := arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
-		data := arg0.Buffers[2].Buf
+		buffers := viewDataBuffers(arg0)
 		bldr := array.NewBuilder(exec.GetAllocator(ctx.Ctx), out.Type).(array.StringLikeBuilder)
 		defer bldr.Release()
 
@@ -615,7 +645,7 @@ func utf8CaseExecView(mapRune utf8CodePointMapper) exec.ArrayKernelExec {
 				if err != nil {
 					return
 				}
-				if scratch, err = appendMapped(scratch[:0], viewBytes(&views[pos], data), mapRune); err == nil {
+				if scratch, err = appendMapped(scratch[:0], viewBytes(&views[pos], buffers), mapRune); err == nil {
 					err = resv.append(scratch)
 				}
 			}, bldr.AppendNull)
@@ -663,10 +693,6 @@ func binaryLength[T int32 | int64](_ *exec.KernelCtx, v []byte, _ *error) T {
 	return T(len(v))
 }
 
-func binaryLengthView(h *arrow.ViewHeader, _ []byte) int32 {
-	return int32(h.Len())
-}
-
 func fixedSizeBinaryLength(_ *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
 	width := int32(in.Values[0].Type().(*arrow.FixedSizeBinaryType).ByteWidth)
 	outVals := exec.GetSpanValues[int32](out, 1)
@@ -689,7 +715,7 @@ func GetBinaryLengthKernels() []exec.ScalarKernel {
 		ex := ScalarUnaryNotNullBinaryArg[int32, int32](binaryLength[int32])
 		switch ty.ID() {
 		case arrow.BINARY_VIEW, arrow.STRING_VIEW:
-			ex = viewLengthExec(binaryLengthView)
+			ex = viewLengthExec(false)
 		case arrow.LARGE_BINARY, arrow.LARGE_STRING:
 			outType = arrow.PrimitiveTypes.Int64
 			ex = ScalarUnaryNotNullBinaryArg[int64, int64](binaryLength[int64])

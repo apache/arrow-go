@@ -18,6 +18,7 @@ package compute_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -36,6 +37,48 @@ func checkStartsWith(t *testing.T, ctx context.Context, opts compute.MatchSubstr
 	require.NoError(t, err)
 	defer got.Release()
 	assertDatumsEqual(t, expected, got, nil, nil)
+}
+
+func BenchmarkStringViewKernels(b *testing.B) {
+	const rows = 65536
+	for _, layout := range []struct{ size, buffers int }{{24, 1}, {256, 1}, {256, 512}} {
+		b.Run(fmt.Sprintf("bytes=%d/buffers=%d", layout.size, layout.buffers), func(b *testing.B) {
+			bldr := array.NewStringViewBuilder(memory.DefaultAllocator)
+			defer bldr.Release()
+			bldr.Reserve(rows)
+			bldr.SetBlockSize(uint(rows * layout.size / layout.buffers))
+			value := strings.Repeat("abcdefgh", layout.size/8)
+			for range rows {
+				bldr.Append(value)
+			}
+			arr := bldr.NewArray()
+			defer arr.Release()
+			require.Len(b, arr.Data().Buffers(), 2+layout.buffers)
+
+			ctx := context.Background()
+			in := compute.NewDatumWithoutOwning(arr)
+			for _, fn := range []struct {
+				name string
+				opts compute.FunctionOptions
+			}{
+				{"starts_with", &compute.MatchSubstringOptions{Pattern: "abcdef"}},
+				{"match_substring", &compute.MatchSubstringOptions{Pattern: "cdefgh"}},
+				{"utf8_length", nil},
+				{"binary_length", nil},
+			} {
+				b.Run(fn.name, func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						out, err := compute.CallFunction(ctx, fn.name, fn.opts, in)
+						if err != nil {
+							b.Fatal(err)
+						}
+						out.Release()
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestStartsWith(t *testing.T) {
@@ -347,6 +390,22 @@ func TestUtf8Length(t *testing.T) {
 		})
 	}
 
+	t.Run("sliced multi-buffer view", func(t *testing.T) {
+		// Equal byte lengths in different buffers, but different rune counts.
+		values := []string{"skip", strings.Repeat("a", 20000), strings.Repeat("é", 10000), "end"}
+		full := buildMultiBufferView(t, mem, arrow.BinaryTypes.StringView, len(values), func(i int) ([]byte, bool) {
+			return []byte(values[i]), true
+		})
+		defer full.Release()
+		input := array.NewSlice(full, 1, 4)
+		defer input.Release()
+		expected := fromJSON(arrow.PrimitiveTypes.Int32, `[20000, 10000, 3]`)
+		in, exp := compute.NewDatumWithoutOwning(input), compute.NewDatumWithoutOwning(expected)
+		defer in.Release()
+		defer exp.Release()
+		checkScalarUnary(t, "utf8_length", in, exp, nil)
+	})
+
 	t.Run("invalid utf8 counted by code point headers", func(t *testing.T) {
 		bldr := array.NewStringBuilder(mem)
 		defer bldr.Release()
@@ -503,9 +562,7 @@ func TestUtf8CaseConversion(t *testing.T) {
 }
 
 // TestUtf8CaseViewSingleBuffer verifies that the string_view kernels
-// return their output in one data buffer. A kernel result cannot carry the
-// second buffer a view builder allocates once its out-of-line values
-// outgrow the reservation, so the reservation has to cover the whole
+// return their output in one data buffer. The reservation covers the whole
 // input, inline values included: a 12-byte inline value of two-byte code
 // points maps to 18 bytes. Every code point is checked against
 // strings.ToUpper and strings.ToLower, which apply the same simple case
