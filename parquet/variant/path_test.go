@@ -114,3 +114,14 @@ func TestGetByPathEmptyKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, found)
 }
+
+func TestGetByPathZeroValue(t *testing.T) {
+	var zero variant.Value
+	_, found, err := zero.GetByPath(variant.VariantPath{}.Field("a"))
+	require.ErrorIs(t, err, arrow.ErrInvalid)
+	assert.False(t, found)
+
+	_, found, err = zero.GetByPath(variant.VariantPath{}.Index(0))
+	require.NoError(t, err)
+	assert.False(t, found)
+}

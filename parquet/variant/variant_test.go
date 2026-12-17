@@ -926,6 +926,16 @@ func TestValidateObjectMetadataAndRanges(t *testing.T) {
 		assert.Contains(t, err.Error(), "trailing bytes")
 	})
 
+	t.Run("unsorted metadata rejects unsorted fields", func(t *testing.T) {
+		unsortedMeta, err := variant.NewMetadata([]byte{0x01, 0x02, 0x00, 0x01, 0x02, 'b', 'a'})
+		require.NoError(t, err)
+		require.False(t, unsortedMeta.SortedAndUnique())
+		// base has field IDs [0, 1] -> keys ["b", "a"] under unsortedMeta.
+		_, err = variant.NewWithMetadata(unsortedMeta, base.Bytes())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not strictly sorted")
+	})
+
 	assert.Greater(t, dataStart, offsetStart)
 }
 
@@ -1310,6 +1320,11 @@ func TestMetadataZeroValueSizeBytes(t *testing.T) {
 	var zero variant.Metadata
 	assert.Equal(t, 0, zero.SizeBytes())
 	assert.False(t, zero.SortedAndUnique())
+	assert.Zero(t, zero.DictionarySize())
+	_, err := zero.KeyAt(0)
+	require.Error(t, err)
+	assert.Nil(t, zero.IdFor("a"))
+	assert.Zero(t, zero.Clone().DictionarySize())
 }
 
 func TestMetadataInconsistentSortedFlagFallsBackToLinearIdFor(t *testing.T) {
@@ -1795,5 +1810,45 @@ func BenchmarkMarshalJSON(b *testing.B) {
 				_ = out
 			}
 		})
+	}
+}
+
+func TestMetadataIdFor(t *testing.T) {
+	for _, offsetSize := range []int{1, 2, 3, 4} {
+		pad := "mid"
+		if offsetSize == 2 {
+			pad = "m" + strings.Repeat("x", 300)
+		} else if offsetSize >= 3 {
+			pad = "m" + strings.Repeat("x", 65600)
+		}
+
+		sortedKeys := []string{"", "a", pad, "z"}
+		sorted, err := variant.NewMetadata(encodeTestMetadata(offsetSize, true, sortedKeys))
+		require.NoError(t, err)
+		require.Equal(t, uint8(offsetSize), sorted.OffsetSize())
+		require.True(t, sorted.SortedAndUnique())
+		for i, want := range sortedKeys {
+			got, err := sorted.KeyAt(uint32(i))
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+			assert.Equal(t, []uint32{uint32(i)}, sorted.IdFor(want))
+		}
+		assert.Nil(t, sorted.IdFor("b"))
+		assert.Nil(t, sorted.IdFor("zz"))
+
+		unsortedKeys := []string{"bb", pad, "bb", ""}
+		unsorted, err := variant.NewMetadata(encodeTestMetadata(offsetSize, false, unsortedKeys))
+		require.NoError(t, err)
+		require.Equal(t, uint8(offsetSize), unsorted.OffsetSize())
+		require.False(t, unsorted.SortedAndUnique())
+		for i, want := range unsortedKeys {
+			got, err := unsorted.KeyAt(uint32(i))
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		}
+		assert.Equal(t, []uint32{0, 2}, unsorted.IdFor("bb"))
+		assert.Equal(t, []uint32{1}, unsorted.IdFor(pad))
+		assert.Equal(t, []uint32{3}, unsorted.IdFor(""))
+		assert.Nil(t, unsorted.IdFor("c"))
 	}
 }
