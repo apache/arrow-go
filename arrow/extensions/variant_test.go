@@ -2453,3 +2453,138 @@ func TestVariantBuilderOmittedValueOrTypedValue(t *testing.T) {
 		require.ErrorContains(t, err, "without a 'value' field")
 	})
 }
+
+func TestShreddedObjBuilderReuseAndEdgeCases(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	vt := extensions.NewShreddedVariantType(arrow.StructOf(
+		arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+		arrow.Field{Name: "name", Type: arrow.BinaryTypes.String},
+		arrow.Field{Name: "nested", Type: arrow.StructOf(
+			arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Int64},
+			arrow.Field{Name: "y", Type: arrow.BinaryTypes.String},
+		)},
+	))
+
+	rows := []struct {
+		json        string
+		untypedNull bool
+	}{
+		{`{"id":1,"name":"a","nested":{"x":10,"y":"ok"}}`, true},
+		{`{"id":2,"name":"b","extra":"r1","nested":{"x":20,"z":true}}`, false},
+		{`{"id":3,"name":"c","nested":{"x":30,"y":"clean"}}`, true},
+		{`{"id":4,"nested":{"y":"only-y"}}`, true},
+		{`{}`, true},
+		{`"not-an-object"`, false},
+		{`{"extra":"r2","other":99}`, false},
+		{`{"name":"d"}`, true},
+		{`null`, false},
+	}
+
+	bldr := extensions.NewVariantBuilder(mem, vt)
+	defer bldr.Release()
+
+	for _, row := range rows {
+		v, err := variant.ParseJSON(row.json, false)
+		require.NoError(t, err)
+		bldr.Append(v)
+	}
+
+	arr := bldr.NewArray().(*extensions.VariantArray)
+	defer arr.Release()
+
+	untyped := arr.UntypedValues()
+	vals, err := arr.Values()
+	require.NoError(t, err)
+	require.Len(t, vals, len(rows))
+
+	for i, row := range rows {
+		assert.Equalf(t, row.untypedNull, untyped.IsNull(i), "row %d untyped null", i)
+		assert.JSONEqf(t, row.json, vals[i].String(), "row %d Values()", i)
+	}
+
+	for _, j := range []string{`{}`, `{"id":"bad","extra":"r"}`} {
+		v, err := variant.ParseJSON(j, false)
+		require.NoError(t, err)
+		bldr.Append(v)
+	}
+	arr2 := bldr.NewArray().(*extensions.VariantArray)
+	defer arr2.Release()
+	vals2, err := arr2.Values()
+	require.NoError(t, err)
+	assert.True(t, arr2.UntypedValues().IsNull(0))
+	assert.False(t, arr2.UntypedValues().IsNull(1))
+	assert.JSONEq(t, `{}`, vals2[0].String())
+	assert.JSONEq(t, `{"id":"bad","extra":"r"}`, vals2[1].String())
+}
+
+func BenchmarkShreddedVariantBuilderAppend(b *testing.B) {
+	vt := extensions.NewShreddedVariantType(arrow.StructOf(
+		arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+		arrow.Field{Name: "name", Type: arrow.BinaryTypes.String},
+		arrow.Field{Name: "active", Type: arrow.FixedWidthTypes.Boolean},
+		arrow.Field{Name: "score", Type: arrow.PrimitiveTypes.Float64},
+	))
+
+	buildRow := func(m map[string]any) variant.Value {
+		var vb variant.Builder
+		if err := vb.Append(m); err != nil {
+			b.Fatal(err)
+		}
+		v, err := vb.Build()
+		if err != nil {
+			b.Fatal(err)
+		}
+		return v
+	}
+
+	cases := []struct {
+		name string
+		rows []variant.Value
+	}{
+		{
+			name: "AllShredded",
+			rows: []variant.Value{
+				buildRow(map[string]any{"id": int64(1), "name": "alpha", "active": true, "score": 1.5}),
+				buildRow(map[string]any{"id": int64(2), "name": "beta", "active": false, "score": 2.5}),
+			},
+		},
+		{
+			name: "MissingFields",
+			rows: []variant.Value{
+				buildRow(map[string]any{"id": int64(1), "name": "alpha"}),
+				buildRow(map[string]any{"active": true}),
+			},
+		},
+		{
+			name: "WithResidual",
+			rows: []variant.Value{
+				buildRow(map[string]any{"id": int64(1), "name": "alpha", "active": true, "score": 1.5, "extra": "x"}),
+				buildRow(map[string]any{"id": int64(2), "name": "beta", "other": int64(42)}),
+			},
+		},
+	}
+
+	const batchSize = 1024
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			bldr := extensions.NewVariantBuilder(memory.DefaultAllocator, vt)
+			defer bldr.Release()
+			bldr.Reserve(batchSize)
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if i > 0 && i%batchSize == 0 {
+					b.StopTimer()
+					bldr.NewArray().Release()
+					bldr.Reserve(batchSize)
+					b.StartTimer()
+				}
+				bldr.Append(tc.rows[i%len(tc.rows)])
+			}
+			b.StopTimer()
+		})
+	}
+}
