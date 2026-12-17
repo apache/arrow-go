@@ -367,11 +367,23 @@ func (r *RunEndEncoded) MarshalJSON() ([]byte, error) {
 func arrayRunEndEncodedEqual(l, r *RunEndEncoded) bool {
 	// types were already checked before getting here, so we know
 	// the encoded types are equal
+	valueEqual := newDiffValueEqual(l.values, r.values)
 	mr := encoded.NewMergedRuns([2]arrow.Array{l, r})
 	for mr.Next() {
 		lIndex := mr.IndexIntoArray(0)
 		rIndex := mr.IndexIntoArray(1)
-		if !SliceEqual(l.values, lIndex, lIndex+1, r.values, rIndex, rIndex+1) {
+		lNull, rNull := l.values.IsNull(int(lIndex)), r.values.IsNull(int(rIndex))
+		if lNull || rNull {
+			if lNull != rNull {
+				return false
+			}
+			continue
+		}
+		if valueEqual != nil {
+			if !valueEqual(int(lIndex), int(rIndex)) {
+				return false
+			}
+		} else if !SliceEqual(l.values, lIndex, lIndex+1, r.values, rIndex, rIndex+1) {
 			return false
 		}
 	}

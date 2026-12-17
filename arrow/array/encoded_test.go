@@ -361,6 +361,27 @@ func TestRLECompare(t *testing.T) {
 		assert.Truef(t, array.Equal(rleArray, dupArr), "expected: %sgot: %s", rleArray, dupArr)
 	})
 
+	t.Run("different values", func(t *testing.T) {
+		runEnds, _, _ := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[3, 5]`))
+		defer runEnds.Release()
+		leftVals, _, _ := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["a", "b"]`))
+		defer leftVals.Release()
+		rightVals, _, _ := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["a", null]`))
+		defer rightVals.Release()
+		changedVals, _, _ := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["a", "c"]`))
+		defer changedVals.Release()
+
+		left := array.NewRunEndEncodedArray(runEnds, leftVals, 5, 0)
+		defer left.Release()
+		right := array.NewRunEndEncodedArray(runEnds, rightVals, 5, 0)
+		defer right.Release()
+		changed := array.NewRunEndEncodedArray(runEnds, changedVals, 5, 0)
+		defer changed.Release()
+
+		assert.False(t, array.Equal(left, right))
+		assert.False(t, array.Equal(left, changed))
+	})
+
 	t.Run("emptyArr", func(t *testing.T) {
 		emptyRuns, _, _ := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[]`))
 		emptyVals, _, _ := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`[]`))
