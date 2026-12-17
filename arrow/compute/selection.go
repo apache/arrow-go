@@ -51,6 +51,12 @@ are handled based on FilterOptions.`,
 					arrow.ErrNotImplemented)
 			}
 
+			// the filter kernels expect the filter to have the same length as
+			// the values, so a scalar filter only works for a scalar input
+			if filter.Kind() == KindScalar && args[0].Kind() != KindScalar {
+				return nil, fmt.Errorf("%w: scalar filter is only supported for scalar values", arrow.ErrNotImplemented)
+			}
+
 			switch args[0].Kind() {
 			case KindRecord:
 				filtOpts, ok := opts.(*FilterOptions)
