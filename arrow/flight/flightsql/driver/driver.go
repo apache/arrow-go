@@ -616,6 +616,7 @@ func (r *Rows) streamRecordset(ctx context.Context, c *flightsql.Client, endpoin
 				}
 
 				if !r.sendRecord(ctx, record) {
+					r.setStreamError(fmt.Errorf("recordset streaming interrupted by context error: %w", ctx.Err()))
 					return
 				}
 
