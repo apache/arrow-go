@@ -31,20 +31,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type binaryPageBudgetCase struct {
+type binaryBatchBudgetCase struct {
 	shape                     string
 	fixed, spaced, dictionary bool
 	version                   parquet.DataPageVersion
 }
 
-func TestBinaryWriteBatchPageBudget(t *testing.T) {
-	var cases []binaryPageBudgetCase
-	for _, shape := range []string{"required", "nullable", "list", "oversized"} {
+func TestBinaryWriteBatchByteBudget(t *testing.T) {
+	var cases []binaryBatchBudgetCase
+	for _, shape := range []string{"required", "nullable", "list", "large-repeated", "oversized"} {
 		for _, fixed := range []bool{false, true} {
 			for _, version := range []parquet.DataPageVersion{parquet.DataPageV1, parquet.DataPageV2} {
 				for _, spaced := range []bool{false, true} {
 					for _, dictionary := range []bool{false, true} {
-						cases = append(cases, binaryPageBudgetCase{shape, fixed, spaced, dictionary, version})
+						cases = append(cases, binaryBatchBudgetCase{shape, fixed, spaced, dictionary, version})
 					}
 				}
 			}
@@ -52,17 +52,24 @@ func TestBinaryWriteBatchPageBudget(t *testing.T) {
 	}
 	for _, tc := range cases {
 		name := fmt.Sprintf("%s/fixed=%t/v%d/spaced=%t/dict=%t", tc.shape, tc.fixed, tc.version, tc.spaced, tc.dictionary)
-		t.Run(name, func(t *testing.T) { testBinaryWriteBatchPageBudget(t, tc) })
+		t.Run(name, func(t *testing.T) { testBinaryWriteBatchByteBudget(t, tc) })
 	}
 }
 
-func testBinaryWriteBatchPageBudget(t *testing.T, tc binaryPageBudgetCase) {
-	const pageSize = 64 * 1024
+func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase) {
+	const batchLimit = 4 << 20
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
-	valueSize := 8192
-	if tc.shape == "oversized" {
-		valueSize = 2 * pageSize
+	valueSize, rows := 40<<10, 144
+	switch tc.shape {
+	case "list":
+		rows = 24
+	case "oversized":
+		valueSize, rows = batchLimit+1, 2
+	case "large-repeated":
+		// A one-value first batch would discard the dictionary before
+		// seeing the second copy of this value.
+		valueSize, rows = 600<<10, 12
 	}
 	value := bytes.Repeat([]byte("a"), valueSize)
 	other := bytes.Repeat([]byte("b"), valueSize)
@@ -94,7 +101,7 @@ func testBinaryWriteBatchPageBudget(t *testing.T, tc binaryPageBudgetCase) {
 		}
 	}
 	maxRowBytes := valueSize + 4
-	for row := range 128 {
+	for row := range rows {
 		if tc.shape == "list" {
 			switch row % 4 {
 			case 0:
@@ -123,7 +130,7 @@ func testBinaryWriteBatchPageBudget(t *testing.T, tc binaryPageBudgetCase) {
 			add(0, 0, nil, true)
 		} else {
 			data := value
-			if row%2 == 0 {
+			if tc.shape != "large-repeated" && row%2 == 0 {
 				data = other
 			}
 			add(descr.MaxDefinitionLevel(), 0, data, true)
@@ -142,9 +149,7 @@ func testBinaryWriteBatchPageBudget(t *testing.T, tc binaryPageBudgetCase) {
 	}
 	props := parquet.NewWriterProperties(parquet.WithAllocator(mem),
 		parquet.WithDataPageVersion(tc.version), parquet.WithPageIndexEnabled(true),
-		parquet.WithDataPageSize(pageSize), parquet.WithBatchSize(1024),
-		parquet.WithDictionaryDefault(tc.dictionary), parquet.WithDictionaryPageSizeLimit(8*1024*1024),
-		parquet.WithDictionaryCostFallbackFor(descr.Path(), false), parquet.WithCompression(compress.Codecs.Uncompressed))
+		parquet.WithDictionaryDefault(tc.dictionary), parquet.WithCompression(compress.Codecs.Uncompressed))
 	var buf bytes.Buffer
 	w := file.NewParquetWriter(&buf, root, file.WithWriterProps(props))
 	rg := w.AppendRowGroup()
@@ -188,7 +193,7 @@ func testBinaryWriteBatchPageBudget(t *testing.T, tc binaryPageBudgetCase) {
 		}
 		page := pages.Page().(file.DataPage)
 		pageCount++
-		require.LessOrEqual(t, int(page.UncompressedSize()), pageSize+maxRowBytes+4096)
+		require.LessOrEqual(t, int(page.UncompressedSize()), batchLimit+maxRowBytes+4096)
 		if tc.shape == "list" {
 			var dec encoding.LevelDecoder
 			switch page := page.(type) {
@@ -206,7 +211,7 @@ func testBinaryWriteBatchPageBudget(t *testing.T, tc binaryPageBudgetCase) {
 	}
 	require.NoError(t, pages.Err())
 	require.Greater(t, pageCount, 1)
-	require.Equal(t, tc.dictionary, dictCount > 0)
+	require.Equal(t, tc.dictionary && tc.shape != "oversized", dictCount > 0)
 	reader, err := r.RowGroup(0).Column(0)
 	require.NoError(t, err)
 	actual := make([]parquet.ByteArray, len(expected))

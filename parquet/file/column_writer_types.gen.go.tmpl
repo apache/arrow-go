@@ -98,10 +98,7 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBatch(values []{{.name}}, defLevels, r
     n = int64(len(values))
   }
 {{- if .isByteArray}}
-  // Bound binary encoding batches by the remaining page target as well as
-  // the int32 page-size safety limit. One value or repeated row may exceed it.
-  const maxSafeBatchDataSize int64 = 1 << 30 // 1GB
-
+  batchByteLimit := w.binaryBatchByteLimit()
   batchSize := w.props.WriteBatchSize()
   maxDefLevel := w.descr.MaxDefinitionLevel()
   requiresRowAlignment := (w.props.DataPageVersion() != parquet.DataPageV1 ||
@@ -129,7 +126,6 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBatch(values []{{.name}}, defLevels, r
   for levelOffset < n {
     remaining := n - levelOffset
     batch := min(remaining, batchSize)
-    batchByteLimit := min(maxSafeBatchDataSize, w.props.DataPageSize()-w.estimatedPageSize())
 
     // Scan values to find safe batch boundary
     if values != nil {
@@ -238,8 +234,7 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBatchSpacedWithError(values []{{.name}
     length = len(values)
   }
 {{- if .isByteArray}}
-  const maxSafeBatchDataSize int64 = 1 << 30 // 1GB
-
+  batchByteLimit := w.binaryBatchByteLimit()
   batchSize := w.props.WriteBatchSize()
   maxDefLevel := w.descr.MaxDefinitionLevel()
   requiresRowAlignment := (w.props.DataPageVersion() != parquet.DataPageV1 ||
@@ -265,7 +260,6 @@ func (w *{{.Name}}ColumnChunkWriter) WriteBatchSpacedWithError(values []{{.name}
   for levelOffset < n {
     remaining := n - levelOffset
     batch := min(remaining, batchSize)
-    batchByteLimit := min(maxSafeBatchDataSize, w.props.DataPageSize()-w.estimatedPageSize())
 
     if values != nil {
       valScan := valueOffset

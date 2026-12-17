@@ -376,7 +376,14 @@ func (w *columnWriter) commitWrite(numLevels, numValues int64) {
 	w.numDataValues += numValues
 }
 
-func (w *columnWriter) estimatedPageSize() int64 {
+// Page and dictionary limits are checked only after a batch is encoded.
+// Allow at least 4 MiB so the first dictionary cost check can see repeated
+// large values, while keeping the existing 1 GiB safeguard for int32 page sizes.
+func (w *columnWriter) binaryBatchByteLimit() int64 {
+	return min(1<<30, max(4<<20, w.props.DataPageSize()))
+}
+
+func (w *columnWriter) checkPageSizeLimit() error {
 	// While dictionary encoding is active we size pages by raw input bytes
 	// instead of the RLE-indices' encoded size. Mirrors parquet-mr's
 	// FallbackValuesWriter.getBufferedSize — it keeps dict pages roughly
@@ -384,14 +391,13 @@ func (w *columnWriter) estimatedPageSize() int64 {
 	// which also pulls the first-page compression check into the same
 	// cadence parquet-mr uses and avoids committing dict pages that only
 	// look cheap because their RLE indices are tiny.
+	var bufferedSize int64
 	if w.hasDict && !w.fallbackToNonDict {
-		return w.currentEncoder.(encoding.DictEncoder).ObservedRawSize()
+		bufferedSize = w.currentEncoder.(encoding.DictEncoder).ObservedRawSize()
+	} else {
+		bufferedSize = w.currentEncoder.EstimatedDataEncodedSize()
 	}
-	return w.currentEncoder.EstimatedDataEncodedSize()
-}
-
-func (w *columnWriter) checkPageSizeLimit() error {
-	if w.estimatedPageSize() >= w.props.DataPageSize() {
+	if bufferedSize >= w.props.DataPageSize() {
 		return w.FlushCurrentPage()
 	}
 	return nil
