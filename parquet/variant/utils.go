@@ -35,12 +35,11 @@ func readLEU32(b []byte) uint32 {
 	case 2:
 		return uint32(binary.LittleEndian.Uint16(b))
 	case 3:
-		return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16
+		return uint32(binary.LittleEndian.Uint16(b)) | uint32(b[2])<<16
 	case 4:
 		return binary.LittleEndian.Uint32(b)
-	default:
-		return 0
 	}
+	return 0
 }
 
 func readLEU64(b []byte) uint64 {

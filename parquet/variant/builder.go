@@ -894,6 +894,7 @@ func (b *Builder) Build() (Value, error) {
 		meta: Metadata{
 			data:         meta,
 			dictSize:     uint32(nkeys),
+			offsetSize:   offsetSize,
 			sortedUnique: sortedUnique,
 		},
 	}, nil

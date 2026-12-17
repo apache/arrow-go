@@ -146,6 +146,7 @@ var (
 type Metadata struct {
 	data         []byte
 	dictSize     uint32
+	offsetSize   uint8
 	sortedUnique bool
 }
 
@@ -212,6 +213,7 @@ func NewMetadata(data []byte) (Metadata, error) {
 	}
 
 	m.dictSize = dictSize
+	m.offsetSize = offsetSz
 	m.sortedUnique = sortedAndUnique
 	return m, nil
 }
@@ -224,12 +226,25 @@ func (m *Metadata) Clone() Metadata {
 }
 
 func (m Metadata) keyBytesAt(id uint32) []byte {
-	offsetWidth := uint64(m.OffsetSize())
-	valuesStart := uint64(hdrSizeBytes) + (uint64(m.dictSize)+2)*offsetWidth
-	offsetPos := uint64(hdrSizeBytes) + (uint64(id)+1)*offsetWidth
-	start := readLEU32(m.data[offsetPos : offsetPos+offsetWidth])
-	end := readLEU32(m.data[offsetPos+offsetWidth : offsetPos+2*offsetWidth])
-	return m.data[valuesStart+uint64(start) : valuesStart+uint64(end)]
+	valuesStart := hdrSizeBytes + (int(m.dictSize)+2)*int(m.offsetSize)
+	var start, end uint32
+	switch m.offsetSize {
+	case 1:
+		pos := hdrSizeBytes + int(id) + 1
+		start, end = uint32(m.data[pos]), uint32(m.data[pos+1])
+	case 2:
+		v := binary.LittleEndian.Uint32(m.data[hdrSizeBytes+(int(id)+1)*2:])
+		start, end = v&0xFFFF, v>>16
+	case 3:
+		pos := hdrSizeBytes + (int(id)+1)*3
+		b := m.data[pos : pos+6]
+		start = uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16
+		end = uint32(b[3]) | uint32(b[4])<<8 | uint32(b[5])<<16
+	case 4:
+		v := binary.LittleEndian.Uint64(m.data[hdrSizeBytes+(int(id)+1)*4:])
+		start, end = uint32(v), uint32(v>>32)
+	}
+	return m.data[valuesStart+int(start) : valuesStart+int(end)]
 }
 
 // Bytes returns the raw byte representation of the metadata.
@@ -309,10 +324,17 @@ func (m Metadata) IdFor(key string) []uint32 {
 	}
 
 	var ret []uint32
+	offsetWidth := int(m.offsetSize)
+	valuesStart := hdrSizeBytes + (int(m.dictSize)+2)*offsetWidth
+	pos := hdrSizeBytes + offsetWidth
+	start := uint32(0)
 	for i := range m.dictSize {
-		if bytes.Equal(m.keyBytesAt(i), k) {
+		pos += offsetWidth
+		end := readLEU32(m.data[pos : pos+offsetWidth])
+		if bytes.Equal(m.data[valuesStart+int(start):valuesStart+int(end)], k) {
 			ret = append(ret, i)
 		}
+		start = end
 	}
 
 	return ret

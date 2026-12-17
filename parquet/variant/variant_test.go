@@ -1815,20 +1815,41 @@ func BenchmarkMarshalJSON(b *testing.B) {
 }
 
 func TestMetadataIdFor(t *testing.T) {
-	sorted, err := variant.NewMetadata([]byte{0x11, 0x03, 0x00, 0x01, 0x02, 0x03, 'a', 'm', 'z'})
-	require.NoError(t, err)
-	require.True(t, sorted.SortedAndUnique())
-	assert.Equal(t, []uint32{0}, sorted.IdFor("a"))
-	assert.Equal(t, []uint32{1}, sorted.IdFor("m"))
-	assert.Equal(t, []uint32{2}, sorted.IdFor("z"))
-	assert.Nil(t, sorted.IdFor(""))
-	assert.Nil(t, sorted.IdFor("b"))
-	assert.Nil(t, sorted.IdFor("zz"))
+	for _, offsetSize := range []int{1, 2, 3, 4} {
+		pad := "mid"
+		if offsetSize == 2 {
+			pad = "m" + strings.Repeat("x", 300)
+		} else if offsetSize >= 3 {
+			pad = "m" + strings.Repeat("x", 65600)
+		}
 
-	unsorted, err := variant.NewMetadata([]byte{0x01, 0x03, 0x00, 0x01, 0x02, 0x03, 'b', 'a', 'b'})
-	require.NoError(t, err)
-	require.False(t, unsorted.SortedAndUnique())
-	assert.Equal(t, []uint32{0, 2}, unsorted.IdFor("b"))
-	assert.Equal(t, []uint32{1}, unsorted.IdFor("a"))
-	assert.Nil(t, unsorted.IdFor("c"))
+		sortedKeys := []string{"", "a", pad, "z"}
+		sorted, err := variant.NewMetadata(encodeTestMetadata(offsetSize, true, sortedKeys))
+		require.NoError(t, err)
+		require.Equal(t, uint8(offsetSize), sorted.OffsetSize())
+		require.True(t, sorted.SortedAndUnique())
+		for i, want := range sortedKeys {
+			got, err := sorted.KeyAt(uint32(i))
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+			assert.Equal(t, []uint32{uint32(i)}, sorted.IdFor(want))
+		}
+		assert.Nil(t, sorted.IdFor("b"))
+		assert.Nil(t, sorted.IdFor("zz"))
+
+		unsortedKeys := []string{"bb", pad, "bb", ""}
+		unsorted, err := variant.NewMetadata(encodeTestMetadata(offsetSize, false, unsortedKeys))
+		require.NoError(t, err)
+		require.Equal(t, uint8(offsetSize), unsorted.OffsetSize())
+		require.False(t, unsorted.SortedAndUnique())
+		for i, want := range unsortedKeys {
+			got, err := unsorted.KeyAt(uint32(i))
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		}
+		assert.Equal(t, []uint32{0, 2}, unsorted.IdFor("bb"))
+		assert.Equal(t, []uint32{1}, unsorted.IdFor(pad))
+		assert.Equal(t, []uint32{3}, unsorted.IdFor(""))
+		assert.Nil(t, unsorted.IdFor("c"))
+	}
 }
