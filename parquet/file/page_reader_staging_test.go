@@ -665,7 +665,7 @@ func BenchmarkPageReaderStaging(b *testing.B) {
 			require.NoError(b, err)
 			colMeta, err := rdr.MetaData().RowGroup(0).ColumnChunk(0)
 			require.NoError(b, err)
-			colStart, colLen, err := columnChunkRange(rdr.MetaData(), colMeta)
+			colStart, colLen, err := columnChunkRange(rdr.MetaData(), colMeta, rdr.sourceSize)
 			require.NoError(b, err)
 			chunkBytes := fileBytes[colStart : colStart+colLen]
 			uncompSize := colMeta.TotalUncompressedSize()
