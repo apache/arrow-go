@@ -83,7 +83,9 @@ type ArraySpan struct {
 	Buffers [3]BufferSpan
 
 	// ExtraBuffers holds the remaining buffers of a variadic layout.
-	// For binary and string views, Buffers[2] is still the first data buffer.
+	// Binary and string view data starts at Buffers[2] and continues here.
+	// Kernels must honor each view's buffer index: the executor does not
+	// coalesce data buffers. Copying Buffers alone drops the remaining data.
 	ExtraBuffers []BufferSpan
 
 	// Scratch is a holding spot for things such as
@@ -137,7 +139,8 @@ func (a *ArraySpan) UpdateNullCount() int64 {
 // we will always place as the first (and only) child if it exists.
 func (a *ArraySpan) Dictionary() *ArraySpan { return &a.Children[0] }
 
-// NumBuffers returns the number of buffer slots, including variadic buffers.
+// NumBuffers returns the number of buffer slots in this span, including
+// ExtraBuffers. Spans of the same view type can have different counts.
 func (a *ArraySpan) NumBuffers() int { return getNumBuffers(a.Type) + len(a.ExtraBuffers) }
 
 func (a *ArraySpan) buffer(idx int) *BufferSpan {

@@ -110,9 +110,23 @@ func endsWith(ctx *exec.KernelCtx, v []byte, _ *error) bool {
 	return bytes.HasSuffix(v, ctx.State.(matchSubstringState).pattern)
 }
 
+// viewDataBuffers collects the byte slices once per batch. View headers
+// index the data buffers starting at zero, after the validity and view buffers.
+func viewDataBuffers(input *exec.ArraySpan) [][]byte {
+	if len(input.ExtraBuffers) == 0 {
+		return [][]byte{input.Buffers[2].Buf}
+	}
+	data := make([][]byte, 1+len(input.ExtraBuffers))
+	data[0] = input.Buffers[2].Buf
+	for i := range input.ExtraBuffers {
+		data[i+1] = input.ExtraBuffers[i].Buf
+	}
+	return data
+}
+
 // viewStartsWith decides from the view header alone when it can, and
 // reads the data buffer only for the part of pattern past the prefix.
-func viewStartsWith(h *arrow.ViewHeader, input *exec.ArraySpan, pattern []byte) bool {
+func viewStartsWith(h *arrow.ViewHeader, buffers [][]byte, pattern []byte) bool {
 	if h.Len() < len(pattern) {
 		return false
 	}
@@ -120,20 +134,25 @@ func viewStartsWith(h *arrow.ViewHeader, input *exec.ArraySpan, pattern []byte) 
 		return bytes.HasPrefix(h.InlineBytes(), pattern)
 	}
 	prefix := h.Prefix()
-	n := min(len(pattern), arrow.ViewPrefixLen)
-	if !bytes.Equal(prefix[:n], pattern[:n]) {
+	if len(pattern) <= arrow.ViewPrefixLen {
+		return bytes.HasPrefix(prefix[:], pattern)
+	}
+	if prefix != [arrow.ViewPrefixLen]byte(pattern) {
 		return false
 	}
-	data := input.GetBuffer(2 + int(h.BufferIndex())).Bytes()
+	data := buffers[h.BufferIndex()]
 	off := int(h.BufferOffset())
-	return bytes.Equal(data[off+n:off+len(pattern)], pattern[n:])
+	return bytes.Equal(data[off+arrow.ViewPrefixLen:off+len(pattern)], pattern[arrow.ViewPrefixLen:])
 }
 
-func viewBytes(h *arrow.ViewHeader, input *exec.ArraySpan) []byte {
+func viewBytes(h *arrow.ViewHeader, buffers [][]byte) []byte {
 	if h.IsInline() {
 		return h.InlineBytes()
 	}
-	data := input.GetBuffer(2 + int(h.BufferIndex())).Bytes()
+	data := buffers[0]
+	if len(buffers) > 1 {
+		data = buffers[h.BufferIndex()]
+	}
 	off := int(h.BufferOffset())
 	return data[off : off+h.Len()]
 }
@@ -144,26 +163,33 @@ func matchSubstringView(mode SubstringMatch) exec.ArrayKernelExec {
 		var (
 			arg0    = &in.Values[0].Array
 			views   = arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
+			buffers = viewDataBuffers(arg0)
 			outData = out.Buffers[1].Buf
 			outPos  = int(out.Offset)
 		)
 		visitMatch := func(match func(*exec.KernelCtx, []byte, *error) bool) func(int64) {
 			return func(pos int64) {
-				bitutil.SetBitTo(outData, outPos, match(ctx, viewBytes(&views[pos], arg0), nil))
+				bitutil.SetBitTo(outData, outPos, match(ctx, viewBytes(&views[pos], buffers), nil))
 				outPos++
 			}
 		}
 		var visitValid func(pos int64)
 		switch st := ctx.State.(type) {
 		case matchSubstringState:
-			if mode != MatchPrefix {
-				visitValid = visitMatch(literal)
-			} else {
-				pattern := st.pattern
+			pattern := st.pattern
+			switch mode {
+			case MatchPrefix:
 				visitValid = func(pos int64) {
-					bitutil.SetBitTo(outData, outPos, viewStartsWith(&views[pos], arg0, pattern))
+					bitutil.SetBitTo(outData, outPos, viewStartsWith(&views[pos], buffers, pattern))
 					outPos++
 				}
+			case MatchContains:
+				visitValid = func(pos int64) {
+					bitutil.SetBitTo(outData, outPos, bytes.Contains(viewBytes(&views[pos], buffers), pattern))
+					outPos++
+				}
+			default:
+				visitValid = visitMatch(literal)
 			}
 		case foldUTF8State:
 			visitValid = visitMatch(foldUTF8)
@@ -388,13 +414,14 @@ func utf8LengthView(_ *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) 
 	var (
 		arg0    = &in.Values[0].Array
 		views   = arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
+		buffers = viewDataBuffers(arg0)
 		outVals = exec.GetSpanValues[int32](out, 1)
 		outPos  int
 	)
 
 	bitutils.VisitBitBlocks(arg0.Buffers[0].Buf, arg0.Offset, arg0.Len,
 		func(pos int64) {
-			outVals[outPos] = int32(utf8Length(viewBytes(&views[pos], arg0)))
+			outVals[outPos] = int32(utf8Length(viewBytes(&views[pos], buffers)))
 			outPos++
 		}, func() { outPos++ })
 	return nil
@@ -577,6 +604,7 @@ func utf8CaseExecView(mapRune utf8CodePointMapper) exec.ArrayKernelExec {
 	return func(ctx *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
 		arg0 := &in.Values[0].Array
 		views := arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
+		buffers := viewDataBuffers(arg0)
 		bldr := array.NewBuilder(exec.GetAllocator(ctx.Ctx), out.Type).(array.StringLikeBuilder)
 		defer bldr.Release()
 
@@ -601,7 +629,7 @@ func utf8CaseExecView(mapRune utf8CodePointMapper) exec.ArrayKernelExec {
 				if err != nil {
 					return
 				}
-				if scratch, err = appendMapped(scratch[:0], viewBytes(&views[pos], arg0), mapRune); err == nil {
+				if scratch, err = appendMapped(scratch[:0], viewBytes(&views[pos], buffers), mapRune); err == nil {
 					err = resv.append(scratch)
 				}
 			}, bldr.AppendNull)

@@ -18,6 +18,7 @@ package compute_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -38,27 +39,44 @@ func checkStartsWith(t *testing.T, ctx context.Context, opts compute.MatchSubstr
 	assertDatumsEqual(t, expected, got, nil, nil)
 }
 
-func BenchmarkStartsWithMultiBufferView(b *testing.B) {
-	bldr := array.NewStringViewBuilder(memory.DefaultAllocator)
-	defer bldr.Release()
-	value := strings.Repeat("abcdefgh", 32)
-	for range 4096 {
-		bldr.Append(value)
-	}
-	arr := bldr.NewArray()
-	defer arr.Release()
-	require.Greater(b, len(arr.Data().Buffers()), 3)
+func BenchmarkStringViewKernels(b *testing.B) {
+	const rows = 65536
+	for _, layout := range []struct{ size, buffers int }{{24, 1}, {256, 1}, {256, 512}} {
+		b.Run(fmt.Sprintf("bytes=%d/buffers=%d", layout.size, layout.buffers), func(b *testing.B) {
+			bldr := array.NewStringViewBuilder(memory.DefaultAllocator)
+			defer bldr.Release()
+			bldr.Reserve(rows)
+			bldr.SetBlockSize(uint(rows * layout.size / layout.buffers))
+			value := strings.Repeat("abcdefgh", layout.size/8)
+			for range rows {
+				bldr.Append(value)
+			}
+			arr := bldr.NewArray()
+			defer arr.Release()
+			require.Len(b, arr.Data().Buffers(), 2+layout.buffers)
 
-	ctx := context.Background()
-	in := compute.NewDatumWithoutOwning(arr)
-	opts := compute.MatchSubstringOptions{Pattern: "abcdef"}
-	b.ReportAllocs()
-	for b.Loop() {
-		out, err := compute.StartsWith(ctx, opts, in)
-		if err != nil {
-			b.Fatal(err)
-		}
-		out.Release()
+			ctx := context.Background()
+			in := compute.NewDatumWithoutOwning(arr)
+			for _, fn := range []struct {
+				name string
+				opts compute.FunctionOptions
+			}{
+				{"starts_with", &compute.MatchSubstringOptions{Pattern: "abcdef"}},
+				{"match_substring", &compute.MatchSubstringOptions{Pattern: "cdefgh"}},
+				{"utf8_length", nil},
+			} {
+				b.Run(fn.name, func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						out, err := compute.CallFunction(ctx, fn.name, fn.opts, in)
+						if err != nil {
+							b.Fatal(err)
+						}
+						out.Release()
+					}
+				})
+			}
+		})
 	}
 }
 
