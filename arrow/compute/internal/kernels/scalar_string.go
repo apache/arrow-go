@@ -384,24 +384,37 @@ func utf8Length64(_ *exec.KernelCtx, v []byte, _ *error) int64 {
 	return int64(utf8Length(v))
 }
 
-// utf8LengthView is the string_view kernel of the utf8_length function. It
-// reads out-of-line values from Buffers[2], so inputs with more than one
-// data buffer must be coalesced before execution.
-func utf8LengthView(_ *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
-	var (
-		arg0    = &in.Values[0].Array
-		views   = arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
-		data    = arg0.Buffers[2].Buf
-		outVals = exec.GetSpanValues[int32](out, 1)
-		outPos  int
-	)
+func utf8LengthView(h *arrow.ViewHeader, data []byte) int32 {
+	return int32(utf8Length(viewBytes(h, data)))
+}
 
-	bitutils.VisitBitBlocks(arg0.Buffers[0].Buf, arg0.Offset, arg0.Len,
-		func(pos int64) {
-			outVals[outPos] = int32(utf8Length(viewBytes(&views[pos], data)))
-			outPos++
-		}, func() { outPos++ })
-	return nil
+// viewLengthExec applies length to each valid view. Length functions that
+// read out-of-line data use Buffers[2], so multi-buffer inputs must be
+// coalesced before execution.
+func viewLengthExec(length func(*arrow.ViewHeader, []byte) int32) exec.ArrayKernelExec {
+	return func(_ *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
+		var (
+			arg0    = &in.Values[0].Array
+			views   = arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
+			data    = arg0.Buffers[2].Buf
+			outVals = exec.GetSpanValues[int32](out, 1)
+			outPos  int
+		)
+
+		bitutils.VisitBitBlocks(arg0.Buffers[0].Buf, arg0.Offset, arg0.Len,
+			func(pos int64) {
+				outVals[outPos] = length(&views[pos], data)
+				outPos++
+			}, func() { outPos++ })
+		return nil
+	}
+}
+
+func lengthKernel(inType exec.InputType, outType arrow.DataType, ex exec.ArrayKernelExec) exec.ScalarKernel {
+	k := exec.NewScalarKernel([]exec.InputType{inType}, exec.NewOutputType(outType), ex, nil)
+	k.NullHandling = exec.NullIntersection
+	k.MemAlloc = exec.MemPrealloc
+	return k
 }
 
 // GetUtf8LengthKernels returns the kernels for the utf8_length function
@@ -410,19 +423,13 @@ func utf8LengthView(_ *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) 
 // int64). The string_view kernel is a Go addition; the C++ registry
 // registers utf8_length for utf8 and large_utf8 only.
 func GetUtf8LengthKernels() []exec.ScalarKernel {
-	mk := func(inType, outType arrow.DataType, ex exec.ArrayKernelExec) exec.ScalarKernel {
-		k := exec.NewScalarKernel([]exec.InputType{exec.NewExactInput(inType)},
-			exec.NewOutputType(outType), ex, nil)
-		k.NullHandling = exec.NullIntersection
-		k.MemAlloc = exec.MemPrealloc
-		return k
-	}
 	return []exec.ScalarKernel{
-		mk(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32,
+		lengthKernel(exec.NewExactInput(arrow.BinaryTypes.String), arrow.PrimitiveTypes.Int32,
 			ScalarUnaryNotNullBinaryArg[int32, int32](utf8Length32)),
-		mk(arrow.BinaryTypes.LargeString, arrow.PrimitiveTypes.Int64,
+		lengthKernel(exec.NewExactInput(arrow.BinaryTypes.LargeString), arrow.PrimitiveTypes.Int64,
 			ScalarUnaryNotNullBinaryArg[int64, int64](utf8Length64)),
-		mk(arrow.BinaryTypes.StringView, arrow.PrimitiveTypes.Int32, utf8LengthView),
+		lengthKernel(exec.NewExactInput(arrow.BinaryTypes.StringView), arrow.PrimitiveTypes.Int32,
+			viewLengthExec(utf8LengthView)),
 	}
 }
 
@@ -649,5 +656,47 @@ func GetUtf8CaseKernels(mapRune utf8CodePointMapper) []exec.ScalarKernel {
 		k.MemAlloc = exec.MemNoPrealloc
 		kernels = append(kernels, k)
 	}
+	return kernels
+}
+
+func binaryLength[T int32 | int64](_ *exec.KernelCtx, v []byte, _ *error) T {
+	return T(len(v))
+}
+
+func binaryLengthView(h *arrow.ViewHeader, _ []byte) int32 {
+	return int32(h.Len())
+}
+
+func fixedSizeBinaryLength(_ *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
+	width := int32(in.Values[0].Type().(*arrow.FixedSizeBinaryType).ByteWidth)
+	outVals := exec.GetSpanValues[int32](out, 1)
+	for i := range outVals {
+		outVals[i] = width
+	}
+	return nil
+}
+
+// GetBinaryLengthKernels returns byte-length kernels for binary, string and
+// view types, plus fixed-size binary. Output width follows the input's offset
+// width; view and fixed-size binary inputs use int32.
+// The view kernels are Go additions; C++ registers the regular, large and
+// fixed-size binary types only.
+func GetBinaryLengthKernels() []exec.ScalarKernel {
+	types := append(slices.Clip(baseBinaryTypes), arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.StringView)
+	kernels := make([]exec.ScalarKernel, 0, len(types)+1)
+	for _, ty := range types {
+		outType := arrow.PrimitiveTypes.Int32
+		ex := ScalarUnaryNotNullBinaryArg[int32, int32](binaryLength[int32])
+		switch ty.ID() {
+		case arrow.BINARY_VIEW, arrow.STRING_VIEW:
+			ex = viewLengthExec(binaryLengthView)
+		case arrow.LARGE_BINARY, arrow.LARGE_STRING:
+			outType = arrow.PrimitiveTypes.Int64
+			ex = ScalarUnaryNotNullBinaryArg[int64, int64](binaryLength[int64])
+		}
+		kernels = append(kernels, lengthKernel(exec.NewExactInput(ty), outType, ex))
+	}
+	kernels = append(kernels, lengthKernel(exec.NewIDInput(arrow.FIXED_SIZE_BINARY),
+		arrow.PrimitiveTypes.Int32, fixedSizeBinaryLength))
 	return kernels
 }
