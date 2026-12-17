@@ -1511,3 +1511,25 @@ func TestUnorderedStringMapKeyMatching(t *testing.T) {
 		})
 	}
 }
+
+func TestUnorderedStringMapValues(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	// These keys compare equal after trimming, so matching in order fails
+	// but swapping the two entries succeeds.
+	keys := []string{"a", "a\x00"}
+	left := testStringMap(mem, map[string]string{"a": "x", "a\x00": "y"}, keys)
+	defer left.Release()
+	swapped := testStringMap(mem, map[string]string{"a": "y", "a\x00": "x"}, keys)
+	defer swapped.Release()
+	assert.True(t, array.ApproxEqual(left, swapped, array.WithUnorderedMapKeys(true)))
+
+	unique := testStringMap(mem, map[string]string{"a": "x", "b": "y"}, []string{"a", "b"})
+	defer unique.Release()
+	for _, order := range [][]string{{"a", "b"}, {"b", "a"}} {
+		other := testStringMap(mem, map[string]string{"a": "x", "b": "z"}, order)
+		assert.False(t, array.ApproxEqual(unique, other, array.WithUnorderedMapKeys(true)))
+		other.Release()
+	}
+}

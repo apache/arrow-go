@@ -1011,24 +1011,34 @@ func arrayApproxEqualSingleMapEntry(left, right *Struct, opt equalOption) bool {
 
 	// A unique string key identifies a single candidate. Keep the general
 	// matching loop for duplicate keys, including collisions after trimming.
-	if lk, ok := left.Field(0).(*String); ok && left.NullN() == 0 {
-		rk := right.Field(0).(*String)
-		if lk.NullN() == 0 && rk.NullN() == 0 {
-			index := make(map[string]int, rk.Len())
-			for j := 0; j < rk.Len(); j++ {
-				index[stripNulls(rk.Value(j))] = j
-			}
-			if len(index) == rk.Len() {
-				for i := 0; i < lk.Len(); i++ {
-					key := stripNulls(lk.Value(i))
-					j, found := index[key]
-					if !found || !sliceApproxEqual(left.Field(1), int64(i), int64(i+1), right.Field(1), int64(j), int64(j+1), opt) {
-						return false
-					}
-					delete(index, key)
-				}
+	lk, lok := left.Field(0).(*String)
+	rk, rok := right.Field(0).(*String)
+	if lok && rok && left.NullN() == 0 && lk.NullN() == 0 && rk.NullN() == 0 {
+		// Skip the index when the columns already match. Limit this to flat
+		// values so a mismatch doesn't recursively compare nested maps twice.
+		id := left.Field(1).DataType().ID()
+		if (arrow.IsPrimitive(id) || arrow.IsBaseBinary(id)) && arrayApproxEqualString(lk, rk) {
+			n := int64(lk.Len())
+			if sliceApproxEqual(left.Field(1), 0, n, right.Field(1), 0, n, opt) {
 				return true
 			}
+			// Duplicate keys can still match with their values permuted.
+		}
+
+		index := make(map[string]int, rk.Len())
+		for j := 0; j < rk.Len(); j++ {
+			index[stripNulls(rk.Value(j))] = j
+		}
+		if len(index) == rk.Len() {
+			for i := 0; i < lk.Len(); i++ {
+				key := stripNulls(lk.Value(i))
+				j, found := index[key]
+				if !found || !sliceApproxEqual(left.Field(1), int64(i), int64(i+1), right.Field(1), int64(j), int64(j+1), opt) {
+					return false
+				}
+				delete(index, key)
+			}
+			return true
 		}
 	}
 
