@@ -21,7 +21,9 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"time"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -352,6 +354,93 @@ func TestMarshalJSONContainerSizeBoundaries(t *testing.T) {
 			arrGot, err := arr.MarshalJSON()
 			require.NoError(t, err)
 			assert.Equal(t, string(want), string(arrGot))
+		})
+	}
+}
+
+func TestJSONTemporalFormatting(t *testing.T) {
+	fracTime := time.Date(2026, 1, 2, 3, 4, 5, 600_000_000, time.UTC)
+	wholeTime := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	pre1970 := time.Date(1969, 12, 31, 23, 59, 59, 123_456_789, time.UTC)
+	nanoFrac := time.Date(2026, 1, 2, 3, 4, 5, 123_456_789, time.UTC)
+
+	tests := []struct {
+		name string
+		add  func(*Builder) error
+		want string
+	}{
+		{
+			name: "timestamp_micros_ntz",
+			add:  func(b *Builder) error { return b.AppendTimestamp(arrow.Timestamp(fracTime.UnixMicro()), true, false) },
+			want: `"2026-01-02 03:04:05.6"`,
+		},
+		{
+			name: "timestamp_micros_ntz_whole_second",
+			add:  func(b *Builder) error { return b.AppendTimestamp(arrow.Timestamp(wholeTime.UnixMicro()), true, false) },
+			want: `"2026-01-02 03:04:05"`,
+		},
+		{
+			name: "timestamp_micros_ntz_pre1970",
+			add:  func(b *Builder) error { return b.AppendTimestamp(arrow.Timestamp(pre1970.UnixMicro()), true, false) },
+			want: `"1969-12-31 23:59:59.123456"`,
+		},
+		{
+			name: "timestamp_nanos_ntz",
+			add:  func(b *Builder) error { return b.AppendTimestamp(arrow.Timestamp(nanoFrac.UnixNano()), false, false) },
+			want: `"2026-01-02 03:04:05.123456789"`,
+		},
+		{
+			name: "timestamp_nanos_ntz_whole_second",
+			add:  func(b *Builder) error { return b.AppendTimestamp(arrow.Timestamp(wholeTime.UnixNano()), false, false) },
+			want: `"2026-01-02 03:04:05"`,
+		},
+		{
+			name: "timestamp_nanos_ntz_pre1970",
+			add:  func(b *Builder) error { return b.AppendTimestamp(arrow.Timestamp(pre1970.UnixNano()), false, false) },
+			want: `"1969-12-31 23:59:59.123456789"`,
+		},
+		{
+			name: "time_micros_ntz",
+			add:  func(b *Builder) error { return b.AppendTimeMicro(arrow.Time64((3*3600+4*60+5)*1_000_000 + 600_000)) },
+			want: `"03:04:05.6"`,
+		},
+		{
+			name: "time_micros_ntz_whole_second",
+			add:  func(b *Builder) error { return b.AppendTimeMicro(arrow.Time64((3*3600 + 4*60 + 5) * 1_000_000)) },
+			want: `"03:04:05"`,
+		},
+		{
+			name: "timestamp_micros_utc",
+			add:  func(b *Builder) error { return b.AppendTimestamp(arrow.Timestamp(fracTime.UnixMicro()), true, true) },
+			want: `"2026-01-02 03:04:05.6Z"`,
+		},
+		{
+			name: "timestamp_micros_utc_pre1970",
+			add:  func(b *Builder) error { return b.AppendTimestamp(arrow.Timestamp(pre1970.UnixMicro()), true, true) },
+			want: `"1969-12-31 23:59:59.123456Z"`,
+		},
+		{
+			name: "timestamp_nanos_utc",
+			add:  func(b *Builder) error { return b.AppendTimestamp(arrow.Timestamp(nanoFrac.UnixNano()), false, true) },
+			want: `"2026-01-02 03:04:05.123456789Z"`,
+		},
+		{
+			name: "timestamp_nanos_utc_pre1970",
+			add:  func(b *Builder) error { return b.AppendTimestamp(arrow.Timestamp(pre1970.UnixNano()), false, true) },
+			want: `"1969-12-31 23:59:59.123456789Z"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var b Builder
+			require.NoError(t, tt.add(&b))
+			v, err := b.Build()
+			require.NoError(t, err)
+			out, err := v.MarshalJSON()
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, string(out))
+			assert.Equal(t, tt.want, v.String())
 		})
 	}
 }

@@ -1345,7 +1345,7 @@ func TestManyTypesShredded(t *testing.T) {
 		"int32": 1234567890,
 		"int64_from_uint32": 1234567890,
 		"bytes": "3q2+7w==",
-		"timemicro": "`+time.UnixMicro(43200000000).In(time.Local).Format("15:04:05.999999Z0700")+`",
+		"timemicro": "`+time.UnixMicro(43200000000).UTC().Format("15:04:05.999999")+`",
 		"uuid": "123e4567-e89b-12d3-a456-426614174000",
 		"event_day": "2024-10-24",
 		"location": {
@@ -1435,8 +1435,8 @@ func TestVariantBuilderTimestamps(t *testing.T) {
 	arr := bldr.NewArray()
 	defer arr.Release()
 
-	microLocal := tmMicro.ToTime(arrow.Microsecond).Local().Format("2006-01-02 15:04:05.999999Z0700")
-	nanoLocal := tmNano.ToTime(arrow.Nanosecond).Local().Format("2006-01-02 15:04:05.999999999Z0700")
+	microNTZ := tmMicro.ToTime(arrow.Microsecond).Format("2006-01-02 15:04:05.999999")
+	nanoNTZ := tmNano.ToTime(arrow.Nanosecond).Format("2006-01-02 15:04:05.999999999")
 
 	out, err := json.Marshal(arr)
 	require.NoError(t, err)
@@ -1454,16 +1454,16 @@ func TestVariantBuilderTimestamps(t *testing.T) {
 			"tsnano_ntz": "2024-10-24 12:34:56.789012Z"
 		},
 		{
-			"tsmicro": "`+nanoLocal+`",
-			"tsmicro_ntz": "`+nanoLocal+`",
-			"tsnano": "`+nanoLocal+`",
-			"tsnano_ntz": "`+nanoLocal+`"
+			"tsmicro": "`+nanoNTZ+`",
+			"tsmicro_ntz": "`+nanoNTZ+`",
+			"tsnano": "`+nanoNTZ+`",
+			"tsnano_ntz": "`+nanoNTZ+`"
 		},
 		{
-			"tsmicro": "`+microLocal+`",
-			"tsmicro_ntz": "`+microLocal+`",
-			"tsnano": "`+microLocal+`",
-			"tsnano_ntz": "`+microLocal+`"
+			"tsmicro": "`+microNTZ+`",
+			"tsmicro_ntz": "`+microNTZ+`",
+			"tsnano": "`+microNTZ+`",
+			"tsnano_ntz": "`+microNTZ+`"
 		}
 	]`, string(out))
 }
