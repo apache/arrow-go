@@ -1640,6 +1640,11 @@ func TransposeDictIndices(mem memory.Allocator, data arrow.ArrayData, inType, ou
 
 	outData := NewDataWithDictionary(outType, data.Len(),
 		[]*memory.Buffer{nullBitmap, outBuf}, data.NullN(), 0, dict.(*Data))
+	if data.Len() == 0 {
+		// The index buffer can be nil when there are no rows.
+		return outData, nil
+	}
+
 	err := utils.TransposeIntsBuffers(inIndexType, outIndexType,
 		data.Buffers()[1].Bytes(), outBuf.Bytes(), data.Offset(), outData.offset, data.Len(), transposeMap)
 	return outData, err

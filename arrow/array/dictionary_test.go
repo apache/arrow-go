@@ -2813,3 +2813,42 @@ func TestDictionaryConcurrentAccess(t *testing.T) {
 		assert.Nil(t, dictArr.Dictionary())
 	})
 }
+
+func TestUnifyChunkedDictsEmptyChunk(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
+	first, err := array.DictArrayFromJSON(mem, dt, `[0, 1]`, `["a", "b"]`)
+	require.NoError(t, err)
+	defer first.Release()
+
+	// The second dictionary has another order, so its indices can't be reused.
+	noRows, err := array.DictArrayFromJSON(mem, dt, `[]`, `["b", "c"]`)
+	require.NoError(t, err)
+	defer noRows.Release()
+
+	base, err := array.DictArrayFromJSON(mem, dt, `[0, 1]`, `["b", "c"]`)
+	require.NoError(t, err)
+	defer base.Release()
+	sliced := array.NewSlice(base, 1, 1)
+	defer sliced.Release()
+
+	for name, empty := range map[string]arrow.Array{"no rows": noRows, "empty slice": sliced} {
+		t.Run(name, func(t *testing.T) {
+			chunked := arrow.NewChunked(dt, []arrow.Array{first, empty})
+			defer chunked.Release()
+
+			unified, err := array.UnifyChunkedDicts(mem, chunked)
+			require.NoError(t, err)
+			defer unified.Release()
+
+			require.Equal(t, 2, unified.Len())
+			require.Len(t, unified.Chunks(), 2)
+			for _, chunk := range unified.Chunks() {
+				require.Equal(t, `["a" "b" "c"]`, chunk.(*array.Dictionary).Dictionary().String())
+			}
+			require.Zero(t, unified.Chunk(1).Len())
+		})
+	}
+}
