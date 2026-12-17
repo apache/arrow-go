@@ -120,11 +120,10 @@ func createShreddedField(dt arrow.DataType) arrow.DataType {
 //	 ), Nullable: true})
 //
 // This is intended to be a convenient way to create a shredded variant type from a definition
-// of the fields to shred. If the provided data type is nil or Null (including an
-// extension whose storage is Null), it will create a default variant type. If the
-// resulting shredded schema is invalid, it returns nil.
+// of the fields to shred. If the provided data type is nil or Null, it will create a
+// default variant type. If the resulting shredded schema is invalid, it returns nil.
 func NewShreddedVariantType(dt arrow.DataType) *VariantType {
-	if isNullType(dt) {
+	if dt == nil || dt.ID() == arrow.NULL {
 		return NewDefaultVariantType()
 	}
 
@@ -155,6 +154,8 @@ func NewShreddedVariantType(dt arrow.DataType) *VariantType {
 //     binary/largebinary/binary_view or have an nullable "value" field and an nullable
 //     "typed_value" field that follows the rules laid out in (b).
 //     iii. Field names in a shredded object must be unique.
+//
+// The only extension type supported for typed_value is the UUID extension type.
 //
 // Dictionary encoding is supported for metadata, not for typed_value.
 func NewVariantType(storage arrow.DataType) (*VariantType, error) {
@@ -224,8 +225,7 @@ func NewVariantType(storage arrow.DataType) (*VariantType, error) {
 		return nil, fmt.Errorf("%w: typed_value field must be nullable", arrow.ErrInvalid)
 	}
 
-	var validation variantTypeValidation
-	if err := validation.withStorageType(typedValueField.Type, validation.validateRootTypedValue); err != nil {
+	if err := validateRootTypedValue(typedValueField.Type); err != nil {
 		return nil, err
 	}
 
@@ -321,53 +321,18 @@ func isBinary(dt arrow.DataType) bool {
 		dt.ID() == arrow.BINARY_VIEW
 }
 
-type variantTypeValidation struct {
-	activeExtensions map[arrow.ExtensionType]struct{}
-}
-
-// withStorageType keeps extensions active through the whole visit, including
-// nested validation. A later sibling can reuse an extension once the visit ends.
-func (v *variantTypeValidation) withStorageType(dt arrow.DataType, visit func(arrow.DataType) error) error {
-	ext, ok := dt.(arrow.ExtensionType)
-	if !ok {
-		return visit(dt)
-	}
-	if _, active := v.activeExtensions[ext]; active {
-		return fmt.Errorf("%w: cyclic typed_value storage type", arrow.ErrInvalid)
-	}
-	if v.activeExtensions == nil {
-		v.activeExtensions = make(map[arrow.ExtensionType]struct{})
-	}
-	v.activeExtensions[ext] = struct{}{}
-	defer delete(v.activeExtensions, ext)
-	return v.withStorageType(ext.StorageType(), visit)
-}
-
-func isNullType(dt arrow.DataType) bool {
-	var validation variantTypeValidation
-	var isNull bool
-	err := validation.withStorageType(dt, func(dt arrow.DataType) error {
-		isNull = dt == nil || dt.ID() == arrow.NULL
-		return nil
-	})
-	return err == nil && isNull
-}
-
-func (v *variantTypeValidation) validateRootTypedValue(dt arrow.DataType) error {
-	err := v.validateTypedValueStorage(dt)
-	if err != nil {
+func validateRootTypedValue(dt arrow.DataType) error {
+	err := validateTypedValue(dt)
+	if err != nil && dt.ID() != arrow.EXTENSION {
 		if _, nested := dt.(arrow.NestedType); nested {
-			// Do not format the full type: a malformed storage graph may be cyclic.
+			// Do not format the full type: a rejected extension's storage may refer back to itself.
 			return fmt.Errorf("%w: typed_value field must be a valid nested type", err)
 		}
 	}
 	return err
 }
 
-func (v *variantTypeValidation) validateTypedValueStorage(dt arrow.DataType) error {
-	if dt == nil {
-		return fmt.Errorf("%w: typed_value field has invalid storage type", arrow.ErrInvalid)
-	}
+func validateTypedValue(dt arrow.DataType) error {
 	switch dt.ID() {
 	case arrow.NULL:
 		return fmt.Errorf("%w: typed_value field must not be null type", arrow.ErrInvalid)
@@ -375,14 +340,23 @@ func (v *variantTypeValidation) validateTypedValueStorage(dt arrow.DataType) err
 		return fmt.Errorf("%w: unsigned typed_value %s is not a valid shredded variant type", arrow.ErrInvalid, dt.Name())
 	case arrow.DICTIONARY:
 		return fmt.Errorf("%w: dictionary typed_value is not a valid shredded variant type", arrow.ErrInvalid)
+	case arrow.EXTENSION:
+		// UUID is the only extension type the variant builder and readers can encode.
+		// Rejecting the rest here, without looking at their storage, also keeps
+		// extension types that wrap other extensions or themselves out of validation.
+		if _, ok := dt.(*UUIDType); !ok {
+			return fmt.Errorf("%w: extension typed_value %s is not a valid shredded variant type",
+				arrow.ErrInvalid, dt.(arrow.ExtensionType).ExtensionName())
+		}
+		return nil
 	}
 	if nt, ok := dt.(arrow.NestedType); ok {
-		return v.validateNestedType(nt)
+		return validateNestedType(nt)
 	}
 	return nil
 }
 
-func (v *variantTypeValidation) validateShreddedField(s *arrow.StructType) error {
+func validateShreddedField(s *arrow.StructType) error {
 	switch s.NumFields() {
 	case 1:
 		f := s.Field(0)
@@ -390,7 +364,7 @@ func (v *variantTypeValidation) validateShreddedField(s *arrow.StructType) error
 			return nil
 		}
 		if f.Name == "typed_value" {
-			return v.withStorageType(f.Type, v.validateTypedValueStorage)
+			return validateTypedValue(f.Type)
 		}
 	case 2:
 		valField, ok := s.FieldByName("value")
@@ -403,12 +377,12 @@ func (v *variantTypeValidation) validateShreddedField(s *arrow.StructType) error
 			return arrow.ErrInvalid
 		}
 
-		return v.withStorageType(typedField.Type, v.validateTypedValueStorage)
+		return validateTypedValue(typedField.Type)
 	}
 	return arrow.ErrInvalid
 }
 
-func (v *variantTypeValidation) validateNestedType(dt arrow.NestedType) error {
+func validateNestedType(dt arrow.NestedType) error {
 	switch t := dt.(type) {
 	case arrow.ListLikeType:
 		if t.ElemField().Nullable {
@@ -420,7 +394,7 @@ func (v *variantTypeValidation) validateNestedType(dt arrow.NestedType) error {
 			return arrow.ErrInvalid
 		}
 
-		return v.validateShreddedField(s)
+		return validateShreddedField(s)
 	case *arrow.StructType:
 		if t.NumFields() == 0 {
 			return arrow.ErrInvalid
@@ -440,7 +414,7 @@ func (v *variantTypeValidation) validateNestedType(dt arrow.NestedType) error {
 				return arrow.ErrInvalid
 			}
 
-			if err := v.validateShreddedField(s); err != nil {
+			if err := validateShreddedField(s); err != nil {
 				return err
 			}
 		}

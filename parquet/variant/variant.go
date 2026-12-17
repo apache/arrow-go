@@ -387,12 +387,22 @@ type ObjectValue struct {
 	*objectValueData
 }
 
+// An object's field offsets are listed in key order, but the encoding does not
+// require the values themselves to be laid out in that order. A field's value
+// therefore ends at the next larger offset in the object, which is the next
+// field's offset only when the offsets increase with the key order.
 type objectValueData struct {
 	objectValueView
 
+	// fieldEndsState records which of the fieldEnds* states below applies.
+	// It is shared by every copy of the ObjectValue and updated atomically,
+	// since lookups on one value may run concurrently.
 	fieldEndsState atomic.Uint32
-	fieldEndsOnce  sync.Once
-	fieldEnds      []uint32
+	// fieldEndsOnce guards building fieldEnds for an unordered object.
+	fieldEndsOnce sync.Once
+	// fieldEnds holds the end offset of each field's value, by field index.
+	// It is only set in the fieldEndsIndexed state.
+	fieldEnds []uint32
 }
 
 // Validation and JSON streaming use the view without allocating a field-end cache.
@@ -403,9 +413,16 @@ type objectValueView struct {
 }
 
 const (
+	// fieldEndsUnknown: no lookup has scanned the offsets yet. The first lookup
+	// scans them once to find its own field's end and picks the next state.
 	fieldEndsUnknown uint32 = iota
+	// fieldEndsOrdered: offsets increase with the field index, so field i
+	// ends where field i+1 starts.
 	fieldEndsOrdered
+	// fieldEndsUnordered: offsets are out of order. The next lookup builds
+	// fieldEnds and moves to fieldEndsIndexed.
 	fieldEndsUnordered
+	// fieldEndsIndexed: fieldEnds holds every field's end offset.
 	fieldEndsIndexed
 )
 

@@ -100,18 +100,7 @@ func TestVariantExtensionType(t *testing.T) {
 			arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary, Nullable: false},
 			arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
 			arrow.Field{Name: "typed_value", Type: extensions.NewOpaqueType(arrow.Null, "null", "test"), Nullable: true}),
-			"typed_value field must not be null type"},
-		{arrow.StructOf(
-			arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary, Nullable: false},
-			arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
-			arrow.Field{Name: "typed_value", Type: extensions.NewOpaqueType(
-				extensions.NewOpaqueType(arrow.Null, "null", "test"), "null", "test"), Nullable: true}),
-			"typed_value field must not be null type"},
-		{arrow.StructOf(
-			arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary, Nullable: false},
-			arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
-			arrow.Field{Name: "typed_value", Type: extensions.NewOpaqueType(nil, "null", "test"), Nullable: true}),
-			"typed_value field has invalid storage type"},
+			"extension typed_value arrow.opaque is not a valid shredded variant type"},
 		{arrow.StructOf(
 			arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary, Nullable: false},
 			arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
@@ -413,7 +402,7 @@ func TestShreddedVariantRejectsDictionaryTypedValue(t *testing.T) {
 	}{
 		{"root", dict},
 		{"object field", arrow.StructOf(arrow.Field{Name: "child", Type: arrow.StructOf(typed(dict))})},
-		{"wrapped list element", arrow.ListOfNonNullable(arrow.StructOf(typed(extensions.NewOpaqueType(dict, "test", "test"))))},
+		{"list element", arrow.ListOfNonNullable(arrow.StructOf(typed(dict)))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			storage := arrow.StructOf(
@@ -428,44 +417,70 @@ func TestShreddedVariantRejectsDictionaryTypedValue(t *testing.T) {
 	}
 }
 
-func TestShreddedVariantExtensionStorageCycle(t *testing.T) {
+func TestShreddedVariantExtensionTypedValue(t *testing.T) {
 	pair := func(dt arrow.DataType) *arrow.StructType {
 		return arrow.StructOf(arrow.Field{Name: "typed_value", Type: dt, Nullable: true})
 	}
-	storage := func(typed arrow.Field) *arrow.StructType {
+	storage := func(dt arrow.DataType) *arrow.StructType {
 		return arrow.StructOf(
 			arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary},
 			arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
-			typed,
+			arrow.Field{Name: "typed_value", Type: dt, Nullable: true},
 		)
 	}
+	positions := func(dt arrow.DataType) []struct {
+		name string
+		dt   arrow.DataType
+	} {
+		return []struct {
+			name string
+			dt   arrow.DataType
+		}{
+			{"root", dt},
+			{"object field", arrow.StructOf(arrow.Field{Name: "child", Type: pair(dt)})},
+			{"list element", arrow.ListOfNonNullable(pair(dt))},
+		}
+	}
 
+	t.Run("uuid", func(t *testing.T) {
+		for _, pos := range positions(extensions.NewUUIDType()) {
+			t.Run(pos.name, func(t *testing.T) {
+				_, err := extensions.NewVariantType(storage(pos.dt))
+				require.NoError(t, err)
+			})
+		}
+	})
+
+	jsonType, err := extensions.NewJSONType(arrow.BinaryTypes.String)
+	require.NoError(t, err)
+	// The storage refers back to the extension itself.
 	recursive := extensions.NewOpaqueType(nil, "recursive", "test")
 	recursive.Storage = arrow.ListOfNonNullable(pair(recursive))
 
-	t.Run("cycle through list element", func(t *testing.T) {
-		_, err := extensions.NewVariantType(storage(arrow.Field{Name: "typed_value", Type: recursive, Nullable: true}))
-		require.ErrorIs(t, err, arrow.ErrInvalid)
-		require.ErrorContains(t, err, "cyclic typed_value storage type")
-	})
-
-	t.Run("invalid field with cyclic type", func(t *testing.T) {
-		_, err := extensions.NewVariantType(storage(arrow.Field{Name: "typed_value", Type: recursive}))
-		require.ErrorIs(t, err, arrow.ErrInvalid)
-		require.ErrorContains(t, err, "typed_value field must be nullable")
-	})
-
-	t.Run("shared acyclic extension", func(t *testing.T) {
-		shared := extensions.NewOpaqueType(arrow.ListOfNonNullable(pair(arrow.PrimitiveTypes.Int32)), "shared", "test")
-		field := pair(shared)
-		object := arrow.StructOf(
-			arrow.Field{Name: "left", Type: field},
-			arrow.Field{Name: "right", Type: field},
-		)
-
-		_, err := extensions.NewVariantType(storage(arrow.Field{Name: "typed_value", Type: object, Nullable: true}))
-		require.NoError(t, err)
-	})
+	for _, tc := range []struct {
+		name    string
+		dt      arrow.DataType
+		extName string
+	}{
+		{"opaque", extensions.NewOpaqueType(arrow.PrimitiveTypes.Int32, "test", "test"), "arrow.opaque"},
+		{"opaque wrapping opaque", extensions.NewOpaqueType(
+			extensions.NewOpaqueType(arrow.PrimitiveTypes.Int32, "test", "test"), "test", "test"), "arrow.opaque"},
+		{"opaque without storage", extensions.NewOpaqueType(nil, "test", "test"), "arrow.opaque"},
+		{"self-referential opaque", recursive, "arrow.opaque"},
+		{"bool8", extensions.NewBool8Type(), "arrow.bool8"},
+		{"json", jsonType, "arrow.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, pos := range positions(tc.dt) {
+				t.Run(pos.name, func(t *testing.T) {
+					_, err := extensions.NewVariantType(storage(pos.dt))
+					require.ErrorIs(t, err, arrow.ErrInvalid)
+					require.ErrorContains(t, err, "extension typed_value "+tc.extName+" is not a valid shredded variant type")
+				})
+			}
+			assert.Nil(t, extensions.NewShreddedVariantType(tc.dt))
+		})
+	}
 }
 
 func TestNonShredded(t *testing.T) {
@@ -737,7 +752,6 @@ func TestShreddedVariantRejectsDuplicateShreddedFields(t *testing.T) {
 		{"root object", duplicate},
 		{"nested object", arrow.StructOf(arrow.Field{Name: "child", Type: wrap(duplicate)})},
 		{"list element", arrow.ListOfNonNullable(wrap(duplicate))},
-		{"wrapped list element", arrow.ListOfNonNullable(wrap(extensions.NewOpaqueType(duplicate, "test", "test")))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			storage := arrow.StructOf(
@@ -2269,13 +2283,7 @@ func TestNewSimpleShreddedVariantType(t *testing.T) {
 		extensions.NewShreddedVariantType(nil)))
 	assert.True(t, arrow.TypeEqual(extensions.NewDefaultVariantType(),
 		extensions.NewShreddedVariantType(arrow.Null)))
-	assert.True(t, arrow.TypeEqual(extensions.NewDefaultVariantType(),
-		extensions.NewShreddedVariantType(extensions.NewOpaqueType(arrow.Null, "null", "test"))))
-	assert.True(t, arrow.TypeEqual(extensions.NewDefaultVariantType(),
-		extensions.NewShreddedVariantType(extensions.NewOpaqueType(
-			extensions.NewOpaqueType(arrow.Null, "null", "test"), "null", "test"))))
-	assert.True(t, arrow.TypeEqual(extensions.NewDefaultVariantType(),
-		extensions.NewShreddedVariantType(extensions.NewOpaqueType(nil, "null", "test"))))
+	assert.Nil(t, extensions.NewShreddedVariantType(extensions.NewOpaqueType(arrow.Null, "null", "test")))
 
 	vt := extensions.NewShreddedVariantType(arrow.PrimitiveTypes.Float32)
 	s := arrow.StructOf(
