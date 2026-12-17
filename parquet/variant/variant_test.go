@@ -232,7 +232,7 @@ func TestPrimitiveVariants(t *testing.T) {
 		// // 2025-04-16
 		{"primitive_date", arrow.Date32(20194), variant.Date, `"2025-04-16"`},
 		{"primitive_timestamp", arrow.Timestamp(1744821296780000), variant.TimestampMicros, `"2025-04-16 16:34:56.78Z"`},
-		{"primitive_timestampntz", arrow.Timestamp(1744806896780000), variant.TimestampMicrosNTZ, `"` + time.UnixMicro(1744806896780000).UTC().In(time.Local).Format("2006-01-02 15:04:05.999999Z0700") + `"`},
+		{"primitive_timestampntz", arrow.Timestamp(1744806896780000), variant.TimestampMicrosNTZ, `"` + time.UnixMicro(1744806896780000).UTC().Format("2006-01-02 15:04:05.999999") + `"`},
 	}
 
 	for _, tt := range tests {
@@ -531,11 +531,10 @@ func TestTimestampNanos(t *testing.T) {
 		assert.Equal(t, variant.TimestampNanosNTZ, v.Type())
 		assert.Equal(t, arrow.Timestamp(1744877350123456789), v.Value())
 
-		tm := time.Unix(1744877350123456789/int64(time.Second), 1744877350123456789%int64(time.Second))
-		tm = tm.In(time.Local)
+		tm := time.Unix(1744877350123456789/int64(time.Second), 1744877350123456789%int64(time.Second)).UTC()
 		out, err := json.Marshal(v)
 		require.NoError(t, err)
-		assert.JSONEq(t, tm.Format(`"2006-01-02 15:04:05.999999999Z0700"`), string(out))
+		assert.JSONEq(t, tm.Format(`"2006-01-02 15:04:05.999999999"`), string(out))
 	})
 }
 
@@ -1458,14 +1457,14 @@ func referenceToJSONValue(v variant.Value) any {
 		case variant.TimestampMicros:
 			return res.ToTime(arrow.Microsecond).Format("2006-01-02 15:04:05.999999Z0700")
 		case variant.TimestampMicrosNTZ:
-			return res.ToTime(arrow.Microsecond).In(time.Local).Format("2006-01-02 15:04:05.999999Z0700")
+			return res.ToTime(arrow.Microsecond).Format("2006-01-02 15:04:05.999999")
 		case variant.TimestampNanos:
 			return res.ToTime(arrow.Nanosecond).Format("2006-01-02 15:04:05.999999999Z0700")
 		case variant.TimestampNanosNTZ:
-			return res.ToTime(arrow.Nanosecond).In(time.Local).Format("2006-01-02 15:04:05.999999999Z0700")
+			return res.ToTime(arrow.Nanosecond).Format("2006-01-02 15:04:05.999999999")
 		}
 	case arrow.Time64:
-		return res.ToTime(arrow.Microsecond).In(time.Local).Format("15:04:05.999999Z0700")
+		return res.ToTime(arrow.Microsecond).Format("15:04:05.999999")
 	default:
 		return res
 	}
