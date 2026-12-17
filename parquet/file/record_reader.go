@@ -508,6 +508,8 @@ func (rr *recordReader) SetPageReaderWithError(pr PageReader) error {
 	err := rr.recordReaderImpl.SetPageReaderWithError(pr)
 	if err != nil {
 		rr.levelsPos, rr.levelsWritten = 0, 0
+	} else {
+		rr.levelsWritten = rr.levelsPos
 	}
 	return err
 }
