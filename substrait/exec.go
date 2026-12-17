@@ -535,7 +535,7 @@ func execFieldRef(ctx context.Context, e *expr.FieldReference, input compute.Exe
 	if dictType, ok := dt.(*arrow.DictionaryType); ok && arrow.IsBaseBinary(dictType.ValueType.ID()) {
 		valueType = dictType.ValueType
 	}
-	if !arrow.TypeEqual(valueType, expectedType) {
+	if !typeEqualIgnoringFieldNames(valueType, expectedType) {
 		// substrait doesn't have a LARGE_STRING or LARGE_BINARY type, so we
 		// need to special case check if we got a LARGE_STRING or LARGE_BINARY
 		// type when we expected a STRING or BINARY type.
@@ -555,6 +555,43 @@ func execFieldRef(ctx context.Context, e *expr.FieldReference, input compute.Exe
 		return compute.NewDatum(param), nil
 	}
 	return out, nil
+}
+
+// typeEqualIgnoringFieldNames is like arrow.TypeEqual, but it does not compare
+// the names of struct fields. A Substrait type has no field names, so
+// FromSubstraitType gives struct fields made-up names that never match the
+// names in the data. It only looks into struct, list and map types. A struct
+// inside a fixed size list, large list or union still goes through
+// arrow.TypeEqual, but FromSubstraitType does not make those types for
+// Substrait base types.
+func typeEqualIgnoringFieldNames(left, right arrow.DataType) bool {
+	switch l := left.(type) {
+	case *arrow.StructType:
+		r, ok := right.(*arrow.StructType)
+		if !ok || l.NumFields() != r.NumFields() {
+			return false
+		}
+		for i := 0; i < l.NumFields(); i++ {
+			lf, rf := l.Field(i), r.Field(i)
+			if lf.Nullable != rf.Nullable || !typeEqualIgnoringFieldNames(lf.Type, rf.Type) {
+				return false
+			}
+		}
+		return true
+	case *arrow.ListType:
+		r, ok := right.(*arrow.ListType)
+		return ok && l.ElemField().Nullable == r.ElemField().Nullable &&
+			typeEqualIgnoringFieldNames(l.Elem(), r.Elem())
+	case *arrow.MapType:
+		r, ok := right.(*arrow.MapType)
+		return ok && l.KeysSorted == r.KeysSorted &&
+			l.KeyField().Nullable == r.KeyField().Nullable &&
+			l.ItemField().Nullable == r.ItemField().Nullable &&
+			typeEqualIgnoringFieldNames(l.KeyType(), r.KeyType()) &&
+			typeEqualIgnoringFieldNames(l.ItemType(), r.ItemType())
+	default:
+		return arrow.TypeEqual(left, right)
+	}
 }
 
 func executeScalarBatch(ctx context.Context, input compute.ExecBatch, exp expr.Expression, ext ExtensionIDSet) (compute.Datum, error) {

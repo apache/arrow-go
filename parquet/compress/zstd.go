@@ -32,8 +32,10 @@ type zstdcloser struct {
 }
 
 var (
-	dec         *zstd.Decoder
-	initDecoder sync.Once
+	dec            *zstd.Decoder
+	capDec         *zstd.Decoder
+	initDecoder    sync.Once
+	initCapDecoder sync.Once
 )
 
 const (
@@ -117,6 +119,15 @@ func getdecoder() *zstd.Decoder {
 	return dec
 }
 
+// getCapDecoder returns a decoder that decodes into its destination's
+// capacity and fails rather than allocating past it.
+func getCapDecoder() *zstd.Decoder {
+	initCapDecoder.Do(func() {
+		capDec, _ = zstd.NewReader(nil, zstd.WithDecodeAllCapLimit(true))
+	})
+	return capDec
+}
+
 func (zstdCodec) Decode(dst, src []byte) []byte {
 	dst, err := (zstdCodec{}).DecodeWithError(dst, src)
 	if err != nil {
@@ -126,8 +137,12 @@ func (zstdCodec) Decode(dst, src []byte) []byte {
 }
 
 func (zstdCodec) DecodeWithError(dst, src []byte) ([]byte, error) {
-	dst, err := getdecoder().DecodeAll(src, dst[:0])
-	return dst, err
+	// A frame may declare any content size, so bound the output by a non-nil
+	// dst like the other codecs instead of growing to the declared size.
+	if dst != nil {
+		return getCapDecoder().DecodeAll(src, dst[:0:len(dst)])
+	}
+	return getdecoder().DecodeAll(src, dst)
 }
 
 var globalDecoderPool = sync.Pool{

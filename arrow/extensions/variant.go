@@ -38,8 +38,8 @@ import (
 
 // VariantType is the arrow extension type for representing Variant values as
 // defined by the Parquet Variant specification for encoding and shredding values.
-// The underlying storage must be a struct type with a minimum of two fields
-// ("metadata" and "value") and an optional third field ("typed_value").
+// The underlying storage must be a struct type with a non-nullable "metadata"
+// field and at least one of "value" or "typed_value".
 //
 // See the documentation for [NewVariantType] for the rules for creating a variant
 // type.
@@ -144,16 +144,16 @@ func NewShreddedVariantType(dt arrow.DataType) *VariantType {
 // The rules for a variant storage type are:
 //  1. MUST be a struct
 //  2. MUST have non-nullable field named "metadata" that is binary/largebinary/binary_view
-//  3. Must satisfy exactly one of the following:
-//     a. MUST have non-nullable field named "value" that is binary/largebinary/binary_view
-//     b. MUST have an nullable field named "value" that is binary/largebinary/binary_view
-//     and another nullable field named "typed_value" that is either a primitive type
-//     (other than an unsigned integer) or a list/large_list/list_view or struct which
-//     also satisfies the following requirements.
-//     i. The elements must be NON-NULLABLE
-//     ii. There must either be a single NON-NULLABLE field named "value" which is
-//     binary/largebinary/binary_view or have an nullable "value" field and an nullable
-//     "typed_value" field that follows the rules laid out in (b).
+//  3. Must satisfy one of the following:
+//     a. Non-shredded: MUST have a field named "value" that is binary/largebinary/binary_view
+//     b. Shredded: MUST have a nullable field named "typed_value" (and optionally a
+//     nullable "value" field that is binary/largebinary/binary_view) where "typed_value"
+//     is either a primitive type (other than an unsigned integer) or a
+//     list/large_list/list_view or struct whose elements/fields satisfy:
+//     i. The elements/fields must be NON-NULLABLE structs
+//     ii. Each struct must contain either a single "value" or "typed_value" field,
+//     or both a nullable "value" field and a nullable "typed_value" field following
+//     the same rules.
 //
 // The metadata field may also be dictionary encoded
 func NewVariantType(storage arrow.DataType) (*VariantType, error) {
@@ -635,6 +635,10 @@ func (v *VariantArray) String() string {
 }
 
 func (v *VariantArray) Value(i int) (variant.Value, error) {
+	if v.Storage().IsNull(i) {
+		return variant.NullValue, nil
+	}
+
 	v.initReader()
 	if v.rdrErr != nil {
 		return variant.Value{}, v.rdrErr
@@ -1060,7 +1064,7 @@ func (v *typedObjReader) Value(meta variant.Metadata, i int) (any, error) {
 		}
 
 		var val []byte
-		if rdr.values != nil {
+		if rdr.values != nil && !rdr.values.IsNull(i) {
 			val = rdr.values.Value(i)
 		}
 
@@ -1096,13 +1100,17 @@ func (v *typedListReader) Value(meta variant.Metadata, i int) (any, error) {
 	result := make([]typedPair, 0, end-start)
 	for j := start; j < end; j++ {
 		var val []byte
-		if v.valueArr != nil {
+		if v.valueArr != nil && !v.valueArr.IsNull(int(j)) {
 			val = v.valueArr.Value(int(j))
 		}
 
-		typedValue, err := v.typedVal.Value(meta, int(j))
-		if err != nil {
-			return nil, fmt.Errorf("error reading typed value at index %d: %w", j, err)
+		var typedValue any
+		if v.typedVal != nil {
+			var err error
+			typedValue, err = v.typedVal.Value(meta, int(j))
+			if err != nil {
+				return nil, fmt.Errorf("error reading typed value at index %d: %w", j, err)
+			}
 		}
 
 		result = append(result, typedPair{
@@ -1122,11 +1130,15 @@ type shreddedVariantReader struct {
 }
 
 func (v *shreddedVariantReader) IsNull(i int) bool {
+	if v.metadata.IsNull(i) {
+		return true
+	}
+
 	if !v.typedValue.IsNull(i) {
 		return false
 	}
 
-	if v.value.IsNull(i) {
+	if v.value == nil || v.value.IsNull(i) {
 		return true
 	}
 
@@ -1135,6 +1147,10 @@ func (v *shreddedVariantReader) IsNull(i int) bool {
 }
 
 func (v *shreddedVariantReader) Value(i int) (variant.Value, error) {
+	if v.IsNull(i) {
+		return variant.NullValue, nil
+	}
+
 	metaBytes := v.metadata.Value(i)
 	meta, err := variant.NewMetadata(metaBytes)
 	if err != nil {
@@ -1149,7 +1165,7 @@ func (v *shreddedVariantReader) Value(i int) (variant.Value, error) {
 	}
 
 	var value []byte
-	if v.value != nil {
+	if v.value != nil && !v.value.IsNull(i) {
 		value = v.value.Value(i)
 	}
 	if err := constructVariant(b, meta, value, typed); err != nil {
@@ -1211,10 +1227,7 @@ func NewVariantBuilder(mem memory.Allocator, dt *VariantType) *VariantBuilder {
 	bldr := array.NewExtensionBuilder(mem, dt)
 
 	structBldr := bldr.StorageBuilder().(*array.StructBuilder)
-	var typedBldr shreddedBuilder
-	if shreddedSchema.typedIdx != -1 {
-		typedBldr = createShreddedBuilder(shreddedSchema.typedSchema, structBldr.FieldBuilder(shreddedSchema.typedIdx))
-	}
+	valueBldr, typedBldr := shreddedChildBuilders(structBldr, shreddedSchema.variantIdx, shreddedSchema.typedIdx, shreddedSchema.typedSchema)
 
 	var metaBldr array.BinaryLikeBuilder
 	switch b := structBldr.FieldBuilder(shreddedSchema.metadataIdx).(type) {
@@ -1229,24 +1242,49 @@ func NewVariantBuilder(mem memory.Allocator, dt *VariantType) *VariantBuilder {
 		shreddedSchema:   shreddedSchema,
 		structBldr:       structBldr,
 		metaBldr:         metaBldr,
-		valueBldr:        structBldr.FieldBuilder(shreddedSchema.variantIdx).(array.BinaryLikeBuilder),
+		valueBldr:        valueBldr,
 		typedBldr:        typedBldr,
 	}
 }
 
-func (b *VariantBuilder) Append(v variant.Value) {
+func appendShredded(typedBldr shreddedBuilder, valueBldr array.BinaryLikeBuilder, v variant.Value, target, field string) error {
+	if typedBldr == nil {
+		valueBldr.Append(v.Bytes())
+		return nil
+	}
+	residual, err := typedBldr.tryTyped(v)
+	if err != nil {
+		return err
+	}
+	if len(residual) > 0 {
+		if valueBldr == nil {
+			if target == "field" {
+				return fmt.Errorf("variant builder: cannot encode untyped residual value for field %q without a 'value' field", field)
+			}
+			return fmt.Errorf("variant builder: cannot encode untyped residual value for %s without a 'value' field", target)
+		}
+		valueBldr.Append(residual)
+		return nil
+	}
+	if valueBldr != nil {
+		valueBldr.AppendNull()
+	}
+	return nil
+}
+
+func (b *VariantBuilder) append(v variant.Value) error {
 	b.structBldr.Append(true)
 	b.metaBldr.Append(v.Metadata().Bytes())
-	if b.typedBldr == nil {
-		b.valueBldr.Append(v.Bytes())
-		return
-	}
+	return appendShredded(b.typedBldr, b.valueBldr, v, "variant root", "")
+}
 
-	residual := b.typedBldr.tryTyped(v)
-	if len(residual) > 0 {
-		b.valueBldr.Append(residual)
-	} else {
-		b.valueBldr.AppendNull()
+// Append appends a variant value to the builder, shredding it according to the
+// storage schema. If a shredded schema omits 'value' where an untyped residual
+// value is required, or if an object omits a required non-nullable shredded
+// field, Append panics and leaves the builder unusable (callers should discard it).
+func (b *VariantBuilder) Append(v variant.Value) {
+	if err := b.append(v); err != nil {
+		panic(err.Error())
 	}
 }
 
@@ -1275,14 +1313,16 @@ func (b *VariantBuilder) UnmarshalJSON(data []byte) error {
 	return b.Unmarshal(dec)
 }
 
+// UnmarshalOne decodes a single JSON value into the builder. If the value is
+// incompatible with the shredded schema, it returns an error and leaves the
+// builder unusable (callers should discard it).
 func (b *VariantBuilder) UnmarshalOne(dec *json.Decoder) error {
 	v, err := variant.Unmarshal(dec, false)
 	if err != nil {
 		return fmt.Errorf("error unmarshalling variant value: %w", err)
 	}
 
-	b.Append(v)
-	return nil
+	return b.append(v)
 }
 
 func variantTypeFromArrow(dt arrow.DataType) variant.Type {
@@ -1359,6 +1399,7 @@ type objFieldSchema struct {
 
 	variantIdx int
 	typedIdx   int
+	required   bool
 }
 
 type shreddedObjSchema struct {
@@ -1397,6 +1438,13 @@ type shreddedSchema struct {
 	typedSchema variantSchema
 }
 
+func getVariantFieldSchema(st *arrow.StructType, typedIdx int) variantSchema {
+	if typedIdx == -1 {
+		return nil
+	}
+	return getVariantSchema(st.Field(typedIdx).Type)
+}
+
 func getVariantSchema(dt arrow.DataType) variantSchema {
 	switch dt := dt.(type) {
 	case *arrow.StructType:
@@ -1411,9 +1459,10 @@ func getVariantSchema(dt arrow.DataType) variantSchema {
 
 			fields = append(fields, objFieldSchema{
 				fieldName:  f.Name,
-				schema:     getVariantSchema(childType.Field(typedValueIdx).Type),
+				schema:     getVariantFieldSchema(childType, typedValueIdx),
 				variantIdx: valueIdx,
 				typedIdx:   typedValueIdx,
+				required:   childType.NumFields() == 1 && !childType.Field(0).Nullable,
 			})
 
 			schemaMap[f.Name] = i
@@ -1429,9 +1478,8 @@ func getVariantSchema(dt arrow.DataType) variantSchema {
 		valueIdx, _ := elemType.FieldIdx("value")
 		typedValueIdx, _ := elemType.FieldIdx("typed_value")
 
-		elemSchema := getVariantSchema(elemType.Field(typedValueIdx).Type)
 		return shreddedArraySchema{
-			elemSchema:     elemSchema,
+			elemSchema:     getVariantFieldSchema(elemType, typedValueIdx),
 			elemVariantIdx: valueIdx,
 			elemTypedIdx:   typedValueIdx,
 		}
@@ -1443,21 +1491,17 @@ func getVariantSchema(dt arrow.DataType) variantSchema {
 func getShreddedSchema(dt *VariantType) shreddedSchema {
 	st := dt.StorageType().(*arrow.StructType)
 
-	var typedSchema variantSchema
-	if dt.typedValueFieldIdx != -1 {
-		typedSchema = getVariantSchema(st.Field(dt.typedValueFieldIdx).Type)
-	}
 	return shreddedSchema{
 		metadataIdx: dt.metadataFieldIdx,
 		variantIdx:  dt.valueFieldIdx,
 		typedIdx:    dt.typedValueFieldIdx,
-		typedSchema: typedSchema,
+		typedSchema: getVariantFieldSchema(st, dt.typedValueFieldIdx),
 	}
 }
 
 type shreddedBuilder interface {
 	AppendMissing()
-	tryTyped(v variant.Value) (residual []byte)
+	tryTyped(v variant.Value) (residual []byte, err error)
 }
 
 type shreddedArrayBuilder struct {
@@ -1473,29 +1517,26 @@ func (s *shreddedArrayBuilder) AppendMissing() {
 	s.listBldr.AppendNull()
 }
 
-func (b *shreddedArrayBuilder) tryTyped(v variant.Value) (residual []byte) {
+func (b *shreddedArrayBuilder) tryTyped(v variant.Value) (residual []byte, err error) {
 	if v.Type() != variant.Array {
 		b.listBldr.AppendNull()
-		return v.Bytes()
+		return v.Bytes(), nil
 	}
 
 	b.listBldr.Append(true)
 	arr := v.Value().(variant.ArrayValue)
 	if arr.Len() == 0 {
-		return nil
+		return nil, nil
 	}
 
 	for val := range arr.Values() {
 		b.elemBldr.Append(true)
-		residual = b.typedBldr.tryTyped(val)
-		if len(residual) > 0 {
-			b.valueBldr.Append(residual)
-		} else {
-			b.valueBldr.AppendNull()
+		if err := appendShredded(b.typedBldr, b.valueBldr, val, "list element", ""); err != nil {
+			return nil, err
 		}
 	}
 
-	return nil
+	return nil, nil
 }
 
 type shreddedPrimitiveBuilder struct {
@@ -1543,79 +1584,79 @@ func decimalCanFit[T decimal.Decimal32 | decimal.Decimal64 | decimal.Decimal128]
 	return val.Value.FitsInPrecision(dt.GetPrecision())
 }
 
-func (b *shreddedPrimitiveBuilder) tryTyped(v variant.Value) (residual []byte) {
+func (b *shreddedPrimitiveBuilder) tryTyped(v variant.Value) (residual []byte, err error) {
 	if v.Type() == variant.Null {
 		b.typedBldr.AppendNull()
-		return v.Bytes()
+		return v.Bytes(), nil
 	}
 
 	switch bldr := b.typedBldr.(type) {
 	case *array.Int8Builder:
 		if appendNumericToTarget(bldr, v) {
-			return nil
+			return nil, nil
 		}
 	case *array.Int16Builder:
 		if appendNumericToTarget(bldr, v) {
-			return nil
+			return nil, nil
 		}
 	case *array.Int32Builder:
 		if appendNumericToTarget(bldr, v) {
-			return nil
+			return nil, nil
 		}
 	case *array.Int64Builder:
 		if appendNumericToTarget(bldr, v) {
-			return nil
+			return nil, nil
 		}
 	case *array.Float32Builder:
 		switch v.Type() {
 		case variant.Float:
 			bldr.Append(v.Value().(float32))
-			return nil
+			return nil, nil
 		case variant.Double:
 			val := v.Value().(float64)
 			if val >= -math.MaxFloat32 && val <= math.MaxFloat32 {
 				bldr.Append(float32(val))
-				return nil
+				return nil, nil
 			}
 		}
 	case *array.Float64Builder:
 		switch v.Type() {
 		case variant.Float:
 			bldr.Append(float64(v.Value().(float32)))
-			return nil
+			return nil, nil
 		case variant.Double:
 			bldr.Append(v.Value().(float64))
-			return nil
+			return nil, nil
 		}
 	case *array.BooleanBuilder:
 		if v.Type() == variant.Bool {
 			bldr.Append(v.Value().(bool))
-			return nil
+			return nil, nil
 		}
 	case array.StringLikeBuilder:
 		if v.Type() == variant.String {
 			bldr.Append(v.Value().(string))
-			return nil
+			return nil, nil
 		}
 	case array.BinaryLikeBuilder:
 		if v.Type() == variant.Binary {
 			bldr.Append(v.Value().([]byte))
-			return nil
+			return nil, nil
 		}
 	case *array.Date32Builder:
 		if v.Type() == variant.Date {
 			bldr.Append(v.Value().(arrow.Date32))
-			return nil
+			return nil, nil
 		}
 	case *array.Time64Builder:
 		if v.Type() == variant.Time && bldr.Type().(*arrow.Time64Type).Unit == arrow.Microsecond {
 			bldr.Append(v.Value().(arrow.Time64))
-			return nil
+			return nil, nil
 		}
 	case *UUIDBuilder:
 		if v.Type() == variant.UUID {
 			bldr.Append(v.Value().(uuid.UUID))
-			return nil
+			return nil, nil
 		}
 	case *array.TimestampBuilder:
 		tsType := bldr.Type().(*arrow.TimestampType)
@@ -1628,10 +1669,10 @@ func (b *shreddedPrimitiveBuilder) tryTyped(v variant.Value) (residual []byte) {
 			switch tsType.Unit {
 			case arrow.Microsecond:
 				bldr.Append(v.Value().(arrow.Timestamp))
-				return nil
+				return nil, nil
 			case arrow.Nanosecond:
 				bldr.Append(v.Value().(arrow.Timestamp) * 1000)
-				return nil
+				return nil, nil
 			}
 		case variant.TimestampMicrosNTZ:
 			if tsType.TimeZone != "" {
@@ -1641,20 +1682,20 @@ func (b *shreddedPrimitiveBuilder) tryTyped(v variant.Value) (residual []byte) {
 			switch tsType.Unit {
 			case arrow.Microsecond:
 				bldr.Append(v.Value().(arrow.Timestamp))
-				return nil
+				return nil, nil
 			case arrow.Nanosecond:
 				bldr.Append(v.Value().(arrow.Timestamp) * 1000)
-				return nil
+				return nil, nil
 			}
 		case variant.TimestampNanos:
 			if tsType.TimeZone != "" && tsType.Unit == arrow.Nanosecond {
 				bldr.Append(v.Value().(arrow.Timestamp))
-				return nil
+				return nil, nil
 			}
 		case variant.TimestampNanosNTZ:
 			if tsType.TimeZone == "" && tsType.Unit == arrow.Nanosecond {
 				bldr.Append(v.Value().(arrow.Timestamp))
-				return nil
+				return nil, nil
 			}
 		}
 	case *array.Decimal32Builder:
@@ -1663,17 +1704,17 @@ func (b *shreddedPrimitiveBuilder) tryTyped(v variant.Value) (residual []byte) {
 		case variant.DecimalValue[decimal.Decimal32]:
 			if decimalCanFit(dt, val) {
 				bldr.Append(val.Value.(decimal.Decimal32))
-				return nil
+				return nil, nil
 			}
 		case variant.DecimalValue[decimal.Decimal64]:
 			if decimalCanFit(dt, val) {
 				bldr.Append(decimal.Decimal32(val.Value.(decimal.Decimal64)))
-				return nil
+				return nil, nil
 			}
 		case variant.DecimalValue[decimal.Decimal128]:
 			if decimalCanFit(dt, val) {
 				bldr.Append(decimal.Decimal32(val.Value.(decimal.Decimal128).LowBits()))
-				return nil
+				return nil, nil
 			}
 		}
 	case *array.Decimal64Builder:
@@ -1682,17 +1723,17 @@ func (b *shreddedPrimitiveBuilder) tryTyped(v variant.Value) (residual []byte) {
 		case variant.DecimalValue[decimal.Decimal32]:
 			if decimalCanFit(dt, val) {
 				bldr.Append(decimal.Decimal64(val.Value.(decimal.Decimal32)))
-				return nil
+				return nil, nil
 			}
 		case variant.DecimalValue[decimal.Decimal64]:
 			if decimalCanFit(dt, val) {
 				bldr.Append(val.Value.(decimal.Decimal64))
-				return nil
+				return nil, nil
 			}
 		case variant.DecimalValue[decimal.Decimal128]:
 			if decimalCanFit(dt, val) {
 				bldr.Append(decimal.Decimal64(val.Value.(decimal.Decimal128).LowBits()))
-				return nil
+				return nil, nil
 			}
 		}
 	case *array.Decimal128Builder:
@@ -1701,29 +1742,40 @@ func (b *shreddedPrimitiveBuilder) tryTyped(v variant.Value) (residual []byte) {
 		case variant.DecimalValue[decimal.Decimal32]:
 			if decimalCanFit(dt, val) {
 				bldr.Append(decimal.Decimal128FromI64(int64(val.Value.(decimal.Decimal32))))
-				return nil
+				return nil, nil
 			}
 		case variant.DecimalValue[decimal.Decimal64]:
 			if decimalCanFit(dt, val) {
 				bldr.Append(decimal.Decimal128FromI64(int64(val.Value.(decimal.Decimal64))))
-				return nil
+				return nil, nil
 			}
 		case variant.DecimalValue[decimal.Decimal128]:
 			if decimalCanFit(dt, val) {
 				bldr.Append(val.Value.(decimal.Decimal128))
-				return nil
+				return nil, nil
 			}
 		}
 	}
 
 	b.typedBldr.AppendNull()
-	return v.Bytes()
+	return v.Bytes(), nil
 }
 
 type shreddedFieldBuilder struct {
 	structBldr *array.StructBuilder
 	valueBldr  array.BinaryLikeBuilder
 	typedBldr  shreddedBuilder
+	required   bool
+}
+
+func (f shreddedFieldBuilder) appendMissing() {
+	f.structBldr.Append(true)
+	if f.valueBldr != nil {
+		f.valueBldr.AppendNull()
+	}
+	if f.typedBldr != nil {
+		f.typedBldr.AppendMissing()
+	}
 }
 
 type shreddedObjBuilder struct {
@@ -1735,16 +1787,14 @@ type shreddedObjBuilder struct {
 func (b *shreddedObjBuilder) AppendMissing() {
 	b.structBldr.AppendValues([]bool{false})
 	for _, fieldBldr := range b.fieldBuilders {
-		fieldBldr.structBldr.Append(true)
-		fieldBldr.valueBldr.AppendNull()
-		fieldBldr.typedBldr.AppendMissing()
+		fieldBldr.appendMissing()
 	}
 }
 
-func (b *shreddedObjBuilder) tryTyped(v variant.Value) (residual []byte) {
+func (b *shreddedObjBuilder) tryTyped(v variant.Value) (residual []byte, err error) {
 	if v.Type() != variant.Object {
 		b.AppendMissing()
-		return v.Bytes()
+		return v.Bytes(), nil
 	}
 
 	b.structBldr.Append(true)
@@ -1763,16 +1813,13 @@ func (b *shreddedObjBuilder) tryTyped(v variant.Value) (residual []byte) {
 			// field is not shredded, put it in the untyped value col
 			fields = append(fields, varbuilder.NextField(start, key))
 			if err := varbuilder.UnsafeAppendEncoded(val.Bytes()); err != nil {
-				panic(fmt.Sprintf("error appending field %s: %v", key, err))
+				return nil, fmt.Errorf("error appending field %s: %w", key, err)
 			}
 		} else {
 			fieldsFound[key] = struct{}{}
 			fieldBldr.structBldr.Append(true)
-			residual := fieldBldr.typedBldr.tryTyped(val)
-			if len(residual) > 0 {
-				fieldBldr.valueBldr.Append(residual)
-			} else {
-				fieldBldr.valueBldr.AppendNull()
+			if err := appendShredded(fieldBldr.typedBldr, fieldBldr.valueBldr, val, "field", key); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -1781,22 +1828,35 @@ func (b *shreddedObjBuilder) tryTyped(v variant.Value) (residual []byte) {
 		// set missing fields appropriately
 		for key, fieldBldr := range b.fieldBuilders {
 			if _, found := fieldsFound[key]; !found {
-				fieldBldr.structBldr.Append(true)
-				fieldBldr.valueBldr.AppendNull()
-				fieldBldr.typedBldr.AppendMissing()
+				if fieldBldr.required {
+					return nil, fmt.Errorf("variant builder: missing required field %q", key)
+				}
+				fieldBldr.appendMissing()
 			}
 		}
 	}
 
 	if len(fields) > 0 {
 		if err := varbuilder.FinishObject(start, fields); err != nil {
-			panic(fmt.Sprintf("error finishing object: %v", err))
+			return nil, fmt.Errorf("error finishing object: %w", err)
 		}
 
-		return varbuilder.BuildWithoutMeta()
+		return varbuilder.BuildWithoutMeta(), nil
 	}
 
-	return nil
+	return nil, nil
+}
+
+func shreddedChildBuilders(sb *array.StructBuilder, variantIdx, typedIdx int, schema variantSchema) (array.BinaryLikeBuilder, shreddedBuilder) {
+	var valueBldr array.BinaryLikeBuilder
+	if variantIdx != -1 {
+		valueBldr = sb.FieldBuilder(variantIdx).(array.BinaryLikeBuilder)
+	}
+	var typedBldr shreddedBuilder
+	if typedIdx != -1 {
+		typedBldr = createShreddedBuilder(schema, sb.FieldBuilder(typedIdx))
+	}
+	return valueBldr, typedBldr
 }
 
 func createShreddedBuilder(s variantSchema, typed array.Builder) shreddedBuilder {
@@ -1806,10 +1866,12 @@ func createShreddedBuilder(s variantSchema, typed array.Builder) shreddedBuilder
 		fieldBuilders := make(map[string]shreddedFieldBuilder)
 		for i, field := range s.fields {
 			fb := stBldr.FieldBuilder(i).(*array.StructBuilder)
+			valueBldr, typedBldr := shreddedChildBuilders(fb, field.variantIdx, field.typedIdx, field.schema)
 			fieldBuilders[field.fieldName] = shreddedFieldBuilder{
 				structBldr: fb,
-				valueBldr:  fb.FieldBuilder(field.variantIdx).(array.BinaryLikeBuilder),
-				typedBldr:  createShreddedBuilder(field.schema, fb.FieldBuilder(field.typedIdx)),
+				valueBldr:  valueBldr,
+				typedBldr:  typedBldr,
+				required:   field.required,
 			}
 		}
 		return &shreddedObjBuilder{
@@ -1819,12 +1881,13 @@ func createShreddedBuilder(s variantSchema, typed array.Builder) shreddedBuilder
 	case shreddedArraySchema:
 		listBldr := typed.(*array.ListBuilder)
 		elemBldr := listBldr.ValueBuilder().(*array.StructBuilder)
+		valueBldr, typedBldr := shreddedChildBuilders(elemBldr, s.elemVariantIdx, s.elemTypedIdx, s.elemSchema)
 
 		return &shreddedArrayBuilder{
 			listBldr:  listBldr,
 			elemBldr:  elemBldr,
-			valueBldr: elemBldr.FieldBuilder(s.elemVariantIdx).(array.BinaryLikeBuilder),
-			typedBldr: createShreddedBuilder(s.elemSchema, elemBldr.FieldBuilder(s.elemTypedIdx)),
+			valueBldr: valueBldr,
+			typedBldr: typedBldr,
 		}
 	case shreddedPrimitiveSchema:
 		return &shreddedPrimitiveBuilder{typedBldr: typed}

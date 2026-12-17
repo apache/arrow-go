@@ -2444,6 +2444,43 @@ func (c *CastSuite) buildInt32Dictionary(values arrow.Array, indices []int32, va
 	return da
 }
 
+func (c *CastSuite) TestCastListOfDictionaryToStringView() {
+	ctx := compute.WithAllocator(context.Background(), c.mem)
+	a, b := strings.Repeat("a", 96), strings.Repeat("b", 96)
+	builder := array.NewStringViewBuilder(c.mem)
+	defer builder.Release()
+	builder.SetBlockSize(128)
+	builder.Append(a)
+	builder.Append(b)
+	values := builder.NewArray()
+	defer values.Release()
+	c.Require().Len(values.Data().Buffers(), 4)
+
+	// The dictionary has two buffers, but its unpacked views need four.
+	// Slice off the first list so the cast must also shift the offsets.
+	dict := c.buildInt32Dictionary(values, []int32{0, 1, 0}, nil)
+	defer dict.Release()
+	offsets := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1, 3}))
+	defer offsets.Release()
+	data := array.NewData(arrow.ListOf(dict.DataType()), 1, []*memory.Buffer{nil, offsets},
+		[]arrow.ArrayData{dict.Data()}, 0, 1)
+	defer data.Release()
+	in := array.NewListData(data)
+	defer in.Release()
+
+	out, err := compute.CastArray(ctx, in, compute.SafeCastOptions(arrow.ListOf(arrow.BinaryTypes.StringView)))
+	c.Require().NoError(err)
+	defer out.Release()
+	list := out.(*array.List)
+	c.Equal([]int32{0, 2}, list.Offsets())
+	child := list.ListValues().(*array.StringView)
+	c.Require().Len(child.Data().Buffers(), 4)
+	c.Same(values.Data().Buffers()[2], child.Data().Buffers()[2])
+	c.Same(values.Data().Buffers()[3], child.Data().Buffers()[3])
+	c.Equal(b, child.Value(0))
+	c.Equal(a, child.Value(1))
+}
+
 // TestViewDictionaryUnpackCast verifies that a cast whose input is a
 // dictionary with string_view or binary_view values is handled directly
 // by the view-aware unpacker rather than unpackDictionary's TakeArray

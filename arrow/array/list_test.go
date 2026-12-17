@@ -18,12 +18,14 @@ package array_test
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestListArray(t *testing.T) {
@@ -859,6 +861,34 @@ func TestRangeOfValuesUsed(t *testing.T) {
 			} else {
 				assert.Equal(t, 9, len)
 			}
+
+			// Sliced array must only consider the logical rows, not values
+			// referenced by rows outside the slice.
+			full, _, err := array.FromJSON(pool, tt.dt, strings.NewReader(
+				`[[1,2],[3,4,5],[6,7],[8],[9,10]]`))
+			require.NoError(t, err)
+			defer full.Release()
+			sliced := array.NewSlice(full, 1, 3)
+			defer sliced.Release()
+			offset, len = array.RangeOfValuesUsed(sliced.(array.VarLenListLike))
+			assert.Equal(t, 2, offset)
+			assert.Equal(t, 5, len)
 		})
 	}
+}
+
+func TestRangeOfValuesUsedSlicedMap(t *testing.T) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(t, 0)
+
+	dt := arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32)
+	full, _, err := array.FromJSON(pool, dt, strings.NewReader(
+		`[[{"key":"a","value":1}],[{"key":"b","value":2},{"key":"c","value":3}],[{"key":"d","value":4}]]`))
+	require.NoError(t, err)
+	defer full.Release()
+	sliced := array.NewSlice(full, 1, 2)
+	defer sliced.Release()
+	offset, length := array.RangeOfValuesUsed(sliced.(array.VarLenListLike))
+	assert.Equal(t, 1, offset)
+	assert.Equal(t, 2, length)
 }

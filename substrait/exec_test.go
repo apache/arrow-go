@@ -869,6 +869,9 @@ func TestFieldRefTypeMismatchReleases(t *testing.T) {
 		{"nested", structOf(arrow.BinaryTypes.String), structOf(arrow.PrimitiveTypes.Int32),
 			`[{"col": {"a": 1}}, {"col": {"a": 2}}]`, []any{"col", "a"},
 			"referenced field .field(0).field(0) was int32"},
+		{"struct", structOf(arrow.BinaryTypes.String), structOf(arrow.PrimitiveTypes.Int32),
+			`[{"col": {"a": 1}}, {"col": {"a": 2}}]`, []any{"col"},
+			"referenced field .field(0) was struct<a: int32 nullable>"},
 	}
 
 	for _, tt := range tests {
@@ -1628,6 +1631,62 @@ func TestStartsWithExpr(t *testing.T) {
 			require.NoError(t, err)
 			defer expected.Release()
 			assertEqual(t, expected, result)
+		})
+	}
+}
+
+// Substrait types have no field names, so the type a field reference expects
+// names struct fields "1", "2" and so on. A reference to a column whose type
+// holds a struct must still match the column.
+func TestFieldRefNestedTypeIgnoresFieldNames(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	st := arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true})
+	tests := []struct {
+		name string
+		typ  arrow.DataType
+		json string
+	}{
+		{"struct", st, `[{"col": {"a": 1}}, {"col": {"a": null}}, {"col": null}]`},
+		{"list of struct", arrow.ListOf(st), `[{"col": [{"a": 1}]}, {"col": []}, {"col": null}]`},
+		{"map with struct value", arrow.MapOf(arrow.BinaryTypes.String, st),
+			`[{"col": [{"key": "k", "value": {"a": 1}}]}, {"col": []}, {"col": null}]`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc := arrow.NewSchema([]arrow.Field{{Name: "col", Type: tt.typ, Nullable: true}}, nil)
+			rec, _, err := array.RecordFromJSON(mem, sc, strings.NewReader(tt.json))
+			require.NoError(t, err)
+			defer rec.Release()
+			input := compute.NewDatumWithoutOwning(rec)
+
+			bldr := substrait.NewExprBuilder(extSet)
+			require.NoError(t, bldr.SetInputSchema(sc))
+			ctx := substrait.WithExtensionIDSet(compute.WithAllocator(context.Background(), mem), extSet)
+
+			ex, err := bldr.FieldRef("col").BuildExpr()
+			require.NoError(t, err)
+			result, err := substrait.ExecuteScalarExpression(ctx, sc, ex, input)
+			require.NoError(t, err)
+			assertEqual(t, rec.Column(0), result)
+			result.Release()
+
+			for _, c := range []struct{ fn, expected string }{
+				{"is_null", `[false, false, true]`},
+				{"is_not_null", `[true, true, false]`},
+			} {
+				ex, err := bldr.MustCallScalar(c.fn, nil, bldr.FieldRef("col")).BuildExpr()
+				require.NoError(t, err)
+				result, err := substrait.ExecuteScalarExpression(ctx, sc, ex, input)
+				require.NoError(t, err)
+				expected, _, err := array.FromJSON(mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(c.expected))
+				require.NoError(t, err)
+				assertEqual(t, expected, result)
+				expected.Release()
+				result.Release()
+			}
 		})
 	}
 }

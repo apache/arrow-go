@@ -557,6 +557,7 @@ func (b *BinaryViewBuilder) init(capacity int) {
 	b.data = memory.NewResizableBuffer(b.mem)
 	bytesN := arrow.ViewHeaderTraits.BytesRequired(capacity)
 	b.data.Resize(bytesN)
+	clear(b.data.Bytes())
 	b.rawData = arrow.ViewHeaderTraits.CastFromBytes(b.data.Bytes())
 }
 
@@ -571,9 +572,18 @@ func (b *BinaryViewBuilder) Resize(n int) {
 		return
 	}
 
+	oldLen := b.length
 	b.resize(nbuild, b.init)
-	b.data.Resize(arrow.ViewHeaderTraits.BytesRequired(n))
+	oldBytes := b.data.Len()
+	newBytes := arrow.ViewHeaderTraits.BytesRequired(n)
+	b.data.Resize(newBytes)
+	if newBytes > oldBytes {
+		clear(b.data.Bytes()[oldBytes:])
+	}
 	b.rawData = arrow.ViewHeaderTraits.CastFromBytes(b.data.Bytes())
+	if b.length < oldLen {
+		clear(b.rawData[b.length:min(oldLen, len(b.rawData))])
+	}
 }
 
 func checkBinaryViewValueSize(length int64) {

@@ -1236,3 +1236,38 @@ func TestDecimal128FromBigInt(t *testing.T) {
 		})
 	}
 }
+
+func TestDecimal32And64ToString(t *testing.T) {
+	tests := []struct {
+		scale int32
+		v32   decimal.Decimal32
+		v64   decimal.Decimal64
+		want  string
+	}{
+		{0, 0, 0, "0"},
+		{3, 0, 0, "0.000"},
+		{-3, 0, 0, "0"},
+		{2, 12345, 12345, "123.45"},
+		{2, -12345, -12345, "-123.45"},
+		{5, 12345, 12345, "0.12345"},
+		{-2, 12345, 12345, "1234500"},
+		{-2, -12345, -12345, "-1234500"},
+		{9, 2147483647, 2147483647, "2.147483647"},
+		{9, -2147483648, -2147483648, "-2.147483648"},
+		{0, 12345, 12345, "12345"},
+	}
+	for _, tt := range tests {
+		if got := tt.v32.ToString(tt.scale); got != tt.want {
+			t.Errorf("Decimal32(%d).ToString(%d) = %q, want %q", tt.v32, tt.scale, got, tt.want)
+		}
+		if got := tt.v64.ToString(tt.scale); got != tt.want {
+			t.Errorf("Decimal64(%d).ToString(%d) = %q, want %q", tt.v64, tt.scale, got, tt.want)
+		}
+	}
+	if got := decimal.Decimal64(-9223372036854775808).ToString(18); got != "-9.223372036854775808" {
+		t.Errorf("Decimal64 min ToString(18) = %q", got)
+	}
+	if got := decimal.Decimal64(9223372036854775807).ToString(0); got != "9223372036854775807" {
+		t.Errorf("Decimal64 max ToString(0) = %q", got)
+	}
+}

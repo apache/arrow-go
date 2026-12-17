@@ -30,11 +30,11 @@ const (
 func FromLE[T uint16 | uint32 | uint64](x T) T {
 	switch v := any(x).(type) {
 	case uint16:
-		return T(bits.Reverse16(v))
+		return T(bits.ReverseBytes16(v))
 	case uint32:
-		return T(bits.Reverse32(v))
+		return T(bits.ReverseBytes32(v))
 	case uint64:
-		return T(bits.Reverse64(v))
+		return T(bits.ReverseBytes64(v))
 	}
 	return x
 }

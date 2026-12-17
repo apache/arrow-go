@@ -454,14 +454,9 @@ func ScalarBinaryBinaryArgsBoolOut(itrFn func(*exec.ArraySpan) exec.ArrayIter[[]
 	}
 }
 
-// SizeOf determines the size in number of bytes for an integer
-// based on the generic value in a way that the compiler should
-// be able to easily evaluate and create as a constant.
+// SizeOf returns the width of T in bytes.
 func SizeOf[T constraints.Integer]() uint {
-	x := uint16(1 << 8)
-	y := uint32(2 << 16)
-	z := uint64(4 << 32)
-	return 1 + uint(T(x))>>8 + uint(T(y))>>16 + uint(T(z))>>32
+	return uint(unsafe.Sizeof(T(0)))
 }
 
 // MinOf returns the minimum value for a given type since there is not
