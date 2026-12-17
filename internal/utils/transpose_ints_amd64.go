@@ -17,10 +17,13 @@
 // limitations under the License.
 
 //go:build !noasm
+// +build !noasm
 
 package utils
 
 import (
+	"unsafe"
+
 	"golang.org/x/sys/cpu"
 )
 
@@ -98,154 +101,420 @@ var (
 	TransposeUint64Uint64 func([]uint64, []uint64, []int32)
 )
 
+//go:noescape
+func _transpose_int8_uint8_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_int8_uint16_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_int8_uint32_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_int8_uint64_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint8_uint8_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint8_uint16_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint8_uint32_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint8_uint64_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_int16_uint8_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_int16_uint16_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_int16_uint32_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_int16_uint64_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint16_uint8_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint16_uint16_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint16_uint32_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint16_uint64_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_int32_uint8_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_int32_uint16_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_int32_uint32_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_int32_uint64_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint32_uint8_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint32_uint16_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint32_uint32_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint32_uint64_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint64_uint8_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint64_uint16_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint64_uint32_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+//go:noescape
+func _transpose_uint64_uint64_amd64(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+
+func transposeInt8Int8Asm(src []int8, dest []int8, transposeMap []int32) {
+	_transpose_int8_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt8Uint8Asm(src []int8, dest []uint8, transposeMap []int32) {
+	_transpose_int8_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt8Int16Asm(src []int8, dest []int16, transposeMap []int32) {
+	_transpose_int8_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt8Uint16Asm(src []int8, dest []uint16, transposeMap []int32) {
+	_transpose_int8_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt8Int32Asm(src []int8, dest []int32, transposeMap []int32) {
+	_transpose_int8_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt8Uint32Asm(src []int8, dest []uint32, transposeMap []int32) {
+	_transpose_int8_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt8Int64Asm(src []int8, dest []int64, transposeMap []int32) {
+	_transpose_int8_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt8Uint64Asm(src []int8, dest []uint64, transposeMap []int32) {
+	_transpose_int8_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint8Int8Asm(src []uint8, dest []int8, transposeMap []int32) {
+	_transpose_uint8_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint8Uint8Asm(src []uint8, dest []uint8, transposeMap []int32) {
+	_transpose_uint8_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint8Int16Asm(src []uint8, dest []int16, transposeMap []int32) {
+	_transpose_uint8_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint8Uint16Asm(src []uint8, dest []uint16, transposeMap []int32) {
+	_transpose_uint8_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint8Int32Asm(src []uint8, dest []int32, transposeMap []int32) {
+	_transpose_uint8_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint8Uint32Asm(src []uint8, dest []uint32, transposeMap []int32) {
+	_transpose_uint8_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint8Int64Asm(src []uint8, dest []int64, transposeMap []int32) {
+	_transpose_uint8_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint8Uint64Asm(src []uint8, dest []uint64, transposeMap []int32) {
+	_transpose_uint8_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt16Int8Asm(src []int16, dest []int8, transposeMap []int32) {
+	_transpose_int16_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt16Uint8Asm(src []int16, dest []uint8, transposeMap []int32) {
+	_transpose_int16_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt16Int16Asm(src []int16, dest []int16, transposeMap []int32) {
+	_transpose_int16_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt16Uint16Asm(src []int16, dest []uint16, transposeMap []int32) {
+	_transpose_int16_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt16Int32Asm(src []int16, dest []int32, transposeMap []int32) {
+	_transpose_int16_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt16Uint32Asm(src []int16, dest []uint32, transposeMap []int32) {
+	_transpose_int16_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt16Int64Asm(src []int16, dest []int64, transposeMap []int32) {
+	_transpose_int16_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt16Uint64Asm(src []int16, dest []uint64, transposeMap []int32) {
+	_transpose_int16_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint16Int8Asm(src []uint16, dest []int8, transposeMap []int32) {
+	_transpose_uint16_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint16Uint8Asm(src []uint16, dest []uint8, transposeMap []int32) {
+	_transpose_uint16_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint16Int16Asm(src []uint16, dest []int16, transposeMap []int32) {
+	_transpose_uint16_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint16Uint16Asm(src []uint16, dest []uint16, transposeMap []int32) {
+	_transpose_uint16_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint16Int32Asm(src []uint16, dest []int32, transposeMap []int32) {
+	_transpose_uint16_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint16Uint32Asm(src []uint16, dest []uint32, transposeMap []int32) {
+	_transpose_uint16_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint16Int64Asm(src []uint16, dest []int64, transposeMap []int32) {
+	_transpose_uint16_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint16Uint64Asm(src []uint16, dest []uint64, transposeMap []int32) {
+	_transpose_uint16_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt32Int8Asm(src []int32, dest []int8, transposeMap []int32) {
+	_transpose_int32_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt32Uint8Asm(src []int32, dest []uint8, transposeMap []int32) {
+	_transpose_int32_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt32Int16Asm(src []int32, dest []int16, transposeMap []int32) {
+	_transpose_int32_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt32Uint16Asm(src []int32, dest []uint16, transposeMap []int32) {
+	_transpose_int32_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt32Int32Asm(src []int32, dest []int32, transposeMap []int32) {
+	_transpose_int32_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt32Uint32Asm(src []int32, dest []uint32, transposeMap []int32) {
+	_transpose_int32_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt32Int64Asm(src []int32, dest []int64, transposeMap []int32) {
+	_transpose_int32_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt32Uint64Asm(src []int32, dest []uint64, transposeMap []int32) {
+	_transpose_int32_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint32Int8Asm(src []uint32, dest []int8, transposeMap []int32) {
+	_transpose_uint32_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint32Uint8Asm(src []uint32, dest []uint8, transposeMap []int32) {
+	_transpose_uint32_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint32Int16Asm(src []uint32, dest []int16, transposeMap []int32) {
+	_transpose_uint32_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint32Uint16Asm(src []uint32, dest []uint16, transposeMap []int32) {
+	_transpose_uint32_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint32Int32Asm(src []uint32, dest []int32, transposeMap []int32) {
+	_transpose_uint32_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint32Uint32Asm(src []uint32, dest []uint32, transposeMap []int32) {
+	_transpose_uint32_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint32Int64Asm(src []uint32, dest []int64, transposeMap []int32) {
+	_transpose_uint32_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint32Uint64Asm(src []uint32, dest []uint64, transposeMap []int32) {
+	_transpose_uint32_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt64Int8Asm(src []int64, dest []int8, transposeMap []int32) {
+	_transpose_uint64_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt64Uint8Asm(src []int64, dest []uint8, transposeMap []int32) {
+	_transpose_uint64_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt64Int16Asm(src []int64, dest []int16, transposeMap []int32) {
+	_transpose_uint64_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt64Uint16Asm(src []int64, dest []uint16, transposeMap []int32) {
+	_transpose_uint64_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt64Int32Asm(src []int64, dest []int32, transposeMap []int32) {
+	_transpose_uint64_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt64Uint32Asm(src []int64, dest []uint32, transposeMap []int32) {
+	_transpose_uint64_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt64Int64Asm(src []int64, dest []int64, transposeMap []int32) {
+	_transpose_uint64_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeInt64Uint64Asm(src []int64, dest []uint64, transposeMap []int32) {
+	_transpose_uint64_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint64Int8Asm(src []uint64, dest []int8, transposeMap []int32) {
+	_transpose_uint64_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint64Uint8Asm(src []uint64, dest []uint8, transposeMap []int32) {
+	_transpose_uint64_uint8_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint64Int16Asm(src []uint64, dest []int16, transposeMap []int32) {
+	_transpose_uint64_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint64Uint16Asm(src []uint64, dest []uint16, transposeMap []int32) {
+	_transpose_uint64_uint16_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint64Int32Asm(src []uint64, dest []int32, transposeMap []int32) {
+	_transpose_uint64_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint64Uint32Asm(src []uint64, dest []uint32, transposeMap []int32) {
+	_transpose_uint64_uint32_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint64Int64Asm(src []uint64, dest []int64, transposeMap []int32) {
+	_transpose_uint64_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
+func transposeUint64Uint64Asm(src []uint64, dest []uint64, transposeMap []int32) {
+	_transpose_uint64_uint64_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+
 func init() {
-	if cpu.X86.HasAVX2 {
+	if cpu.X86.HasSSE42 {
 
-		TransposeInt8Int8 = transposeInt8Int8avx2
-		TransposeInt8Uint8 = transposeInt8Uint8avx2
-		TransposeInt8Int16 = transposeInt8Int16avx2
-		TransposeInt8Uint16 = transposeInt8Uint16avx2
-		TransposeInt8Int32 = transposeInt8Int32avx2
-		TransposeInt8Uint32 = transposeInt8Uint32avx2
-		TransposeInt8Int64 = transposeInt8Int64avx2
-		TransposeInt8Uint64 = transposeInt8Uint64avx2
+		TransposeInt8Int8 = transposeInt8Int8Asm
+		TransposeInt8Uint8 = transposeInt8Uint8Asm
+		TransposeInt8Int16 = transposeInt8Int16Asm
+		TransposeInt8Uint16 = transposeInt8Uint16Asm
+		TransposeInt8Int32 = transposeInt8Int32Asm
+		TransposeInt8Uint32 = transposeInt8Uint32Asm
+		TransposeInt8Int64 = transposeInt8Int64Asm
+		TransposeInt8Uint64 = transposeInt8Uint64Asm
 
-		TransposeUint8Int8 = transposeUint8Int8avx2
-		TransposeUint8Uint8 = transposeUint8Uint8avx2
-		TransposeUint8Int16 = transposeUint8Int16avx2
-		TransposeUint8Uint16 = transposeUint8Uint16avx2
-		TransposeUint8Int32 = transposeUint8Int32avx2
-		TransposeUint8Uint32 = transposeUint8Uint32avx2
-		TransposeUint8Int64 = transposeUint8Int64avx2
-		TransposeUint8Uint64 = transposeUint8Uint64avx2
+		TransposeUint8Int8 = transposeUint8Int8Asm
+		TransposeUint8Uint8 = transposeUint8Uint8Asm
+		TransposeUint8Int16 = transposeUint8Int16Asm
+		TransposeUint8Uint16 = transposeUint8Uint16Asm
+		TransposeUint8Int32 = transposeUint8Int32Asm
+		TransposeUint8Uint32 = transposeUint8Uint32Asm
+		TransposeUint8Int64 = transposeUint8Int64Asm
+		TransposeUint8Uint64 = transposeUint8Uint64Asm
 
-		TransposeInt16Int8 = transposeInt16Int8avx2
-		TransposeInt16Uint8 = transposeInt16Uint8avx2
-		TransposeInt16Int16 = transposeInt16Int16avx2
-		TransposeInt16Uint16 = transposeInt16Uint16avx2
-		TransposeInt16Int32 = transposeInt16Int32avx2
-		TransposeInt16Uint32 = transposeInt16Uint32avx2
-		TransposeInt16Int64 = transposeInt16Int64avx2
-		TransposeInt16Uint64 = transposeInt16Uint64avx2
+		TransposeInt16Int8 = transposeInt16Int8Asm
+		TransposeInt16Uint8 = transposeInt16Uint8Asm
+		TransposeInt16Int16 = transposeInt16Int16Asm
+		TransposeInt16Uint16 = transposeInt16Uint16Asm
+		TransposeInt16Int32 = transposeInt16Int32Asm
+		TransposeInt16Uint32 = transposeInt16Uint32Asm
+		TransposeInt16Int64 = transposeInt16Int64Asm
+		TransposeInt16Uint64 = transposeInt16Uint64Asm
 
-		TransposeUint16Int8 = transposeUint16Int8avx2
-		TransposeUint16Uint8 = transposeUint16Uint8avx2
-		TransposeUint16Int16 = transposeUint16Int16avx2
-		TransposeUint16Uint16 = transposeUint16Uint16avx2
-		TransposeUint16Int32 = transposeUint16Int32avx2
-		TransposeUint16Uint32 = transposeUint16Uint32avx2
-		TransposeUint16Int64 = transposeUint16Int64avx2
-		TransposeUint16Uint64 = transposeUint16Uint64avx2
+		TransposeUint16Int8 = transposeUint16Int8Asm
+		TransposeUint16Uint8 = transposeUint16Uint8Asm
+		TransposeUint16Int16 = transposeUint16Int16Asm
+		TransposeUint16Uint16 = transposeUint16Uint16Asm
+		TransposeUint16Int32 = transposeUint16Int32Asm
+		TransposeUint16Uint32 = transposeUint16Uint32Asm
+		TransposeUint16Int64 = transposeUint16Int64Asm
+		TransposeUint16Uint64 = transposeUint16Uint64Asm
 
-		TransposeInt32Int8 = transposeInt32Int8avx2
-		TransposeInt32Uint8 = transposeInt32Uint8avx2
-		TransposeInt32Int16 = transposeInt32Int16avx2
-		TransposeInt32Uint16 = transposeInt32Uint16avx2
-		TransposeInt32Int32 = transposeInt32Int32avx2
-		TransposeInt32Uint32 = transposeInt32Uint32avx2
-		TransposeInt32Int64 = transposeInt32Int64avx2
-		TransposeInt32Uint64 = transposeInt32Uint64avx2
+		TransposeInt32Int8 = transposeInt32Int8Asm
+		TransposeInt32Uint8 = transposeInt32Uint8Asm
+		TransposeInt32Int16 = transposeInt32Int16Asm
+		TransposeInt32Uint16 = transposeInt32Uint16Asm
+		TransposeInt32Int32 = transposeInt32Int32Asm
+		TransposeInt32Uint32 = transposeInt32Uint32Asm
+		TransposeInt32Int64 = transposeInt32Int64Asm
+		TransposeInt32Uint64 = transposeInt32Uint64Asm
 
-		TransposeUint32Int8 = transposeUint32Int8avx2
-		TransposeUint32Uint8 = transposeUint32Uint8avx2
-		TransposeUint32Int16 = transposeUint32Int16avx2
-		TransposeUint32Uint16 = transposeUint32Uint16avx2
-		TransposeUint32Int32 = transposeUint32Int32avx2
-		TransposeUint32Uint32 = transposeUint32Uint32avx2
-		TransposeUint32Int64 = transposeUint32Int64avx2
-		TransposeUint32Uint64 = transposeUint32Uint64avx2
+		TransposeUint32Int8 = transposeUint32Int8Asm
+		TransposeUint32Uint8 = transposeUint32Uint8Asm
+		TransposeUint32Int16 = transposeUint32Int16Asm
+		TransposeUint32Uint16 = transposeUint32Uint16Asm
+		TransposeUint32Int32 = transposeUint32Int32Asm
+		TransposeUint32Uint32 = transposeUint32Uint32Asm
+		TransposeUint32Int64 = transposeUint32Int64Asm
+		TransposeUint32Uint64 = transposeUint32Uint64Asm
 
-		TransposeInt64Int8 = transposeInt64Int8avx2
-		TransposeInt64Uint8 = transposeInt64Uint8avx2
-		TransposeInt64Int16 = transposeInt64Int16avx2
-		TransposeInt64Uint16 = transposeInt64Uint16avx2
-		TransposeInt64Int32 = transposeInt64Int32avx2
-		TransposeInt64Uint32 = transposeInt64Uint32avx2
-		TransposeInt64Int64 = transposeInt64Int64avx2
-		TransposeInt64Uint64 = transposeInt64Uint64avx2
+		TransposeInt64Int8 = transposeInt64Int8Asm
+		TransposeInt64Uint8 = transposeInt64Uint8Asm
+		TransposeInt64Int16 = transposeInt64Int16Asm
+		TransposeInt64Uint16 = transposeInt64Uint16Asm
+		TransposeInt64Int32 = transposeInt64Int32Asm
+		TransposeInt64Uint32 = transposeInt64Uint32Asm
+		TransposeInt64Int64 = transposeInt64Int64Asm
+		TransposeInt64Uint64 = transposeInt64Uint64Asm
 
-		TransposeUint64Int8 = transposeUint64Int8avx2
-		TransposeUint64Uint8 = transposeUint64Uint8avx2
-		TransposeUint64Int16 = transposeUint64Int16avx2
-		TransposeUint64Uint16 = transposeUint64Uint16avx2
-		TransposeUint64Int32 = transposeUint64Int32avx2
-		TransposeUint64Uint32 = transposeUint64Uint32avx2
-		TransposeUint64Int64 = transposeUint64Int64avx2
-		TransposeUint64Uint64 = transposeUint64Uint64avx2
-
-	} else if cpu.X86.HasSSE42 {
-
-		TransposeInt8Int8 = transposeInt8Int8sse4
-		TransposeInt8Uint8 = transposeInt8Uint8sse4
-		TransposeInt8Int16 = transposeInt8Int16sse4
-		TransposeInt8Uint16 = transposeInt8Uint16sse4
-		TransposeInt8Int32 = transposeInt8Int32sse4
-		TransposeInt8Uint32 = transposeInt8Uint32sse4
-		TransposeInt8Int64 = transposeInt8Int64sse4
-		TransposeInt8Uint64 = transposeInt8Uint64sse4
-
-		TransposeUint8Int8 = transposeUint8Int8sse4
-		TransposeUint8Uint8 = transposeUint8Uint8sse4
-		TransposeUint8Int16 = transposeUint8Int16sse4
-		TransposeUint8Uint16 = transposeUint8Uint16sse4
-		TransposeUint8Int32 = transposeUint8Int32sse4
-		TransposeUint8Uint32 = transposeUint8Uint32sse4
-		TransposeUint8Int64 = transposeUint8Int64sse4
-		TransposeUint8Uint64 = transposeUint8Uint64sse4
-
-		TransposeInt16Int8 = transposeInt16Int8sse4
-		TransposeInt16Uint8 = transposeInt16Uint8sse4
-		TransposeInt16Int16 = transposeInt16Int16sse4
-		TransposeInt16Uint16 = transposeInt16Uint16sse4
-		TransposeInt16Int32 = transposeInt16Int32sse4
-		TransposeInt16Uint32 = transposeInt16Uint32sse4
-		TransposeInt16Int64 = transposeInt16Int64sse4
-		TransposeInt16Uint64 = transposeInt16Uint64sse4
-
-		TransposeUint16Int8 = transposeUint16Int8sse4
-		TransposeUint16Uint8 = transposeUint16Uint8sse4
-		TransposeUint16Int16 = transposeUint16Int16sse4
-		TransposeUint16Uint16 = transposeUint16Uint16sse4
-		TransposeUint16Int32 = transposeUint16Int32sse4
-		TransposeUint16Uint32 = transposeUint16Uint32sse4
-		TransposeUint16Int64 = transposeUint16Int64sse4
-		TransposeUint16Uint64 = transposeUint16Uint64sse4
-
-		TransposeInt32Int8 = transposeInt32Int8sse4
-		TransposeInt32Uint8 = transposeInt32Uint8sse4
-		TransposeInt32Int16 = transposeInt32Int16sse4
-		TransposeInt32Uint16 = transposeInt32Uint16sse4
-		TransposeInt32Int32 = transposeInt32Int32sse4
-		TransposeInt32Uint32 = transposeInt32Uint32sse4
-		TransposeInt32Int64 = transposeInt32Int64sse4
-		TransposeInt32Uint64 = transposeInt32Uint64sse4
-
-		TransposeUint32Int8 = transposeUint32Int8sse4
-		TransposeUint32Uint8 = transposeUint32Uint8sse4
-		TransposeUint32Int16 = transposeUint32Int16sse4
-		TransposeUint32Uint16 = transposeUint32Uint16sse4
-		TransposeUint32Int32 = transposeUint32Int32sse4
-		TransposeUint32Uint32 = transposeUint32Uint32sse4
-		TransposeUint32Int64 = transposeUint32Int64sse4
-		TransposeUint32Uint64 = transposeUint32Uint64sse4
-
-		TransposeInt64Int8 = transposeInt64Int8sse4
-		TransposeInt64Uint8 = transposeInt64Uint8sse4
-		TransposeInt64Int16 = transposeInt64Int16sse4
-		TransposeInt64Uint16 = transposeInt64Uint16sse4
-		TransposeInt64Int32 = transposeInt64Int32sse4
-		TransposeInt64Uint32 = transposeInt64Uint32sse4
-		TransposeInt64Int64 = transposeInt64Int64sse4
-		TransposeInt64Uint64 = transposeInt64Uint64sse4
-
-		TransposeUint64Int8 = transposeUint64Int8sse4
-		TransposeUint64Uint8 = transposeUint64Uint8sse4
-		TransposeUint64Int16 = transposeUint64Int16sse4
-		TransposeUint64Uint16 = transposeUint64Uint16sse4
-		TransposeUint64Int32 = transposeUint64Int32sse4
-		TransposeUint64Uint32 = transposeUint64Uint32sse4
-		TransposeUint64Int64 = transposeUint64Int64sse4
-		TransposeUint64Uint64 = transposeUint64Uint64sse4
+		TransposeUint64Int8 = transposeUint64Int8Asm
+		TransposeUint64Uint8 = transposeUint64Uint8Asm
+		TransposeUint64Int16 = transposeUint64Int16Asm
+		TransposeUint64Uint16 = transposeUint64Uint16Asm
+		TransposeUint64Int32 = transposeUint64Int32Asm
+		TransposeUint64Uint32 = transposeUint64Uint32Asm
+		TransposeUint64Int64 = transposeUint64Int64Asm
+		TransposeUint64Uint64 = transposeUint64Uint64Asm
 
 	} else {
 
