@@ -713,6 +713,15 @@ func WithBloomFilterNDVPath(path ColumnPath, ndv int64) WriterProperty {
 	return WithBloomFilterNDVFor(path.String(), ndv)
 }
 
+// WithZstdPerFile enables isolated state when writing with the built-in zstd
+// codec inside testing/synctest bubbles. It is disabled by default.
+// Set it before NewParquetWriter; state lives while the writer is reachable, even
+// after Close, and a writer must not be shared across synctest bubbles.
+// Dependent row-group, column or page writers and checked-out streams can also retain the state.
+func WithZstdPerFile(enabled bool) WriterProperty {
+	return func(c *writerPropConfig) { c.wr.zstdPerFile = enabled }
+}
+
 // WriterProperties is the collection of properties to use for writing a parquet file. The values are
 // read only once it has been constructed.
 type WriterProperties struct {
@@ -727,6 +736,7 @@ type WriterProperties struct {
 	rootName            string
 	rootRepetition      Repetition
 	storeDecimalAsInt   bool
+	zstdPerFile         bool
 	maxBloomFilterBytes int64
 	cdcEnabled          bool
 	cdcOpts             CDCOptions
@@ -738,6 +748,9 @@ type WriterProperties struct {
 
 	columnChunkBoundsObserver func(ColumnChunkBounds)
 }
+
+// ZstdPerFile reports whether per-file zstd state is enabled.
+func (w *WriterProperties) ZstdPerFile() bool { return w.zstdPerFile }
 
 func defaultWriterProperties() *WriterProperties {
 	return &WriterProperties{

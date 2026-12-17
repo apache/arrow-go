@@ -29,6 +29,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
+	"github.com/apache/arrow-go/v18/parquet/internal/zstdscope"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 )
 
@@ -59,7 +60,8 @@ type Reader struct {
 
 	bufferPool sync.Pool
 
-	chunkCache *chunkCache
+	chunkCache chunkCache
+	zstd       *zstdscope.Scope
 }
 
 type ReadOption func(*Reader)
@@ -118,8 +120,7 @@ func newParquetReaderFromFile(source readerAtSeekerCloser, opts ...ReadOption) (
 // option can be used to provide a FileMetaData object rather than reading the file metadata from the file.
 func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, error) {
 	f := &Reader{
-		r:          r,
-		chunkCache: &chunkCache{},
+		r: r,
 	}
 	for _, o := range opts {
 		o(f)
@@ -127,6 +128,9 @@ func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, er
 
 	if f.props == nil {
 		f.props = parquet.NewReaderProperties(memory.NewGoAllocator())
+	}
+	if f.props.ZstdPerFile {
+		f.zstd = zstdscope.New()
 	}
 	f.bufferPool = sync.Pool{
 		New: func() interface{} {
@@ -359,7 +363,8 @@ func (f *Reader) RowGroup(i int) *RowGroupReader {
 		sourceSize:      f.sourceSize,
 		r:               f.r,
 		fileDecryptor:   f.fileDecryptor,
-		chunkCache:      f.chunkCache,
+		chunkCache:      &f.chunkCache,
+		zstd:            f.zstd,
 		bufferPool:      &f.bufferPool,
 		pageIndexReader: f.pageIndexReader,
 		// don't pre-emptively initialize the row group page index reader
