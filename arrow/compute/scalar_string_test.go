@@ -64,6 +64,7 @@ func BenchmarkStringViewKernels(b *testing.B) {
 				{"starts_with", &compute.MatchSubstringOptions{Pattern: "abcdef"}},
 				{"match_substring", &compute.MatchSubstringOptions{Pattern: "cdefgh"}},
 				{"utf8_length", nil},
+				{"binary_length", nil},
 			} {
 				b.Run(fn.name, func(b *testing.B) {
 					b.ReportAllocs()
