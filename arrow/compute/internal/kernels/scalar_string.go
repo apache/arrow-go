@@ -416,14 +416,18 @@ func utf8LengthView(_ *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) 
 		views   = arrow.ViewHeaderTraits.CastFromBytes(arg0.Buffers[1].Buf)[arg0.Offset:]
 		buffers = viewDataBuffers(arg0)
 		outVals = exec.GetSpanValues[int32](out, 1)
-		outPos  int
 	)
 
+	if !arg0.MayHaveNulls() {
+		for i := range arg0.Len {
+			outVals[i] = int32(utf8Length(viewBytes(&views[i], buffers)))
+		}
+		return nil
+	}
 	bitutils.VisitBitBlocks(arg0.Buffers[0].Buf, arg0.Offset, arg0.Len,
 		func(pos int64) {
-			outVals[outPos] = int32(utf8Length(viewBytes(&views[pos], buffers)))
-			outPos++
-		}, func() { outPos++ })
+			outVals[pos] = int32(utf8Length(viewBytes(&views[pos], buffers)))
+		}, func() {})
 	return nil
 }
 

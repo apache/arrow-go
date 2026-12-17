@@ -389,6 +389,22 @@ func TestUtf8Length(t *testing.T) {
 		})
 	}
 
+	t.Run("sliced multi-buffer view", func(t *testing.T) {
+		// Equal byte lengths in different buffers, but different rune counts.
+		values := []string{"skip", strings.Repeat("a", 20000), strings.Repeat("é", 10000), "end"}
+		full := buildMultiBufferView(t, mem, arrow.BinaryTypes.StringView, len(values), func(i int) ([]byte, bool) {
+			return []byte(values[i]), true
+		})
+		defer full.Release()
+		input := array.NewSlice(full, 1, 4)
+		defer input.Release()
+		expected := fromJSON(arrow.PrimitiveTypes.Int32, `[20000, 10000, 3]`)
+		in, exp := compute.NewDatumWithoutOwning(input), compute.NewDatumWithoutOwning(expected)
+		defer in.Release()
+		defer exp.Release()
+		checkScalarUnary(t, "utf8_length", in, exp, nil)
+	})
+
 	t.Run("invalid utf8 counted by code point headers", func(t *testing.T) {
 		bldr := array.NewStringBuilder(mem)
 		defer bldr.Release()
