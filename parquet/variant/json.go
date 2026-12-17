@@ -81,7 +81,7 @@ func (v ObjectValue) MarshalJSON() ([]byte, error) {
 	if v.numElements > 0 {
 		dst = make([]byte, 0, estimateContainerJSONCap(len(v.value)))
 	}
-	return v.objectValueView.appendJSON(dst, 0)
+	return v.appendJSON(dst, 0)
 }
 
 func estimateValueJSONCap(value []byte) int {
