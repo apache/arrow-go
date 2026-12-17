@@ -265,10 +265,16 @@ func (b *Builder) append(v any, o AppendOpt) error {
 		}
 		return b.FinishArray(start, offsets)
 	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for key := range v {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+
 		start, fields := b.Offset(), make([]FieldEntry, 0, len(v))
-		for key, item := range v {
+		for _, key := range keys {
 			fields = append(fields, b.NextField(start, key))
-			if err := b.append(item, o); err != nil {
+			if err := b.append(v[key], o); err != nil {
 				return err
 			}
 		}
@@ -296,10 +302,22 @@ func (b *Builder) append(v any, o AppendOpt) error {
 				return fmt.Errorf("unsupported map key type: %s", val.Type().Key())
 			}
 
-			start, fields := b.Offset(), make([]FieldEntry, 0, val.Len())
+			type mapEntry struct {
+				key string
+				val reflect.Value
+			}
+			entries := make([]mapEntry, 0, val.Len())
 			for k, v := range val.Seq2() {
-				fields = append(fields, b.NextField(start, k.String()))
-				if err := b.append(v.Interface(), o); err != nil {
+				entries = append(entries, mapEntry{key: k.String(), val: v})
+			}
+			slices.SortFunc(entries, func(a, b mapEntry) int {
+				return cmp.Compare(a.key, b.key)
+			})
+
+			start, fields := b.Offset(), make([]FieldEntry, 0, len(entries))
+			for _, entry := range entries {
+				fields = append(fields, b.NextField(start, entry.key))
+				if err := b.append(entry.val.Interface(), o); err != nil {
 					return err
 				}
 			}
@@ -812,15 +830,17 @@ func (b *Builder) UnsafeAppendEncoded(v []byte) error {
 // method. Otherwise, the byte slice used by the value will be invalidated upon calling
 // this method.
 //
+// Because Reset retains the allocated capacity of the buffer, dictionary map, and
+// key slice, a builder that encodes a very large variant or dictionary keeps that
+// peak memory across later Reset calls; allocate a new Builder to release it.
+//
 // For trivial cases where the builder is not reused, this method never needs to be called,
 // and the variant built by the builder gets to avoid having to copy the buffer, just referring
 // to it directly.
 func (b *Builder) Reset() {
 	b.buf.Reset()
-	b.dict = make(map[string]uint32)
-	for i := range b.dictKeys {
-		b.dictKeys[i] = nil
-	}
+	clear(b.dict)
+	clear(b.dictKeys)
 	b.dictKeys = b.dictKeys[:0]
 	b.totalDictSize = 0
 }

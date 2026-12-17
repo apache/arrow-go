@@ -2570,3 +2570,256 @@ func TestShreddedEmptyArrayRows(t *testing.T) {
 		})
 	}
 }
+
+func TestVariantBuilderOmittedValueOrTypedValue(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	meta := arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary}
+	val := arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true}
+	typed := func(dt arrow.DataType) arrow.Field { return arrow.Field{Name: "typed_value", Type: dt, Nullable: true} }
+	typedOnly := func(dt arrow.DataType) arrow.DataType { return arrow.StructOf(typed(dt)) }
+	valueOnly := arrow.StructOf(val)
+	nestedObj := typedOnly(arrow.StructOf(arrow.Field{Name: "x", Type: typedOnly(arrow.PrimitiveTypes.Int64)}))
+
+	cases := []struct {
+		name    string
+		storage *arrow.StructType
+		rows    []string
+	}{
+		{
+			name: "omitted leaf value",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(
+				arrow.Field{Name: "a", Type: typedOnly(arrow.PrimitiveTypes.Int64)},
+				arrow.Field{Name: "b", Type: typedOnly(arrow.BinaryTypes.String)},
+			))),
+			rows: []string{`{"a":1,"b":"x"}`, `{"a":2}`, "", `{"a":3,"extra":"y"}`, `"scalar"`},
+		},
+		{
+			name:    "nested omitted value object",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(arrow.Field{Name: "nested", Type: nestedObj}))),
+			rows:    []string{`{"nested":{"x":1}}`, `{"nested":{}}`, `{}`, "", `"scalar"`},
+		},
+		{
+			name:    "omitted root value primitive",
+			storage: arrow.StructOf(meta, typed(arrow.PrimitiveTypes.Int64)),
+			rows:    []string{`42`, "", `-7`},
+		},
+		{
+			name:    "omitted root value struct",
+			storage: arrow.StructOf(meta, typed(arrow.StructOf(arrow.Field{Name: "a", Type: typedOnly(arrow.PrimitiveTypes.Int64)}))),
+			rows:    []string{`{"a":10}`, `{}`, ""},
+		},
+		{
+			name:    "omitted root value list",
+			storage: arrow.StructOf(meta, typed(arrow.ListOfNonNullable(typedOnly(arrow.PrimitiveTypes.Int64)))),
+			rows:    []string{`[1,2]`, `[]`, ""},
+		},
+		{
+			name:    "omitted list element value",
+			storage: arrow.StructOf(meta, val, typed(arrow.ListOfNonNullable(typedOnly(arrow.BinaryTypes.String)))),
+			rows:    []string{`["a","b"]`, `[]`, "", `"scalar"`},
+		},
+		{
+			name: "omitted object field typed_value",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(
+				arrow.Field{Name: "raw", Type: valueOnly},
+				arrow.Field{Name: "n", Type: typedOnly(arrow.PrimitiveTypes.Int64)},
+			))),
+			rows: []string{`{"raw":"hi","n":1}`, `{"raw":null}`, `{}`, `{"n":2}`, "", `"scalar"`},
+		},
+		{
+			name:    "omitted list element typed_value",
+			storage: arrow.StructOf(meta, val, typed(arrow.ListOfNonNullable(valueOnly))),
+			rows:    []string{`[1,null,"two",true]`, `[]`, ""},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			vt, err := extensions.NewVariantType(tc.storage)
+			require.NoError(t, err)
+			bldr := extensions.NewVariantBuilder(mem, vt)
+			defer bldr.Release()
+
+			for _, row := range tc.rows {
+				if row == "" {
+					bldr.AppendNull()
+					continue
+				}
+				v, err := variant.ParseJSON(row, false)
+				require.NoError(t, err)
+				bldr.Append(v)
+			}
+
+			arr := bldr.NewArray().(*extensions.VariantArray)
+			defer arr.Release()
+			unshredded, err := extensions.UnshredVariant(arr, mem)
+			require.NoError(t, err)
+			defer unshredded.Release()
+
+			vals, err := arr.Values()
+			require.NoError(t, err)
+			require.Len(t, vals, len(tc.rows))
+
+			for i, want := range tc.rows {
+				isNull := want == ""
+				assert.Equal(t, isNull, arr.Storage().IsNull(i))
+				assert.Equal(t, isNull, arr.IsNull(i))
+				assert.Equal(t, isNull, unshredded.Storage().IsNull(i))
+				assert.Equal(t, isNull, unshredded.IsNull(i))
+				if isNull {
+					assert.Equal(t, variant.Null, vals[i].Type())
+					continue
+				}
+				uval, err := unshredded.Value(i)
+				require.NoError(t, err)
+				for _, v := range []variant.Value{vals[i], uval} {
+					got, err := v.MarshalJSON()
+					require.NoError(t, err)
+					assert.JSONEq(t, want, string(got))
+				}
+			}
+		})
+	}
+
+	t.Run("parent null mask without child nulls", func(t *testing.T) {
+		storageType := arrow.StructOf(meta, typed(arrow.PrimitiveTypes.Int64))
+		vt, err := extensions.NewVariantType(storageType)
+		require.NoError(t, err)
+
+		bldr := extensions.NewVariantBuilder(mem, vt)
+		defer bldr.Release()
+		v, err := variant.ParseJSON(`7`, false)
+		require.NoError(t, err)
+		bldr.Append(v)
+		bldr.SetNull(0)
+		fromSetNull := bldr.NewArray().(*extensions.VariantArray)
+		defer fromSetNull.Release()
+
+		mb, tb := array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary), array.NewInt64Builder(mem)
+		defer mb.Release()
+		defer tb.Release()
+		mb.Append(v.Metadata().Bytes())
+		tb.Append(7)
+		metaArr, typedArr := mb.NewArray(), tb.NewArray()
+		defer metaArr.Release()
+		defer typedArr.Release()
+		nullBuf := memory.NewBufferBytes([]byte{0})
+		st, err := array.NewStructArrayWithFieldsAndNulls([]arrow.Array{metaArr, typedArr}, storageType.Fields(), nullBuf, 1, 0)
+		require.NoError(t, err)
+		defer st.Release()
+		fromRaw := array.NewExtensionArrayWithStorage(vt, st).(*extensions.VariantArray)
+		defer fromRaw.Release()
+
+		for _, a := range []*extensions.VariantArray{fromSetNull, fromRaw} {
+			assert.True(t, a.IsNull(0))
+			got, err := a.Value(0)
+			require.NoError(t, err)
+			assert.Equal(t, variant.NullValue, got)
+			all, err := a.Values()
+			require.NoError(t, err)
+			assert.Equal(t, []variant.Value{variant.NullValue}, all)
+		}
+	})
+
+	reqTypedOnly := arrow.StructOf(arrow.Field{Name: "typed_value", Type: arrow.PrimitiveTypes.Int64, Nullable: false})
+	panicCases := []struct {
+		name    string
+		storage *arrow.StructType
+		input   string
+		wantMsg string
+	}{
+		{
+			name:    "residual leaf without value",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(arrow.Field{Name: "a", Type: typedOnly(arrow.PrimitiveTypes.Int64)}))),
+			input:   `{"a":"not-an-int"}`,
+			wantMsg: `cannot encode untyped residual value for field "a" without a 'value' field`,
+		},
+		{
+			name:    "encoded null leaf without value",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(arrow.Field{Name: "a", Type: typedOnly(arrow.PrimitiveTypes.Int64)}))),
+			input:   `{"a":null}`,
+			wantMsg: `cannot encode untyped residual value for field "a" without a 'value' field`,
+		},
+		{
+			name:    "nested residual object without value",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(arrow.Field{Name: "nested", Type: nestedObj}))),
+			input:   `{"nested":{"x":1,"extra":2}}`,
+			wantMsg: `cannot encode untyped residual value for field "nested" without a 'value' field`,
+		},
+		{
+			name:    "residual root without value",
+			storage: arrow.StructOf(meta, typed(arrow.StructOf(arrow.Field{Name: "a", Type: typedOnly(arrow.PrimitiveTypes.Int64)}))),
+			input:   `{"a":1,"extra":"x"}`,
+			wantMsg: `cannot encode untyped residual value for variant root without a 'value' field`,
+		},
+		{
+			name:    "encoded null root without value",
+			storage: arrow.StructOf(meta, typed(arrow.PrimitiveTypes.Int64)),
+			input:   `null`,
+			wantMsg: `cannot encode untyped residual value for variant root without a 'value' field`,
+		},
+		{
+			name:    "residual list element without value",
+			storage: arrow.StructOf(meta, val, typed(arrow.ListOfNonNullable(typedOnly(arrow.PrimitiveTypes.Int64)))),
+			input:   `["not-an-int"]`,
+			wantMsg: `cannot encode untyped residual value for list element without a 'value' field`,
+		},
+		{
+			name:    "missing required single-column field",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(arrow.Field{Name: "a", Type: reqTypedOnly}))),
+			input:   `{}`,
+			wantMsg: `missing required field "a"`,
+		},
+	}
+
+	for _, tc := range panicCases {
+		t.Run("panic/"+tc.name, func(t *testing.T) {
+			vt, err := extensions.NewVariantType(tc.storage)
+			require.NoError(t, err)
+			bldr := extensions.NewVariantBuilder(mem, vt)
+			defer bldr.Release()
+
+			v, err := variant.ParseJSON(tc.input, false)
+			require.NoError(t, err)
+			assert.PanicsWithValue(t, "variant builder: "+tc.wantMsg, func() {
+				bldr.Append(v)
+			})
+		})
+
+		t.Run("unmarshal_error/"+tc.name, func(t *testing.T) {
+			vt, err := extensions.NewVariantType(tc.storage)
+			require.NoError(t, err)
+			bldr := extensions.NewVariantBuilder(mem, vt)
+			defer bldr.Release()
+
+			data := []byte("[" + tc.input + "]")
+			err = bldr.UnmarshalJSON(data)
+			require.ErrorContains(t, err, "variant builder: "+tc.wantMsg)
+
+			arr, _, err := array.FromJSON(mem, vt, bytes.NewReader(data))
+			if arr != nil {
+				arr.Release()
+			}
+			require.ErrorContains(t, err, "variant builder: "+tc.wantMsg)
+		})
+	}
+
+	t.Run("unmarshal_error/root int64 typed_value without value", func(t *testing.T) {
+		vt, err := extensions.NewVariantType(arrow.StructOf(meta, typed(arrow.PrimitiveTypes.Int64)))
+		require.NoError(t, err)
+
+		data := []byte(`[1, "str"]`)
+		bldr := extensions.NewVariantBuilder(mem, vt)
+		defer bldr.Release()
+		err = bldr.UnmarshalJSON(data)
+		require.ErrorContains(t, err, "without a 'value' field")
+
+		arr, _, err := array.FromJSON(mem, vt, bytes.NewReader(data))
+		if arr != nil {
+			arr.Release()
+		}
+		require.ErrorContains(t, err, "without a 'value' field")
+	})
+}

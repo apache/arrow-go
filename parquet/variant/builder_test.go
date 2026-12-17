@@ -18,6 +18,7 @@ package variant_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -952,4 +953,229 @@ func TestParseJSONDecimalPrecisionBounds(t *testing.T) {
 		assert.Equal(t, variant.Double, field.Value.Type())
 		assert.Equal(t, 1e38, field.Value.Value())
 	})
+}
+
+func TestAppendMapsDeterministic(t *testing.T) {
+	type customKey string
+
+	nestedInput := map[string]any{
+		"alpha":   int8(1),
+		"bravo":   "two",
+		"charlie": true,
+		"delta":   nil,
+		"echo":    int64(1234567890123),
+		"foxtrot": false,
+		"golf":    []any{int8(1), "a", true},
+		"hotel":   "short",
+		"india":   int8(0),
+		"juliet":  int8(-42),
+		"kilo":    "longer string value for testing variant encoding",
+		"lima":    int8(100),
+		"mike": map[string]any{
+			"z_nested": int8(26),
+			"a_nested": int8(1),
+			"m_nested": int8(13),
+			"b_nested": "nested",
+			"k_nested": true,
+			"c_nested": nil,
+		},
+		"november": []int8{1, 2, 3},
+		"oscar":    "o",
+		"papa":     int8(17),
+	}
+	nestedJSON := `{"alpha":1,"bravo":"two","charlie":true,"delta":null,"echo":1234567890123,"foxtrot":false,"golf":[1,"a",true],"hotel":"short","india":0,"juliet":-42,"kilo":"longer string value for testing variant encoding","lima":100,"mike":{"a_nested":1,"b_nested":"nested","c_nested":null,"k_nested":true,"m_nested":13,"z_nested":26},"november":[1,2,3],"oscar":"o","papa":17}`
+
+	customInput := make(map[customKey]int8, 18)
+	var customJSON strings.Builder
+	customJSON.WriteByte('{')
+	for i := range 18 {
+		k := fmt.Sprintf("field_%02d", i)
+		customInput[customKey(k)] = int8(i)
+		if i > 0 {
+			customJSON.WriteByte(',')
+		}
+		fmt.Fprintf(&customJSON, "%q:%d", k, i)
+	}
+	customJSON.WriteByte('}')
+
+	for _, tc := range []struct {
+		name       string
+		input      any
+		oracleJSON string
+		wantSorted bool
+	}{
+		{name: "map_string_any_nested", input: nestedInput, oracleJSON: nestedJSON, wantSorted: false},
+		{name: "custom_string_key_map", input: customInput, oracleJSON: customJSON.String(), wantSorted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := variant.ParseJSON(tc.oracleJSON, false)
+			require.NoError(t, err)
+
+			for i := range 50 {
+				var b variant.Builder
+				require.NoError(t, b.Append(tc.input))
+				v, err := b.Build()
+				require.NoError(t, err)
+
+				_, err = variant.NewWithMetadata(v.Metadata(), v.Bytes())
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantSorted, v.Metadata().SortedAndUnique(), "sorted flag mismatch on iteration %d", i)
+				assert.Equal(t, want.Metadata().Bytes(), v.Metadata().Bytes(), "metadata mismatch on iteration %d", i)
+				assert.Equal(t, want.Bytes(), v.Bytes(), "value mismatch on iteration %d", i)
+			}
+		})
+	}
+
+	t.Run("nil_and_empty_maps", func(t *testing.T) {
+		var nilAny map[string]any
+		var nilCustom map[customKey]int
+
+		for _, tc := range []struct {
+			name string
+			val  any
+		}{
+			{"nil_map_string_any", nilAny},
+			{"empty_map_string_any", map[string]any{}},
+			{"nil_map_custom_key_int", nilCustom},
+			{"empty_map_custom_key_int", map[customKey]int{}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var b variant.Builder
+				require.NoError(t, b.Append(tc.val))
+				v, err := b.Build()
+				require.NoError(t, err)
+				assert.Equal(t, variant.Object, v.Type())
+				assert.Zero(t, v.Metadata().DictionarySize())
+
+				out, err := json.Marshal(v)
+				require.NoError(t, err)
+				assert.JSONEq(t, `{}`, string(out))
+			})
+		}
+	})
+
+	t.Run("append_opt_propagates", func(t *testing.T) {
+		ts := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+		for _, tc := range []struct {
+			name  string
+			input any
+		}{
+			{"map_string_any", map[string]any{"b": ts, "a": int8(1)}},
+			{"reflect_map", map[customKey]time.Time{"b": ts, "a": ts}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var b variant.Builder
+				require.NoError(t, b.Append(tc.input, variant.OptTimeAsDate))
+				v, err := b.Build()
+				require.NoError(t, err)
+
+				field, err := v.Value().(variant.ObjectValue).ValueByKey("b")
+				require.NoError(t, err)
+				assert.Equal(t, variant.Date, field.Value.Type())
+			})
+		}
+	})
+}
+
+func TestBuilderResetReuse(t *testing.T) {
+	var zeroBuilder variant.Builder
+	zeroBuilder.Reset()
+	require.NoError(t, zeroBuilder.Append(map[string]any{"k": 1}))
+	zv, err := zeroBuilder.Build()
+	require.NoError(t, err)
+	assert.Equal(t, variant.Object, zv.Type())
+
+	input := make(map[string]any, 16)
+	for i := range 16 {
+		input[fmt.Sprintf("key_%02d", i)] = i
+	}
+	input["nested"] = map[string]any{"a": 1, "b": "two", "c": true}
+
+	var refBuilder variant.Builder
+	require.NoError(t, refBuilder.Append(input))
+	ref, err := refBuilder.Build()
+	require.NoError(t, err)
+	wantMeta := ref.Metadata().Bytes()
+	wantVal := ref.Bytes()
+
+	var b variant.Builder
+	for i := range 50 {
+		b.Reset()
+		require.NoError(t, b.Append(input))
+		v, err := b.Build()
+		require.NoError(t, err)
+		assert.Equal(t, wantMeta, v.Metadata().Bytes(), "metadata mismatch on iteration %d", i)
+		assert.Equal(t, wantVal, v.Bytes(), "value mismatch on iteration %d", i)
+	}
+
+	b.Reset()
+	require.NoError(t, b.Append(map[string]any{"fresh_key": "ok"}))
+	fresh, err := b.Build()
+	require.NoError(t, err)
+	assert.Equal(t, uint32(1), fresh.Metadata().DictionarySize())
+	assert.Empty(t, fresh.Metadata().IdFor("key_00"))
+
+	keys := make([]string, 16)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("key_%02d", i)
+	}
+	var dictBuilder variant.Builder
+	allocs := testing.AllocsPerRun(50, func() {
+		dictBuilder.Reset()
+		for _, k := range keys {
+			dictBuilder.AddKey(k)
+		}
+	})
+	assert.Zero(t, allocs)
+}
+
+func benchmarkMapInput() map[string]any {
+	m := make(map[string]any, 16)
+	for i := range 14 {
+		m[fmt.Sprintf("field_%02d", i)] = i
+	}
+	m["label"] = "benchmark-value"
+	m["nested"] = map[string]any{
+		"alpha": 1,
+		"beta":  "two",
+		"gamma": true,
+		"delta": 3.5,
+	}
+	return m
+}
+
+func BenchmarkBuilderAppendMap(b *testing.B) {
+	input := benchmarkMapInput()
+	b.ReportAllocs()
+	for b.Loop() {
+		var vb variant.Builder
+		if err := vb.Append(input); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := vb.Build(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkBuilderResetReuse(b *testing.B) {
+	input := benchmarkMapInput()
+	var vb variant.Builder
+	if err := vb.Append(input); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := vb.Build(); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		vb.Reset()
+		if err := vb.Append(input); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := vb.Build(); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

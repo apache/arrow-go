@@ -730,6 +730,16 @@ func (p *serializedPageReader) readPageInput(rd io.Reader, n int, allowZeroCopy 
 	return dst, nil
 }
 
+// pageDst returns buf as a codec destination. Codecs bound their output by a
+// non-nil destination but allocate freely for a nil one, so a page that
+// declares no uncompressed bytes must still pass an empty, non-nil slice.
+func pageDst(buf []byte) []byte {
+	if buf == nil {
+		return []byte{}
+	}
+	return buf
+}
+
 func (p *serializedPageReader) decompress(rd io.Reader, lenCompressed int, buf []byte) ([]byte, error) {
 	// Only built-in codecs that leave src unmodified (and AES decryption, which
 	// allocates plaintext) preserve byteReader contents across seeks.
@@ -745,7 +755,7 @@ func (p *serializedPageReader) decompress(rd io.Reader, lenCompressed int, buf [
 		}
 	}
 
-	decoded, err := compress.Decode(p.codec, buf, data)
+	decoded, err := compress.Decode(p.codec, pageDst(buf), data)
 	if err != nil {
 		return nil, fmt.Errorf("parquet: could not decompress page: %w", err)
 	}
@@ -788,7 +798,7 @@ func (p *serializedPageReader) readV2Encrypted(rd io.Reader, lenCompressed int, 
 		}
 		data = data[levelsBytelen:]
 	}
-	decoded, err := compress.Decode(p.codec, buf[levelsBytelen:], data)
+	decoded, err := compress.Decode(p.codec, pageDst(buf[levelsBytelen:]), data)
 	if err != nil {
 		return 0, fmt.Errorf("parquet: could not decompress data page: %w", err)
 	}

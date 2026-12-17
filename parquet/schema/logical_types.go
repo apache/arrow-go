@@ -36,8 +36,8 @@ type DecimalMetadata struct {
 }
 
 // getLogicalType converts the thrift union. A nil union, or one that holds a member
-// this version does not know (a logical type added after it), reads as NoLogicalType:
-// readers are meant to ignore annotations they do not recognize.
+// this version does not know (a logical type, or a time unit, added after it), reads
+// as NoLogicalType: readers are meant to ignore annotations they do not recognize.
 func getLogicalType(l *format.LogicalType) LogicalType {
 	if l == nil {
 		return NoLogicalType{}
@@ -58,12 +58,12 @@ func getLogicalType(l *format.LogicalType) LogicalType {
 		return DateLogicalType{}
 	case l.IsSetTIME():
 		if timeUnitFromThrift(l.TIME.Unit) == TimeUnitUnknown {
-			panic("parquet: TimeUnit must be one of MILLIS, MICROS, or NANOS for Time logical type")
+			return NoLogicalType{}
 		}
 		return TimeLogicalType{typ: l.TIME}
 	case l.IsSetTIMESTAMP():
 		if timeUnitFromThrift(l.TIMESTAMP.Unit) == TimeUnitUnknown {
-			panic("parquet: TimeUnit must be one of MILLIS, MICROS, or NANOS for Timestamp logical type")
+			return NoLogicalType{}
 		}
 		return TimestampLogicalType{typ: l.TIMESTAMP}
 	case l.IsSetINTEGER():
