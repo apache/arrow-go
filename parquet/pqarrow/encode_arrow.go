@@ -24,7 +24,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -500,26 +499,16 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			break
 		}
 
-		// Optimized path for non-nullable: write directly from bitmap without conversion to []bool
-		// For nullable columns, fall back to []bool conversion to properly handle null positions
+		boolArr := leafArr.(*array.Boolean)
+		var bitmapBytes []byte
+		if buf := boolArr.Data().Buffers()[1]; buf != nil {
+			bitmapBytes = buf.Bytes()
+		}
+		bitmapOffset := int64(boolArr.Data().Offset())
 		if !maybeParentNulls && noNulls {
-			boolArr := leafArr.(*array.Boolean)
-			bitmapBytes := boolArr.Data().Buffers()[1].Bytes() // value bitmap
-			bitmapOffset := int64(boolArr.Data().Offset())
-			numValues := leafArr.Len()
-
-			// Non-nullable: use direct bitmap write
-			_, err = wr.WriteBitmapBatch(bitmapBytes, bitmapOffset, numValues, defLevels, repLevels)
+			_, err = wr.WriteBitmapBatch(bitmapBytes, bitmapOffset, leafArr.Len(), defLevels, repLevels)
 		} else {
-			// Nullable: use []bool path to properly handle nulls
-			// (bitmap values at null positions are undefined)
-			ctx.dataBuffer.ResizeNoShrink(leafArr.Len())
-			buf := ctx.dataBuffer.Bytes()
-			data := *(*[]bool)(unsafe.Pointer(&buf))
-			for idx := range data {
-				data[idx] = leafArr.(*array.Boolean).Value(idx)
-			}
-			_, err = wr.WriteBatchSpacedWithError(data, defLevels, repLevels, leafArr.NullBitmapBytes(), int64(leafArr.Data().Offset()))
+			_, err = wr.WriteBitmapBatchSpacedWithError(bitmapBytes, bitmapOffset, leafArr.Len(), defLevels, repLevels, leafArr.NullBitmapBytes(), bitmapOffset)
 		}
 	case *file.Int32ColumnChunkWriter:
 		var data []int32
