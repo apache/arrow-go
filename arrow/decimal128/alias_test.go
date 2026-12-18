@@ -24,6 +24,7 @@ import (
 	"math/big"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow/decimal"
@@ -38,7 +39,9 @@ func TestAliasTypeIdentityAndForwarders(t *testing.T) {
 	assert.Equal(t, reflect.TypeOf(decimal.Decimal128{}), reflect.TypeOf(Num{}))
 	assert.Equal(t, decimal.MaxPrecision[decimal.Decimal128](), MaxPrecision)
 	assert.Equal(t, decimal.MaxScale[decimal.Decimal128](), MaxScale)
-	assert.Equal(t, decimal.NewDecimal128(542101086242752217, 687399551400673280-1), MaxDecimal128)
+	assert.Equal(t, GetMaxValue(MaxPrecision), MaxDecimal128)
+	assert.Equal(t, decimal.NewDecimal128(5421010862427522170, 687399551400673279), MaxDecimal128)
+	assert.Equal(t, strings.Repeat("9", 38), MaxDecimal128.ToString(0))
 	assert.Equal(t, decimal.Decimal128MaxValue(10), GetMaxValue(10))
 	assert.Equal(t, decimal.NewDecimal128(1, 2), New(1, 2))
 	assert.Equal(t, decimal.Decimal128FromU64(42), FromU64(42))
