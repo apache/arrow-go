@@ -209,3 +209,23 @@ func BenchmarkDiffFloat64ChangedLast(b *testing.B) {
 		diffBenchmarkEdits, _ = array.Diff(base, target)
 	}
 }
+
+func BenchmarkDiffBooleanEqual(b *testing.B) {
+	values := make([]bool, 1<<20)
+	for i := range values {
+		values[i] = i%3 == 0
+	}
+	builder := array.NewBooleanBuilder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.AppendValues(values, nil)
+	base := builder.NewBooleanArray()
+	defer base.Release()
+	builder.AppendValues(values, nil)
+	target := builder.NewBooleanArray()
+	defer target.Release()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		diffBenchmarkEdits, _ = array.Diff(base, target)
+	}
+}

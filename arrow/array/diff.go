@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 )
@@ -283,6 +284,21 @@ func makeDiffBytesEqual(base, target arrow.Array) func(int, int) bool {
 // increment the position within base and target (the elements skipped in this way were
 // present in both sequences)
 func (d *quadraticSpaceMyersDiff) extendFrom(p editPoint) editPoint {
+	// Compare long runs of non-null booleans in blocks. The scalar loop
+	// locates the first difference in a mismatched block or the tail.
+	const block = 512
+	if left, ok := d.base.(*Boolean); ok {
+		right, ok := d.target.(*Boolean)
+		n := min(d.baseEnd-p.base, d.targetEnd-p.target)
+		if ok && n >= block && left.NullN() == 0 && right.NullN() == 0 {
+			for n >= block && bitutil.BitmapEquals(left.values, right.values,
+				int64(left.Offset()+p.base), int64(right.Offset()+p.target), block) {
+				p.base += block
+				p.target += block
+				n -= block
+			}
+		}
+	}
 	for p.base != d.baseEnd && p.target != d.targetEnd {
 		if !d.valuesEqual(p.base, p.target) {
 			break

@@ -876,3 +876,32 @@ func TestEdits_UnifiedDiff(t *testing.T) {
 		t.Run(tc.name, tc.check)
 	}
 }
+
+func TestDiffBooleanSlices(t *testing.T) {
+	makeSlice := func(offset, change int, nullable bool) arrow.Array {
+		b := array.NewBooleanBuilder(memory.DefaultAllocator)
+		defer b.Release()
+		for i := -offset; i < 1537; i++ {
+			if nullable && i == change {
+				b.AppendNull()
+			} else {
+				b.Append((i%3 == 0) != (i == change))
+			}
+		}
+		a := b.NewBooleanArray()
+		defer a.Release()
+		return array.NewSlice(a, int64(offset), int64(a.Len()))
+	}
+	base := makeSlice(3, 1537, false)
+	defer base.Release()
+	for _, change := range []int{0, 1, 63, 64, 127, 128, 255, 256, 511, 512, 513, 1023, 1024, 1536, 1537} {
+		for _, nullable := range []bool{false, true} {
+			target := makeSlice(6, change, nullable)
+			edits, err := array.Diff(base, target)
+			target.Release()
+			if err != nil || len(edits) == 0 || edits[0].RunLength != int64(change) {
+				t.Fatalf("change=%d nullable=%t: got %v, %v", change, nullable, edits, err)
+			}
+		}
+	}
+}
