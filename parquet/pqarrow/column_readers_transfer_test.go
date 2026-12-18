@@ -450,6 +450,8 @@ func makeWidthTestBytes(width int) [][]byte {
 }
 
 func TestTransferDecimalBytes(t *testing.T) {
+	dec32Type := &arrow.Decimal32Type{Precision: 9, Scale: 4}
+	dec64Type := &arrow.Decimal64Type{Precision: 18, Scale: 4}
 	dec128Type := &arrow.Decimal128Type{Precision: 38, Scale: 4}
 	dec256Type := &arrow.Decimal256Type{Precision: 76, Scale: 4}
 
@@ -480,6 +482,10 @@ func TestTransferDecimalBytes(t *testing.T) {
 			require.Falsef(t, got.IsNull(i), "row %d expected valid", i)
 			want := bigEndianTwosComplementToBigInt(raws[i])
 			switch arr := got.(type) {
+			case *array.Decimal32:
+				require.Equal(t, want.String(), fmt.Sprint(arr.Value(i)), "row %d raw=%x", i, raws[i])
+			case *array.Decimal64:
+				require.Equal(t, want.String(), fmt.Sprint(arr.Value(i)), "row %d raw=%x", i, raws[i])
 			case *array.Decimal128:
 				require.Equal(t, want.String(), arr.Value(i).BigInt().String(), "row %d raw=%x", i, raws[i])
 			case *array.Decimal256:
@@ -505,6 +511,8 @@ func TestTransferDecimalBytes(t *testing.T) {
 		dt       arrow.DataType
 		maxWidth int
 	}{
+		{"Decimal32", dec32Type, 4},
+		{"Decimal64", dec64Type, 8},
 		{"Decimal128", dec128Type, 16},
 		{"Decimal256", dec256Type, 32},
 	}
@@ -603,6 +611,7 @@ func TestTransferDecimalBytes(t *testing.T) {
 		for i := range allValid {
 			allValid[i] = true
 		}
+		verifyChunked(t, dec64Type, sliced, samples, allValid)
 		verifyChunked(t, dec128Type, sliced, samples, allValid)
 		verifyChunked(t, dec256Type, sliced, samples, allValid)
 	})
@@ -611,7 +620,7 @@ func TestTransferDecimalBytes(t *testing.T) {
 		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 		defer mem.AssertSize(t, 0)
 
-		for _, dt := range []arrow.DataType{dec128Type, dec256Type} {
+		for _, dt := range []arrow.DataType{dec32Type, dec64Type, dec128Type, dec256Type} {
 			bldr := array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: 16})
 			arr := bldr.NewArray()
 			bldr.Release()
@@ -628,12 +637,14 @@ func TestTransferDecimalBytes(t *testing.T) {
 }
 
 func TestTransferDecimalBytesErrors(t *testing.T) {
+	dec32Type := &arrow.Decimal32Type{Precision: 9, Scale: 2}
+	dec64Type := &arrow.Decimal64Type{Precision: 18, Scale: 2}
 	dec128Type := &arrow.Decimal128Type{Precision: 38, Scale: 2}
 	dec256Type := &arrow.Decimal256Type{Precision: 76, Scale: 2}
 
 	t.Run("ZeroLengthByteArray", func(t *testing.T) {
 		for _, binType := range []arrow.BinaryDataType{arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary} {
-			for _, dt := range []arrow.DataType{dec128Type, dec256Type} {
+			for _, dt := range []arrow.DataType{dec32Type, dec64Type, dec128Type, dec256Type} {
 				for _, withNull := range []bool{false, true} {
 					mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 					bldr := array.NewBinaryBuilder(mem, binType)
@@ -659,8 +670,10 @@ func TestTransferDecimalBytesErrors(t *testing.T) {
 		for _, tc := range []struct {
 			dt      arrow.DataType
 			badSize int
-			is256   bool
+			isErr   bool
 		}{
+			{dec32Type, 5, true},
+			{dec64Type, 9, true},
 			{dec128Type, 17, false},
 			{dec256Type, 33, true},
 		} {
@@ -677,7 +690,7 @@ func TestTransferDecimalBytesErrors(t *testing.T) {
 				rdr := &binaryTransferRecordReader{chunks: []arrow.Array{arr}}
 				_, err := transferDecimalBytes(rdr, tc.dt)
 				require.Error(t, err)
-				if tc.is256 {
+				if tc.isErr {
 					require.ErrorIs(t, err, arrow.ErrInvalid)
 				}
 				arr.Release()
@@ -690,8 +703,12 @@ func TestTransferDecimalBytesErrors(t *testing.T) {
 		for _, tc := range []struct {
 			dt      arrow.DataType
 			badSize int
-			is256   bool
+			isErr   bool
 		}{
+			{dec32Type, 0, true},
+			{dec32Type, 5, true},
+			{dec64Type, 0, true},
+			{dec64Type, 9, true},
 			{dec128Type, 0, false},
 			{dec128Type, 17, false},
 			{dec256Type, 0, true},
@@ -706,7 +723,7 @@ func TestTransferDecimalBytesErrors(t *testing.T) {
 			rdr := &binaryTransferRecordReader{chunks: []arrow.Array{arr}}
 			_, err := transferDecimalBytes(rdr, tc.dt)
 			require.Error(t, err)
-			if tc.is256 && tc.badSize > 0 {
+			if tc.isErr && tc.badSize > 0 {
 				require.ErrorIs(t, err, arrow.ErrInvalid)
 			}
 			arr.Release()
