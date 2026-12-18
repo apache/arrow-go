@@ -957,30 +957,18 @@ func FromSubstraitType(t types.Type, ext ExtensionIDSet) (arrow.DataType, bool, 
 		}
 
 		return arrow.StructOf(fields...), nullable, nil
-	case *types.ListType:
-		elem, elemNullable, err := FromSubstraitType(t.Type, ext)
+	case *types.ListType, *types.MapType:
+		// The struct fields inside get made-up names, as in the StructType
+		// case above.
+		i := 0
+		dt, err := namedTypeFromSubstrait(t, func() string {
+			i++
+			return strconv.Itoa(i)
+		}, ext)
 		if err != nil {
 			return nil, false, err
 		}
-		return arrow.ListOfField(arrow.Field{Name: "item", Type: elem, Nullable: elemNullable}),
-			nullable, nil
-	case *types.MapType:
-		key, keyNullable, err := FromSubstraitType(t.Key, ext)
-		if err != nil {
-			return nil, false, err
-		}
-		if keyNullable {
-			return nil, false, fmt.Errorf("%w: encountered nullable key field when converting to arrow.Map",
-				arrow.ErrInvalid)
-		}
-
-		value, valueNullable, err := FromSubstraitType(t.Value, ext)
-		if err != nil {
-			return nil, false, err
-		}
-		ret := arrow.MapOf(key, value)
-		ret.SetItemNullable(valueNullable)
-		return ret, nullable, nil
+		return dt, nullable, nil
 	case *types.UserDefinedType:
 		anchor := t.TypeReference
 		_, dt, ok := decodeTypeArrow(ext, anchor)
