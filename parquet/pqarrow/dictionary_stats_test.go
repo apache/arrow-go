@@ -315,6 +315,85 @@ func TestWriteDictionaryBatchesSharedDictionaryObject(t *testing.T) {
 	require.Equal(t, [2][]byte{[]byte("a"), []byte("c")}, readColumnStats(t, buf.Bytes())[0])
 }
 
+func TestWriteDictionaryBatchesSlicedDictionary(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	dictCases := []struct {
+		name  string
+		plain arrow.Array
+		full  arrow.Array
+		want  [2][]byte
+	}{
+		{"string", func() arrow.Array {
+			b := array.NewStringBuilder(mem)
+			b.AppendValues([]string{"a", "b", "c"}, nil)
+			a := b.NewArray()
+			b.Release()
+			return a
+		}(), func() arrow.Array {
+			b := array.NewStringBuilder(mem)
+			b.AppendValues([]string{"zz-unused", "a", "b", "c", "aa-unused"}, nil)
+			a := b.NewArray()
+			b.Release()
+			return a
+		}(), [2][]byte{[]byte("a"), []byte("a")}},
+		{"binary", func() arrow.Array {
+			b := array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary)
+			b.AppendValues([][]byte{{0x20}, {0x30}, {0x40}}, nil)
+			a := b.NewArray()
+			b.Release()
+			return a
+		}(), func() arrow.Array {
+			b := array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary)
+			b.AppendValues([][]byte{{0xff}, {0x20}, {0x30}, {0x40}, {0x41}}, nil)
+			a := b.NewArray()
+			b.Release()
+			return a
+		}(), [2][]byte{{0x20}, {0x20}}},
+	}
+	for _, dc := range dictCases {
+		t.Run(dc.name, func(t *testing.T) {
+			defer dc.plain.Release()
+			defer dc.full.Release()
+			// A slice keeps the original offsets, so the dictionary's first
+			// value starts at a nonzero offset into the shared value buffer.
+			// The first batch seeds the dictionary encoder with the same
+			// logical values without a slice, then the second batch uses the
+			// sliced dictionary so statistics must account for offsets[0].
+			dict := array.NewSlice(dc.full, 1, 4)
+			defer dict.Release()
+			batches := makeDictBatches(t, mem, arrow.PrimitiveTypes.Int32, dc.plain, []dictBatchCase{
+				{indices: []int32{0, 0}, valid: []bool{true, true}},
+			})
+			slicedBatch := makeDictBatches(t, mem, arrow.PrimitiveTypes.Int32, dict, []dictBatchCase{
+				{indices: []int32{0, 0}, valid: []bool{true, true}},
+			})
+			batches = append(batches, slicedBatch...)
+			defer func() {
+				for _, rec := range batches {
+					rec.Release()
+				}
+			}()
+			props := parquet.NewWriterProperties(
+				parquet.WithDictionaryDefault(true),
+				parquet.WithDictionaryPageSizeLimit(64<<20),
+				parquet.WithStats(true),
+			)
+			var buf bytes.Buffer
+			fw, err := pqarrow.NewFileWriter(batches[0].Schema(), &buf, props, pqarrow.DefaultWriterProps())
+			require.NoError(t, err)
+			for _, rec := range batches {
+				require.NoError(t, fw.WriteBuffered(rec))
+			}
+			require.NoError(t, fw.Close())
+			stats := readColumnStats(t, buf.Bytes())
+			require.Len(t, stats, 1)
+			require.Equal(t, dc.want, stats[0])
+		})
+	}
+}
+
 func TestWriteDictionaryBatchesInvalidIndexError(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
