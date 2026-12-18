@@ -153,6 +153,8 @@ type quadraticSpaceMyersDiff struct {
 	targetBegin  int
 	baseEnd      int
 	targetEnd    int
+	baseBool     *Boolean
+	targetBool   *Boolean
 }
 
 func newQuadraticSpaceMyersDiff(base, target arrow.Array) *quadraticSpaceMyersDiff {
@@ -169,6 +171,11 @@ func newQuadraticSpaceMyersDiff(base, target arrow.Array) *quadraticSpaceMyersDi
 		baseEnd:      base.Len(),
 		targetEnd:    target.Len(),
 	}
+	if left, ok := base.(*Boolean); ok {
+		if right, ok := target.(*Boolean); ok && left.NullN() == 0 && right.NullN() == 0 {
+			d.baseBool, d.targetBool = left, right
+		}
+	}
 	d.endpointBase = []int{d.extendFrom(editPoint{d.baseBegin, d.targetBegin}).base}
 	if d.baseEnd-d.baseBegin == d.targetEnd-d.targetBegin && d.endpointBase[0] == d.baseEnd {
 		// trivial case: base == target
@@ -178,6 +185,10 @@ func newQuadraticSpaceMyersDiff(base, target arrow.Array) *quadraticSpaceMyersDi
 }
 
 func (d *quadraticSpaceMyersDiff) valuesEqual(baseIndex, targetIndex int) bool {
+	if d.baseBool != nil {
+		return bitutil.BitIsSet(d.baseBool.values, d.baseBool.Offset()+baseIndex) ==
+			bitutil.BitIsSet(d.targetBool.values, d.targetBool.Offset()+targetIndex)
+	}
 	baseNull := d.base.IsNull(baseIndex)
 	targetNull := d.target.IsNull(targetIndex)
 	if baseNull || targetNull {
@@ -285,37 +296,38 @@ func makeDiffBytesEqual(base, target arrow.Array) func(int, int) bool {
 // present in both sequences)
 func (d *quadraticSpaceMyersDiff) extendFrom(p editPoint) editPoint {
 	// Compare the first few values individually so that dense differences do
-	// not pay for a failed block comparison. Only switch to blocks once the
-	// run is known to be long.
+	// not pay for a failed block comparison.
 	const prefix = 64
-	for i := 0; i < prefix && p.base != d.baseEnd && p.target != d.targetEnd; i++ {
-		if !d.valuesEqual(p.base, p.target) {
-			return p
+	bi, ti := p.base, p.target
+	be, te := d.baseEnd, d.targetEnd
+	rem := min(be-bi, te-ti)
+	limit := min(prefix, rem)
+	for i := 0; i < limit; i++ {
+		if !d.valuesEqual(bi, ti) {
+			return editPoint{bi, ti}
 		}
-		p.base++
-		p.target++
+		bi++
+		ti++
 	}
 	const block = 512
-	if left, ok := d.base.(*Boolean); ok {
-		right, ok := d.target.(*Boolean)
-		n := min(d.baseEnd-p.base, d.targetEnd-p.target)
-		if ok && n >= block && left.NullN() == 0 && right.NullN() == 0 {
-			for n >= block && bitutil.BitmapEquals(left.values, right.values,
-				int64(left.Offset()+p.base), int64(right.Offset()+p.target), block) {
-				p.base += block
-				p.target += block
-				n -= block
-			}
+	if left := d.baseBool; left != nil {
+		right := d.targetBool
+		n := rem - limit
+		for n >= block && bitutil.BitmapEquals(left.values, right.values,
+			int64(left.Offset()+bi), int64(right.Offset()+ti), block) {
+			bi += block
+			ti += block
+			n -= block
 		}
 	}
-	for p.base != d.baseEnd && p.target != d.targetEnd {
-		if !d.valuesEqual(p.base, p.target) {
+	for bi != be && ti != te {
+		if !d.valuesEqual(bi, ti) {
 			break
 		}
-		p.base++
-		p.target++
+		bi++
+		ti++
 	}
-	return p
+	return editPoint{bi, ti}
 }
 
 // increment the position within base (the element pointed to was deleted)
