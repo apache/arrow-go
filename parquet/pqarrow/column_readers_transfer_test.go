@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"math/big"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -52,6 +53,20 @@ func (r *integerTransferRecordReader) ReleaseValues() *memory.Buffer {
 	buf := r.valuesBuf
 	r.valuesBuf = nil
 	return buf
+}
+
+type binaryTransferRecordReader struct {
+	file.BinaryRecordReader
+	chunks []arrow.Array
+}
+
+func (r *binaryTransferRecordReader) GetBuilderChunks() []arrow.Array {
+	out := make([]arrow.Array, len(r.chunks))
+	for i, c := range r.chunks {
+		c.Retain()
+		out[i] = c
+	}
+	return out
 }
 
 func requireConvertedValues[Out arrowInteger, In parquetInteger](t *testing.T, got []Out, values []In) {
@@ -381,4 +396,398 @@ func TestReadSameWidthIntAndTemporalColumns(t *testing.T) {
 		offset = end
 	}
 	require.EqualValues(t, numRows, offset)
+}
+
+func bigEndianTwosComplementToBigInt(b []byte) *big.Int {
+	v := new(big.Int).SetBytes(b)
+	if len(b) > 0 && b[0]&0x80 != 0 {
+		mod := new(big.Int).Lsh(big.NewInt(1), uint(len(b)*8))
+		v.Sub(v, mod)
+	}
+	return v
+}
+
+func makeWidthTestBytes(width int) [][]byte {
+	zero := make([]byte, width)
+
+	one := make([]byte, width)
+	one[width-1] = 1
+
+	minusOne := make([]byte, width)
+	for i := range minusOne {
+		minusOne[i] = 0xff
+	}
+
+	maxPos := make([]byte, width)
+	maxPos[0] = 0x7f
+	for i := 1; i < width; i++ {
+		maxPos[i] = 0xff
+	}
+
+	minNeg := make([]byte, width)
+	minNeg[0] = 0x80
+
+	posPattern := make([]byte, width)
+	posPattern[0] = 0x12
+	for i := 1; i < width; i++ {
+		posPattern[i] = byte(0x30 + i*17)
+	}
+
+	negPattern := make([]byte, width)
+	negPattern[0] = 0x92
+	for i := 1; i < width; i++ {
+		negPattern[i] = byte(0xa5 ^ (i * 29))
+	}
+
+	signEdgePos := make([]byte, width)
+	signEdgePos[0] = 0x7f
+
+	signEdgeNeg := make([]byte, width)
+	signEdgeNeg[0] = 0x80
+	signEdgeNeg[width-1] = 0x01
+
+	return [][]byte{zero, one, minusOne, maxPos, minNeg, posPattern, negPattern, signEdgePos, signEdgeNeg}
+}
+
+func TestTransferDecimalBytes(t *testing.T) {
+	dec128Type := &arrow.Decimal128Type{Precision: 38, Scale: 4}
+	dec256Type := &arrow.Decimal256Type{Precision: 76, Scale: 4}
+
+	verifyChunked := func(t *testing.T, dt arrow.DataType, input arrow.Array, raws [][]byte, valid []bool) {
+		t.Helper()
+		rdr := &binaryTransferRecordReader{chunks: []arrow.Array{input}}
+		chunked, err := transferDecimalBytes(rdr, dt)
+		require.NoError(t, err)
+		defer chunked.Release()
+
+		require.Len(t, chunked.Chunks(), 1)
+		got := chunked.Chunk(0)
+		require.Equal(t, len(raws), got.Len())
+
+		wantNulls := 0
+		for _, v := range valid {
+			if !v {
+				wantNulls++
+			}
+		}
+		require.Equal(t, wantNulls, got.NullN())
+
+		for i := range raws {
+			if !valid[i] {
+				require.Truef(t, got.IsNull(i), "row %d expected null", i)
+				continue
+			}
+			require.Falsef(t, got.IsNull(i), "row %d expected valid", i)
+			want := bigEndianTwosComplementToBigInt(raws[i])
+			switch arr := got.(type) {
+			case *array.Decimal128:
+				require.Equal(t, want.String(), arr.Value(i).BigInt().String(), "row %d raw=%x", i, raws[i])
+			case *array.Decimal256:
+				require.Equal(t, want.String(), arr.Value(i).BigInt().String(), "row %d raw=%x", i, raws[i])
+			default:
+				t.Fatalf("unexpected output array type %T", got)
+			}
+		}
+	}
+
+	type nullMode struct {
+		name   string
+		isNull func(i int) bool
+	}
+	nullModes := []nullMode{
+		{"dense", func(int) bool { return false }},
+		{"half_null", func(i int) bool { return i%2 == 0 }},
+		{"all_null", func(int) bool { return true }},
+	}
+
+	decTargets := []struct {
+		name     string
+		dt       arrow.DataType
+		maxWidth int
+	}{
+		{"Decimal128", dec128Type, 16},
+		{"Decimal256", dec256Type, 32},
+	}
+
+	t.Run("FixedSizeBinary_AllWidths", func(t *testing.T) {
+		for _, target := range decTargets {
+			t.Run(target.name, func(t *testing.T) {
+				for width := 1; width <= target.maxWidth; width++ {
+					samples := makeWidthTestBytes(width)
+					for _, nm := range nullModes {
+						mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+						bldr := array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: width})
+						valid := make([]bool, len(samples))
+						for i, raw := range samples {
+							if nm.isNull(i) {
+								bldr.AppendNull()
+							} else {
+								bldr.Append(raw)
+								valid[i] = true
+							}
+						}
+						arr := bldr.NewArray()
+						bldr.Release()
+
+						verifyChunked(t, target.dt, arr, samples, valid)
+
+						// Sliced with non-zero offset (tests both value and null bitmap offset).
+						sliced := array.NewSlice(arr, 3, int64(len(samples)-1))
+						verifyChunked(t, target.dt, sliced, samples[3:len(samples)-1], valid[3:len(samples)-1])
+						sliced.Release()
+						arr.Release()
+						mem.AssertSize(t, 0)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("BinaryAndLargeBinary", func(t *testing.T) {
+		for _, target := range decTargets {
+			var samples [][]byte
+			for w := 1; w <= target.maxWidth; w++ {
+				samples = append(samples, makeWidthTestBytes(w)...)
+			}
+			for _, binType := range []arrow.BinaryDataType{arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary} {
+				for _, nm := range nullModes {
+					t.Run(fmt.Sprintf("%s/%s/%s", target.name, binType.Name(), nm.name), func(t *testing.T) {
+						mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+						defer mem.AssertSize(t, 0)
+
+						bldr := array.NewBinaryBuilder(mem, binType)
+						valid := make([]bool, len(samples))
+						for i, raw := range samples {
+							if nm.isNull(i) {
+								bldr.AppendNull()
+							} else {
+								bldr.Append(raw)
+								valid[i] = true
+							}
+						}
+						arr := bldr.NewArray()
+						bldr.Release()
+						defer arr.Release()
+
+						verifyChunked(t, target.dt, arr, samples, valid)
+
+						sliced := array.NewSlice(arr, 5, int64(len(samples)-3))
+						defer sliced.Release()
+						verifyChunked(t, target.dt, sliced, samples[5:len(samples)-3], valid[5:len(samples)-3])
+					})
+				}
+			}
+		}
+	})
+
+	t.Run("SlicedNullableWithZeroNullsInSlice", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		samples := makeWidthTestBytes(8)
+		bldr := array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: 8})
+		bldr.AppendNull() // index 0 is null, rest are valid
+		for _, raw := range samples {
+			bldr.Append(raw)
+		}
+		arr := bldr.NewArray()
+		bldr.Release()
+		defer arr.Release()
+
+		sliced := array.NewSlice(arr, 1, int64(1+len(samples)))
+		defer sliced.Release()
+		require.Equal(t, 0, sliced.NullN())
+		require.NotNil(t, sliced.Data().Buffers()[0])
+
+		allValid := make([]bool, len(samples))
+		for i := range allValid {
+			allValid[i] = true
+		}
+		verifyChunked(t, dec128Type, sliced, samples, allValid)
+		verifyChunked(t, dec256Type, sliced, samples, allValid)
+	})
+
+	t.Run("EmptyChunk", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		for _, dt := range []arrow.DataType{dec128Type, dec256Type} {
+			bldr := array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: 16})
+			arr := bldr.NewArray()
+			bldr.Release()
+			verifyChunked(t, dt, arr, nil, nil)
+			arr.Release()
+
+			bbldr := array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary)
+			barr := bbldr.NewArray()
+			bbldr.Release()
+			verifyChunked(t, dt, barr, nil, nil)
+			barr.Release()
+		}
+	})
+}
+
+func TestTransferDecimalBytesErrors(t *testing.T) {
+	dec128Type := &arrow.Decimal128Type{Precision: 38, Scale: 2}
+	dec256Type := &arrow.Decimal256Type{Precision: 76, Scale: 2}
+
+	t.Run("ZeroLengthByteArray", func(t *testing.T) {
+		for _, binType := range []arrow.BinaryDataType{arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary} {
+			for _, dt := range []arrow.DataType{dec128Type, dec256Type} {
+				for _, withNull := range []bool{false, true} {
+					mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+					bldr := array.NewBinaryBuilder(mem, binType)
+					if withNull {
+						bldr.AppendNull()
+					}
+					bldr.Append([]byte{0x01})
+					bldr.Append([]byte{})
+					arr := bldr.NewArray()
+					bldr.Release()
+
+					rdr := &binaryTransferRecordReader{chunks: []arrow.Array{arr}}
+					_, err := transferDecimalBytes(rdr, dt)
+					require.ErrorContains(t, err, "invalid BYTEARRAY length")
+					arr.Release()
+					mem.AssertSize(t, 0)
+				}
+			}
+		}
+	})
+
+	t.Run("OversizedByteArray", func(t *testing.T) {
+		for _, tc := range []struct {
+			dt      arrow.DataType
+			badSize int
+			is256   bool
+		}{
+			{dec128Type, 17, false},
+			{dec256Type, 33, true},
+		} {
+			for _, withNull := range []bool{false, true} {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				bldr := array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary)
+				if withNull {
+					bldr.AppendNull()
+				}
+				bldr.Append(make([]byte, tc.badSize))
+				arr := bldr.NewArray()
+				bldr.Release()
+
+				rdr := &binaryTransferRecordReader{chunks: []arrow.Array{arr}}
+				_, err := transferDecimalBytes(rdr, tc.dt)
+				require.Error(t, err)
+				if tc.is256 {
+					require.ErrorIs(t, err, arrow.ErrInvalid)
+				}
+				arr.Release()
+				mem.AssertSize(t, 0)
+			}
+		}
+	})
+
+	t.Run("InvalidWidthFixedSizeBinary", func(t *testing.T) {
+		for _, tc := range []struct {
+			dt      arrow.DataType
+			badSize int
+			is256   bool
+		}{
+			{dec128Type, 0, false},
+			{dec128Type, 17, false},
+			{dec256Type, 0, true},
+			{dec256Type, 33, true},
+		} {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			bldr := array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: tc.badSize})
+			bldr.Append(make([]byte, tc.badSize))
+			arr := bldr.NewArray()
+			bldr.Release()
+
+			rdr := &binaryTransferRecordReader{chunks: []arrow.Array{arr}}
+			_, err := transferDecimalBytes(rdr, tc.dt)
+			require.Error(t, err)
+			if tc.is256 && tc.badSize > 0 {
+				require.ErrorIs(t, err, arrow.ErrInvalid)
+			}
+			arr.Release()
+
+			// All-null invalid-width FixedSizeBinary preserves existing behavior (no error).
+			nullBldr := array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: tc.badSize})
+			nullBldr.AppendNull()
+			nullArr := nullBldr.NewArray()
+			nullBldr.Release()
+
+			rdrNull := &binaryTransferRecordReader{chunks: []arrow.Array{nullArr}}
+			chunked, err := transferDecimalBytes(rdrNull, tc.dt)
+			require.NoError(t, err)
+			chunked.Release()
+			nullArr.Release()
+			mem.AssertSize(t, 0)
+		}
+	})
+
+	t.Run("UnsupportedChunkTypeEvenWhenEmptyOrAllNull", func(t *testing.T) {
+		for _, dt := range []arrow.DataType{dec128Type, dec256Type} {
+			for _, allNull := range []bool{false, true} {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				bldr := array.NewInt32Builder(mem)
+				if allNull {
+					bldr.AppendNull()
+				}
+				arr := bldr.NewArray()
+				bldr.Release()
+
+				rdr := &binaryTransferRecordReader{chunks: []arrow.Array{arr}}
+				_, err := transferDecimalBytes(rdr, dt)
+				require.ErrorIs(t, err, arrow.ErrInvalid)
+				arr.Release()
+				mem.AssertSize(t, 0)
+			}
+		}
+	})
+
+	t.Run("UnsupportedTargetDataType", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		bldr := array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary)
+		bldr.Append([]byte{0x01})
+		arr := bldr.NewArray()
+		bldr.Release()
+
+		rdr := &binaryTransferRecordReader{chunks: []arrow.Array{arr}}
+		_, err := transferDecimalBytes(rdr, arrow.PrimitiveTypes.Int64)
+		require.ErrorIs(t, err, arrow.ErrNotImplemented)
+		arr.Release()
+		mem.AssertSize(t, 0)
+	})
+
+	t.Run("MultiChunkErrorReleasesAllBuffers", func(t *testing.T) {
+		for _, dt := range []arrow.DataType{dec128Type, dec256Type} {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+
+			mkBin := func(withNull bool, vals ...[]byte) arrow.Array {
+				b := array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary)
+				defer b.Release()
+				if withNull {
+					b.AppendNull()
+				}
+				for _, v := range vals {
+					b.Append(v)
+				}
+				return b.NewArray()
+			}
+
+			c0 := mkBin(true, []byte{0x01}, []byte{0xff})
+			c1 := mkBin(false, []byte{0x02}, []byte{}) // fails here
+			c2 := mkBin(true, []byte{0x03}, []byte{0x04})
+
+			rdr := &binaryTransferRecordReader{chunks: []arrow.Array{c0, c1, c2}}
+			_, err := transferDecimalBytes(rdr, dt)
+			require.Error(t, err)
+
+			c0.Release()
+			c1.Release()
+			c2.Release()
+			mem.AssertSize(t, 0)
+		}
+	})
 }
