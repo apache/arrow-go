@@ -384,11 +384,13 @@ func (w *BooleanColumnChunkWriter) WriteBitmapBatchSpacedWithError(bitmap []byte
 
 		w.writeLevelsSpaced(batch, info, levelSliceOrNil(defLevels, offset, batch), levelSliceOrNil(repLevels, offset, batch))
 
+		writeBits := validBits
+		writeBitsOffset := validBitsOffset + valueOffset
 		if w.bitsBuffer != nil {
-			w.writeBitmapValuesSpaced(bitmap, bitmapOffset+valueOffset, info.batchNum, batch, w.bitsBuffer.Bytes(), 0)
-		} else {
-			w.writeBitmapValuesSpaced(bitmap, bitmapOffset+valueOffset, info.batchNum, batch, validBits, validBitsOffset+valueOffset)
+			writeBits = w.bitsBuffer.Bytes()
+			writeBitsOffset = 0
 		}
+		w.writeBitmapValuesSpaced(bitmap, bitmapOffset+valueOffset, info.batchNum, info.numSpaced(), batch, writeBits, writeBitsOffset)
 
 		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
@@ -424,39 +426,33 @@ func (w *BooleanColumnChunkWriter) writeBitmapValues(bitmap []byte, bitmapOffset
 	}
 }
 
-// writeBitmapValuesSpaced writes boolean values from a bitmap with validity information
-func (w *BooleanColumnChunkWriter) writeBitmapValuesSpaced(bitmap []byte, bitmapOffset int64, numRead, numValues int64, validBits []byte, validBitsOffset int64) {
-	// Try to use bitmap-aware encoder interface if available
+func (w *BooleanColumnChunkWriter) writeBitmapValuesSpaced(bitmap []byte, bitmapOffset int64, numRead, numSpaced, numValues int64, validBits []byte, validBitsOffset int64) {
+	if numRead == 0 {
+		if w.pageStatistics != nil {
+			w.pageStatistics.(*metadata.BooleanStatistics).IncNulls(numValues)
+		}
+		return
+	}
+	if numSpaced == numRead {
+		w.writeBitmapValues(bitmap, bitmapOffset, numSpaced, numValues-numRead)
+		return
+	}
+
 	type bitmapSpacedEncoder interface {
 		PutSpacedBitmap(bitmap []byte, bitmapOffset int64, numValues int64, validBits []byte, validBitsOffset int64) int64
 	}
+	w.currentEncoder.(bitmapSpacedEncoder).PutSpacedBitmap(bitmap, bitmapOffset, numSpaced, validBits, validBitsOffset)
 
-	if enc, ok := w.currentEncoder.(bitmapSpacedEncoder); ok {
-		// Direct bitmap path - no []bool conversion!
-		enc.PutSpacedBitmap(bitmap, bitmapOffset, numValues, validBits, validBitsOffset)
-	} else {
-		// Fallback: convert to []bool for encoders that don't support bitmap interface
-		spacedValues := make([]bool, numValues)
-		for i := int64(0); i < numValues; i++ {
-			spacedValues[i] = bitutil.BitIsSet(bitmap, int(bitmapOffset+i))
-		}
-
-		if len(spacedValues) != int(numRead) {
-			w.currentEncoder.(encoding.BooleanEncoder).PutSpaced(spacedValues, validBits, validBitsOffset)
-		} else {
-			w.currentEncoder.(encoding.BooleanEncoder).Put(spacedValues)
-		}
-	}
-
-	// Use bitmap-aware statistics update
 	if w.pageStatistics != nil {
-		nulls := numValues - numRead
-		w.pageStatistics.(*metadata.BooleanStatistics).UpdateFromBitmapSpaced(bitmap, bitmapOffset, numValues, validBits, validBitsOffset, nulls)
+		stats := w.pageStatistics.(*metadata.BooleanStatistics)
+		stats.UpdateFromBitmapSpaced(bitmap, bitmapOffset, numSpaced, validBits, validBitsOffset, numSpaced-numRead)
+		if extraNulls := numValues - numSpaced; extraNulls > 0 {
+			stats.IncNulls(extraNulls)
+		}
 	}
 
-	// Use bitmap-aware bloom filter hashing
 	if w.bloomFilter != nil {
-		metadata.InsertSpacedHashesFromBitmap(w.bloomFilter, numRead, bitmap, bitmapOffset, numValues, validBits, validBitsOffset)
+		metadata.InsertSpacedHashesFromBitmap(w.bloomFilter, numRead, bitmap, bitmapOffset, numSpaced, validBits, validBitsOffset)
 	}
 }
 
