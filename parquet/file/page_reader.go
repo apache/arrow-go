@@ -446,6 +446,7 @@ type nextBytesReader interface {
 
 type serializedPageReader struct {
 	r             parquet.BufferedReader
+	ownsStream    bool
 	chunk         *metadata.ColumnChunkMetaData
 	colIdx        int
 	pgIndexReader *metadata.RowGroupPageIndexReader
@@ -567,6 +568,21 @@ func (p *serializedPageReader) releaseScratch() {
 	p.releaseScratchSlot(&p.dataPageBuffer)
 }
 
+func releaseBufferedReader(r parquet.BufferedReader) {
+	if rel, ok := r.(interface{ Release() }); ok {
+		rel.Release()
+	}
+}
+
+func (p *serializedPageReader) releaseStream() {
+	if !p.ownsStream || p.r == nil {
+		return
+	}
+	p.ownsStream = false
+	releaseBufferedReader(p.r)
+	p.r = nil
+}
+
 func (p *serializedPageReader) Close() error {
 	if p.closed {
 		return nil
@@ -577,6 +593,7 @@ func (p *serializedPageReader) Close() error {
 		p.curPage.Release()
 		p.curPage = nil
 	}
+	p.releaseStream()
 	p.cachedDict = cachedDictPage{}
 	p.releaseScratch()
 	return nil
@@ -687,10 +704,12 @@ func (p *serializedPageReader) Reset(r parquet.BufferedReader, nrows int64, comp
 	if p.curPage != nil {
 		p.curPage.Release()
 	}
+	p.releaseStream()
 	p.rowsSeen, p.pageOrd, p.nrows = 0, 0, nrows
 	p.curPageHdr, p.curPage, p.err = nil, nil, nil
 	p.cachedDict = cachedDictPage{}
 	p.r = r
+	p.ownsStream = false
 	p.columnCanStream = false
 	p.closed = false
 
@@ -1006,7 +1025,15 @@ func (p *serializedPageReader) GetDictionaryPage() (*DictionaryPage, error) {
 			readBufSize = min(p.r.BufferSize(), defaultPageHeaderSize)
 		}
 		hdr := format.NewPageHeader()
-		rd := utils.NewBufferedReader(io.NewSectionReader(p.r.Outer(), 0, span), readBufSize)
+		sr := io.NewSectionReader(p.r.Outer(), 0, span)
+		var rd parquet.BufferedReader
+		if p.cryptoCtx.DataDecryptor == nil && p.cryptoCtx.MetaDecryptor == nil {
+			br := utils.GetBufferedReader(sr, readBufSize)
+			defer br.Release()
+			rd = br
+		} else {
+			rd = utils.NewBufferedReader(sr, readBufSize)
+		}
 		if err := p.readPageHeader(rd, hdr); err != nil {
 			if probe && errors.Is(err, io.EOF) {
 				return nil, nil

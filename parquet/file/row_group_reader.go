@@ -165,6 +165,7 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 		pr := &serializedPageReader{
 			poolScratch:             r.fileDecryptor == nil && isGoAllocator(r.props.Allocator()),
 			r:                       stream,
+			ownsStream:              true,
 			chunk:                   col,
 			colIdx:                  i,
 			pgIndexReader:           rgIdxRdr,
@@ -182,10 +183,15 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 			maxRepLevel: descr.MaxRepetitionLevel(),
 			maxDefLevel: descr.MaxDefinitionLevel(),
 		}
-		return pr, pr.init(col.Compression(), nil)
+		if err := pr.init(col.Compression(), nil); err != nil {
+			pr.releaseStream()
+			return nil, err
+		}
+		return pr, nil
 	}
 
 	if r.fileDecryptor == nil {
+		releaseBufferedReader(stream)
 		return nil, errors.New("column in rowgroup is encrypted, but no file decryptor")
 	}
 
