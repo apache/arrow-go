@@ -660,7 +660,7 @@ func getParquetType(typ arrow.DataType, props *parquet.WriterProperties, arrprop
 		return parquet.Types.ByteArray, schema.NoLogicalType{}, -1, nil
 	case arrow.FIXED_SIZE_BINARY:
 		return parquet.Types.FixedLenByteArray, schema.NoLogicalType{}, typ.(*arrow.FixedSizeBinaryType).ByteWidth, nil
-	case arrow.DECIMAL, arrow.DECIMAL256:
+	case arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL, arrow.DECIMAL256:
 		dectype := typ.(arrow.DecimalType)
 		precision := int(dectype.GetPrecision())
 		scale := int(dectype.GetScale())
@@ -1262,7 +1262,7 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 		inferred.Field.Type = &arrow.DictionaryType{IndexType: dictOriginType.IndexType,
 			ValueType: inferred.Field.Type, Ordered: dictOriginType.Ordered}
 		modified = true
-	case arrow.DECIMAL256:
+	case arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL256:
 		if inferred.Field.Type.ID() == arrow.DECIMAL128 {
 			inferred.Field.Type = origin.Type
 			modified = true
