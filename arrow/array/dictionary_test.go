@@ -2852,3 +2852,22 @@ func TestUnifyChunkedDictsEmptyChunk(t *testing.T) {
 		})
 	}
 }
+
+func TestDictionaryAppendStringValues(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	for _, dt := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView} {
+		b := array.NewDictionaryBuilder(mem, &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: dt})
+		defer b.Release()
+		for _, v := range []string{"", "東京", array.NullValueStr, "東京"} {
+			require.NoError(t, b.AppendValueFromString(v))
+		}
+		a := b.NewDictionaryArray()
+		defer a.Release()
+		require.Equal(t, 2, a.Dictionary().Len())
+		require.Equal(t, "", a.ValueStr(0))
+		require.Equal(t, "東京", a.ValueStr(1))
+		require.True(t, a.IsNull(2))
+		require.Equal(t, a.GetValueIndex(1), a.GetValueIndex(3))
+	}
+}

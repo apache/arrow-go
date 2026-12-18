@@ -134,6 +134,13 @@ func makeExecBatch(ctx context.Context, schema *arrow.Schema, partial compute.Da
 // ToArrowSchema takes a substrait NamedStruct and an extension set (for
 // type resolution mapping) and creates the equivalent Arrow Schema.
 func ToArrowSchema(base types.NamedStruct, ext ExtensionIDSet) (*arrow.Schema, error) {
+	// Substrait lists the names in depth-first order, so the names of the
+	// fields inside a struct come right after the name of the struct. Names
+	// for only the top level fields are still accepted as before.
+	if len(base.Names) != len(base.Struct.Types) {
+		return toArrowSchemaDepthFirst(base, ext)
+	}
+
 	fields := make([]arrow.Field, len(base.Names))
 	for i, typ := range base.Struct.Types {
 		dt, nullable, err := FromSubstraitType(typ, ext)
@@ -145,6 +152,30 @@ func ToArrowSchema(base types.NamedStruct, ext ExtensionIDSet) (*arrow.Schema, e
 			Type:     dt,
 			Nullable: nullable,
 		}
+	}
+
+	return arrow.NewSchema(fields, nil), nil
+}
+
+// toArrowSchemaDepthFirst creates the Arrow schema for a NamedStruct that
+// names every field in depth-first order, including the fields of nested
+// structs.
+func toArrowSchemaDepthFirst(base types.NamedStruct, ext ExtensionIDSet) (*arrow.Schema, error) {
+	if want := base.Struct.DepthFirstNameCount(); len(base.Names) != want {
+		return nil, fmt.Errorf("%w: substrait schema has %d names, but needs %d for the top level fields or %d in depth-first order",
+			arrow.ErrInvalid, len(base.Names), len(base.Struct.Types), want)
+	}
+
+	names := base.Names
+	nextName := func() string {
+		name := names[0]
+		names = names[1:]
+		return name
+	}
+
+	fields, err := FieldsFromSubstrait(base.Struct.Types, nextName, ext)
+	if err != nil {
+		return nil, err
 	}
 
 	return arrow.NewSchema(fields, nil), nil
