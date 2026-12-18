@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -230,7 +231,29 @@ func (a *TimestampWithOffsetArray) String() string {
 	return o.String()
 }
 
-func timeFromFieldValues(utcTimestamp arrow.Timestamp, offsetMinutes int16, unit arrow.TimeUnit) time.Time {
+const (
+	minCachedZoneMinutes = -24 * 60
+	maxCachedZoneMinutes = 24 * 60
+)
+
+var cachedZones [maxCachedZoneMinutes - minCachedZoneMinutes + 1]atomic.Pointer[time.Location]
+
+func zoneForOffset(offsetMinutes int16) *time.Location {
+	if offsetMinutes >= minCachedZoneMinutes && offsetMinutes <= maxCachedZoneMinutes {
+		slot := &cachedZones[int(offsetMinutes)-minCachedZoneMinutes]
+		if loc := slot.Load(); loc != nil {
+			return loc
+		}
+		loc := fixedZone(offsetMinutes)
+		if slot.CompareAndSwap(nil, loc) {
+			return loc
+		}
+		return slot.Load()
+	}
+	return fixedZone(offsetMinutes)
+}
+
+func fixedZone(offsetMinutes int16) *time.Location {
 	// Derive the sign from the whole offset: integer hours is 0 for any offset
 	// with magnitude below one hour and so cannot carry a negative sign (e.g.
 	// -30 minutes must format as "UTC-00:30", not "UTC+00:30").
@@ -242,8 +265,11 @@ func timeFromFieldValues(utcTimestamp arrow.Timestamp, offsetMinutes int16, unit
 	}
 
 	name := fmt.Sprintf("UTC%s%02d:%02d", sign, abs/60, abs%60)
-	loc := time.FixedZone(name, int(offsetMinutes)*60)
-	return utcTimestamp.ToTime(unit).In(loc)
+	return time.FixedZone(name, int(offsetMinutes)*60)
+}
+
+func timeFromFieldValues(utcTimestamp arrow.Timestamp, offsetMinutes int16, unit arrow.TimeUnit) time.Time {
+	return utcTimestamp.ToTime(unit).In(zoneForOffset(offsetMinutes))
 }
 
 func fieldValuesFromTime(t time.Time, unit arrow.TimeUnit) (arrow.Timestamp, int16) {
