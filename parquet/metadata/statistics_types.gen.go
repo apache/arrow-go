@@ -800,6 +800,7 @@ func (s *Int96Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool)
 	}
 
 	return fmt.Errorf("%w: update int96 stats from Arrow", arrow.ErrNotImplemented)
+
 }
 
 // SetMinMax updates the min and max values only if they are not currently set
@@ -1690,6 +1691,7 @@ func (s *BooleanStatistics) UpdateFromArrow(values arrow.Array, updateCounts boo
 	}
 
 	return fmt.Errorf("%w: update boolean stats from Arrow", arrow.ErrNotImplemented)
+
 }
 
 // UpdateFromBitmap updates statistics from a boolean bitmap without converting to []bool.
@@ -2067,6 +2069,7 @@ func (s *ByteArrayStatistics) UpdateFromArrow(values arrow.Array, updateCounts b
 
 	s.SetMinMax(min, max)
 	return nil
+
 }
 
 // SetMinMax updates the min and max values only if they are not currently set
@@ -2365,30 +2368,7 @@ func (s *FixedLenByteArrayStatistics) UpdateSpaced(values []parquet.FixedLenByte
 }
 
 func (s *FixedLenByteArrayStatistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
-	if updateCounts {
-		s.IncNulls(int64(values.NullN()))
-		s.nvalues += int64(values.Len() - values.NullN())
-	}
-
-	if values.NullN() == values.Len() {
-		return nil
-	}
-
-	dt := values.DataType()
-	if dt.ID() != arrow.FIXED_SIZE_BINARY && dt.ID() != arrow.DECIMAL {
-		return fmt.Errorf("%w: only fixed size binary and decimal128 arrays are supported to update stats from arrow",
-			arrow.ErrInvalid)
-	}
-
-	width := dt.(arrow.FixedWidthDataType).Bytes()
-	start := values.Data().Offset() * width
-	data := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*width]
-	if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
-		s.setMinMaxFromArrowFixedWidthSpaced(data, width, values.NullBitmapBytes(), int64(values.Data().Offset()))
-	} else {
-		s.setMinMaxFromArrowFixedWidth(data, width)
-	}
-	return nil
+	return s.updateFromArrow(values, updateCounts)
 }
 
 // SetMinMax updates the min and max values only if they are not currently set
@@ -2714,6 +2694,7 @@ func (s *Float16Statistics) UpdateFromArrow(values arrow.Array, updateCounts boo
 	}
 
 	return fmt.Errorf("%w: update float16 stats from Arrow", arrow.ErrNotImplemented)
+
 }
 
 // SetMinMax updates the min and max values only if they are not currently set
