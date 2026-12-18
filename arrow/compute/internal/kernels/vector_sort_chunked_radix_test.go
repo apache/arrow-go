@@ -39,16 +39,34 @@ func newChunkedSortTestArray(tb testing.TB, mem memory.Allocator, dt arrow.DataT
 			continue
 		}
 		switch dt.ID() {
+		case arrow.INT8:
+			b.(*array.Int8Builder).Append(int8(v))
+		case arrow.INT16:
+			b.(*array.Int16Builder).Append(int16(v))
 		case arrow.INT32:
 			b.(*array.Int32Builder).Append(int32(v))
 		case arrow.INT64:
 			b.(*array.Int64Builder).Append(v)
+		case arrow.UINT8:
+			b.(*array.Uint8Builder).Append(uint8(v))
 		case arrow.UINT16:
 			b.(*array.Uint16Builder).Append(uint16(v))
+		case arrow.UINT32:
+			b.(*array.Uint32Builder).Append(uint32(v))
+		case arrow.UINT64:
+			b.(*array.Uint64Builder).Append(uint64(v))
 		case arrow.DATE32:
 			b.(*array.Date32Builder).Append(arrow.Date32(v))
+		case arrow.DATE64:
+			b.(*array.Date64Builder).Append(arrow.Date64(v))
+		case arrow.TIME32:
+			b.(*array.Time32Builder).Append(arrow.Time32(v))
+		case arrow.TIME64:
+			b.(*array.Time64Builder).Append(arrow.Time64(v))
 		case arrow.TIMESTAMP:
 			b.(*array.TimestampBuilder).Append(arrow.Timestamp(v))
+		case arrow.DURATION:
+			b.(*array.DurationBuilder).Append(arrow.Duration(v))
 		default:
 			tb.Fatalf("unsupported type %s", dt)
 		}
@@ -67,11 +85,20 @@ func TestSortIndicesChunkedIntegersMatchComparatorPath(t *testing.T) {
 	mem := memory.NewGoAllocator()
 	ctx := &exec.KernelCtx{Ctx: exec.WithAllocator(context.Background(), mem)}
 	types := []arrow.DataType{
+		arrow.PrimitiveTypes.Int8,
+		arrow.PrimitiveTypes.Int16,
 		arrow.PrimitiveTypes.Int32,
 		arrow.PrimitiveTypes.Int64,
+		arrow.PrimitiveTypes.Uint8,
 		arrow.PrimitiveTypes.Uint16,
+		arrow.PrimitiveTypes.Uint32,
+		arrow.PrimitiveTypes.Uint64,
 		arrow.FixedWidthTypes.Date32,
+		arrow.FixedWidthTypes.Date64,
+		arrow.FixedWidthTypes.Time32s,
+		arrow.FixedWidthTypes.Time64ns,
 		&arrow.TimestampType{Unit: arrow.Nanosecond},
+		arrow.FixedWidthTypes.Duration_ns,
 	}
 	nullPatterns := []int{0, 1, 37, 100}
 	keys := []SortKey{
