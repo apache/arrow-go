@@ -57,6 +57,7 @@ type Reader struct {
 	once   sync.Once
 
 	fieldConverter []func(val string)
+	listConverters map[array.Builder]func(val string)
 	columnFilter   []string
 	columnTypes    map[string]arrow.DataType
 	conversions    []conversionColumn
@@ -929,15 +930,120 @@ func (r *Reader) parseListLike(field array.ListLikeBuilder, str string) {
 		r.appendListValue(field, 0)
 		return
 	}
-	reader := csv.NewReader(strings.NewReader(str))
-	items, err := reader.Read()
+	if isPlainListBody(str) {
+		r.appendListValue(field, strings.Count(str, ",")+1)
+		r.appendPlainListItems(field.ValueBuilder(), str)
+		return
+	}
+	items, quoted, err := parseComplicatedListBody(str)
 	if err != nil {
 		r.setParseError(err)
 		field.AppendNull()
 		return
 	}
 	r.appendListValue(field, len(items))
-	r.appendListItems(field.ValueBuilder(), str, items)
+	r.appendListItems(field.ValueBuilder(), items, quoted)
+}
+
+// parseComplicatedListBody parses a list body that may be quoted or multiline.
+// Bodies outside the fast path are handed to encoding/csv unchanged.
+func parseComplicatedListBody(body string) (items []string, quoted []bool, err error) {
+	if items, quoted, ok := parseQuotedListLine(body); ok {
+		return items, quoted, nil
+	}
+	items, err = csv.NewReader(strings.NewReader(body)).Read()
+	if err != nil {
+		return nil, nil, err
+	}
+	return items, listItemsQuoted(body, len(items)), nil
+}
+
+// isPlainListBody reports whether a list body has no quotes or line breaks,
+// so its items are the comma-separated pieces of the body.
+func isPlainListBody(body string) bool {
+	return !strings.ContainsAny(body, "\"\r\n")
+}
+
+// appendPlainListItems converts a body accepted by isPlainListBody directly,
+// without building an item slice or a per-row csv.Reader.
+func (r *Reader) appendPlainListItems(bldr array.Builder, body string) {
+	convert := r.listConverter(bldr)
+	r.quotedListItem = false
+	for {
+		i := strings.IndexByte(body, ',')
+		if i < 0 {
+			convert(body)
+			return
+		}
+		convert(body[:i])
+		body = body[i+1:]
+	}
+}
+
+// parseQuotedListLine parses a single-line list body containing quoted items.
+// It reports ok=false for line breaks, malformed bodies, or quoted items with
+// escapes, leaving them to encoding/csv so errors and edge cases stay the same.
+func parseQuotedListLine(body string) (items []string, quoted []bool, ok bool) {
+	if strings.IndexAny(body, "\r\n") >= 0 {
+		return nil, nil, false
+	}
+	// Commas inside quoted values are data, so bound the initial allocation.
+	n := min(64, strings.Count(body, ",")+1)
+	items = make([]string, 0, n)
+	quoted = make([]bool, 0, n)
+	for i := 0; ; {
+		if i < len(body) && body[i] == '"' {
+			i++
+			start := i
+			j := strings.IndexByte(body[i:], '"')
+			if j < 0 {
+				return nil, nil, false
+			}
+			j += i
+			// Escaped quotes need unescaping; let encoding/csv do that.
+			if j+1 < len(body) && body[j+1] == '"' {
+				return nil, nil, false
+			}
+			items = append(items, body[start:j])
+			quoted = append(quoted, true)
+			i = j + 1
+			if i == len(body) {
+				return items, quoted, true
+			}
+			if body[i] != ',' {
+				return nil, nil, false
+			}
+			i++
+			continue
+		}
+		start := i
+		for i < len(body) && body[i] != ',' {
+			if body[i] == '"' {
+				return nil, nil, false
+			}
+			i++
+		}
+		items = append(items, body[start:i])
+		quoted = append(quoted, false)
+		if i == len(body) {
+			return items, quoted, true
+		}
+		i++
+	}
+}
+
+// listConverter returns the item converter for a list builder, reusing the
+// converter and its timestamp metadata check across rows.
+func (r *Reader) listConverter(bldr array.Builder) func(string) {
+	if convert, ok := r.listConverters[bldr]; ok {
+		return convert
+	}
+	if r.listConverters == nil {
+		r.listConverters = make(map[array.Builder]func(string))
+	}
+	convert := r.initFieldConverter(bldr)
+	r.listConverters[bldr] = convert
+	return convert
 }
 
 func (r *Reader) appendListValue(field array.ListLikeBuilder, size int) {
@@ -970,8 +1076,18 @@ func (r *Reader) parseFixedSizeList(field *array.FixedSizeListBuilder, str strin
 		field.Append(true)
 		return
 	}
-	reader := csv.NewReader(strings.NewReader(str))
-	items, err := reader.Read()
+	if isPlainListBody(str) {
+		items := strings.Count(str, ",") + 1
+		if items != n {
+			r.setParseError(fmt.Errorf("%w: fixed size list items should match the fixed size list length, expected %d, got %d", arrow.ErrInvalid, n, items))
+			field.AppendNull()
+			return
+		}
+		field.Append(true)
+		r.appendPlainListItems(field.ValueBuilder(), str)
+		return
+	}
+	items, quoted, err := parseComplicatedListBody(str)
 	if err != nil {
 		r.setParseError(err)
 		field.AppendNull()
@@ -984,14 +1100,13 @@ func (r *Reader) parseFixedSizeList(field *array.FixedSizeListBuilder, str strin
 	}
 
 	field.Append(true)
-	r.appendListItems(field.ValueBuilder(), str, items)
+	r.appendListItems(field.ValueBuilder(), items, quoted)
 }
 
 // appendListItems converts the items split from a list body. Quoted items
 // are never null, so a string equal to a null value can be preserved.
-func (r *Reader) appendListItems(bldr array.Builder, body string, items []string) {
-	convert := r.initFieldConverter(bldr)
-	quoted := listItemsQuoted(body, len(items))
+func (r *Reader) appendListItems(bldr array.Builder, items []string, quoted []bool) {
+	convert := r.listConverter(bldr)
 	for i, item := range items {
 		r.quotedListItem = quoted[i]
 		convert(item)
