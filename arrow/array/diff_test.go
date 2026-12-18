@@ -894,7 +894,7 @@ func TestDiffBooleanSlices(t *testing.T) {
 	}
 	base := makeSlice(3, 1537, false)
 	defer base.Release()
-	for _, change := range []int{0, 1, 63, 64, 127, 128, 255, 256, 511, 512, 513, 1023, 1024, 1536, 1537} {
+	for _, change := range []int{0, 1, 63, 64, 127, 128, 255, 256, 511, 512, 513, 575, 576, 577, 1023, 1024, 1087, 1088, 1089, 1536, 1537} {
 		for _, nullable := range []bool{false, true} {
 			target := makeSlice(6, change, nullable)
 			edits, err := array.Diff(base, target)
