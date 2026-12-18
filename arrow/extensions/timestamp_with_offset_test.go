@@ -825,3 +825,28 @@ func TestTimestampWithOffsetValueOffsets(t *testing.T) {
 		})
 	}
 }
+
+func TestTimestampWithOffsetValueReusesCachedZoneInRange(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	// +05:30 is a half-hour offset inside the cached range (±24 h) and avoids
+	// whole-hour zone caching, so repeated reads can share a location only if
+	// the array reuses the cached zone itself.
+	loc := time.FixedZone("UTC+05:30", 330*60)
+	base := time.Date(2025, 3, 15, 12, 34, 56, 0, time.UTC)
+
+	b, err := extensions.NewTimestampWithOffsetBuilder(mem, testTimeUnit, arrow.PrimitiveTypes.Int16)
+	require.NoError(t, err)
+	defer b.Release()
+	b.Append(base.In(loc))
+	b.Append(base.In(loc))
+
+	arr := b.NewArray().(*extensions.TimestampWithOffsetArray)
+	defer arr.Release()
+
+	first, second := arr.Value(0), arr.Value(1)
+	_, offset := first.Zone()
+	require.Equal(t, 330*60, offset)
+	require.Truef(t, first == second, "in-range offset reads must reuse the cached zone: %v != %v", first, second)
+}
