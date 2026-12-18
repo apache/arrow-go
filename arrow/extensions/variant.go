@@ -552,14 +552,25 @@ func UnshredVariant(arr *VariantArray, mem memory.Allocator) (*VariantArray, err
 	defer bldr.Release()
 	bldr.Reserve(arr.Len())
 
-	storage := arr.Storage()
-	for i := 0; i < arr.Len(); i++ {
+	var (
+		rdr     *shreddedVariantReader
+		st      variantEncodeState
+		storage = arr.Storage()
+	)
+	for i := range arr.Len() {
 		if storage.IsNull(i) {
 			bldr.AppendNull()
 
 			continue
 		}
-		val, err := arr.Value(i)
+		if rdr == nil {
+			arr.initReader()
+			if arr.rdrErr != nil {
+				return nil, fmt.Errorf("variant: reassembling shredded row %d: %w", i, arr.rdrErr)
+			}
+			rdr = arr.rdr.(*shreddedVariantReader)
+		}
+		val, err := rdr.encodeRow(&st, i)
 		if err != nil {
 			return nil, fmt.Errorf("variant: reassembling shredded row %d: %w", i, err)
 		}
@@ -738,158 +749,85 @@ func (r *basicVariantReader) Value(i int) (variant.Value, error) {
 	return variant.New(meta, val)
 }
 
+type primitiveValReader struct {
+	arr    arrow.Array
+	append func(*variant.Builder, int) error
+}
+
+func (r primitiveValReader) isNull(i int) bool { return r.arr.IsNull(i) }
+
+func (r primitiveValReader) appendTo(st *variantEncodeState, i int) error {
+	return r.append(st.b, i)
+}
+
 func createPrimitiveVariantReader(arr arrow.Array) (typedValReader, error) {
 	switch a := arr.(type) {
 	case *array.Boolean:
-		return asVariantReader[bool]{typedVal: a}, nil
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendBool(a.Value(i)) }}, nil
 	case *array.Int8:
-		return asVariantReader[int8]{typedVal: a}, nil
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendInt(int64(a.Value(i))) }}, nil
 	case *array.Int16:
-		return asVariantReader[int16]{typedVal: a}, nil
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendInt(int64(a.Value(i))) }}, nil
 	case *array.Int32:
-		return asVariantReader[int32]{typedVal: a}, nil
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendInt(int64(a.Value(i))) }}, nil
 	case *array.Int64:
-		return asVariantReader[int64]{typedVal: a}, nil
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendInt(a.Value(i)) }}, nil
 	case *array.Float32:
-		return asVariantReader[float32]{typedVal: a}, nil
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendFloat32(a.Value(i)) }}, nil
 	case *array.Float64:
-		return asVariantReader[float64]{typedVal: a}, nil
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendFloat64(a.Value(i)) }}, nil
 	case array.StringLike:
-		return asVariantReader[string]{typedVal: a}, nil
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendString(a.Value(i)) }}, nil
 	case arrow.TypedArray[[]byte]:
-		return asVariantReader[[]byte]{typedVal: a}, nil
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendBinary(a.Value(i)) }}, nil
 	case *array.Date32:
-		return asVariantReader[arrow.Date32]{typedVal: a}, nil
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendDate(a.Value(i)) }}, nil
 	case *array.Time64:
 		if a.DataType().(*arrow.Time64Type).Unit != arrow.Microsecond {
 			return nil, fmt.Errorf("%w: unsupported time64 unit %s for variant",
 				arrow.ErrInvalid, a.DataType().(*arrow.Time64Type).Unit)
 		}
-		return asVariantReader[arrow.Time64]{typedVal: a}, nil
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendTimeMicro(a.Value(i)) }}, nil
 	case *array.Timestamp:
-		var opt variant.AppendOpt
 		dt := a.DataType().(*arrow.TimestampType)
+		var useMicros bool
 		switch dt.Unit {
 		case arrow.Microsecond:
+			useMicros = true
 		case arrow.Nanosecond:
-			opt |= variant.OptTimestampNano
+			useMicros = false
 		default:
 			return nil, fmt.Errorf("%w: unsupported timestamp unit %s for variant",
-				arrow.ErrInvalid, a.DataType().(*arrow.TimestampType).Unit)
+				arrow.ErrInvalid, dt.Unit)
 		}
-
-		if dt.TimeZone != "" {
-			opt |= variant.OptTimestampUTC
-		}
-
-		return asVariantReader[arrow.Timestamp]{typedVal: a, opts: opt}, nil
+		useUTC := dt.TimeZone != ""
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendTimestamp(a.Value(i), useMicros, useUTC) }}, nil
 	case *UUIDArray:
-		return asVariantReader[uuid.UUID]{typedVal: a}, nil
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendUUID(a.Value(i)) }}, nil
 	case *array.Decimal32:
-		return asVariantReader[variant.DecimalValue[decimal.Decimal32]]{
-			typedVal: decimal32Wrapper{
-				Decimal32: a,
-				scale:     uint8(a.DataType().(*arrow.Decimal32Type).Scale),
-			},
-		}, nil
+		scale := uint8(a.DataType().(*arrow.Decimal32Type).Scale)
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendDecimal4(scale, a.Value(i)) }}, nil
 	case *array.Decimal64:
-		return asVariantReader[variant.DecimalValue[decimal.Decimal64]]{
-			typedVal: decimal64Wrapper{
-				Decimal64: a,
-				scale:     uint8(a.DataType().(*arrow.Decimal64Type).Scale),
-			},
-		}, nil
+		scale := uint8(a.DataType().(*arrow.Decimal64Type).Scale)
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendDecimal8(scale, a.Value(i)) }}, nil
 	case *array.Decimal128:
-		return asVariantReader[variant.DecimalValue[decimal.Decimal128]]{
-			typedVal: decimal128Wrapper{
-				Decimal128: a,
-				scale:      uint8(a.DataType().(*arrow.Decimal128Type).Scale),
-			},
-		}, nil
+		scale := uint8(a.DataType().(*arrow.Decimal128Type).Scale)
+		return primitiveValReader{a, func(b *variant.Builder, i int) error { return b.AppendDecimal16(scale, a.Value(i)) }}, nil
 	}
 
 	return nil, fmt.Errorf("%w: unsupported primitive type %s for variant",
 		arrow.ErrInvalid, arr.DataType().String())
 }
 
-type decimal32Wrapper struct {
-	*array.Decimal32
-
-	scale uint8
-}
-
-func (d decimal32Wrapper) Value(i int) variant.DecimalValue[decimal.Decimal32] {
-	return variant.DecimalValue[decimal.Decimal32]{
-		Value: d.Decimal32.Value(i),
-		Scale: d.scale,
-	}
-}
-
-type decimal64Wrapper struct {
-	*array.Decimal64
-
-	scale uint8
-}
-
-func (d decimal64Wrapper) Value(i int) variant.DecimalValue[decimal.Decimal64] {
-	return variant.DecimalValue[decimal.Decimal64]{
-		Value: d.Decimal64.Value(i),
-		Scale: d.scale,
-	}
-}
-
-type decimal128Wrapper struct {
-	*array.Decimal128
-
-	scale uint8
-}
-
-func (d decimal128Wrapper) Value(i int) variant.DecimalValue[decimal.Decimal128] {
-	return variant.DecimalValue[decimal.Decimal128]{
-		Value: d.Decimal128.Value(i),
-		Scale: d.scale,
-	}
-}
-
-type arrowVariantPrimitiveType interface {
-	arrow.NumericType | bool | string | []byte | uuid.UUID |
-		variant.DecimalValue[decimal.Decimal32] |
-		variant.DecimalValue[decimal.Decimal64] |
-		variant.DecimalValue[decimal.Decimal128]
-}
-
-type typedArr[T arrowVariantPrimitiveType] interface {
-	arrow.Array
-	Value(int) T
-}
-
-type asVariantReader[T arrowVariantPrimitiveType] struct {
-	typedVal typedArr[T]
-
-	opts variant.AppendOpt
-}
-
-func (vr asVariantReader[T]) IsNull(i int) bool {
-	return vr.typedVal.IsNull(i)
-}
-
-func (vr asVariantReader[T]) Value(_ variant.Metadata, i int) (any, error) {
-	if vr.typedVal.IsNull(i) {
-		return nil, nil
-	}
-
-	return variant.Encode(vr.typedVal.Value(i), vr.opts)
-}
-
 func getReader(typedArr arrow.Array) (typedValReader, error) {
 	switch arr := typedArr.(type) {
 	case *array.Struct:
-		fieldReaders := make(map[string]fieldReaderPair)
 		objType := arr.DataType().(*arrow.StructType)
+		fieldReaders := make([]typedFieldReader, 0, arr.NumField())
 		for i := range arr.NumField() {
 			name := objType.Field(i).Name
 			// Low-level array data can carry a child type that differs from the schema.
-			if _, exists := fieldReaders[name]; exists {
+			if first, _ := objType.FieldIdx(name); first != i {
 				return nil, fmt.Errorf("%w: duplicate shredded object field %q", arrow.ErrInvalid, name)
 			}
 			child := arr.Field(i).(*array.Struct)
@@ -903,7 +841,10 @@ func getReader(typedArr arrow.Array) (typedValReader, error) {
 
 			typedValueIdx, exists := childType.FieldIdx("typed_value")
 			if !exists {
-				fieldReaders[name] = fieldReaderPair{values: valueArr}
+				fieldReaders = append(fieldReaders, typedFieldReader{
+					name: name,
+					rdr:  fieldReaderPair{values: valueArr},
+				})
 				continue
 			}
 
@@ -912,15 +853,18 @@ func getReader(typedArr arrow.Array) (typedValReader, error) {
 				return nil, fmt.Errorf("error getting typed value reader for field %s: %w", name, err)
 			}
 
-			fieldReaders[name] = fieldReaderPair{
-				values:   valueArr,
-				typedVal: typedRdr,
-			}
+			fieldReaders = append(fieldReaders, typedFieldReader{
+				name: name,
+				rdr: fieldReaderPair{
+					values:   valueArr,
+					typedVal: typedRdr,
+				},
+			})
 		}
 
 		return &typedObjReader{
-			objArr:    arr,
-			fieldRdrs: fieldReaders,
+			objArr: arr,
+			fields: fieldReaders,
 		}, nil
 	case array.ListLike:
 		listValues := arr.ListValues().(*array.Struct)
@@ -952,82 +896,39 @@ func getReader(typedArr arrow.Array) (typedValReader, error) {
 	}
 }
 
-type typedPair struct {
-	value      []byte
-	typedValue any
-	hasValue   bool
+type variantEncodeState struct {
+	b       *variant.Builder
+	meta    variant.Metadata
+	fields  []variant.FieldEntry
+	offsets []int
 }
 
-func constructVariant(b *variant.Builder, meta variant.Metadata, pair typedPair) error {
-	// Only objects can have both a residual and a typed value.
-	if pair.hasValue && pair.typedValue != nil {
-		if _, isObject := pair.typedValue.(map[string]typedPair); !isObject {
-			return errors.New("invalid variant, conflicting value and typed_value")
-		}
+func (st *variantEncodeState) resetForMeta(meta variant.Metadata) {
+	st.meta = meta
+	st.fields = st.fields[:0]
+	st.offsets = st.offsets[:0]
+
+	if st.b == nil {
+		st.b = variant.NewBuilderFromMeta(meta)
+		st.b.SetAllowDuplicates(true)
+		return
 	}
 
-	switch v := pair.typedValue.(type) {
-	case nil:
-		if !pair.hasValue {
-			b.AppendNull()
-			return nil
+	st.b.Reset()
+	for id := range meta.DictionarySize() {
+		key, _ := meta.KeyAt(id)
+		if st.b.AddKey(key) != id {
+			// Metadata contains duplicate keys whose original IDs must be preserved.
+			st.b = variant.NewBuilderFromMeta(meta)
+			st.b.SetAllowDuplicates(true)
+			return
 		}
-
-		if _, err := variant.NewWithMetadata(meta, pair.value); err != nil {
-			return err
-		}
-		return b.UnsafeAppendEncoded(pair.value)
-	case map[string]typedPair:
-		fields := make([]variant.FieldEntry, 0, len(v))
-		objstart := b.Offset()
-		for k, field := range v {
-			fields = append(fields, b.NextField(objstart, k))
-			if err := constructVariant(b, meta, field); err != nil {
-				return err
-			}
-		}
-
-		if pair.hasValue {
-			obj, err := variant.NewWithMetadata(meta, pair.value)
-			if err != nil {
-				return err
-			}
-
-			objval, ok := obj.Value().(variant.ObjectValue)
-			if !ok {
-				return fmt.Errorf("%w: expected object value, got %T", arrow.ErrInvalid, obj.Value())
-			}
-
-			for key, field := range objval.Values() {
-				fields = append(fields, b.NextField(objstart, key))
-				if err := b.UnsafeAppendEncoded(field.Bytes()); err != nil {
-					return fmt.Errorf("error appending field %s: %w", key, err)
-				}
-			}
-		}
-
-		return b.FinishObject(objstart, fields)
-	case []typedPair:
-		elems := make([]int, 0, len(v))
-		arrstart := b.Offset()
-		for _, elem := range v {
-			elems = append(elems, b.NextElement(arrstart))
-			if err := constructVariant(b, meta, elem); err != nil {
-				return err
-			}
-		}
-
-		return b.FinishArray(arrstart, elems)
-	case []byte:
-		return b.UnsafeAppendEncoded(v)
-	default:
-		return fmt.Errorf("%w: unsupported typed value type %T for variant", arrow.ErrInvalid, v)
 	}
 }
 
 type typedValReader interface {
-	Value(meta variant.Metadata, i int) (any, error)
-	IsNull(i int) bool
+	isNull(i int) bool
+	appendTo(st *variantEncodeState, i int) error
 }
 
 type fieldReaderPair struct {
@@ -1035,47 +936,98 @@ type fieldReaderPair struct {
 	typedVal typedValReader
 }
 
-func (r fieldReaderPair) read(meta variant.Metadata, i int) (typedPair, error) {
-	var pair typedPair
-	if r.typedVal != nil {
-		var err error
-		pair.typedValue, err = r.typedVal.Value(meta, i)
-		if err != nil {
-			return typedPair{}, err
+func (r fieldReaderPair) isPresent(i int) bool {
+	if r.typedVal != nil && !r.typedVal.isNull(i) {
+		return true
+	}
+	return r.values != nil && r.values.IsValid(i)
+}
+
+func (r fieldReaderPair) appendTo(st *variantEncodeState, i int) error {
+	hasTyped := r.typedVal != nil && !r.typedVal.isNull(i)
+	hasValue := r.values != nil && r.values.IsValid(i)
+
+	if !hasTyped {
+		if !hasValue {
+			return st.b.AppendNull()
 		}
+		val := r.values.Value(i)
+		if _, err := variant.NewWithMetadata(st.meta, val); err != nil {
+			return err
+		}
+		return st.b.UnsafeAppendEncoded(val)
 	}
-	if r.values != nil && r.values.IsValid(i) {
-		pair.value = r.values.Value(i)
-		pair.hasValue = true
+
+	if objRdr, ok := r.typedVal.(*typedObjReader); ok {
+		var residual []byte
+		if hasValue {
+			residual = r.values.Value(i)
+		}
+		return objRdr.appendWithResidual(st, i, residual, hasValue)
 	}
-	return pair, nil
+
+	if hasValue {
+		return errors.New("invalid variant, conflicting value and typed_value")
+	}
+	return r.typedVal.appendTo(st, i)
+}
+
+type typedFieldReader struct {
+	name string
+	rdr  fieldReaderPair
 }
 
 type typedObjReader struct {
-	objArr    *array.Struct
-	fieldRdrs map[string]fieldReaderPair
+	objArr *array.Struct
+	fields []typedFieldReader
 }
 
-func (v *typedObjReader) IsNull(i int) bool {
+func (v *typedObjReader) isNull(i int) bool {
 	return v.objArr.IsNull(i)
 }
 
-func (v *typedObjReader) Value(meta variant.Metadata, i int) (any, error) {
-	if v.objArr.IsNull(i) {
-		return nil, nil
+func (v *typedObjReader) appendTo(st *variantEncodeState, i int) error {
+	return v.appendWithResidual(st, i, nil, false)
+}
+
+func (v *typedObjReader) appendWithResidual(st *variantEncodeState, i int, residual []byte, hasResidual bool) error {
+	objStart := st.b.Offset()
+	fieldBase := len(st.fields)
+
+	for idx := range v.fields {
+		f := &v.fields[idx]
+		if !f.rdr.isPresent(i) {
+			continue
+		}
+		st.fields = append(st.fields, st.b.NextField(objStart, f.name))
+		if err := f.rdr.appendTo(st, i); err != nil {
+			return fmt.Errorf("error reading typed value for field %s at index %d: %w", f.name, i, err)
+		}
 	}
 
-	result := make(map[string]typedPair)
-	for name, rdr := range v.fieldRdrs {
-		pair, err := rdr.read(meta, i)
+	if hasResidual {
+		obj, err := variant.NewWithMetadata(st.meta, residual)
 		if err != nil {
-			return nil, fmt.Errorf("error reading typed value for field %s at index %d: %w", name, i, err)
+			return err
 		}
-		if pair.hasValue || pair.typedValue != nil {
-			result[name] = pair
+
+		objval, ok := obj.Value().(variant.ObjectValue)
+		if !ok {
+			return fmt.Errorf("%w: expected object value, got %T", arrow.ErrInvalid, obj.Value())
+		}
+
+		for key, field := range objval.Values() {
+			st.fields = append(st.fields, st.b.NextField(objStart, key))
+			if err := st.b.UnsafeAppendEncoded(field.Bytes()); err != nil {
+				return fmt.Errorf("error appending field %s: %w", key, err)
+			}
 		}
 	}
-	return result, nil
+
+	err := st.b.FinishObject(objStart, st.fields[fieldBase:])
+	clear(st.fields[fieldBase:])
+	st.fields = st.fields[:fieldBase]
+	return err
 }
 
 type typedListReader struct {
@@ -1083,30 +1035,25 @@ type typedListReader struct {
 	elemRdr fieldReaderPair
 }
 
-func (v *typedListReader) IsNull(i int) bool {
+func (v *typedListReader) isNull(i int) bool {
 	return v.listArr.IsNull(i)
 }
 
-func (v *typedListReader) Value(meta variant.Metadata, i int) (any, error) {
-	if v.listArr.IsNull(i) {
-		return nil, nil
-	}
-
+func (v *typedListReader) appendTo(st *variantEncodeState, i int) error {
 	start, end := v.listArr.ValueOffsets(i)
-	if start == end {
-		return []typedPair{}, nil
-	}
+	arrStart := st.b.Offset()
+	offsetBase := len(st.offsets)
 
-	result := make([]typedPair, 0, end-start)
 	for j := start; j < end; j++ {
-		pair, err := v.elemRdr.read(meta, int(j))
-		if err != nil {
-			return nil, fmt.Errorf("error reading typed value at index %d: %w", j, err)
+		st.offsets = append(st.offsets, st.b.NextElement(arrStart))
+		if err := v.elemRdr.appendTo(st, int(j)); err != nil {
+			return fmt.Errorf("error reading typed value at index %d: %w", j, err)
 		}
-		result = append(result, pair)
 	}
 
-	return result, nil
+	err := st.b.FinishArray(arrStart, st.offsets[offsetBase:])
+	st.offsets = st.offsets[:offsetBase]
+	return err
 }
 
 type shreddedVariantReader struct {
@@ -1119,7 +1066,7 @@ func (v *shreddedVariantReader) IsNull(i int) bool {
 		return true
 	}
 
-	if !v.root.typedVal.IsNull(i) {
+	if !v.root.typedVal.isNull(i) {
 		return false
 	}
 
@@ -1131,7 +1078,7 @@ func (v *shreddedVariantReader) IsNull(i int) bool {
 	return len(val) == 1 && val[0] == 0 // variant null
 }
 
-func (v *shreddedVariantReader) Value(i int) (variant.Value, error) {
+func (v *shreddedVariantReader) encodeRow(st *variantEncodeState, i int) (variant.Value, error) {
 	if v.IsNull(i) {
 		return variant.NullValue, nil
 	}
@@ -1142,17 +1089,16 @@ func (v *shreddedVariantReader) Value(i int) (variant.Value, error) {
 		return variant.NullValue, fmt.Errorf("error reading metadata at index %d: %w", i, err)
 	}
 
-	b := variant.NewBuilderFromMeta(meta)
-	b.SetAllowDuplicates(true)
-	pair, err := v.root.read(meta, i)
-	if err != nil {
-		return variant.NullValue, fmt.Errorf("error reading typed value at index %d: %w", i, err)
-	}
-
-	if err := constructVariant(b, meta, pair); err != nil {
+	st.resetForMeta(meta)
+	if err := v.root.appendTo(st, i); err != nil {
 		return variant.NullValue, fmt.Errorf("error constructing variant at index %d: %w", i, err)
 	}
-	return b.Build()
+	return st.b.Build()
+}
+
+func (v *shreddedVariantReader) Value(i int) (variant.Value, error) {
+	var st variantEncodeState
+	return v.encodeRow(&st, i)
 }
 
 // VariantBuilder is an array builder for both shredded or non-shredded variant extension
