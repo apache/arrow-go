@@ -496,7 +496,7 @@ func BenchmarkWriteFixedLenArrow(b *testing.B) {
 		{"Float16/Dict/Dense", 2, true, func() arrow.Table { return makeTable(arrow.FixedWidthTypes.Float16, false, f16) }},
 		{"Float16/Plain/Nullable", 2, false, func() arrow.Table { return makeTable(arrow.FixedWidthTypes.Float16, true, f16) }},
 		{"Float16/Dict/Nullable", 2, true, func() arrow.Table { return makeTable(arrow.FixedWidthTypes.Float16, true, f16) }},
-		{"FixedSizeBinary16/Dict/Dense", 16, true, func() arrow.Table { tbl, _ := benchmarkFixedSizeBinaryTable(mem, n, 16, false); return tbl }},
+		{"FixedSizeBinary16/Dict/Dense", 16, true, func() arrow.Table { tbl, _ := benchmarkFixedSizeBinaryTable(mem, n, 16, 0, false); return tbl }},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			tbl := tc.tbl()
