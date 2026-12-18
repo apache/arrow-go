@@ -984,7 +984,7 @@ func (r *Reader) appendPlainListItems(bldr array.Builder, body string) {
 // It reports ok=false for line breaks, malformed bodies, or quoted items with
 // escapes, leaving them to encoding/csv so errors and edge cases stay the same.
 func parseQuotedListLine(body string) (items []string, quoted []bool, ok bool) {
-	if strings.IndexAny(body, "\r\n") >= 0 {
+	if strings.ContainsAny(body, "\r\n") {
 		return nil, nil, false
 	}
 	// Commas inside quoted values are data, so bound the initial allocation.
