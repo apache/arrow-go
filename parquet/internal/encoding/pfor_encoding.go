@@ -1,0 +1,583 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package encoding
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"math/bits"
+	"slices"
+	"unsafe"
+
+	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/parquet"
+	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
+	"github.com/apache/arrow-go/v18/parquet/internal/utils"
+	"github.com/apache/arrow-go/v18/parquet/schema"
+)
+
+const (
+	pforPackingModeForBitPack = 0
+
+	pforHeaderSize   = 7
+	pforOffsetSize   = 4
+	pforPositionSize = 2
+
+	pforDefaultLogVectorSize = 10
+	pforDefaultVectorSize    = 1 << pforDefaultLogVectorSize
+	pforMinLogVectorSize     = 3
+	pforMaxLogVectorSize     = 15
+
+	pforReservedWidthBit = 0x80
+)
+
+func pforIsSupportedPackingMode(mode byte) bool {
+	return mode == pforPackingModeForBitPack
+}
+
+type pforInt interface {
+	int32 | int64
+}
+
+func pforByteWidth[T pforInt]() int {
+	var zero T
+	return int(unsafe.Sizeof(zero))
+}
+
+func pforMaxBitWidth[T pforInt]() int { return 8 * pforByteWidth[T]() }
+
+func pforInfoSize[T pforInt]() int { return pforByteWidth[T]() + 1 + 2 }
+
+func pforExceptionBits[T pforInt]() int64 {
+	return int64(8 * (pforPositionSize + pforByteWidth[T]()))
+}
+
+func pforLowMask(width int) uint64 {
+	if width >= 64 {
+		return math.MaxUint64
+	}
+	return 1<<width - 1
+}
+
+// pforResidual is v minus frame, taken modulo the column's own width so that a
+// value below the frame wraps to a large residual rather than to a small one.
+func pforResidual[T pforInt](v, frame T) uint64 {
+	return uint64(v-frame) & pforLowMask(pforMaxBitWidth[T]())
+}
+
+func pforParquetType[T pforInt]() parquet.Type {
+	if pforByteWidth[T]() == 4 {
+		return parquet.Types.Int32
+	}
+	return parquet.Types.Int64
+}
+
+func pforAppendInt[T pforInt](dst []byte, v T) []byte {
+	if pforByteWidth[T]() == 4 {
+		return binary.LittleEndian.AppendUint32(dst, uint32(v))
+	}
+	return binary.LittleEndian.AppendUint64(dst, uint64(v))
+}
+
+func pforReadInt[T pforInt](src []byte) T {
+	if pforByteWidth[T]() == 4 {
+		return T(int32(binary.LittleEndian.Uint32(src)))
+	}
+	return T(int64(binary.LittleEndian.Uint64(src)))
+}
+
+// pforBestWidth returns the cheapest bit width for a vector whose residual
+// widths are counted in histogram, and its cost in bits.
+func pforBestWidth[T pforInt](histogram *[65]int32, n int) (width int, cost int64) {
+	maxBits := pforMaxBitWidth[T]()
+	excCost := pforExceptionBits[T]()
+	cost = math.MaxInt64
+	width = maxBits
+	above := int64(n)
+	for b := 0; b <= maxBits; b++ {
+		above -= int64(histogram[b])
+		if c := int64(n)*int64(b) + above*excCost; c < cost {
+			cost, width = c, b
+		}
+	}
+	return width, cost
+}
+
+// pforWidthHistogram counts how many residuals of values against frame need
+// each number of bits. Four counters break the dependency between consecutive
+// updates of the same bin.
+func pforWidthHistogram[T pforInt](values []T, frame T, out *[65]int32) {
+	var h [4][65]int32
+	for i, v := range values {
+		h[i&3][bits.Len64(pforResidual(v, frame))]++
+	}
+	for b := range out {
+		out[b] = h[0][b] + h[1][b] + h[2][b] + h[3][b]
+	}
+}
+
+// pforPack appends values, each below 2^width, padding the last byte with zeros.
+func pforPack(dst []byte, values []uint64, width int) []byte {
+	var acc uint64
+	nbits := 0
+	for _, v := range values {
+		acc |= v << nbits
+		if nbits+width >= 64 {
+			dst = binary.LittleEndian.AppendUint64(dst, acc)
+			// The bits of v that did not fit; a shift of 64 yields zero.
+			acc = v >> (64 - nbits)
+			nbits = nbits + width - 64
+		} else {
+			nbits += width
+		}
+	}
+	for ; nbits > 0; nbits -= 8 {
+		dst = append(dst, byte(acc))
+		acc >>= 8
+	}
+	return dst
+}
+
+// pforUnpackScalar requires src to hold len(out) values of width bits.
+func pforUnpackScalar(src []byte, out []uint64, width int) {
+	mask := pforLowMask(width)
+	for i := range out {
+		bit := i * width
+		at, shift := bit/8, bit%8
+		var word uint64
+		if at+8 <= len(src) {
+			word = binary.LittleEndian.Uint64(src[at:])
+		} else {
+			var tail [8]byte
+			copy(tail[:], src[at:])
+			word = binary.LittleEndian.Uint64(tail[:])
+		}
+		v := word >> shift
+		if shift+width > 64 {
+			v |= uint64(src[at+8]) << (64 - shift)
+		}
+		out[i] = v & mask
+	}
+}
+
+// pforEncoder encodes each vector as soon as it is complete and writes the page
+// header and offsets on flush. The page layout is in the package documentation.
+type pforEncoder[T pforInt] struct {
+	encoder
+
+	vectorSize int
+	vectorBuf  []T
+	bufCount   int
+	totalCount int
+
+	encodedBuf  []byte
+	vectorSizes []int
+
+	// Scratch reused across vectors and pages.
+	residuals     []uint64
+	excPositions  []uint16
+	excValues     []T
+	spacedScratch []T
+	pageHeader    []byte
+}
+
+func newPFOREncoder[T pforInt](e format.Encoding, descr *schema.Column, mem memory.Allocator) *pforEncoder[T] {
+	const size = pforDefaultVectorSize
+	return &pforEncoder[T]{
+		encoder:    newEncoderBase(e, descr, mem),
+		vectorSize: size,
+		vectorBuf:  make([]T, size),
+		residuals:  make([]uint64, size),
+	}
+}
+
+func (enc *pforEncoder[T]) Type() parquet.Type { return pforParquetType[T]() }
+
+// Put encodes each complete vector; FlushValues encodes the final partial one.
+func (enc *pforEncoder[T]) Put(in []T) {
+	for len(in) > 0 {
+		if enc.bufCount == 0 && len(in) >= enc.vectorSize {
+			enc.encodeVector(in[:enc.vectorSize])
+			enc.totalCount += enc.vectorSize
+			in = in[enc.vectorSize:]
+			continue
+		}
+		n := copy(enc.vectorBuf[enc.bufCount:], in)
+		enc.bufCount += n
+		enc.totalCount += n
+		in = in[n:]
+		if enc.bufCount == enc.vectorSize {
+			enc.encodeVector(enc.vectorBuf)
+			enc.bufCount = 0
+		}
+	}
+}
+
+func (enc *pforEncoder[T]) PutSpaced(in []T, validBits []byte, validBitsOffset int64) {
+	enc.spacedScratch = slices.Grow(enc.spacedScratch[:0], len(in))[:len(in)]
+	nvalid := spacedCompress(in, enc.spacedScratch, validBits, validBitsOffset)
+	enc.Put(enc.spacedScratch[:nvalid])
+}
+
+// encodeVector appends one vector, framed at its minimum.
+func (enc *pforEncoder[T]) encodeVector(values []T) {
+	frame := slices.Min(values)
+	var histogram [65]int32
+	pforWidthHistogram(values, frame, &histogram)
+	width, _ := pforBestWidth[T](&histogram, len(values))
+	enc.appendVector(values, frame, width)
+}
+
+// appendVector writes values at the chosen frame and width, moving every
+// residual that does not fit into the exception sections.
+func (enc *pforEncoder[T]) appendVector(values []T, frame T, width int) {
+	start := len(enc.encodedBuf)
+	mask := pforLowMask(width)
+	residuals := enc.residuals[:len(values)]
+	enc.excPositions = enc.excPositions[:0]
+	enc.excValues = enc.excValues[:0]
+	for i, v := range values {
+		r := pforResidual(v, frame)
+		if r > mask {
+			enc.excPositions = append(enc.excPositions, uint16(i))
+			enc.excValues = append(enc.excValues, v)
+			r = 0
+		}
+		residuals[i] = r
+	}
+
+	buf := pforAppendInt(enc.encodedBuf, frame)
+	buf = append(buf, byte(width))
+	buf = binary.LittleEndian.AppendUint16(buf, uint16(len(enc.excPositions)))
+	if width > 0 {
+		buf = pforPack(buf, residuals, width)
+	}
+	for _, p := range enc.excPositions {
+		buf = binary.LittleEndian.AppendUint16(buf, p)
+	}
+	for _, v := range enc.excValues {
+		buf = pforAppendInt(buf, v)
+	}
+	enc.encodedBuf = buf
+	enc.vectorSizes = append(enc.vectorSizes, len(buf)-start)
+}
+
+// EstimatedDataEncodedSize counts the encoded vectors and their offsets, plus
+// the most the buffered values could take: every value stored as an exception
+// with its position, and the vector's offset and info.
+func (enc *pforEncoder[T]) EstimatedDataEncodedSize() int64 {
+	size := len(enc.encodedBuf) + pforOffsetSize*len(enc.vectorSizes)
+	if enc.bufCount > 0 {
+		size += pforOffsetSize + pforInfoSize[T]() + enc.bufCount*(2*pforByteWidth[T]()+pforPositionSize)
+	}
+	return int64(size)
+}
+
+// FlushValues writes a header even for a page without values, because a page
+// whose rows are all null still needs a readable PFOR body.
+func (enc *pforEncoder[T]) FlushValues() (Buffer, error) {
+	if enc.bufCount > 0 {
+		enc.encodeVector(enc.vectorBuf[:enc.bufCount])
+		enc.bufCount = 0
+	}
+	defer enc.resetPage()
+	// The header stores the count as an int32, which its reader enforces.
+	if enc.totalCount > math.MaxInt32 {
+		return nil, fmt.Errorf("parquet: a PFOR page holds at most %d values, not %d", math.MaxInt32, enc.totalCount)
+	}
+
+	offsetArraySize := len(enc.vectorSizes) * pforOffsetSize
+	enc.sink.Reserve(pforHeaderSize + offsetArraySize + len(enc.encodedBuf))
+
+	header := append(enc.pageHeader[:0], pforPackingModeForBitPack,
+		byte(bits.TrailingZeros(uint(enc.vectorSize))), byte(pforByteWidth[T]()))
+	header = binary.LittleEndian.AppendUint32(header, uint32(enc.totalCount))
+	offset := uint32(offsetArraySize)
+	for _, size := range enc.vectorSizes {
+		header = binary.LittleEndian.AppendUint32(header, offset)
+		offset += uint32(size)
+	}
+	enc.pageHeader = header
+
+	enc.sink.Write(header)
+	enc.sink.Write(enc.encodedBuf)
+	return enc.sink.Finish(), nil
+}
+
+func (enc *pforEncoder[T]) resetPage() {
+	enc.totalCount = 0
+	enc.encodedBuf = enc.encodedBuf[:0]
+	enc.vectorSizes = enc.vectorSizes[:0]
+}
+
+func (enc *pforEncoder[T]) Reset() {
+	enc.encoder.Reset()
+	enc.resetPage()
+	enc.bufCount = 0
+}
+
+// pforDecoder keeps the current vector across partial reads.
+type pforDecoder[T pforInt] struct {
+	decoder
+
+	vectorSize int
+	totalCount int
+	numVectors int
+
+	vectorOffsets []uint32
+	body          []byte
+
+	currentVectorIndex int
+	currentIndex       int
+	decodedValues      []T
+	unpacked           []uint64
+}
+
+func newPFORDecoder[T pforInt](e format.Encoding, descr *schema.Column) *pforDecoder[T] {
+	return &pforDecoder[T]{decoder: newDecoderBase(e, descr)}
+}
+
+func (dec *pforDecoder[T]) Type() parquet.Type { return pforParquetType[T]() }
+
+func (dec *pforDecoder[T]) SetData(nvals int, data []byte) error {
+	// A page that fails validation leaves the decoder with no values, so a
+	// later Decode returns nothing instead of reading a half-set page.
+	dec.nvals, dec.totalCount, dec.currentIndex = 0, 0, 0
+	if len(data) < pforHeaderSize {
+		return fmt.Errorf("parquet: PFOR data too short for header: %d bytes", len(data))
+	}
+	packingMode, logVectorSize, byteWidth := data[0], data[1], data[2]
+	numElements := int32(binary.LittleEndian.Uint32(data[3:7]))
+
+	if !pforIsSupportedPackingMode(packingMode) {
+		return fmt.Errorf("parquet: unsupported PFOR packing mode: %d", packingMode)
+	}
+	if int(byteWidth) != pforByteWidth[T]() {
+		return fmt.Errorf("parquet: PFOR value byte width %d, want %d", byteWidth, pforByteWidth[T]())
+	}
+	if logVectorSize < pforMinLogVectorSize || logVectorSize > pforMaxLogVectorSize {
+		return fmt.Errorf("parquet: invalid PFOR log vector size: %d, must be between %d and %d",
+			logVectorSize, pforMinLogVectorSize, pforMaxLogVectorSize)
+	}
+	if numElements < 0 {
+		return fmt.Errorf("parquet: invalid PFOR element count: %d", numElements)
+	}
+	// nvals counts the page's nulls too, so a smaller element count is valid.
+	if int64(numElements) > int64(nvals) {
+		return fmt.Errorf("parquet: PFOR page claims %d values, but the page holds at most %d",
+			numElements, nvals)
+	}
+
+	vectorSize := 1 << logVectorSize
+	totalCount := int(numElements)
+	numVectors := totalCount/vectorSize + min(totalCount%vectorSize, 1)
+	offsetArraySize := numVectors * pforOffsetSize
+	if len(data) < pforHeaderSize+offsetArraySize {
+		return fmt.Errorf("parquet: PFOR data too short for offset array: need %d, have %d",
+			pforHeaderSize+offsetArraySize, len(data))
+	}
+	body := data[pforHeaderSize:]
+	offsets := slices.Grow(dec.vectorOffsets[:0], numVectors)[:numVectors]
+	for i := range offsets {
+		off := binary.LittleEndian.Uint32(body[i*pforOffsetSize:])
+		switch {
+		case i == 0 && int64(off) != int64(offsetArraySize):
+			return fmt.Errorf("parquet: PFOR vector 0 offset %d, want %d (the offset array size)",
+				off, offsetArraySize)
+		case i > 0 && off <= offsets[i-1]:
+			return fmt.Errorf("parquet: PFOR vector %d offset %d does not follow vector %d offset %d",
+				i, off, i-1, offsets[i-1])
+		case int64(off) >= int64(len(body)):
+			return fmt.Errorf("parquet: PFOR vector %d offset %d is past the end of the %d-byte page body",
+				i, off, len(body))
+		}
+		offsets[i] = off
+	}
+
+	dec.vectorSize = vectorSize
+	dec.totalCount = totalCount
+	dec.numVectors = numVectors
+	dec.currentVectorIndex = -1
+	dec.nvals = nvals
+	dec.vectorOffsets = offsets
+	dec.body = body
+	dec.decodedValues = slices.Grow(dec.decodedValues[:0], vectorSize)[:vectorSize]
+	return nil
+}
+
+func (dec *pforDecoder[T]) vectorLength(vectorIdx int) int {
+	if vectorIdx < dec.numVectors-1 {
+		return dec.vectorSize
+	}
+	if last := dec.totalCount % dec.vectorSize; last != 0 {
+		return last
+	}
+	return dec.vectorSize
+}
+
+// decodeVector checks every size and position it reads, since the page may be
+// corrupt.
+func (dec *pforDecoder[T]) decodeVector(vectorIdx int, out []T) error {
+	src := dec.body[dec.vectorOffsets[vectorIdx]:]
+	if vectorIdx+1 < dec.numVectors {
+		src = dec.body[dec.vectorOffsets[vectorIdx]:dec.vectorOffsets[vectorIdx+1]]
+	}
+	n := len(out)
+	byteWidth := pforByteWidth[T]()
+	if len(src) < pforInfoSize[T]() {
+		return fmt.Errorf("parquet: PFOR vector %d info needs %d bytes, have %d",
+			vectorIdx, pforInfoSize[T](), len(src))
+	}
+	frame := pforReadInt[T](src)
+	if src[byteWidth]&pforReservedWidthBit != 0 {
+		return fmt.Errorf("parquet: PFOR vector %d sets the reserved bit of its width byte", vectorIdx)
+	}
+	width := int(src[byteWidth])
+	numExc := int(binary.LittleEndian.Uint16(src[byteWidth+1:]))
+	if width > pforMaxBitWidth[T]() {
+		return fmt.Errorf("parquet: PFOR bit width %d exceeds %d", width, pforMaxBitWidth[T]())
+	}
+	if numExc > n {
+		return fmt.Errorf("parquet: PFOR vector %d has %d exceptions but only %d values",
+			vectorIdx, numExc, n)
+	}
+	packedAt := pforInfoSize[T]()
+	packedBytes := (n*width + 7) / 8
+	positionsAt := packedAt + packedBytes
+	valuesAt := positionsAt + numExc*pforPositionSize
+	end := valuesAt + numExc*byteWidth
+	if end > len(src) {
+		return fmt.Errorf("parquet: PFOR vector %d needs %d bytes, have %d", vectorIdx, end, len(src))
+	}
+
+	if width == 0 {
+		for i := range out {
+			out[i] = frame
+		}
+	} else {
+		dec.unpack(src[packedAt:positionsAt], out, width, frame)
+	}
+
+	positions := src[positionsAt:valuesAt]
+	for i := 0; i < numExc; i++ {
+		pos := int(binary.LittleEndian.Uint16(positions[i*pforPositionSize:]))
+		if pos >= n {
+			return fmt.Errorf("parquet: PFOR exception position %d is outside a vector of %d values", pos, n)
+		}
+		out[pos] = pforReadInt[T](src[valuesAt+i*byteWidth:])
+	}
+	return nil
+}
+
+// unpack uses the platform's vectorized unpacker for INT32 columns, for every
+// whole group of 32 values.
+func (dec *pforDecoder[T]) unpack(packed []byte, out []T, width int, frame T) {
+	done := 0
+	if pforByteWidth[T]() == 4 {
+		out32 := unsafe.Slice((*uint32)(unsafe.Pointer(unsafe.SliceData(out))), len(out))
+		done = utils.Unpack32Vectorized(packed, out32, width)
+		if frame != 0 {
+			f := uint32(frame)
+			for i := range out32[:done] {
+				out32[i] += f
+			}
+		}
+	}
+	if done == len(out) {
+		return
+	}
+	rest := len(out) - done
+	dec.unpacked = slices.Grow(dec.unpacked[:0], rest)[:rest]
+	// done is a multiple of 32 values, so the rest begins on a byte boundary.
+	pforUnpackScalar(packed[done*width/8:], dec.unpacked, width)
+	for i, r := range dec.unpacked {
+		out[done+i] = T(r) + frame
+	}
+}
+
+func (dec *pforDecoder[T]) Decode(out []T) (int, error) {
+	toRead := min(len(out), dec.nvals)
+	read := 0
+	for read < toRead && dec.currentIndex < dec.totalCount {
+		vectorIdx := dec.currentIndex / dec.vectorSize
+		vectorLen := dec.vectorLength(vectorIdx)
+		if dec.currentIndex%dec.vectorSize == 0 && toRead-read >= vectorLen {
+			if err := dec.decodeVector(vectorIdx, out[read:read+vectorLen]); err != nil {
+				dec.nvals -= read
+				return read, err
+			}
+			read += vectorLen
+			dec.currentIndex += vectorLen
+			continue
+		}
+		if vectorIdx != dec.currentVectorIndex {
+			if err := dec.decodeVector(vectorIdx, dec.decodedValues[:vectorLen]); err != nil {
+				dec.nvals -= read
+				return read, err
+			}
+			dec.currentVectorIndex = vectorIdx
+		}
+		n := copy(out[read:toRead], dec.decodedValues[dec.currentIndex%dec.vectorSize:vectorLen])
+		read += n
+		dec.currentIndex += n
+	}
+
+	dec.nvals -= read
+	if read < toRead {
+		// The page header and the PFOR header disagree about how many values
+		// the page holds. Report it rather than return a short batch silently.
+		return read, fmt.Errorf("parquet: PFOR page holds %d values, %d more were requested",
+			dec.totalCount, toRead-read)
+	}
+	return read, nil
+}
+
+func (dec *pforDecoder[T]) DecodeSpaced(out []T, nullCount int, validBits []byte, validBitsOffset int64) (int, error) {
+	toRead := len(out) - nullCount
+	valuesRead, err := dec.Decode(out[:toRead])
+	if err != nil {
+		return valuesRead, err
+	}
+	if valuesRead != toRead {
+		return valuesRead, errors.New("parquet: number of values / definition levels read did not match")
+	}
+	return spacedExpand(out, nullCount, validBits, validBitsOffset), nil
+}
+
+func (dec *pforDecoder[T]) Discard(n int) (int, error) {
+	if n < 0 {
+		return 0, fmt.Errorf("parquet: cannot discard %d PFOR values", n)
+	}
+	n = min(n, dec.nvals)
+	skipped := min(n, max(dec.totalCount-dec.currentIndex, 0))
+	dec.nvals -= skipped
+	dec.currentIndex += skipped
+	if skipped < n {
+		return skipped, fmt.Errorf("parquet: PFOR page holds %d values, %d more were requested",
+			dec.totalCount, n-skipped)
+	}
+	return skipped, nil
+}
+
+type (
+	PFORInt32Encoder = pforEncoder[int32]
+	PFORInt64Encoder = pforEncoder[int64]
+	PFORInt32Decoder = pforDecoder[int32]
+	PFORInt64Decoder = pforDecoder[int64]
+)

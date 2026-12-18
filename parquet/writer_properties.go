@@ -68,6 +68,10 @@ const (
 	// WithALPVectorSize says otherwise.
 	DefaultALPVectorSize = 1024
 
+	// DefaultPFOREnabled is false: PFOR is opt-in, because readers without
+	// PFOR support cannot read its pages.
+	DefaultPFOREnabled = false
+
 	minALPVectorSize = 1 << 3
 	maxALPVectorSize = 1 << 15
 
@@ -100,6 +104,8 @@ type ColumnProperties struct {
 	ALPEnabled bool
 	// ALPVectorSize is how many values each ALP vector of this column holds.
 	ALPVectorSize int
+	// PFOREnabled permits this column to use the PFOR encoding.
+	PFOREnabled bool
 }
 
 // DefaultColumnProperties returns the default properties which get utilized for writing.
@@ -133,6 +139,7 @@ func DefaultColumnProperties() ColumnProperties {
 		BloomFilterCandidates:      DefaultBloomFilterCandidates,
 		ALPEnabled:                 DefaultALPEnabled,
 		ALPVectorSize:              DefaultALPVectorSize,
+		PFOREnabled:                DefaultPFOREnabled,
 	}
 }
 
@@ -192,6 +199,7 @@ type writerPropConfig struct {
 	numBloomFilterCandidates   map[string]int
 	alpEnabled                 map[string]bool
 	alpVectorSize              map[string]int
+	pforEnabled                map[string]bool
 }
 
 // WriterProperty is used as the options for building a writer properties instance
@@ -392,6 +400,37 @@ func WithALPEncodingFor(path string, enabled bool) WriterProperty {
 // WithALPEncodingPath is the same as WithALPEncodingFor but takes a ColumnPath.
 func WithALPEncodingPath(path ColumnPath, enabled bool) WriterProperty {
 	return WithALPEncodingFor(path.String(), enabled)
+}
+
+// WithPFOREncoding permits all columns to use the PFOR encoding.
+// Readers without PFOR support cannot read files that use it, so PFOR is
+// disabled by default.
+//
+// The option grants permission rather than selecting PFOR. A column still asks
+// for the encoding through WithEncodingFor or WithEncodingPath, and asking for
+// it without this option panics. PFOR supports only INT32 and INT64 columns, and
+// like any non-dictionary encoding it is reached only with dictionary encoding
+// turned off for the column.
+//
+// WithPFOREncodingFor overrides this setting for one column.
+func WithPFOREncoding(enabled bool) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		cfg.wr.defColumnProps.PFOREnabled = enabled
+	}
+}
+
+// WithPFOREncodingFor permits or rejects PFOR for one column. See
+// WithPFOREncoding for the requirements that apply when PFOR is enabled.
+func WithPFOREncodingFor(path string, enabled bool) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		cfg.pforEnabled[path] = enabled
+	}
+}
+
+// WithPFOREncodingPath is the same as WithPFOREncodingFor but takes a
+// ColumnPath.
+func WithPFOREncodingPath(path ColumnPath, enabled bool) WriterProperty {
+	return WithPFOREncodingFor(path.String(), enabled)
 }
 
 // WithALPVectorSize sets how many values each ALP vector holds for all
@@ -789,6 +828,7 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 		numBloomFilterCandidates:   make(map[string]int),
 		alpEnabled:                 make(map[string]bool),
 		alpVectorSize:              make(map[string]int),
+		pforEnabled:                make(map[string]bool),
 	}
 	for _, o := range opts {
 		o(&cfg)
@@ -858,6 +898,9 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 	for key, value := range cfg.alpVectorSize {
 		get(key).ALPVectorSize = value
 	}
+	for key, value := range cfg.pforEnabled {
+		get(key).PFOREnabled = value
+	}
 
 	// The check runs here rather than in the options, because an option that
 	// selects ALP may be given before the one that allows it.
@@ -865,12 +908,19 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 		panic("parquet: ALP encoding requires WithALPEncoding(true)")
 	}
 	checkALPVectorSize("", cfg.wr.defColumnProps.ALPVectorSize)
+	if cfg.wr.defColumnProps.Encoding == Encodings.PFOR && !cfg.wr.defColumnProps.PFOREnabled {
+		panic("parquet: PFOR encoding requires WithPFOREncoding(true)")
+	}
 	for path, props := range cfg.wr.columnProps {
 		if props.Encoding == Encodings.ALP && !props.ALPEnabled {
 			panic(fmt.Sprintf("parquet: ALP encoding for column %q requires WithALPEncoding(true) or WithALPEncodingFor(%q, true)",
 				path, path))
 		}
 		checkALPVectorSize(path, props.ALPVectorSize)
+		if props.Encoding == Encodings.PFOR && !props.PFOREnabled {
+			panic(fmt.Sprintf("parquet: PFOR encoding for column %q requires WithPFOREncoding(true) or WithPFOREncodingFor(%q, true)",
+				path, path))
+		}
 	}
 
 	for key, enc := range cfg.dictSizeFallback {
@@ -919,6 +969,26 @@ func (w *WriterProperties) ALPVectorSizeFor(path string) int {
 // object.
 func (w *WriterProperties) ALPVectorSizePath(path ColumnPath) int {
 	return w.ALPVectorSizeFor(path.String())
+}
+
+// PFOREncodingEnabled reports whether columns may use the PFOR encoding by
+// default. Use PFOREncodingEnabledFor for a specific column.
+func (w *WriterProperties) PFOREncodingEnabled() bool { return w.defColumnProps.PFOREnabled }
+
+// PFOREncodingEnabledFor reports whether the given column may be written with
+// the PFOR encoding, or the default value if the column was not separately
+// specified.
+func (w *WriterProperties) PFOREncodingEnabledFor(path string) bool {
+	if p, ok := w.columnProps[path]; ok {
+		return p.PFOREnabled
+	}
+	return w.defColumnProps.PFOREnabled
+}
+
+// PFOREncodingEnabledPath is the same as PFOREncodingEnabledFor but takes a
+// ColumnPath object.
+func (w *WriterProperties) PFOREncodingEnabledPath(path ColumnPath) bool {
+	return w.PFOREncodingEnabledFor(path.String())
 }
 
 func checkALPVectorSize(path string, size int) {
