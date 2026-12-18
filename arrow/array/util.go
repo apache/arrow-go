@@ -464,8 +464,8 @@ func getMaxBufferLen(dt arrow.DataType, length int) int {
 	case arrow.FixedWidthDataType:
 		return maxOf(int(bitutil.BytesForBits(int64(dt.BitWidth()))) * length)
 	case *arrow.StructType:
-		for _, f := range dt.Fields() {
-			bufferLen = maxOf(getMaxBufferLen(f.Type, length))
+		for i := 0; i < dt.NumFields(); i++ {
+			bufferLen = maxOf(getMaxBufferLen(dt.Field(i).Type, length))
 		}
 		return bufferLen
 	case *arrow.SparseUnionType:
@@ -582,28 +582,29 @@ func (n *nullArrayFactory) create() *Data {
 			bufs = append(bufs, n.buf)
 			childLen = 1
 		}
-		for i := range dt.Fields() {
-			childData[i] = n.createChild(dt, i, childLen)
+		for i, f := range dt.Fields() {
+			childData[i] = n.createChild(f.Type, childLen)
 			defer childData[i].Release()
 		}
 	case *arrow.ListViewType:
 		bufs = append(bufs, n.buf, n.buf)
-		childData[0] = n.createChild(dt, 0, 0)
+		childData[0] = n.createChild(dt.Elem(), 0)
 		defer childData[0].Release()
 	case *arrow.LargeListViewType:
 		bufs = append(bufs, n.buf, n.buf)
-		childData[0] = n.createChild(dt, 0, 0)
+		childData[0] = n.createChild(dt.Elem(), 0)
 		defer childData[0].Release()
 	case arrow.OffsetsDataType:
 		bufs = append(bufs, n.buf)
-		childData[0] = n.createChild(dt, 0, 0)
+		childType := dt.(arrow.NestedType).Fields()[0].Type
+		childData[0] = n.createChild(childType, 0)
 		defer childData[0].Release()
 	case *arrow.FixedSizeListType:
-		childData[0] = n.createChild(dt, 0, n.len*int(dt.Len()))
+		childData[0] = n.createChild(dt.Elem(), n.len*int(dt.Len()))
 		defer childData[0].Release()
 	case *arrow.StructType:
-		for i := range dt.Fields() {
-			childData[i] = n.createChild(dt, i, n.len)
+		for i := 0; i < dt.NumFields(); i++ {
+			childData[i] = n.createChild(dt.Field(i).Type, n.len)
 			defer childData[i].Release()
 		}
 	case *arrow.RunEndEncodedType:
@@ -637,9 +638,9 @@ func (n *nullArrayFactory) create() *Data {
 	return out
 }
 
-func (n *nullArrayFactory) createChild(_ arrow.DataType, i, length int) *Data {
+func (n *nullArrayFactory) createChild(childType arrow.DataType, length int) *Data {
 	childFactory := &nullArrayFactory{
-		mem: n.mem, dt: n.dt.(arrow.NestedType).Fields()[i].Type,
+		mem: n.mem, dt: childType,
 		len: length, buf: n.buf}
 	return childFactory.create()
 }
