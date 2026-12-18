@@ -284,8 +284,17 @@ func makeDiffBytesEqual(base, target arrow.Array) func(int, int) bool {
 // increment the position within base and target (the elements skipped in this way were
 // present in both sequences)
 func (d *quadraticSpaceMyersDiff) extendFrom(p editPoint) editPoint {
-	// Compare long runs of non-null booleans in blocks. The scalar loop
-	// locates the first difference in a mismatched block or the tail.
+	// Compare the first few values individually so that dense differences do
+	// not pay for a failed block comparison. Only switch to blocks once the
+	// run is known to be long.
+	const prefix = 64
+	for i := 0; i < prefix && p.base != d.baseEnd && p.target != d.targetEnd; i++ {
+		if !d.valuesEqual(p.base, p.target) {
+			return p
+		}
+		p.base++
+		p.target++
+	}
 	const block = 512
 	if left, ok := d.base.(*Boolean); ok {
 		right, ok := d.target.(*Boolean)

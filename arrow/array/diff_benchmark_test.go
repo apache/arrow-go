@@ -17,6 +17,7 @@
 package array_test
 
 import (
+	"math/rand"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -221,6 +222,31 @@ func BenchmarkDiffBooleanEqual(b *testing.B) {
 	base := builder.NewBooleanArray()
 	defer base.Release()
 	builder.AppendValues(values, nil)
+	target := builder.NewBooleanArray()
+	defer target.Release()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		diffBenchmarkEdits, _ = array.Diff(base, target)
+	}
+}
+
+func BenchmarkDiffBooleanDenseEdits(b *testing.B) {
+	values := make([]bool, 20000)
+	rng := rand.New(rand.NewSource(1))
+	for i := range values {
+		values[i] = rng.Intn(2) == 0
+	}
+	targetValues := append([]bool(nil), values...)
+	for i := 0; i < len(targetValues); i += 50 {
+		targetValues[i] = !targetValues[i]
+	}
+	builder := array.NewBooleanBuilder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.AppendValues(values, nil)
+	base := builder.NewBooleanArray()
+	defer base.Release()
+	builder.AppendValues(targetValues, nil)
 	target := builder.NewBooleanArray()
 	defer target.Release()
 	b.ReportAllocs()
