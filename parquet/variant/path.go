@@ -77,7 +77,11 @@ func (v Value) GetByPath(path VariantPath) (leaf Value, found bool, err error) {
 			if len(cur.value) == 0 || cur.BasicType() != BasicObject {
 				return Value{}, false, fmt.Errorf("%w: variant path field %q applied to non-object", arrow.ErrInvalid, e.name)
 			}
-			field, ferr := cur.asObject().ValueByKey(e.name)
+			obj, ok := cur.asObjectView()
+			if !ok {
+				return Value{}, false, nil
+			}
+			field, ferr := obj.valueByKeyOnce(e.name)
 			if ferr != nil {
 				if errors.Is(ferr, arrow.ErrNotFound) {
 					return Value{}, false, nil
@@ -85,7 +89,7 @@ func (v Value) GetByPath(path VariantPath) (leaf Value, found bool, err error) {
 
 				return Value{}, false, ferr
 			}
-			cur = field.Value
+			cur = field
 
 			continue
 		}
