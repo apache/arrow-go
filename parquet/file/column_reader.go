@@ -264,8 +264,6 @@ func (c *columnChunkReader) setPageReader(rdr PageReader) error {
 	}
 	c.rdr, c.err = rdr, nil
 	c.decoders = make(map[format.Encoding]encoding.TypedDecoder)
-	c.dictState = dictNotRead
-	c.numBuffered, c.numDecoded = 0, 0
 	return nil
 }
 
@@ -275,6 +273,10 @@ func (c *columnChunkReader) Close() error {
 	rdr := c.rdr
 	c.curPage = nil
 	c.rdr = nil
+	c.curDecoder = nil
+	c.decoders = nil
+	c.dictState = dictNotRead
+	c.numBuffered, c.numDecoded = 0, 0
 
 	if rdr != nil {
 		return rdr.Close()
@@ -397,6 +399,9 @@ func (c *columnChunkReader) processPage() (bool, error) {
 
 // read a new page from the page reader
 func (c *columnChunkReader) readNewPage() bool {
+	if c.rdr == nil {
+		return false
+	}
 	for c.rdr.Next() { // keep going until we get a data page
 		c.curPage = c.rdr.Page()
 		if c.curPage == nil {
@@ -661,6 +666,9 @@ func (c *columnChunkReader) determineNumToRead(batchLen int64, defLvls, repLvls 
 // the page reader has moved, the reader stays stopped and returns the error
 // until a later SeekToRow succeeds.
 func (c *columnChunkReader) SeekToRow(rowIdx int64) error {
+	if c.rdr == nil {
+		return errPageReaderClosed
+	}
 	if err := c.pager().SeekToPageWithRow(rowIdx); err != nil {
 		if !errors.Is(err, errSeekRowOutOfRange) {
 			c.err = err

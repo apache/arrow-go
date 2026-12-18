@@ -71,6 +71,12 @@ func fromArrowType(arr arrow.Array, idx int) (interface{}, error) {
 		return c.Value(idx), nil
 	case *array.Float64:
 		return c.Value(idx), nil
+	case *array.Decimal32:
+		v := arr.DataType().(*arrow.Decimal32Type)
+		return c.Value(idx).ToFloat64(v.Scale), nil
+	case *array.Decimal64:
+		v := arr.DataType().(*arrow.Decimal64Type)
+		return c.Value(idx).ToFloat64(v.Scale), nil
 	case *array.Decimal128:
 		v := arr.DataType().(*arrow.Decimal128Type)
 		return c.Value(idx).ToFloat64(v.Scale), nil

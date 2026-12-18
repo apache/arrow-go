@@ -338,10 +338,11 @@ func (ss *ScalarSetLookupSuite) TestIsInFixedSizeBinaryFastPaths() {
 }
 
 func (ss *ScalarSetLookupSuite) TestIsInSlicedFixedWidth() {
-	// FixedSizeBinary (width other than 1/2/4/8) and Decimal128/256 use the
-	// generic fixed-width visitor, which must honor the array offset.
+	// Fixed-width types that are not 1, 2, 4 or 8 bytes wide use the generic
+	// fixed-width visitor, which must honor the array offset.
 	fsb := &arrow.FixedSizeBinaryType{ByteWidth: 3}
 	dec128 := &arrow.Decimal128Type{Precision: 10, Scale: 2}
+	dec256 := &arrow.Decimal256Type{Precision: 50, Scale: 2}
 
 	tests := []struct {
 		name     string
@@ -356,6 +357,10 @@ func (ss *ScalarSetLookupSuite) TestIsInSlicedFixedWidth() {
 		{"fsb sliced valueset", fsb, `["YmJi", "Y2Nj"]`, 0, `["YWFh", "YmJi", "Y2Nj"]`, 1, `[true, true]`},
 		{"decimal128 sliced input", dec128, `["1.00", "2.00", "3.00"]`, 1, `["2.00"]`, 0, `[true, false]`},
 		{"decimal128 sliced valueset", dec128, `["2.00", "3.00"]`, 0, `["1.00", "2.00", "3.00"]`, 1, `[true, true]`},
+		{"decimal256 sliced input", dec256, `["1.00", "2.00", "3.00"]`, 1, `["2.00"]`, 0, `[true, false]`},
+		{"decimal256 sliced valueset", dec256, `["2.00", "3.00"]`, 0, `["1.00", "2.00", "3.00"]`, 1, `[true, true]`},
+		{"month_day_nano sliced input", arrow.FixedWidthTypes.MonthDayNanoInterval, `[{"months": 1, "days": 1, "nanoseconds": 1}, {"months": 2, "days": 2, "nanoseconds": 2}, {"months": 3, "days": 3, "nanoseconds": 3}]`, 1, `[{"months": 2, "days": 2, "nanoseconds": 2}]`, 0, `[true, false]`},
+		{"month_day_nano sliced valueset", arrow.FixedWidthTypes.MonthDayNanoInterval, `[{"months": 2, "days": 2, "nanoseconds": 2}, {"months": 3, "days": 3, "nanoseconds": 3}]`, 0, `[{"months": 1, "days": 1, "nanoseconds": 1}, {"months": 2, "days": 2, "nanoseconds": 2}, {"months": 3, "days": 3, "nanoseconds": 3}]`, 1, `[true, true]`},
 	}
 
 	for _, tt := range tests {

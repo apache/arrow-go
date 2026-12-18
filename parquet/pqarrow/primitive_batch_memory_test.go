@@ -105,6 +105,10 @@ func writePrimitiveParquet(tb testing.TB, dt arrow.DataType, nullable bool, rowG
 					b.Append(int64(next))
 				case *array.Int32Builder:
 					b.Append(int32(next))
+				case *array.Uint64Builder:
+					b.Append(uint64(next))
+				case *array.Uint32Builder:
+					b.Append(uint32(next))
 				case *array.Float64Builder:
 					b.Append(float64(next))
 				default:
@@ -288,6 +292,11 @@ func BenchmarkReadPrimitiveBatchMemory(b *testing.B) {
 		{"Int64/Nullable/Batch64K", arrow.PrimitiveTypes.Int64, 262144, 65536, true},
 		{"Int64/SmallNullable/Batch64", arrow.PrimitiveTypes.Int64, 16384, 64, true},
 		{"Int32/NonNull/Batch64K", arrow.PrimitiveTypes.Int32, 262144, 65536, false},
+		{"Uint32/NonNull/Batch64K", arrow.PrimitiveTypes.Uint32, 262144, 65536, false},
+		{"Uint32/Nullable/Batch16K", arrow.PrimitiveTypes.Uint32, 262144, 16384, true},
+		{"Uint64/NonNull/Batch64K", arrow.PrimitiveTypes.Uint64, 262144, 65536, false},
+		{"Uint64/Nullable/Batch16K", arrow.PrimitiveTypes.Uint64, 262144, 16384, true},
+		{"Uint64/SmallNullable/Batch64", arrow.PrimitiveTypes.Uint64, 16384, 64, true},
 	}
 
 	for _, tc := range cases {

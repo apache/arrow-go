@@ -27,7 +27,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"time"
 	"unicode/utf8"
 	"unsafe"
 
@@ -206,21 +205,20 @@ func appendPrimitiveJSON(dst, value []byte) ([]byte, error) {
 	case PrimitiveTimestampMicros, PrimitiveTimestampMicrosNTZ,
 		PrimitiveTimestampNanos, PrimitiveTimestampNanosNTZ:
 		ts := arrow.Timestamp(int64(binary.LittleEndian.Uint64(value[1:9])))
-		unit, layout := arrow.Microsecond, "2006-01-02 15:04:05.999999Z0700"
+		unit, layout := arrow.Microsecond, "2006-01-02 15:04:05.999999"
 		if primType == PrimitiveTimestampNanos || primType == PrimitiveTimestampNanosNTZ {
-			unit, layout = arrow.Nanosecond, "2006-01-02 15:04:05.999999999Z0700"
-		}
-		tm := ts.ToTime(unit)
-		if primType == PrimitiveTimestampMicrosNTZ || primType == PrimitiveTimestampNanosNTZ {
-			tm = tm.In(time.Local)
+			unit, layout = arrow.Nanosecond, "2006-01-02 15:04:05.999999999"
 		}
 		dst = append(dst, '"')
-		dst = tm.AppendFormat(dst, layout)
+		dst = ts.ToTime(unit).AppendFormat(dst, layout)
+		if primType == PrimitiveTimestampMicros || primType == PrimitiveTimestampNanos {
+			dst = append(dst, 'Z')
+		}
 		return append(dst, '"'), nil
 	case PrimitiveTimeMicrosNTZ:
 		tm := arrow.Time64(int64(binary.LittleEndian.Uint64(value[1:9])))
 		dst = append(dst, '"')
-		dst = tm.ToTime(arrow.Microsecond).In(time.Local).AppendFormat(dst, "15:04:05.999999Z0700")
+		dst = tm.ToTime(arrow.Microsecond).AppendFormat(dst, "15:04:05.999999")
 		return append(dst, '"'), nil
 	case PrimitiveUUID:
 		return appendJSONUUID(dst, value[1:17]), nil

@@ -31,11 +31,10 @@ import (
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/debug"
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
+	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 )
-
-//go:generate go run ../../arrow/_tools/tmpl/main.go -i -data=../internal/encoding/physical_types.tmpldata column_writer_types.gen.go.tmpl
 
 // ColumnChunkWriter is the base interface for all columnwriters. To directly write
 // data to the column, you need to assert it to the correctly typed ColumnChunkWriter
@@ -185,7 +184,7 @@ type columnWriter struct {
 	currentEncoder encoding.TypedEncoder
 }
 
-func newColumnWriterBase(metaData *metadata.ColumnChunkMetaDataBuilder, pager PageWriter, useDict bool, enc parquet.Encoding, props *parquet.WriterProperties) columnWriter {
+func newColumnWriterBase(metaData *metadata.ColumnChunkMetaDataBuilder, pager PageWriter, useDict bool, enc parquet.Encoding, props *parquet.WriterProperties, traits encoding.EncoderTraits) columnWriter {
 	ret := columnWriter{
 		metaData:        metaData,
 		descr:           metaData.Descr(),
@@ -224,6 +223,16 @@ func newColumnWriterBase(metaData *metadata.ColumnChunkMetaDataBuilder, pager Pa
 	ret.reset()
 
 	ret.initBloomFilter()
+	ret.currentEncoder = traits.Encoder(format.Encoding(enc), useDict, ret.descr, ret.mem)
+	if alp, ok := ret.currentEncoder.(encoding.ALPEncoder); ok {
+		// The writer properties have already validated the size.
+		if err := alp.SetVectorSize(props.ALPVectorSizeFor(ret.descr.Path())); err != nil {
+			panic(err)
+		}
+	}
+	if useDict && ret.bloomFilter != nil {
+		ret.currentEncoder.(encoding.DictEncoder).EnableDictionaryReferenceTracking()
+	}
 	return ret
 }
 

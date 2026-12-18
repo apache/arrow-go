@@ -111,3 +111,34 @@ func BenchmarkNewWithMetadataArray40Elements(b *testing.B) {
 func BenchmarkNewWithMetadataNestedArray1000(b *testing.B) {
 	benchmarkNewWithMetadata(b, benchmarkNestedArrayValue(b, 1000))
 }
+
+func BenchmarkNewMetadata(b *testing.B) {
+	for _, nkeys := range []int{8, 40} {
+		b.Run(fmt.Sprintf("%dKeys", nkeys), func(b *testing.B) {
+			raw := benchmarkObjectValue(b, nkeys).Metadata().Bytes()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if _, err := NewMetadata(raw); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkGetByPath(b *testing.B) {
+	v, err := ParseJSON(`{"outer":[{"inner":1},{"inner":42}]}`, false)
+	if err != nil {
+		b.Fatal(err)
+	}
+	path := VariantPath{}.Field("outer").Index(1).Field("inner")
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if _, found, err := v.GetByPath(path); err != nil || !found {
+			b.Fatalf("found=%v err=%v", found, err)
+		}
+	}
+}

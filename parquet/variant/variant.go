@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"iter"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -147,12 +148,14 @@ var (
 // the keys used in object values.
 type Metadata struct {
 	data         []byte
-	keys         [][]byte
+	dictSize     uint32
+	offsetSize   uint8
 	sortedUnique bool
 }
 
 // NewMetadata creates a Metadata instance from a raw byte slice.
-// It validates the metadata format and loads the key dictionary.
+// It validates the metadata format and borrows data without copying;
+// callers must not mutate data in place (use Clone to own a copy).
 func NewMetadata(data []byte) (Metadata, error) {
 	m := Metadata{data: data}
 	if len(data) < hdrSizeBytes+minOffsetSizeBytes*2 {
@@ -164,79 +167,87 @@ func NewMetadata(data []byte) (Metadata, error) {
 	}
 
 	offsetSz := m.OffsetSize()
-	return m, m.loadDictionary(offsetSz)
-}
-
-// Clone creates a deep copy of the metadata.
-func (m *Metadata) Clone() Metadata {
-	clone := Metadata{data: bytes.Clone(m.data), sortedUnique: m.sortedUnique}
-	if len(clone.data) > 0 && len(m.keys) > 0 {
-		if err := clone.loadDictionary(clone.OffsetSize()); err == nil {
-			return clone
-		}
+	if int(offsetSz+hdrSizeBytes) > len(data) {
+		return m, fmt.Errorf("%w: too short for dictionary size", ErrInvalidMetadata)
 	}
 
-	clone.keys = make([][]byte, len(m.keys))
-	for i, key := range m.keys {
-		clone.keys[i] = bytes.Clone(key)
-	}
-	return clone
-}
-
-func (m *Metadata) loadDictionary(offsetSz uint8) error {
-	if int(offsetSz+hdrSizeBytes) > len(m.data) {
-		return fmt.Errorf("%w: too short for dictionary size", ErrInvalidMetadata)
-	}
-
-	dictSize := readLEU32(m.data[hdrSizeBytes : hdrSizeBytes+offsetSz])
+	dictSize := readLEU32(data[hdrSizeBytes : hdrSizeBytes+offsetSz])
 
 	valuesStart := uint64(hdrSizeBytes) + (uint64(dictSize)+2)*uint64(offsetSz)
-	if valuesStart > uint64(len(m.data)) {
-		return fmt.Errorf("%w: offset table out of range: %d > %d",
-			ErrInvalidMetadata, valuesStart, len(m.data))
+	if valuesStart > uint64(len(data)) {
+		return m, fmt.Errorf("%w: offset table out of range: %d > %d",
+			ErrInvalidMetadata, valuesStart, len(data))
 	}
 
 	// The table position can exceed 255 even when offsets use only two bytes.
 	offsetWidth := int(offsetSz)
 	offsetPos := hdrSizeBytes + offsetWidth
-	if first := readLEU32(m.data[offsetPos : offsetPos+offsetWidth]); first != 0 {
-		return fmt.Errorf("%w: first offset must be zero: %d", ErrInvalidMetadata, first)
+	if first := readLEU32(data[offsetPos : offsetPos+offsetWidth]); first != 0 {
+		return m, fmt.Errorf("%w: first offset must be zero: %d", ErrInvalidMetadata, first)
 	}
 
-	sortedAndUnique := m.data[0]&sortedStrMask != 0
-	if dictSize == 0 {
-		m.keys = nil
-		m.sortedUnique = sortedAndUnique
-		return nil
-	}
-
-	m.keys = make([][]byte, dictSize)
+	sortedAndUnique := data[0]&sortedStrMask != 0
+	var prevKey []byte
 	offsetStart := uint32(0)
 	for i := range dictSize {
 		offsetPos += offsetWidth
-		end := readLEU32(m.data[offsetPos : offsetPos+offsetWidth])
+		end := readLEU32(data[offsetPos : offsetPos+offsetWidth])
 		if end < offsetStart {
-			return fmt.Errorf("%w: offsets are not monotonic: %d < %d",
+			return m, fmt.Errorf("%w: offsets are not monotonic: %d < %d",
 				ErrInvalidMetadata, end, offsetStart)
 		}
-		if valuesStart+uint64(end) > uint64(len(m.data)) {
-			return fmt.Errorf("%w: string data out of range: %d + %d > %d",
-				ErrInvalidMetadata, valuesStart, end, len(m.data))
+		if valuesStart+uint64(end) > uint64(len(data)) {
+			return m, fmt.Errorf("%w: string data out of range: %d + %d > %d",
+				ErrInvalidMetadata, valuesStart, end, len(data))
 		}
 
-		m.keys[i] = m.data[valuesStart+uint64(offsetStart) : valuesStart+uint64(end)]
-		if sortedAndUnique && i > 0 && bytes.Compare(m.keys[i-1], m.keys[i]) >= 0 {
-			// Ignore an inconsistent sorted_strings hint rather than failing
-			// NewMetadata so files written by earlier releases (e.g., duplicate
-			// keys via NewBuilderFromMeta) remain readable and fall back to a
-			// linear IdFor scan.
-			sortedAndUnique = false
+		if sortedAndUnique {
+			curKey := data[valuesStart+uint64(offsetStart) : valuesStart+uint64(end)]
+			if i > 0 && bytes.Compare(prevKey, curKey) >= 0 {
+				// Ignore an inconsistent sorted_strings hint rather than failing
+				// NewMetadata so files written by earlier releases (e.g., duplicate
+				// keys via NewBuilderFromMeta) remain readable and fall back to a
+				// linear IdFor scan.
+				sortedAndUnique = false
+			}
+			prevKey = curKey
 		}
 		offsetStart = end
 	}
 
+	m.dictSize = dictSize
+	m.offsetSize = offsetSz
 	m.sortedUnique = sortedAndUnique
-	return nil
+	return m, nil
+}
+
+// Clone creates a deep copy of the metadata.
+func (m *Metadata) Clone() Metadata {
+	clone := *m
+	clone.data = bytes.Clone(m.data)
+	return clone
+}
+
+func (m Metadata) keyBytesAt(id uint32) []byte {
+	valuesStart := hdrSizeBytes + (int(m.dictSize)+2)*int(m.offsetSize)
+	var start, end uint32
+	switch m.offsetSize {
+	case 1:
+		pos := hdrSizeBytes + int(id) + 1
+		start, end = uint32(m.data[pos]), uint32(m.data[pos+1])
+	case 2:
+		v := binary.LittleEndian.Uint32(m.data[hdrSizeBytes+(int(id)+1)*2:])
+		start, end = v&0xFFFF, v>>16
+	case 3:
+		pos := hdrSizeBytes + (int(id)+1)*3
+		b := m.data[pos : pos+6]
+		start = uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16
+		end = uint32(b[3]) | uint32(b[4])<<8 | uint32(b[5])<<16
+	case 4:
+		v := binary.LittleEndian.Uint64(m.data[hdrSizeBytes+(int(id)+1)*4:])
+		start, end = uint32(v), uint32(v>>32)
+	}
+	return m.data[valuesStart+int(start) : valuesStart+int(end)]
 }
 
 // Bytes returns the raw byte representation of the metadata.
@@ -255,7 +266,7 @@ func (m Metadata) OffsetSize() uint8 {
 }
 
 // DictionarySize returns the number of keys in the metadata dictionary.
-func (m Metadata) DictionarySize() uint32 { return uint32(len(m.keys)) }
+func (m Metadata) DictionarySize() uint32 { return m.dictSize }
 
 // SizeBytes returns the metadata's own byte length, so a caller can split a
 // buffer that stores metadata concatenated with a value at data[m.SizeBytes():].
@@ -287,12 +298,12 @@ func (m Metadata) SizeBytes() int {
 // KeyAt returns the string key at the given dictionary ID.
 // Returns an error if the ID is out of range.
 func (m Metadata) KeyAt(id uint32) (string, error) {
-	if id >= uint32(len(m.keys)) {
+	if id >= m.dictSize {
 		return "", fmt.Errorf("invalid variant metadata: id out of range: %d >= %d",
-			id, len(m.keys))
+			id, m.dictSize)
 	}
 
-	key := m.keys[id]
+	key := m.keyBytesAt(id)
 	return unsafe.String(unsafe.SliceData(key), len(key)), nil
 }
 
@@ -305,20 +316,28 @@ func (m Metadata) KeyAt(id uint32) (string, error) {
 func (m Metadata) IdFor(key string) []uint32 {
 	k := unsafe.Slice(unsafe.StringData(key), len(key))
 
-	var ret []uint32
 	if m.SortedAndUnique() {
-		idx, found := slices.BinarySearchFunc(m.keys, k, bytes.Compare)
+		idx, found := sort.Find(int(m.dictSize), func(i int) int {
+			return bytes.Compare(k, m.keyBytesAt(uint32(i)))
+		})
 		if found {
-			ret = append(ret, uint32(idx))
+			return []uint32{uint32(idx)}
 		}
-
-		return ret
+		return nil
 	}
 
-	for i, kb := range m.keys {
-		if bytes.Equal(kb, k) {
-			ret = append(ret, uint32(i))
+	var ret []uint32
+	offsetWidth := int(m.offsetSize)
+	valuesStart := hdrSizeBytes + (int(m.dictSize)+2)*offsetWidth
+	pos := hdrSizeBytes + offsetWidth
+	start := uint32(0)
+	for i := range m.dictSize {
+		pos += offsetWidth
+		end := readLEU32(m.data[pos : pos+offsetWidth])
+		if bytes.Equal(m.data[valuesStart+int(start):valuesStart+int(end)], k) {
+			ret = append(ret, i)
 		}
+		start = end
 	}
 
 	return ret
@@ -443,7 +462,20 @@ func (v ObjectValue) NumElements() uint32 {
 // ValueByKey returns the field with the specified key.
 // Returns arrow.ErrNotFound if the key doesn't exist.
 func (v ObjectValue) ValueByKey(key string) (ObjectField, error) {
-	n := v.NumElements()
+	if v.objectValueData == nil {
+		return ObjectField{}, arrow.ErrNotFound
+	}
+	i, err := v.findKey(key)
+	if err != nil {
+		return ObjectField{}, err
+	}
+	return ObjectField{Key: key, Value: v.fieldValue(i)}, nil
+}
+
+// findKey returns the index of the field with the specified key.
+// Returns arrow.ErrNotFound if the key doesn't exist.
+func (v *objectValueView) findKey(key string) (uint32, error) {
+	n := v.numElements
 
 	// if total list size is smaller than threshold, linear search will
 	// likely be faster than a binary search
@@ -452,13 +484,13 @@ func (v ObjectValue) ValueByKey(key string) (ObjectField, error) {
 		for i := range n {
 			k, err := v.fieldKey(i)
 			if err != nil {
-				return ObjectField{}, err
+				return 0, err
 			}
 			if k == key {
-				return ObjectField{Key: key, Value: v.fieldValue(i)}, nil
+				return i, nil
 			}
 		}
-		return ObjectField{}, arrow.ErrNotFound
+		return 0, arrow.ErrNotFound
 	}
 
 	i, j := uint32(0), n
@@ -466,20 +498,32 @@ func (v ObjectValue) ValueByKey(key string) (ObjectField, error) {
 		mid := (i + j) >> 1
 		k, err := v.fieldKey(mid)
 		if err != nil {
-			return ObjectField{}, err
+			return 0, err
 		}
 
 		switch strings.Compare(k, key) {
 		case -1:
 			i = mid + 1
 		case 0:
-			return ObjectField{Key: key, Value: v.fieldValue(mid)}, nil
+			return mid, nil
 		case 1:
 			j = mid
 		}
 	}
 
-	return ObjectField{}, arrow.ErrNotFound
+	return 0, arrow.ErrNotFound
+}
+
+// valueByKeyOnce looks up a single field without building the field-end
+// cache, so it does not allocate. Use ObjectValue for repeated lookups.
+func (v *objectValueView) valueByKeyOnce(key string) (Value, error) {
+	i, err := v.findKey(key)
+	if err != nil {
+		return Value{}, err
+	}
+	start := v.fieldOffsetAt(i)
+	end, _ := v.scanFieldEnd(i, start)
+	return trimValue(v.meta, v.value[v.dataStart+uint64(start):v.dataStart+uint64(end)]), nil
 }
 
 // FieldAt returns the field at the specified index.
@@ -497,7 +541,7 @@ func (v ObjectValue) FieldAt(i uint32) (ObjectField, error) {
 	return ObjectField{Key: key, Value: v.fieldValue(i)}, nil
 }
 
-func (v ObjectValue) fieldKey(i uint32) (string, error) {
+func (v *objectValueView) fieldKey(i uint32) (string, error) {
 	key, err := v.meta.KeyAt(v.fieldIDAt(i))
 	if err != nil {
 		idx := v.idStart + uint64(i)*uint64(v.idSize)
@@ -540,7 +584,7 @@ func (v ObjectValue) fieldEnd(i, start uint32) uint32 {
 	return v.fieldEnds[i]
 }
 
-func (v ObjectValue) scanFieldEnd(i, start uint32) (end, state uint32) {
+func (v *objectValueView) scanFieldEnd(i, start uint32) (end, state uint32) {
 	end = v.fieldOffsetAt(v.numElements)
 	state = fieldEndsOrdered
 	var previous uint32
@@ -1064,17 +1108,29 @@ func prepareObjectValidationFrame(meta Metadata, frame *validationFrame) error {
 		return fmt.Errorf("invalid variant value: object data ends at %d, got %d bytes", obj.dataStart+uint64(dataSize), len(obj.value))
 	}
 
-	var previousKey string
+	var (
+		sortedMeta  = meta.SortedAndUnique()
+		prevID      uint32
+		previousKey []byte
+	)
 	for i := range obj.numElements {
 		id := obj.fieldIDAt(i)
-		key, err := meta.KeyAt(id)
-		if err != nil {
+		if id >= meta.dictSize {
+			_, err := meta.KeyAt(id)
 			return fmt.Errorf("invalid variant value: object field %d has invalid field ID %d: %w", i, id, err)
 		}
-		if i > 0 && strings.Compare(previousKey, key) >= 0 {
-			return fmt.Errorf("invalid variant value: object field names are not strictly sorted at field %d", i)
+		if sortedMeta {
+			if i > 0 && id <= prevID {
+				return fmt.Errorf("invalid variant value: object field names are not strictly sorted at field %d", i)
+			}
+			prevID = id
+		} else {
+			key := meta.keyBytesAt(id)
+			if i > 0 && bytes.Compare(previousKey, key) >= 0 {
+				return fmt.Errorf("invalid variant value: object field names are not strictly sorted at field %d", i)
+			}
+			previousKey = key
 		}
-		previousKey = key
 
 		offset := obj.fieldOffsetAt(i)
 		if uint64(offset) > uint64(dataSize) {
@@ -1289,30 +1345,49 @@ func (v Value) Value() any {
 	// Value yields an empty object or array. Value.MarshalJSON returns the
 	// parse error directly.
 	case BasicObject:
-		obj, err := parseObjectHeader(v.meta, v.value)
-		debug.Assert(err == nil, "invalid object value")
-		if err == nil {
-			size := obj.encodedSize(v.value)
-			obj.value = v.value[:size:size]
-		}
-		return obj
+		return v.asObject()
 	case BasicArray:
-		layout, err := readCompoundLayout(v.value, t)
-		debug.Assert(err == nil, "invalid array value")
-		if err != nil {
-			return ArrayValue{}
-		}
-		size := layout.encodedSize(v.value)
-		return ArrayValue{
-			value:       v.value[:size:size],
-			meta:        v.meta,
-			numElements: layout.numElements,
-			dataStart:   layout.dataStart,
-			offsetSize:  layout.offsetSize,
-			offsetStart: layout.offsetStart,
-		}
+		return v.asArray()
 	}
 
 	debug.Assert(false, "unsupported type")
 	return nil
+}
+
+func (v Value) asObject() ObjectValue {
+	view, ok := v.asObjectView()
+	if !ok {
+		return ObjectValue{}
+	}
+	return ObjectValue{objectValueData: &objectValueData{objectValueView: view}}
+}
+
+// asObjectView parses v's object header without allocating. ok is false when
+// the header is invalid, which asserts in debug builds.
+func (v Value) asObjectView() (view objectValueView, ok bool) {
+	view, err := parseObjectView(v.meta, v.value)
+	debug.Assert(err == nil, "invalid object value")
+	if err != nil {
+		return objectValueView{}, false
+	}
+	size := view.encodedSize(v.value)
+	view.value = v.value[:size:size]
+	return view, true
+}
+
+func (v Value) asArray() ArrayValue {
+	layout, err := readCompoundLayout(v.value, BasicArray)
+	debug.Assert(err == nil, "invalid array value")
+	if err != nil {
+		return ArrayValue{}
+	}
+	size := layout.encodedSize(v.value)
+	return ArrayValue{
+		value:       v.value[:size:size],
+		meta:        v.meta,
+		numElements: layout.numElements,
+		dataStart:   layout.dataStart,
+		offsetSize:  layout.offsetSize,
+		offsetStart: layout.offsetStart,
+	}
 }

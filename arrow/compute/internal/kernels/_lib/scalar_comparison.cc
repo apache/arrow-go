@@ -175,6 +175,8 @@ enum class cmpop : int8_t {
     GREATER_EQUAL,
     // LESS and LESS_EQUAL are handled by doing flipped
     // versions of GREATER and GREATER_EQUAL
+    // EQUAL and NOT_EQUAL have no scalar_arr version, the Go code
+    // swaps the arguments and calls arr_scalar instead
 };
 
 template <typename Op, template <typename...> typename Impl>
@@ -215,20 +217,12 @@ extern "C" void FULL_NAME(comparison_equal_arr_scalar)(const int type, const voi
     comparison_exec<Equal, compare_primitive_arr_scalar>(type, left, right, out, length, offset);
 }
 
-extern "C" void FULL_NAME(comparison_equal_scalar_arr)(const int type, const void* left, const void* right, void* out, const int64_t length, const int offset) {
-    comparison_exec<Equal, compare_primitive_scalar_arr>(type, left, right, out, length, offset);
-}
-
 extern "C" void FULL_NAME(comparison_not_equal_arr_arr)(const int type, const void* left, const void* right, void* out, const int64_t length, const int offset) {
     comparison_exec<NotEqual, compare_primitive_arr_arr>(type, left, right, out, length, offset);
 }
 
 extern "C" void FULL_NAME(comparison_not_equal_arr_scalar)(const int type, const void* left, const void* right, void* out, const int64_t length, const int offset) {
     comparison_exec<NotEqual, compare_primitive_arr_scalar>(type, left, right, out, length, offset);
-}
-
-extern "C" void FULL_NAME(comparison_not_equal_scalar_arr)(const int type, const void* left, const void* right, void* out, const int64_t length, const int offset) {
-    comparison_exec<NotEqual, compare_primitive_scalar_arr>(type, left, right, out, length, offset);
 }
 
 extern "C" void FULL_NAME(comparison_greater_arr_arr)(const int type, const void* left, const void* right, void* out, const int64_t length, const int offset) {

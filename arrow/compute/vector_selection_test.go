@@ -3042,6 +3042,39 @@ func TestFilterAcceptsScalarBooleanFilter(t *testing.T) {
 	require.True(t, array.Equal(expected, actual))
 }
 
+func TestFilterRejectsScalarFilterForArrayValues(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	for _, tt := range []struct{ name, values string }{{"no nulls", "[1, 2, 3]"}, {"with nulls", "[1, null, 3]"}} {
+		values, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(tt.values))
+		require.NoError(t, err)
+		chunked := arrow.NewChunked(values.DataType(), []arrow.Array{values, values})
+
+		for _, filter := range []scalar.Scalar{
+			scalar.NewBooleanScalar(true),
+			scalar.NewBooleanScalar(false),
+			scalar.MakeNullScalar(arrow.FixedWidthTypes.Boolean),
+		} {
+			for _, nullSelection := range []compute.NullSelectionBehavior{compute.SelectionDropNulls, compute.SelectionEmitNulls} {
+				opts := compute.FilterOptions{NullSelection: nullSelection}
+				name := fmt.Sprintf("%s/filter %s/drop nulls %t", tt.name, filter, nullSelection == compute.SelectionDropNulls)
+				t.Run(name, func(t *testing.T) {
+					_, err := compute.Filter(context.Background(), &compute.ArrayDatum{Value: values.Data()},
+						compute.NewDatum(filter), opts)
+					require.ErrorIs(t, err, arrow.ErrNotImplemented)
+
+					_, err = compute.Filter(context.Background(), &compute.ChunkedDatum{Value: chunked},
+						compute.NewDatum(filter), opts)
+					require.ErrorIs(t, err, arrow.ErrNotImplemented)
+				})
+			}
+		}
+		chunked.Release()
+		values.Release()
+	}
+}
+
 func BenchmarkTakeMultiColumn(b *testing.B) {
 	// Benchmark Take on a record batch with multiple string columns
 	// to simulate real-world use cases (e.g., CloudFront logs with 20+ string columns)

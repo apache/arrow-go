@@ -1743,6 +1743,7 @@ func (b *shreddedPrimitiveBuilder) tryTyped(v variant.Value) (residual []byte, e
 }
 
 type shreddedFieldBuilder struct {
+	name       string
 	structBldr *array.StructBuilder
 	valueBldr  array.BinaryLikeBuilder
 	typedBldr  shreddedBuilder
@@ -1762,13 +1763,16 @@ func (f shreddedFieldBuilder) appendMissing() {
 type shreddedObjBuilder struct {
 	structBldr *array.StructBuilder
 
-	fieldBuilders map[string]shreddedFieldBuilder
+	fields         []shreddedFieldBuilder
+	fieldIndex     map[string]int
+	seen           []bool
+	residualFields []variant.FieldEntry
 }
 
 func (b *shreddedObjBuilder) AppendMissing() {
 	b.structBldr.AppendValues([]bool{false})
-	for _, fieldBldr := range b.fieldBuilders {
-		fieldBldr.appendMissing()
+	for i := range b.fields {
+		b.fields[i].appendMissing()
 	}
 }
 
@@ -1779,46 +1783,58 @@ func (b *shreddedObjBuilder) tryTyped(v variant.Value) (residual []byte, err err
 	}
 
 	b.structBldr.Append(true)
+	clear(b.seen)
 
-	// create a variant builder for any field existing in 'v' but not in
-	// the shreddeding schema
-	varbuilder := variant.NewBuilderFromMeta(v.Metadata())
 	obj := v.Value().(variant.ObjectValue)
+	var (
+		varbuilder *variant.Builder
+		foundCount int
+	)
 
-	start := varbuilder.Offset()
-	fields := make([]variant.FieldEntry, 0, obj.NumElements())
-	fieldsFound := make(map[string]struct{})
 	for key, val := range obj.Values() {
-		fieldBldr, ok := b.fieldBuilders[key]
+		idx, ok := b.fieldIndex[key]
 		if !ok {
+			if varbuilder == nil {
+				varbuilder = variant.NewBuilderFromMeta(v.Metadata())
+			}
 			// field is not shredded, put it in the untyped value col
-			fields = append(fields, varbuilder.NextField(start, key))
+			b.residualFields = append(b.residualFields, varbuilder.NextField(0, key))
 			if err := varbuilder.UnsafeAppendEncoded(val.Bytes()); err != nil {
 				return nil, fmt.Errorf("error appending field %s: %w", key, err)
 			}
-		} else {
-			fieldsFound[key] = struct{}{}
-			fieldBldr.structBldr.Append(true)
-			if err := appendShredded(fieldBldr.typedBldr, fieldBldr.valueBldr, val, "field", key); err != nil {
-				return nil, err
-			}
+			continue
+		}
+
+		if !b.seen[idx] {
+			b.seen[idx] = true
+			foundCount++
+		}
+		fieldBldr := &b.fields[idx]
+		fieldBldr.structBldr.Append(true)
+		if err := appendShredded(fieldBldr.typedBldr, fieldBldr.valueBldr, val, "field", key); err != nil {
+			return nil, err
 		}
 	}
 
-	if len(fieldsFound) < len(b.fieldBuilders) {
+	if foundCount < len(b.fields) {
 		// set missing fields appropriately
-		for key, fieldBldr := range b.fieldBuilders {
-			if _, found := fieldsFound[key]; !found {
+		for i := range b.fields {
+			if !b.seen[i] {
+				fieldBldr := &b.fields[i]
 				if fieldBldr.required {
-					return nil, fmt.Errorf("variant builder: missing required field %q", key)
+					return nil, fmt.Errorf("variant builder: missing required field %q", fieldBldr.name)
 				}
 				fieldBldr.appendMissing()
 			}
 		}
 	}
 
-	if len(fields) > 0 {
-		if err := varbuilder.FinishObject(start, fields); err != nil {
+	if varbuilder != nil {
+		err := varbuilder.FinishObject(0, b.residualFields)
+		// Clear string keys so residualFields does not pin the row's metadata buffer.
+		clear(b.residualFields)
+		b.residualFields = b.residualFields[:0]
+		if err != nil {
 			return nil, fmt.Errorf("error finishing object: %w", err)
 		}
 
@@ -1844,11 +1860,12 @@ func createShreddedBuilder(s variantSchema, typed array.Builder) shreddedBuilder
 	switch s := s.(type) {
 	case shreddedObjSchema:
 		stBldr := typed.(*array.StructBuilder)
-		fieldBuilders := make(map[string]shreddedFieldBuilder)
+		fields := make([]shreddedFieldBuilder, len(s.fields))
 		for i, field := range s.fields {
 			fb := stBldr.FieldBuilder(i).(*array.StructBuilder)
 			valueBldr, typedBldr := shreddedChildBuilders(fb, field.variantIdx, field.typedIdx, field.schema)
-			fieldBuilders[field.fieldName] = shreddedFieldBuilder{
+			fields[i] = shreddedFieldBuilder{
+				name:       field.fieldName,
 				structBldr: fb,
 				valueBldr:  valueBldr,
 				typedBldr:  typedBldr,
@@ -1856,8 +1873,10 @@ func createShreddedBuilder(s variantSchema, typed array.Builder) shreddedBuilder
 			}
 		}
 		return &shreddedObjBuilder{
-			structBldr:    stBldr,
-			fieldBuilders: fieldBuilders,
+			structBldr: stBldr,
+			fields:     fields,
+			fieldIndex: s.schemaMap,
+			seen:       make([]bool, len(s.fields)),
 		}
 	case shreddedArraySchema:
 		listBldr := typed.(*array.ListBuilder)

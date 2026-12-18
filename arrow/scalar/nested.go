@@ -876,17 +876,23 @@ func (s *RunEndEncoded) Validate() (err error) {
 		return
 	}
 
+	// Check the type before formatting it: a nil *RunEndEncodedType would
+	// panic in String.
+	dt, ok := s.Type.(*arrow.RunEndEncodedType)
+	if !ok {
+		return fmt.Errorf("%w: run-end-encoded scalar should not have type %s",
+			arrow.ErrInvalid, s.Type)
+	}
+	if dt == nil {
+		return fmt.Errorf("%w: run-end-encoded scalar should not have type (%T)(nil)",
+			arrow.ErrInvalid, s.Type)
+	}
+
 	switch {
 	case !s.Valid && s.Value.IsValid():
 		return fmt.Errorf("%w: null %s scalar has non-null storage value", arrow.ErrInvalid, s.Type)
 	case s.Valid && !s.Value.IsValid():
 		return fmt.Errorf("%w: non-null %s scalar has null storage value", arrow.ErrInvalid, s.Type)
-	}
-
-	dt, ok := s.Type.(*arrow.RunEndEncodedType)
-	if !ok || dt == nil {
-		return fmt.Errorf("%w: run-end-encoded scalar should not have type %s",
-			arrow.ErrInvalid, s.Type)
 	}
 
 	if !arrow.TypeEqual(s.Value.DataType(), dt.Encoded()) {
