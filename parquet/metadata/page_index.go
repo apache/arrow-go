@@ -245,29 +245,28 @@ func NewOffsetIndex(serializedIndex []byte, _ *parquet.ReaderProperties, decrypt
 	return &offsetIndex
 }
 
+// recoverIndexDecodeError turns a panic from decoding a page index into an
+// ErrInvalid error. Runtime errors are bugs rather than bad input, so they
+// panic again. It must be deferred directly.
+func recoverIndexDecodeError(err *error, what string) {
+	recovered := recover()
+	if recovered == nil {
+		return
+	}
+	if _, ok := recovered.(runtime.Error); ok {
+		panic(recovered)
+	}
+	*err = fmt.Errorf("%w: %w", arrow.ErrInvalid,
+		shared_utils.FormatRecoveredError(what, recovered))
+}
+
 func deserializeColumnIndex(descr *schema.Column, serializedIndex []byte, props *parquet.ReaderProperties) (idx ColumnIndex, err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			if _, ok := recovered.(runtime.Error); ok {
-				panic(recovered)
-			}
-			err = fmt.Errorf("%w: %w", arrow.ErrInvalid,
-				shared_utils.FormatRecoveredError("invalid column index", recovered))
-		}
-	}()
+	defer recoverIndexDecodeError(&err, "invalid column index")
 	return NewColumnIndex(descr, serializedIndex, props, nil), nil
 }
 
 func deserializeOffsetIndex(serializedIndex []byte, props *parquet.ReaderProperties) (idx OffsetIndex, err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			if _, ok := recovered.(runtime.Error); ok {
-				panic(recovered)
-			}
-			err = fmt.Errorf("%w: %w", arrow.ErrInvalid,
-				shared_utils.FormatRecoveredError("invalid offset index", recovered))
-		}
-	}()
+	defer recoverIndexDecodeError(&err, "invalid offset index")
 	return NewOffsetIndex(serializedIndex, props, nil), nil
 }
 
