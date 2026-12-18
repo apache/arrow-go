@@ -848,5 +848,5 @@ func TestTimestampWithOffsetValueReusesCachedZoneInRange(t *testing.T) {
 	first, second := arr.Value(0), arr.Value(1)
 	_, offset := first.Zone()
 	require.Equal(t, 330*60, offset)
-	require.Truef(t, first == second, "in-range offset reads must reuse the cached zone: %v != %v", first, second)
+	require.Same(t, first.Location(), second.Location())
 }
