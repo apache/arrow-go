@@ -30,7 +30,9 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
+	"github.com/apache/arrow-go/v18/arrow/endian"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/internal/bitutils"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/file"
@@ -825,129 +827,163 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 		}
 
 	case *file.FixedLenByteArrayColumnChunkWriter:
+		typeLen := wr.Descr().TypeLength()
+		// lazyNoNulls reads the stored null count, so a required array with
+		// UnknownNullCount and no validity bitmap is never counted from nil bits.
+		hasValues := leafArr.Len() > 0 && (lazyNoNulls(leafArr) || leafArr.NullN() < leafArr.Len())
+		if hasValues && (len(leafArr.Data().Buffers()) < 2 || leafArr.Data().Buffers()[1] == nil) {
+			return fmt.Errorf("%w: missing value buffer for %s", arrow.ErrInvalid, leafArr.DataType())
+		}
+
+		var valueBuf []byte
 		switch dt := leafArr.DataType().(type) {
 		case *arrow.FixedSizeBinaryType:
-			if wr.SupportsArrowValues() {
-				buffer := leafArr.Data().Buffers()[1]
-				var valueBuf []byte
-				if buffer != nil {
-					start := leafArr.Data().Offset() * dt.ByteWidth
-					end := start + leafArr.Len()*dt.ByteWidth
-					valueBuf = buffer.Bytes()[start:end]
-				}
-				if !maybeParentNulls && noNulls {
-					_, err = wr.WriteBatchArrow(valueBuf, defLevels, repLevels)
-				} else {
-					_, err = wr.WriteBatchSpacedArrow(valueBuf, defLevels, repLevels, leafArr.NullBitmapBytes(), int64(leafArr.Data().Offset()))
-				}
-				return err
+			if dt.ByteWidth != typeLen {
+				return fmt.Errorf("%w: invalid FixedLenByteArray length %d for %s", arrow.ErrInvalid, typeLen, dt)
 			}
-			data := make([]parquet.FixedLenByteArray, leafArr.Len())
-			for idx := range data {
-				data[idx] = leafArr.(*array.FixedSizeBinary).Value(idx)
-			}
-			if !maybeParentNulls && noNulls {
-				_, err = wr.WriteBatch(data, defLevels, repLevels)
-			} else {
-				_, err = wr.WriteBatchSpacedWithError(data, defLevels, repLevels, leafArr.NullBitmapBytes(), int64(leafArr.Data().Offset()))
+			if hasValues {
+				bufBytes := leafArr.Data().Buffers()[1].Bytes()
+				start := leafArr.Data().Offset() * dt.ByteWidth
+				end := start + leafArr.Len()*dt.ByteWidth
+				if end > len(bufBytes) {
+					return fmt.Errorf("%w: value buffer too short for %s", arrow.ErrInvalid, dt)
+				}
+				valueBuf = bufBytes[start:end]
 			}
 		case *arrow.Decimal128Type:
-			// parquet decimal are stored with FixedLength values where the length is
-			// proportional to the precision. Arrow's Decimal are always stored with 16/32
-			// bytes. thus the internal FLBA must be adjusted by the offset calculation
-			offset := int(bitutil.BytesForBits(int64(dt.BitWidth()))) - int(DecimalSize(dt.Precision))
-			ctx.dataBuffer.ResizeNoShrink((leafArr.Len() - leafArr.NullN()) * dt.BitWidth())
-			scratch := ctx.dataBuffer.Bytes()
-			typeLen := wr.Descr().TypeLength()
-			fixDecimalEndianness := func(in decimal.Decimal128) parquet.FixedLenByteArray {
-				out := scratch[offset : offset+typeLen]
-				binary.BigEndian.PutUint64(scratch, uint64(in.HighBits()))
-				binary.BigEndian.PutUint64(scratch[arrow.Uint64SizeBytes:], in.LowBits())
-				scratch = scratch[2*arrow.Uint64SizeBytes:]
-				return out
+			if typeLen < int(DecimalSize(dt.Precision)) || typeLen > arrow.Decimal128SizeBytes {
+				return fmt.Errorf("%w: invalid FixedLenByteArray length %d for %s", arrow.ErrInvalid, typeLen, dt)
 			}
-
-			data := make([]parquet.FixedLenByteArray, leafArr.Len())
-			arr := leafArr.(*array.Decimal128)
-			if leafArr.NullN() == 0 {
-				for idx := range data {
-					data[idx] = fixDecimalEndianness(arr.Value(idx))
-				}
-				_, err = wr.WriteBatch(data, defLevels, repLevels)
-			} else {
-				for idx := range data {
-					if arr.IsValid(idx) {
-						data[idx] = fixDecimalEndianness(arr.Value(idx))
-					}
-				}
-				_, err = wr.WriteBatchSpacedWithError(data, defLevels, repLevels, arr.NullBitmapBytes(), int64(arr.Data().Offset()))
+			if hasValues {
+				arr := leafArr.(*array.Decimal128)
+				valueBuf = encodeDecimalToBuffer(ctx.dataBuffer, arr, arr.Values(), typeLen, encodeDecimal128Run)
 			}
 		case *arrow.Decimal256Type:
-			// parquet decimal are stored with FixedLength values where the length is
-			// proportional to the precision. Arrow's Decimal are always stored with 16/32
-			// bytes. thus the internal FLBA must be adjusted by the offset calculation
-			offset := int(bitutil.BytesForBits(int64(dt.BitWidth()))) - int(DecimalSize(dt.Precision))
-			ctx.dataBuffer.ResizeNoShrink((leafArr.Len() - leafArr.NullN()) * dt.BitWidth())
-			scratch := ctx.dataBuffer.Bytes()
-			typeLen := wr.Descr().TypeLength()
-			fixDecimalEndianness := func(in decimal.Decimal256) parquet.FixedLenByteArray {
-				out := scratch[offset : offset+typeLen]
-				vals := in.Array()
-				binary.BigEndian.PutUint64(scratch, vals[3])
-				binary.BigEndian.PutUint64(scratch[arrow.Uint64SizeBytes:], vals[2])
-				binary.BigEndian.PutUint64(scratch[2*arrow.Uint64SizeBytes:], vals[1])
-				binary.BigEndian.PutUint64(scratch[3*arrow.Uint64SizeBytes:], vals[0])
-				scratch = scratch[4*arrow.Uint64SizeBytes:]
-				return out
+			if typeLen < int(DecimalSize(dt.Precision)) || typeLen > arrow.Decimal256SizeBytes {
+				return fmt.Errorf("%w: invalid FixedLenByteArray length %d for %s", arrow.ErrInvalid, typeLen, dt)
 			}
-
-			data := make([]parquet.FixedLenByteArray, leafArr.Len())
-			arr := leafArr.(*array.Decimal256)
-			if leafArr.NullN() == 0 {
-				for idx := range data {
-					data[idx] = fixDecimalEndianness(arr.Value(idx))
-				}
-				_, err = wr.WriteBatch(data, defLevels, repLevels)
-			} else {
-				for idx := range data {
-					if arr.IsValid(idx) {
-						data[idx] = fixDecimalEndianness(arr.Value(idx))
-					}
-				}
-				_, err = wr.WriteBatchSpacedWithError(data, defLevels, repLevels, arr.NullBitmapBytes(), int64(arr.Data().Offset()))
+			if hasValues {
+				arr := leafArr.(*array.Decimal256)
+				valueBuf = encodeDecimalToBuffer(ctx.dataBuffer, arr, arr.Values(), typeLen, encodeDecimal256Run)
 			}
 		case *arrow.Float16Type:
-			typeLen := wr.Descr().TypeLength()
 			if typeLen != arrow.Float16SizeBytes {
 				return fmt.Errorf("%w: invalid FixedLenByteArray length to write from float16 column: %d", arrow.ErrInvalid, typeLen)
 			}
-
-			arr := leafArr.(*array.Float16)
-			rawValues := arrow.Float16Traits.CastToBytes(arr.Values())
-			data := make([]parquet.FixedLenByteArray, arr.Len())
-
-			if arr.NullN() == 0 {
-				for idx := range data {
-					offset := idx * typeLen
-					data[idx] = rawValues[offset : offset+typeLen]
-				}
-				_, err = wr.WriteBatch(data, defLevels, repLevels)
-			} else {
-				for idx := range data {
-					if arr.IsValid(idx) {
-						offset := idx * typeLen
-						data[idx] = rawValues[offset : offset+typeLen]
+			if hasValues {
+				vals := leafArr.(*array.Float16).Values()
+				if !endian.IsBigEndian {
+					valueBuf = arrow.Float16Traits.CastToBytes(vals)
+				} else {
+					ctx.dataBuffer.ResizeNoShrink(len(vals) * arrow.Float16SizeBytes)
+					valueBuf = ctx.dataBuffer.Bytes()
+					for i, v := range vals {
+						binary.LittleEndian.PutUint16(valueBuf[i*arrow.Float16SizeBytes:], v.Uint16())
 					}
 				}
-				_, err = wr.WriteBatchSpacedWithError(data, defLevels, repLevels, arr.NullBitmapBytes(), int64(arr.Data().Offset()))
 			}
 		default:
 			return fmt.Errorf("%w: invalid column type to write to FixedLenByteArray: %s", arrow.ErrInvalid, leafArr.DataType().Name())
 		}
+		return writeFixedLenArrowBytes(wr, valueBuf, typeLen, leafArr, defLevels, repLevels, maybeParentNulls, noNulls)
 	default:
 		return errors.New("unknown column writer physical type")
 	}
 	return
+}
+
+func writeFixedLenArrowBytes(wr *file.FixedLenByteArrayColumnChunkWriter, valueBuf []byte, typeLen int, arr arrow.Array, defLevels, repLevels []int16, maybeParentNulls, noNulls bool) error {
+	dense := !maybeParentNulls && noNulls
+	if wr.SupportsArrowValues() {
+		if dense {
+			_, err := wr.WriteBatchArrow(valueBuf, defLevels, repLevels)
+			return err
+		}
+		_, err := wr.WriteBatchSpacedArrow(valueBuf, defLevels, repLevels, arr.NullBitmapBytes(), int64(arr.Data().Offset()))
+		return err
+	}
+
+	var data []parquet.FixedLenByteArray
+	if len(valueBuf) > 0 {
+		data = make([]parquet.FixedLenByteArray, arr.Len())
+		for idx := range data {
+			data[idx] = valueBuf[idx*typeLen : (idx+1)*typeLen]
+		}
+	}
+	if dense {
+		_, err := wr.WriteBatch(data, defLevels, repLevels)
+		return err
+	}
+	_, err := wr.WriteBatchSpacedWithError(data, defLevels, repLevels, arr.NullBitmapBytes(), int64(arr.Data().Offset()))
+	return err
+}
+
+func encodeDecimalToBuffer[T any](buf *memory.Buffer, arr arrow.Array, vals []T, typeLen int, encodeRun func([]byte, []T, int, int, int)) []byte {
+	buf.ResizeNoShrink(arr.Len() * typeLen)
+	dst := buf.Bytes()
+	// Arrays with nulls always carry a validity bitmap here: lazyNoNulls keeps
+	// NullN off a nil bitmap, and the writer skips all-null arrays.
+	if lazyNoNulls(arr) || arr.NullN() == 0 {
+		encodeRun(dst, vals, 0, arr.Len(), typeLen)
+	} else {
+		bitutils.VisitSetBitRunsNoErr(arr.NullBitmapBytes(), int64(arr.Data().Offset()), int64(arr.Len()), func(pos, length int64) {
+			encodeRun(dst, vals, int(pos), int(pos+length), typeLen)
+		})
+	}
+	return dst
+}
+
+func encodeDecimal128Run(dst []byte, vals []decimal.Decimal128, start, end, typeLen int) {
+	switch typeLen {
+	case arrow.Decimal128SizeBytes:
+		for i := start; i < end; i++ {
+			v := vals[i]
+			off := i * arrow.Decimal128SizeBytes
+			binary.BigEndian.PutUint64(dst[off:off+arrow.Uint64SizeBytes], uint64(v.HighBits()))
+			binary.BigEndian.PutUint64(dst[off+arrow.Uint64SizeBytes:off+arrow.Decimal128SizeBytes], v.LowBits())
+		}
+	case arrow.Uint64SizeBytes:
+		for i := start; i < end; i++ {
+			off := i * arrow.Uint64SizeBytes
+			binary.BigEndian.PutUint64(dst[off:off+arrow.Uint64SizeBytes], vals[i].LowBits())
+		}
+	default:
+		offset := arrow.Decimal128SizeBytes - typeLen
+		var tmp [arrow.Decimal128SizeBytes]byte
+		for i := start; i < end; i++ {
+			v := vals[i]
+			binary.BigEndian.PutUint64(tmp[:arrow.Uint64SizeBytes], uint64(v.HighBits()))
+			binary.BigEndian.PutUint64(tmp[arrow.Uint64SizeBytes:], v.LowBits())
+			off := i * typeLen
+			copy(dst[off:off+typeLen], tmp[offset:])
+		}
+	}
+}
+
+func encodeDecimal256Run(dst []byte, vals []decimal.Decimal256, start, end, typeLen int) {
+	switch typeLen {
+	case arrow.Decimal256SizeBytes:
+		for i := start; i < end; i++ {
+			v := vals[i].Array()
+			off := i * arrow.Decimal256SizeBytes
+			binary.BigEndian.PutUint64(dst[off:off+arrow.Uint64SizeBytes], v[3])
+			binary.BigEndian.PutUint64(dst[off+arrow.Uint64SizeBytes:off+2*arrow.Uint64SizeBytes], v[2])
+			binary.BigEndian.PutUint64(dst[off+2*arrow.Uint64SizeBytes:off+3*arrow.Uint64SizeBytes], v[1])
+			binary.BigEndian.PutUint64(dst[off+3*arrow.Uint64SizeBytes:off+arrow.Decimal256SizeBytes], v[0])
+		}
+	default:
+		offset := arrow.Decimal256SizeBytes - typeLen
+		var tmp [arrow.Decimal256SizeBytes]byte
+		for i := start; i < end; i++ {
+			v := vals[i].Array()
+			binary.BigEndian.PutUint64(tmp[:arrow.Uint64SizeBytes], v[3])
+			binary.BigEndian.PutUint64(tmp[arrow.Uint64SizeBytes:2*arrow.Uint64SizeBytes], v[2])
+			binary.BigEndian.PutUint64(tmp[2*arrow.Uint64SizeBytes:3*arrow.Uint64SizeBytes], v[1])
+			binary.BigEndian.PutUint64(tmp[3*arrow.Uint64SizeBytes:], v[0])
+			off := i * typeLen
+			copy(dst[off:off+typeLen], tmp[offset:])
+		}
+	}
 }
 
 type coerceType int8

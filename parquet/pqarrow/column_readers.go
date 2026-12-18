@@ -30,6 +30,8 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
+	"github.com/apache/arrow-go/v18/arrow/endian"
+	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -871,9 +873,25 @@ func transferBinary(rdr file.RecordReader, dt arrow.DataType, mem memory.Allocat
 	case *arrow.Float16Type:
 		for idx, chunk := range chunks {
 			data := chunk.Data()
-			f16_data := array.NewData(dt, data.Len(), data.Buffers(), nil, data.NullN(), data.Offset())
-			defer f16_data.Release()
-			chunks[idx] = array.NewFloat16Data(f16_data)
+			bufs := data.Buffers()
+			var swappedBuf *memory.Buffer
+			if endian.IsBigEndian && len(bufs) >= 2 && bufs[1] != nil && data.Len() > 0 {
+				src := bufs[1].Bytes()
+				swappedBuf = memory.NewResizableBuffer(mem)
+				swappedBuf.Resize(len(src))
+				dst := arrow.Float16Traits.CastFromBytes(swappedBuf.Bytes())
+				for i := data.Offset(); i < data.Offset()+data.Len(); i++ {
+					off := i * arrow.Float16SizeBytes
+					dst[i] = float16.FromLEBytes(src[off : off+arrow.Float16SizeBytes])
+				}
+				bufs = []*memory.Buffer{bufs[0], swappedBuf}
+			}
+			f16Data := array.NewData(dt, data.Len(), bufs, nil, data.NullN(), data.Offset())
+			if swappedBuf != nil {
+				swappedBuf.Release()
+			}
+			chunks[idx] = array.NewFloat16Data(f16Data)
+			f16Data.Release()
 			chunk.Release()
 		}
 	}

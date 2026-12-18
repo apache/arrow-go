@@ -17,6 +17,7 @@
 package metadata
 
 import (
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
 	"github.com/apache/arrow-go/v18/parquet"
 )
@@ -77,6 +78,7 @@ func (s *FixedLenByteArrayStatistics) UpdateFromArrowFixedWidth(values []byte, b
 
 // UpdateFromArrowFixedWidthSpaced updates fixed-length byte-array statistics
 // from an Arrow value buffer whose null positions are described by validBits.
+// numNull is the null count within values.
 func (s *FixedLenByteArrayStatistics) UpdateFromArrowFixedWidthSpaced(values []byte, byteWidth int, validBits []byte, validBitsOffset, numNull int64) {
 	nvalues := arrowFixedLenValueCount(values, byteWidth)
 	if validBits == nil {
@@ -91,6 +93,80 @@ func (s *FixedLenByteArrayStatistics) UpdateFromArrowFixedWidthSpaced(values []b
 	}
 
 	s.setMinMaxFromArrowFixedWidthSpaced(values, byteWidth, validBits, validBitsOffset)
+}
+
+func (s *Float16Statistics) setMinMaxFromArrowFixedWidth(values []byte) {
+	defMin, defMax := s.defaultMin(), s.defaultMax()
+	min, max := defMin, defMax
+	for offset := 0; offset < len(values); offset += arrow.Float16SizeBytes {
+		value := parquet.FixedLenByteArray(values[offset : offset+arrow.Float16SizeBytes])
+		min = s.minval(min, s.coalesce(value, defMin))
+		max = s.maxval(max, s.coalesce(value, defMax))
+	}
+	s.SetMinMax(min, max)
+}
+
+func (s *Float16Statistics) setMinMaxFromArrowFixedWidthSpaced(values []byte, validBits []byte, validBitsOffset int64) {
+	nvalues := int64(len(values) / arrow.Float16SizeBytes)
+	if s.bitSetReader == nil {
+		s.bitSetReader = bitutils.NewSetBitRunReader(validBits, validBitsOffset, nvalues)
+	} else {
+		s.bitSetReader.Reset(validBits, validBitsOffset, nvalues)
+	}
+
+	defMin, defMax := s.defaultMin(), s.defaultMax()
+	min, max := defMin, defMax
+	for {
+		run := s.bitSetReader.NextRun()
+		if run.Length == 0 {
+			break
+		}
+		for pos := run.Pos; pos < run.Pos+run.Length; pos++ {
+			start := int(pos) * arrow.Float16SizeBytes
+			value := parquet.FixedLenByteArray(values[start : start+arrow.Float16SizeBytes])
+			min = s.minval(min, s.coalesce(value, defMin))
+			max = s.maxval(max, s.coalesce(value, defMax))
+		}
+	}
+	s.SetMinMax(min, max)
+}
+
+// UpdateFromArrowFixedWidth updates float16 statistics from values laid out in
+// an Arrow value buffer.
+func (s *Float16Statistics) UpdateFromArrowFixedWidth(values []byte, byteWidth int, numNull int64) {
+	if byteWidth != arrow.Float16SizeBytes {
+		panic("parquet: Arrow float16 values must have byte width 2")
+	}
+	nvalues := arrowFixedLenValueCount(values, byteWidth)
+	s.IncNulls(numNull)
+	s.nvalues += nvalues
+	if nvalues == 0 {
+		return
+	}
+
+	s.setMinMaxFromArrowFixedWidth(values)
+}
+
+// UpdateFromArrowFixedWidthSpaced updates float16 statistics from an Arrow
+// value buffer whose null positions are described by validBits.
+// numNull is the null count within values.
+func (s *Float16Statistics) UpdateFromArrowFixedWidthSpaced(values []byte, byteWidth int, validBits []byte, validBitsOffset, numNull int64) {
+	if byteWidth != arrow.Float16SizeBytes {
+		panic("parquet: Arrow float16 values must have byte width 2")
+	}
+	nvalues := arrowFixedLenValueCount(values, byteWidth)
+	if validBits == nil {
+		s.UpdateFromArrowFixedWidth(values, byteWidth, numNull)
+		return
+	}
+
+	s.IncNulls(numNull)
+	s.nvalues += nvalues - numNull
+	if nvalues == 0 || nvalues == numNull {
+		return
+	}
+
+	s.setMinMaxFromArrowFixedWidthSpaced(values, validBits, validBitsOffset)
 }
 
 // InsertArrowFixedLenHashes inserts hashes for fixed-length values laid out in
