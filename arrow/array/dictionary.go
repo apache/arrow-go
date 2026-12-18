@@ -1025,6 +1025,15 @@ func (b *dictionaryBuilder) Unmarshal(dec *json.Decoder) error {
 }
 
 func (b *dictionaryBuilder) AppendValueFromString(s string) error {
+	switch b.dt.ValueType.ID() {
+	case arrow.STRING, arrow.LARGE_STRING, arrow.STRING_VIEW:
+		if s == NullValueStr {
+			b.AppendNull()
+			return nil
+		}
+		return b.appendBytes([]byte(s))
+	}
+
 	bldr := NewBuilder(b.mem, b.dt.ValueType)
 	defer bldr.Release()
 

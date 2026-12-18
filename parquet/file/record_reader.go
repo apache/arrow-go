@@ -144,7 +144,7 @@ type binaryRecordReaderImpl interface {
 	ReserveData(int64)
 }
 
-// primitiveRecordReader is a record reader for primitive types, ie: not byte array or fixed len byte array
+// primitiveRecordReader is a record reader for primitive types, ie: not byte array
 type primitiveRecordReader struct {
 	ColumnChunkReader
 
@@ -170,7 +170,7 @@ func createPrimitiveRecordReader(descr *schema.Column, mem memory.Allocator, buf
 		values:    memory.NewResizableBuffer(mem),
 		validBits: memory.NewResizableBuffer(mem),
 		mem:       mem,
-		useValues: descr.PhysicalType() != parquet.Types.ByteArray && descr.PhysicalType() != parquet.Types.FixedLenByteArray,
+		useValues: descr.PhysicalType() != parquet.Types.ByteArray,
 	}
 
 	prr.refCount.Add(1)
@@ -296,10 +296,15 @@ func (pr *primitiveRecordReader) ResetValues() {
 }
 
 func (pr *primitiveRecordReader) numBytesForValues(nitems int64) (num int64, err error) {
-	if pr.Descriptor().PhysicalType() == parquet.Types.Boolean {
+	var typeSize int64
+	switch pr.Descriptor().PhysicalType() {
+	case parquet.Types.Boolean:
 		return bitutil.BytesForBits(nitems), nil
+	case parquet.Types.FixedLenByteArray:
+		typeSize = int64(pr.Descriptor().TypeLength())
+	default:
+		typeSize = int64(pr.Descriptor().PhysicalType().ByteSize())
 	}
-	typeSize := int64(pr.Descriptor().PhysicalType().ByteSize())
 	var ok bool
 	if num, ok = utils.Mul64(nitems, typeSize); !ok {
 		err = errors.New("total size of items too large")
@@ -357,8 +362,13 @@ func (pr *primitiveRecordReader) ReadValuesDense(toRead int64) (err error) {
 		values := parquet.ByteArrayTraits.CastFromBytes(pr.values.Bytes())[int(pr.valuesWritten):]
 		n, err = cr.curDecoder.(encoding.ByteArrayDecoder).Decode(values[:toRead])
 	case *FixedLenByteArrayColumnChunkReader:
-		values := parquet.FixedLenByteArrayTraits.CastFromBytes(pr.values.Bytes())[int(pr.valuesWritten):]
-		n, err = cr.curDecoder.(encoding.FixedLenByteArrayDecoder).Decode(values[:toRead])
+		if toRead == 0 {
+			return nil
+		}
+		w := pr.Descriptor().TypeLength()
+		start := int(pr.valuesWritten) * w
+		end := start + int(toRead)*w
+		n, err = cr.curDecoder.(encoding.FixedLenByteArrayBytesDecoder).DecodeBytes(pr.values.Bytes()[start:end], int(toRead))
 	case *Float32ColumnChunkReader:
 		values := arrow.Float32Traits.CastFromBytes(pr.values.Bytes())[int(pr.valuesWritten):]
 		n, err = cr.curDecoder.(encoding.Float32Decoder).Decode(values[:toRead])
@@ -399,8 +409,16 @@ func (pr *primitiveRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int
 		values := parquet.ByteArrayTraits.CastFromBytes(pr.values.Bytes())[int(pr.valuesWritten):]
 		_, err = cr.curDecoder.(encoding.ByteArrayDecoder).DecodeSpaced(values[:int(valuesWithNulls)], int(nullCount), validBits, offset)
 	case *FixedLenByteArrayColumnChunkReader:
-		values := parquet.FixedLenByteArrayTraits.CastFromBytes(pr.values.Bytes())[int(pr.valuesWritten):]
-		_, err = cr.curDecoder.(encoding.FixedLenByteArrayDecoder).DecodeSpaced(values[:int(valuesWithNulls)], int(nullCount), validBits, offset)
+		if valuesWithNulls == 0 {
+			return nil
+		}
+		w := pr.Descriptor().TypeLength()
+		start := int(pr.valuesWritten) * w
+		end := start + int(valuesWithNulls)*w
+		var n int
+		n, err = cr.curDecoder.(encoding.FixedLenByteArrayBytesDecoder).DecodeSpacedBytes(
+			pr.values.Bytes()[start:end], int(valuesWithNulls), int(nullCount), validBits, offset)
+		err = checkDecoded(n, err, valuesWithNulls)
 	case *Float32ColumnChunkReader:
 		values := arrow.Float32Traits.CastFromBytes(pr.values.Bytes())[int(pr.valuesWritten):]
 		_, err = cr.curDecoder.(encoding.Float32Decoder).DecodeSpaced(values[:int(valuesWithNulls)], int(nullCount), validBits, offset)
@@ -834,83 +852,41 @@ func (rr *recordReader) ReleaseValidBits() *memory.Buffer {
 	return nil
 }
 
-// flbaRecordReader is the specialization for optimizing reading fixed-length
-// byte array records.
+// flbaRecordReader is the specialization for reading fixed-length byte array
+// records directly into contiguous Arrow buffers via primitiveRecordReader.
 type flbaRecordReader struct {
 	primitiveRecordReader
 
-	bldr     *array.FixedSizeBinaryBuilder
-	valueBuf []parquet.FixedLenByteArray
-}
-
-func (fr *flbaRecordReader) ReserveValues(extra int64, hasNullable bool) error {
-	fr.bldr.Reserve(int(extra))
-	return fr.primitiveRecordReader.ReserveValues(extra, hasNullable)
-}
-
-func (fr *flbaRecordReader) Retain() {
-	fr.bldr.Retain()
-	fr.primitiveRecordReader.Retain()
-}
-
-func (fr *flbaRecordReader) Release() {
-	fr.valueBuf = nil
-	fr.bldr.Release()
-	fr.primitiveRecordReader.Release()
-}
-
-func (fr *flbaRecordReader) ReadValuesDense(toRead int64) error {
-	if int64(cap(fr.valueBuf)) < toRead {
-		fr.valueBuf = make([]parquet.FixedLenByteArray, 0, toRead)
-	}
-
-	values := fr.valueBuf[:toRead]
-	dec := fr.ColumnChunkReader.(*FixedLenByteArrayColumnChunkReader).curDecoder.(encoding.FixedLenByteArrayDecoder)
-
-	n, err := dec.Decode(values)
-	if err = checkDecoded(n, err, toRead); err != nil {
-		clear(values)
-		return err
-	}
-
-	for _, val := range values {
-		fr.bldr.Append(val)
-	}
-	clear(values)
-	fr.ResetValues()
-	return nil
-}
-
-func (fr *flbaRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int64) error {
-	validBits := fr.validBits.Bytes()
-	offset := fr.valuesWritten
-
-	if int64(cap(fr.valueBuf)) < valuesWithNulls {
-		fr.valueBuf = make([]parquet.FixedLenByteArray, 0, valuesWithNulls)
-	}
-
-	values := fr.valueBuf[:valuesWithNulls]
-	dec := fr.ColumnChunkReader.(*FixedLenByteArrayColumnChunkReader).curDecoder.(encoding.FixedLenByteArrayDecoder)
-	_, err := dec.DecodeSpaced(values, int(nullCount), validBits, offset)
-	if err != nil {
-		clear(values)
-		return err
-	}
-
-	for idx, val := range values {
-		if bitutil.BitIsSet(validBits, int(offset)+idx) {
-			fr.bldr.Append(val)
-		} else {
-			fr.bldr.AppendNull()
-		}
-	}
-	clear(values)
-	fr.ResetValues()
-	return nil
+	dtype *arrow.FixedSizeBinaryType
 }
 
 func (fr *flbaRecordReader) GetBuilderChunks() []arrow.Array {
-	return []arrow.Array{fr.bldr.NewArray()}
+	var (
+		n       int
+		nulls   int
+		valBuf  *memory.Buffer
+		nullBuf *memory.Buffer
+	)
+	if fr.valuesWritten == 0 {
+		valBuf = memory.NewBufferBytes([]byte{})
+	} else {
+		n = int(fr.valuesWritten)
+		nulls = int(fr.nullCount)
+		valBuf = fr.ReleaseValues()
+		if nulls > 0 {
+			nullBuf = fr.ReleaseValidBits()
+		}
+		fr.ResetValues()
+	}
+
+	data := array.NewData(fr.dtype, n, []*memory.Buffer{nullBuf, valBuf}, nil, nulls, 0)
+	arr := array.NewFixedSizeBinaryData(data)
+	valBuf.Release()
+	if nullBuf != nil {
+		nullBuf.Release()
+	}
+	data.Release()
+	return []arrow.Array{arr}
 }
 
 func (fr *flbaRecordReader) ReadDictionary() bool { return false }
@@ -926,9 +902,8 @@ func newFLBARecordReader(descr *schema.Column, info LevelInfo, mem memory.Alloca
 
 	brr := &binaryRecordReader{&recordReader{
 		recordReaderImpl: &flbaRecordReader{
-			*createPrimitiveRecordReader(descr, mem, bufferPool),
-			array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: byteWidth}),
-			nil,
+			primitiveRecordReader: *createPrimitiveRecordReader(descr, mem, bufferPool),
+			dtype:                 &arrow.FixedSizeBinaryType{ByteWidth: byteWidth},
 		},
 		leafInfo:  info,
 		defLevels: memory.NewResizableBuffer(mem),

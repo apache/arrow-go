@@ -18,6 +18,7 @@ package encoding
 
 import (
 	"encoding/binary"
+	"math/bits"
 
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
@@ -27,17 +28,16 @@ import (
 )
 
 const (
-	boolBufSize          = 1024
-	boolsInBuf           = boolBufSize * 8
-	scalarBitmapRunLimit = 32
+	boolBufSize = 1024
+	boolsInBuf  = boolBufSize * 8
 )
 
 // PlainBooleanEncoder encodes bools as a bitmap as per the Plain Encoding
 type PlainBooleanEncoder struct {
 	encoder
 	bitsBuffer    []byte
+	bitPos        int
 	spacedScratch []bool
-	wr            utils.BitmapWriter
 }
 
 // Type for the PlainBooleanEncoder is parquet.Types.Boolean
@@ -47,68 +47,58 @@ func (PlainBooleanEncoder) Type() parquet.Type {
 
 // Put encodes the contents of in into the underlying data buffer.
 func (enc *PlainBooleanEncoder) Put(in []bool) {
-	enc.initBitmapWriter()
-	if len(in) == 0 {
-		return
-	}
-
-	n := enc.wr.AppendBools(in)
-	for n < len(in) {
-		enc.wr.Finish()
-		enc.append(enc.bitsBuffer)
-		enc.wr.Reset(0, boolsInBuf)
+	enc.initBitsBuffer()
+	for len(in) > 0 {
+		enc.flushFullBuffer()
+		bw := bitutil.NewBitmapWriter(enc.bitsBuffer, enc.bitPos, boolsInBuf-enc.bitPos)
+		n := bw.AppendBools(in)
+		bw.Finish()
+		enc.bitPos += n
 		in = in[n:]
-		n = enc.wr.AppendBools(in)
 	}
 }
 
-func (enc *PlainBooleanEncoder) initBitmapWriter() {
+func (enc *PlainBooleanEncoder) initBitsBuffer() {
 	if enc.bitsBuffer == nil {
 		enc.bitsBuffer = make([]byte, boolBufSize)
 	}
-	if enc.wr == nil {
-		enc.wr = utils.NewBitmapWriter(enc.bitsBuffer, 0, boolsInBuf)
+}
+
+func (enc *PlainBooleanEncoder) flushFullBuffer() {
+	if enc.bitPos == boolsInBuf {
+		enc.append(enc.bitsBuffer)
+		enc.bitPos = 0
 	}
 }
 
 // PutBitmap encodes boolean values directly from a bitmap without converting to []bool.
 // This avoids the 8x memory overhead of bool slices.
 func (enc *PlainBooleanEncoder) PutBitmap(bitmap []byte, offset int64, length int64) {
-	enc.initBitmapWriter()
-	if length == 0 {
-		return
-	}
-
+	enc.initBitsBuffer()
 	for length > 0 {
-		n := enc.wr.AppendBitmap(bitmap, offset, length)
+		enc.flushFullBuffer()
+		n := min(int64(boolsInBuf-enc.bitPos), length)
+		bitutil.CopyBitmap(bitmap[offset>>3:], int(offset&7), int(n), enc.bitsBuffer, enc.bitPos)
+		enc.bitPos += int(n)
 		offset += n
 		length -= n
-
-		if length > 0 {
-			// Buffer is full, flush it
-			enc.wr.Finish()
-			enc.append(enc.bitsBuffer)
-			enc.wr.Reset(0, boolsInBuf)
-		}
 	}
 }
 
-func (enc *PlainBooleanEncoder) putBitmapScalar(bitmap []byte, offset, length int64) {
-	enc.initBitmapWriter()
-	for i := int64(0); i < length; i++ {
-		if enc.wr.Pos() == boolsInBuf {
-			enc.wr.Finish()
-			enc.append(enc.bitsBuffer)
-			enc.wr.Reset(0, boolsInBuf)
-		}
-		if bitutil.BitIsSet(bitmap, int(offset+i)) {
-			enc.wr.Set()
-		} else {
-			enc.wr.Clear()
-		}
-		enc.wr.Next()
+func loadWord64(buf []byte, byteOff int, bitShift uint) uint64 {
+	w := binary.LittleEndian.Uint64(buf[byteOff:])
+	if bitShift == 0 {
+		return w
 	}
-	enc.wr.Finish()
+	return (w >> bitShift) | (uint64(buf[byteOff+8]) << (64 - bitShift))
+}
+
+func loadBits64Tail(buf []byte, byteOff int, bitShift, n uint) uint64 {
+	var tmp [9]byte
+	nBytes := int((bitShift + n + 7) / 8)
+	_ = buf[byteOff+nBytes-1]
+	copy(tmp[:nBytes], buf[byteOff:])
+	return loadWord64(tmp[:], 0, bitShift) & ((uint64(1) << n) - 1)
 }
 
 // PutSpaced will use the validBits bitmap to determine which values are nulls
@@ -125,70 +115,114 @@ func (enc *PlainBooleanEncoder) PutSpaced(in []bool, validBits []byte, validBits
 
 // PutSpacedBitmap encodes boolean values directly from a bitmap with validity information,
 // without converting to []bool. This avoids the 8x memory overhead of bool slices.
-// It appends valid runs directly to the encoder bitmap.
 func (enc *PlainBooleanEncoder) PutSpacedBitmap(bitmap []byte, bitmapOffset int64, numValues int64, validBits []byte, validBitsOffset int64) int64 {
-	if numValues == 0 {
+	if numValues <= 0 {
 		return 0
 	}
+	enc.initBitsBuffer()
+	enc.flushFullBuffer()
 
-	numValid := int64(0)
-	reader := bitutils.NewSetBitRunReader(validBits, validBitsOffset, numValues)
-	for {
-		run := reader.NextRun()
-		if run.Length == 0 {
-			break
-		}
-		// Bitmap copies need word readers for unaligned ranges. Keep the
-		// scalar path for short runs unless the run is an exact byte multiple:
-		// when both ranges are byte-aligned, PutBitmap uses a cheaper byte copy.
-		switch run.Length {
-		case 8, 16, 24:
-			srcOffset := bitmapOffset + run.Pos
-			dstOffset := int64(0)
-			if enc.wr != nil {
-				dstOffset = int64(enc.wr.Pos())
-			}
-			if srcOffset%8 != 0 || dstOffset%8 != 0 {
-				enc.putBitmapScalar(bitmap, srcOffset, run.Length)
-			} else {
-				enc.PutBitmap(bitmap, srcOffset, run.Length)
-			}
-		default:
-			if run.Length < scalarBitmapRunLimit {
-				enc.putBitmapScalar(bitmap, bitmapOffset+run.Pos, run.Length)
-			} else {
-				enc.PutBitmap(bitmap, bitmapOffset+run.Pos, run.Length)
-			}
-		}
-		numValid += run.Length
+	dstByte := (enc.bitPos / 64) * 8
+	accBits := uint(enc.bitPos % 64)
+	var acc uint64
+	if accBits > 0 {
+		acc = binary.LittleEndian.Uint64(enc.bitsBuffer[dstByte:]) & ((uint64(1) << accBits) - 1)
 	}
 
+	vByte := int(validBitsOffset >> 3)
+	vShift := uint(validBitsOffset & 7)
+	bByte := int(bitmapOffset >> 3)
+	bShift := uint(bitmapOffset & 7)
+
+	var numValid int64
+	remaining := numValues
+
+	for remaining > 0 {
+		var m, d uint64
+		if remaining >= 64 {
+			m = loadWord64(validBits, vByte, vShift)
+			if m != 0 {
+				d = loadWord64(bitmap, bByte, bShift)
+			}
+			vByte += 8
+			bByte += 8
+			remaining -= 64
+		} else {
+			n := uint(remaining)
+			m = loadBits64Tail(validBits, vByte, vShift, n)
+			if m != 0 {
+				d = loadBits64Tail(bitmap, bByte, bShift, n)
+			}
+			remaining = 0
+		}
+		if m == 0 {
+			continue
+		}
+		if m == ^uint64(0) {
+			numValid += 64
+			acc |= d << accBits
+			binary.LittleEndian.PutUint64(enc.bitsBuffer[dstByte:], acc)
+			dstByte += 8
+			if dstByte == boolBufSize {
+				enc.append(enc.bitsBuffer)
+				dstByte = 0
+			}
+			if accBits > 0 {
+				acc = d >> (64 - accBits)
+			} else {
+				acc = 0
+			}
+			continue
+		}
+
+		numValid += int64(bits.OnesCount64(m))
+		for m != 0 {
+			tz := uint(bits.TrailingZeros64(m))
+			m >>= tz
+			d >>= tz
+			run := uint(bits.TrailingZeros64(^m))
+			val := d & ((uint64(1) << run) - 1)
+			acc |= val << accBits
+			accBits += run
+			if accBits >= 64 {
+				binary.LittleEndian.PutUint64(enc.bitsBuffer[dstByte:], acc)
+				dstByte += 8
+				if dstByte == boolBufSize {
+					enc.append(enc.bitsBuffer)
+					dstByte = 0
+				}
+				accBits -= 64
+				acc = val >> (run - accBits)
+			}
+			m >>= run
+			d >>= run
+		}
+	}
+
+	if accBits > 0 {
+		binary.LittleEndian.PutUint64(enc.bitsBuffer[dstByte:], acc)
+	}
+	enc.bitPos = dstByte*8 + int(accBits)
 	return numValid
 }
 
 // EstimatedDataEncodedSize returns the current number of bytes that have
 // been buffered so far
 func (enc *PlainBooleanEncoder) EstimatedDataEncodedSize() int64 {
-	if enc.wr == nil {
-		return int64(enc.sink.Len())
-	}
-	return int64(enc.sink.Len() + int(bitutil.BytesForBits(int64(enc.wr.Pos()))))
+	return int64(enc.sink.Len()) + bitutil.BytesForBits(int64(enc.bitPos))
 }
 
 // FlushValues returns the buffered data, the responsibility is on the caller
 // to release the buffer memory
 func (enc *PlainBooleanEncoder) FlushValues() (Buffer, error) {
-	if enc.wr != nil {
-		if enc.wr.Pos() > 0 {
-			nbits := int64(enc.wr.Pos())
-			nbytes := bitutil.BytesForBits(nbits)
-			// Clear the bits after the last value: the buffer is reused across pages,
-			// so stale bits would make identical values encode to different bytes.
-			bitutil.SetBitsTo(enc.bitsBuffer, nbits, nbytes*8-nbits, false)
-			enc.append(enc.bitsBuffer[:nbytes])
-		}
-
-		enc.wr.Reset(0, boolsInBuf)
+	if enc.bitPos > 0 {
+		nbits := int64(enc.bitPos)
+		nbytes := bitutil.BytesForBits(nbits)
+		// Clear the bits after the last value: the buffer is reused across pages,
+		// so stale bits would make identical values encode to different bytes.
+		bitutil.SetBitsTo(enc.bitsBuffer, nbits, nbytes*8-nbits, false)
+		enc.append(enc.bitsBuffer[:nbytes])
+		enc.bitPos = 0
 	}
 
 	return enc.sink.Finish(), nil
@@ -196,9 +230,7 @@ func (enc *PlainBooleanEncoder) FlushValues() (Buffer, error) {
 
 func (enc *PlainBooleanEncoder) Reset() {
 	enc.encoder.Reset()
-	if enc.wr != nil {
-		enc.wr.Reset(0, boolsInBuf)
-	}
+	enc.bitPos = 0
 }
 
 const rleLengthInBytes = 4

@@ -28,7 +28,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/json"
 	"github.com/apache/arrow-go/v18/parquet/schema"
@@ -121,10 +120,10 @@ func createShreddedField(dt arrow.DataType) arrow.DataType {
 //	 ), Nullable: true})
 //
 // This is intended to be a convenient way to create a shredded variant type from a definition
-// of the fields to shred. If the provided data type is nil or Null (including an
-// extension whose storage is Null), it will create a default variant type.
+// of the fields to shred. If the provided data type is nil or Null, it will create a
+// default variant type. If the resulting shredded schema is invalid, it returns nil.
 func NewShreddedVariantType(dt arrow.DataType) *VariantType {
-	if dt == nil || isNullType(dt) {
+	if dt == nil || dt.ID() == arrow.NULL {
 		return NewDefaultVariantType()
 	}
 
@@ -154,12 +153,18 @@ func NewShreddedVariantType(dt arrow.DataType) *VariantType {
 //     ii. Each struct must contain either a single "value" or "typed_value" field,
 //     or both a nullable "value" field and a nullable "typed_value" field following
 //     the same rules.
+//     iii. Field names in a shredded object must be unique.
 //
-// The metadata field may also be dictionary encoded
+// The only extension type supported for typed_value is the UUID extension type.
+//
+// Dictionary encoding is supported for metadata, not for typed_value.
 func NewVariantType(storage arrow.DataType) (*VariantType, error) {
 	s, ok := storage.(*arrow.StructType)
 	if !ok {
-		return nil, fmt.Errorf("%w: bad storage type %s for variant type", arrow.ErrInvalid, storage)
+		if storage == nil {
+			return nil, fmt.Errorf("%w: missing storage type for variant type", arrow.ErrInvalid)
+		}
+		return nil, fmt.Errorf("%w: bad storage type %s for variant type", arrow.ErrInvalid, storage.Name())
 	}
 
 	var (
@@ -169,7 +174,7 @@ func NewVariantType(storage arrow.DataType) (*VariantType, error) {
 	)
 
 	if metadataFieldIdx, ok = s.FieldIdx("metadata"); !ok {
-		return nil, fmt.Errorf("%w: missing non-nullable field 'metadata' in variant storage type %s", arrow.ErrInvalid, storage)
+		return nil, fmt.Errorf("%w: missing non-nullable field 'metadata' in variant storage type", arrow.ErrInvalid)
 	}
 
 	var valueOk, typedValueOk bool
@@ -177,32 +182,32 @@ func NewVariantType(storage arrow.DataType) (*VariantType, error) {
 	typedValueFieldIdx, typedValueOk = s.FieldIdx("typed_value")
 
 	if !valueOk && !typedValueOk {
-		return nil, fmt.Errorf("%w: there must be at least one of 'value' or 'typed_value' fields in variant storage type %s", arrow.ErrInvalid, storage)
+		return nil, fmt.Errorf("%w: there must be at least one of 'value' or 'typed_value' fields in variant storage type", arrow.ErrInvalid)
 	}
 
 	if s.NumFields() == 3 && (!valueOk || !typedValueOk) {
-		return nil, fmt.Errorf("%w: has 3 fields, but missing one of 'value' or 'typed_value' fields, %s", arrow.ErrInvalid, storage)
+		return nil, fmt.Errorf("%w: has 3 fields, but missing one of 'value' or 'typed_value' fields", arrow.ErrInvalid)
 	}
 
 	if s.NumFields() > 3 {
-		return nil, fmt.Errorf("%w: too many fields in variant storage type %s, expected 2 or 3", arrow.ErrInvalid, storage)
+		return nil, fmt.Errorf("%w: too many fields in variant storage type, expected 2 or 3", arrow.ErrInvalid)
 	}
 
 	mdField := s.Field(metadataFieldIdx)
 	if mdField.Nullable {
-		return nil, fmt.Errorf("%w: metadata field must be non-nullable binary type, got %s", arrow.ErrInvalid, mdField.Type)
+		return nil, fmt.Errorf("%w: metadata field must be non-nullable binary type, got %s", arrow.ErrInvalid, mdField.Type.Name())
 	}
 
 	if !isBinary(mdField.Type) {
 		if mdField.Type.ID() != arrow.DICTIONARY || !isBinary(mdField.Type.(*arrow.DictionaryType).ValueType) {
-			return nil, fmt.Errorf("%w: metadata field must be non-nullable binary type, got %s", arrow.ErrInvalid, mdField.Type)
+			return nil, fmt.Errorf("%w: metadata field must be non-nullable binary type, got %s", arrow.ErrInvalid, mdField.Type.Name())
 		}
 	}
 
 	if valueOk {
 		valField := s.Field(valueFieldIdx)
 		if !isBinary(valField.Type) {
-			return nil, fmt.Errorf("%w: value field must be binary type, got %s", arrow.ErrInvalid, valField.Type)
+			return nil, fmt.Errorf("%w: value field must be binary type, got %s", arrow.ErrInvalid, valField.Type.Name())
 		}
 	}
 
@@ -217,24 +222,11 @@ func NewVariantType(storage arrow.DataType) (*VariantType, error) {
 
 	typedValueField := s.Field(typedValueFieldIdx)
 	if !typedValueField.Nullable {
-		return nil, fmt.Errorf("%w: typed_value field must be nullable, got %s", arrow.ErrInvalid, typedValueField.Type)
+		return nil, fmt.Errorf("%w: typed_value field must be nullable", arrow.ErrInvalid)
 	}
 
-	dt := storageType(typedValueField.Type)
-	if dt == nil {
-		return nil, fmt.Errorf("%w: typed_value field has invalid storage type", arrow.ErrInvalid)
-	}
-	if dt.ID() == arrow.NULL {
-		return nil, fmt.Errorf("%w: typed_value field must not be null type", arrow.ErrInvalid)
-	}
-	if isUnsignedInteger(dt) {
-		return nil, fmt.Errorf("%w: unsigned typed_value %s is not a valid shredded variant type", arrow.ErrInvalid, dt)
-	}
-
-	if nt, ok := dt.(arrow.NestedType); ok {
-		if !validNestedType(nt) {
-			return nil, fmt.Errorf("%w: typed_value field must be a valid nested type, got %s", arrow.ErrInvalid, typedValueField.Type)
-		}
+	if err := validateRootTypedValue(typedValueField.Type); err != nil {
+		return nil, err
 	}
 
 	return &VariantType{
@@ -329,109 +321,107 @@ func isBinary(dt arrow.DataType) bool {
 		dt.ID() == arrow.BINARY_VIEW
 }
 
-func storageType(dt arrow.DataType) arrow.DataType {
-	seen := make(map[arrow.DataType]struct{})
-	for dt != nil {
-		ext, ok := dt.(arrow.ExtensionType)
-		if !ok {
-			return dt
+func validateRootTypedValue(dt arrow.DataType) error {
+	err := validateTypedValue(dt)
+	if err != nil && dt.ID() != arrow.EXTENSION {
+		if _, nested := dt.(arrow.NestedType); nested {
+			// Do not format the full type: a rejected extension's storage may refer back to itself.
+			return fmt.Errorf("%w: typed_value field must be a valid nested type", err)
 		}
-		if _, dup := seen[dt]; dup {
-			return nil
+	}
+	return err
+}
+
+func validateTypedValue(dt arrow.DataType) error {
+	switch dt.ID() {
+	case arrow.NULL:
+		return fmt.Errorf("%w: typed_value field must not be null type", arrow.ErrInvalid)
+	case arrow.UINT8, arrow.UINT16, arrow.UINT32, arrow.UINT64:
+		return fmt.Errorf("%w: unsigned typed_value %s is not a valid shredded variant type", arrow.ErrInvalid, dt.Name())
+	case arrow.DICTIONARY:
+		return fmt.Errorf("%w: dictionary typed_value is not a valid shredded variant type", arrow.ErrInvalid)
+	case arrow.EXTENSION:
+		// UUID is the only extension type the variant builder and readers can encode.
+		// Rejecting the rest here, without looking at their storage, also keeps
+		// extension types that wrap other extensions or themselves out of validation.
+		if _, ok := dt.(*UUIDType); !ok {
+			return fmt.Errorf("%w: extension typed_value %s is not a valid shredded variant type",
+				arrow.ErrInvalid, dt.(arrow.ExtensionType).ExtensionName())
 		}
-		seen[dt] = struct{}{}
-		dt = ext.StorageType()
+		return nil
+	}
+	if nt, ok := dt.(arrow.NestedType); ok {
+		return validateNestedType(nt)
 	}
 	return nil
 }
 
-func isNullType(dt arrow.DataType) bool {
-	st := storageType(dt)
-	return st == nil || st.ID() == arrow.NULL
-}
-
-func isUnsignedInteger(dt arrow.DataType) bool {
-	st := storageType(dt)
-	if st == nil {
-		return false
-	}
-	switch st.ID() {
-	case arrow.UINT8, arrow.UINT16, arrow.UINT32, arrow.UINT64:
-		return true
-	default:
-		return false
-	}
-}
-
-func validStruct(s *arrow.StructType) bool {
+func validateShreddedField(s *arrow.StructType) error {
 	switch s.NumFields() {
 	case 1:
 		f := s.Field(0)
-		if f.Name == "value" {
-			return isBinary(f.Type)
+		if f.Name == "value" && isBinary(f.Type) {
+			return nil
 		}
-		return f.Name == "typed_value" && validTypedValue(f.Type)
+		if f.Name == "typed_value" {
+			return validateTypedValue(f.Type)
+		}
 	case 2:
 		valField, ok := s.FieldByName("value")
 		if !ok || !valField.Nullable || !isBinary(valField.Type) {
-			return false
+			return arrow.ErrInvalid
 		}
 
 		typedField, ok := s.FieldByName("typed_value")
 		if !ok || !typedField.Nullable {
-			return false
+			return arrow.ErrInvalid
 		}
 
-		return validTypedValue(typedField.Type)
-	default:
-		return false
+		return validateTypedValue(typedField.Type)
 	}
+	return arrow.ErrInvalid
 }
 
-func validTypedValue(dt arrow.DataType) bool {
-	if nt, ok := dt.(arrow.NestedType); ok && nt.Name() != "extension" {
-		return validNestedType(nt)
-	}
-	return !isNullType(dt) && !isUnsignedInteger(dt)
-}
-
-func validNestedType(dt arrow.NestedType) bool {
+func validateNestedType(dt arrow.NestedType) error {
 	switch t := dt.(type) {
 	case arrow.ListLikeType:
 		if t.ElemField().Nullable {
-			return false
+			return arrow.ErrInvalid
 		}
 
 		s, ok := t.Elem().(*arrow.StructType)
 		if !ok {
-			return false
+			return arrow.ErrInvalid
 		}
 
-		return validStruct(s)
+		return validateShreddedField(s)
 	case *arrow.StructType:
 		if t.NumFields() == 0 {
-			return false
+			return arrow.ErrInvalid
 		}
 
 		for i := range t.NumFields() {
 			f := t.Field(i)
+			if first, _ := t.FieldIdx(f.Name); first != i {
+				return fmt.Errorf("%w: duplicate shredded object field %q", arrow.ErrInvalid, f.Name)
+			}
 			if f.Nullable {
-				return false
+				return arrow.ErrInvalid
 			}
 
 			s, ok := f.Type.(*arrow.StructType)
 			if !ok {
-				return false
+				return arrow.ErrInvalid
 			}
 
-			if !validStruct(s) {
-				return false
+			if err := validateShreddedField(s); err != nil {
+				return err
 			}
 		}
 
-		return true
+		return nil
 	default:
-		return false
+		return arrow.ErrInvalid
 	}
 }
 
@@ -474,9 +464,8 @@ func (v *VariantArray) initReader() {
 				return
 			}
 			v.rdr = &shreddedVariantReader{
-				metadata:   metadata,
-				value:      value,
-				typedValue: ivreader,
+				metadata: metadata,
+				root:     fieldReaderPair{values: value, typedVal: ivreader},
 			}
 		} else {
 			v.rdr = &basicVariantReader{
@@ -602,6 +591,9 @@ func (v *VariantArray) IsNull(i int) bool {
 	}
 
 	valArr := v.Storage().(*array.Struct).Field(vt.valueFieldIdx)
+	if valArr.IsNull(i) {
+		return true
+	}
 	b := valArr.(arrow.TypedArray[[]byte]).Value(i)
 	return len(b) == 1 && b[0] == 0 // variant null
 }
@@ -893,8 +885,13 @@ func getReader(typedArr arrow.Array) (typedValReader, error) {
 	switch arr := typedArr.(type) {
 	case *array.Struct:
 		fieldReaders := make(map[string]fieldReaderPair)
-		fieldList := arr.DataType().(*arrow.StructType).Fields()
+		objType := arr.DataType().(*arrow.StructType)
 		for i := range arr.NumField() {
+			name := objType.Field(i).Name
+			// Low-level array data can carry a child type that differs from the schema.
+			if _, exists := fieldReaders[name]; exists {
+				return nil, fmt.Errorf("%w: duplicate shredded object field %q", arrow.ErrInvalid, name)
+			}
 			child := arr.Field(i).(*array.Struct)
 			childType := child.DataType().(*arrow.StructType)
 
@@ -906,19 +903,16 @@ func getReader(typedArr arrow.Array) (typedValReader, error) {
 
 			typedValueIdx, exists := childType.FieldIdx("typed_value")
 			if !exists {
-				fieldReaders[fieldList[i].Name] = fieldReaderPair{
-					values:   valueArr,
-					typedVal: nil,
-				}
+				fieldReaders[name] = fieldReaderPair{values: valueArr}
 				continue
 			}
 
 			typedRdr, err := getReader(child.Field(typedValueIdx))
 			if err != nil {
-				return nil, fmt.Errorf("error getting typed value reader for field %s: %w", fieldList[i].Name, err)
+				return nil, fmt.Errorf("error getting typed value reader for field %s: %w", name, err)
 			}
 
-			fieldReaders[fieldList[i].Name] = fieldReaderPair{
+			fieldReaders[name] = fieldReaderPair{
 				values:   valueArr,
 				typedVal: typedRdr,
 			}
@@ -950,9 +944,8 @@ func getReader(typedArr arrow.Array) (typedValReader, error) {
 		}
 
 		return &typedListReader{
-			listArr:  arr,
-			valueArr: valueArr,
-			typedVal: typedRdr,
+			listArr: arr,
+			elemRdr: fieldReaderPair{values: valueArr, typedVal: typedRdr},
 		}, nil
 	default:
 		return createPrimitiveVariantReader(arr)
@@ -960,33 +953,42 @@ func getReader(typedArr arrow.Array) (typedValReader, error) {
 }
 
 type typedPair struct {
-	Value      []byte
-	TypedValue any
+	value      []byte
+	typedValue any
+	hasValue   bool
 }
 
-func constructVariant(b *variant.Builder, meta variant.Metadata, value []byte, typedVal any) error {
-	switch v := typedVal.(type) {
+func constructVariant(b *variant.Builder, meta variant.Metadata, pair typedPair) error {
+	// Only objects can have both a residual and a typed value.
+	if pair.hasValue && pair.typedValue != nil {
+		if _, isObject := pair.typedValue.(map[string]typedPair); !isObject {
+			return errors.New("invalid variant, conflicting value and typed_value")
+		}
+	}
+
+	switch v := pair.typedValue.(type) {
 	case nil:
-		if len(value) == 0 {
+		if !pair.hasValue {
 			b.AppendNull()
 			return nil
 		}
 
-		return b.UnsafeAppendEncoded(value)
+		if _, err := variant.NewWithMetadata(meta, pair.value); err != nil {
+			return err
+		}
+		return b.UnsafeAppendEncoded(pair.value)
 	case map[string]typedPair:
 		fields := make([]variant.FieldEntry, 0, len(v))
 		objstart := b.Offset()
-		for k, pair := range v {
-			if pair.TypedValue != nil || len(pair.Value) != 0 {
-				fields = append(fields, b.NextField(objstart, k))
-				if err := constructVariant(b, meta, pair.Value, pair.TypedValue); err != nil {
-					return err
-				}
+		for k, field := range v {
+			fields = append(fields, b.NextField(objstart, k))
+			if err := constructVariant(b, meta, field); err != nil {
+				return err
 			}
 		}
 
-		if len(value) > 0 {
-			obj, err := variant.NewWithMetadata(meta, value)
+		if pair.hasValue {
+			obj, err := variant.NewWithMetadata(meta, pair.value)
 			if err != nil {
 				return err
 			}
@@ -1006,22 +1008,17 @@ func constructVariant(b *variant.Builder, meta variant.Metadata, value []byte, t
 
 		return b.FinishObject(objstart, fields)
 	case []typedPair:
-		debug.Assert(len(value) == 0, "shredded array must not conflict with variant value")
-
 		elems := make([]int, 0, len(v))
 		arrstart := b.Offset()
-		for _, pair := range v {
+		for _, elem := range v {
 			elems = append(elems, b.NextElement(arrstart))
-			if err := constructVariant(b, meta, pair.Value, pair.TypedValue); err != nil {
+			if err := constructVariant(b, meta, elem); err != nil {
 				return err
 			}
 		}
 
 		return b.FinishArray(arrstart, elems)
 	case []byte:
-		if len(value) > 0 {
-			return errors.New("invalid variant, conflicting value and typed_value")
-		}
 		return b.UnsafeAppendEncoded(v)
 	default:
 		return fmt.Errorf("%w: unsupported typed value type %T for variant", arrow.ErrInvalid, v)
@@ -1038,6 +1035,22 @@ type fieldReaderPair struct {
 	typedVal typedValReader
 }
 
+func (r fieldReaderPair) read(meta variant.Metadata, i int) (typedPair, error) {
+	var pair typedPair
+	if r.typedVal != nil {
+		var err error
+		pair.typedValue, err = r.typedVal.Value(meta, i)
+		if err != nil {
+			return typedPair{}, err
+		}
+	}
+	if r.values != nil && r.values.IsValid(i) {
+		pair.value = r.values.Value(i)
+		pair.hasValue = true
+	}
+	return pair, nil
+}
+
 type typedObjReader struct {
 	objArr    *array.Struct
 	fieldRdrs map[string]fieldReaderPair
@@ -1052,25 +1065,14 @@ func (v *typedObjReader) Value(meta variant.Metadata, i int) (any, error) {
 		return nil, nil
 	}
 
-	var err error
 	result := make(map[string]typedPair)
 	for name, rdr := range v.fieldRdrs {
-		var typedValue any
-		if rdr.typedVal != nil {
-			typedValue, err = rdr.typedVal.Value(meta, i)
-			if err != nil {
-				return nil, fmt.Errorf("error reading typed value for field %s at index %d: %w", name, i, err)
-			}
+		pair, err := rdr.read(meta, i)
+		if err != nil {
+			return nil, fmt.Errorf("error reading typed value for field %s at index %d: %w", name, i, err)
 		}
-
-		var val []byte
-		if rdr.values != nil && !rdr.values.IsNull(i) {
-			val = rdr.values.Value(i)
-		}
-
-		result[name] = typedPair{
-			Value:      val,
-			TypedValue: typedValue,
+		if pair.hasValue || pair.typedValue != nil {
+			result[name] = pair
 		}
 	}
 	return result, nil
@@ -1078,9 +1080,7 @@ func (v *typedObjReader) Value(meta variant.Metadata, i int) (any, error) {
 
 type typedListReader struct {
 	listArr array.ListLike
-
-	valueArr arrow.TypedArray[[]byte]
-	typedVal typedValReader
+	elemRdr fieldReaderPair
 }
 
 func (v *typedListReader) IsNull(i int) bool {
@@ -1099,24 +1099,11 @@ func (v *typedListReader) Value(meta variant.Metadata, i int) (any, error) {
 
 	result := make([]typedPair, 0, end-start)
 	for j := start; j < end; j++ {
-		var val []byte
-		if v.valueArr != nil && !v.valueArr.IsNull(int(j)) {
-			val = v.valueArr.Value(int(j))
+		pair, err := v.elemRdr.read(meta, int(j))
+		if err != nil {
+			return nil, fmt.Errorf("error reading typed value at index %d: %w", j, err)
 		}
-
-		var typedValue any
-		if v.typedVal != nil {
-			var err error
-			typedValue, err = v.typedVal.Value(meta, int(j))
-			if err != nil {
-				return nil, fmt.Errorf("error reading typed value at index %d: %w", j, err)
-			}
-		}
-
-		result = append(result, typedPair{
-			Value:      val,
-			TypedValue: typedValue,
-		})
+		result = append(result, pair)
 	}
 
 	return result, nil
@@ -1124,9 +1111,7 @@ func (v *typedListReader) Value(meta variant.Metadata, i int) (any, error) {
 
 type shreddedVariantReader struct {
 	metadata arrow.TypedArray[[]byte]
-	value    arrow.TypedArray[[]byte]
-
-	typedValue typedValReader
+	root     fieldReaderPair
 }
 
 func (v *shreddedVariantReader) IsNull(i int) bool {
@@ -1134,15 +1119,15 @@ func (v *shreddedVariantReader) IsNull(i int) bool {
 		return true
 	}
 
-	if !v.typedValue.IsNull(i) {
+	if !v.root.typedVal.IsNull(i) {
 		return false
 	}
 
-	if v.value == nil || v.value.IsNull(i) {
+	if v.root.values == nil || v.root.values.IsNull(i) {
 		return true
 	}
 
-	val := v.value.Value(i)
+	val := v.root.values.Value(i)
 	return len(val) == 1 && val[0] == 0 // variant null
 }
 
@@ -1159,16 +1144,12 @@ func (v *shreddedVariantReader) Value(i int) (variant.Value, error) {
 
 	b := variant.NewBuilderFromMeta(meta)
 	b.SetAllowDuplicates(true)
-	typed, err := v.typedValue.Value(meta, i)
+	pair, err := v.root.read(meta, i)
 	if err != nil {
 		return variant.NullValue, fmt.Errorf("error reading typed value at index %d: %w", i, err)
 	}
 
-	var value []byte
-	if v.value != nil && !v.value.IsNull(i) {
-		value = v.value.Value(i)
-	}
-	if err := constructVariant(b, meta, value, typed); err != nil {
+	if err := constructVariant(b, meta, pair); err != nil {
 		return variant.NullValue, fmt.Errorf("error constructing variant at index %d: %w", i, err)
 	}
 	return b.Build()

@@ -1322,3 +1322,148 @@ func TestFlushCurrentPageWithoutBufferedValues(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteBitmapBatchSpacedMatchesWriteBatchSpaced(t *testing.T) {
+	listRoot := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
+		schema.MustGroup(schema.NewGroupNodeLogical("items", parquet.Repetitions.Optional, schema.FieldList{
+			schema.MustGroup(schema.NewGroupNode("list", parquet.Repetitions.Repeated, schema.FieldList{
+				schema.NewBooleanNode("element", parquet.Repetitions.Optional, -1),
+			}, -1)),
+		}, schema.ListLogicalType{}, -1)),
+	}, -1))
+	optRoot := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
+		schema.NewBooleanNode("flag", parquet.Repetitions.Optional, -1),
+	}, -1))
+
+	buildBitmap := func(vals []bool, offset int64) []byte {
+		buf := make([]byte, bitutil.BytesForBits(offset+int64(len(vals))))
+		for i, v := range vals {
+			if v {
+				bitutil.SetBit(buf, int(offset)+i)
+			}
+		}
+		return buf
+	}
+
+	type testCase struct {
+		name                      string
+		root                      *schema.GroupNode
+		values, valid             []bool
+		nilBitmap                 bool
+		bitmapOffset, validOffset int64
+		defLevels, repLevels      []int16
+		batchSize                 int64
+	}
+	cases := []testCase{
+		{
+			// Batch size 4 hits numSpaced == 0 in batch 0 and numSpaced < batch in later batches.
+			name: "repeated_list_empty_null_and_mixed", root: listRoot,
+			values: []bool{true, true, false, true, false, true, false}, bitmapOffset: 3,
+			defLevels: []int16{1, 0, 1, 0, 3, 2, 3, 1, 3, 2, 2, 3}, repLevels: []int16{0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0},
+			valid: []bool{true, false, true, true, false, false, true}, validOffset: 5, batchSize: 4,
+		},
+		{
+			name: "optional_all_null_nil_bitmap", root: optRoot, nilBitmap: true,
+			values: make([]bool, 5), defLevels: make([]int16, 5), valid: make([]bool, 5), batchSize: 2,
+		},
+		{
+			name: "optional_all_valid_nil_valid_bits", root: optRoot,
+			values: []bool{true, false, true, true, false, false, true}, bitmapOffset: 5,
+			defLevels: []int16{1, 1, 1, 1, 1, 1, 1}, batchSize: 3,
+		},
+		{
+			name: "optional_only_true_with_nulls", root: optRoot,
+			values: []bool{false, true, false, true, false, true}, bitmapOffset: 7,
+			defLevels: []int16{0, 1, 0, 1, 0, 1}, valid: []bool{false, true, false, true, false, true},
+			validOffset: 2, batchSize: 3,
+		},
+	}
+
+	writeParquet := func(t *testing.T, tc testCase, enc parquet.Encoding, useBitmap bool) ([]byte, int64) {
+		t.Helper()
+		var buf bytes.Buffer
+		w := file.NewParquetWriter(&buf, tc.root, file.WithWriterProps(parquet.NewWriterProperties(
+			parquet.WithCompression(compress.Codecs.Uncompressed), parquet.WithDictionaryDefault(false),
+			parquet.WithEncoding(enc), parquet.WithStats(true),
+			parquet.WithBatchSize(tc.batchSize), parquet.WithBloomFilterEnabled(true),
+		)))
+		rgw := w.AppendRowGroup()
+		cw, err := rgw.NextColumn()
+		require.NoError(t, err)
+		bw := cw.(*file.BooleanColumnChunkWriter)
+
+		var validBits []byte
+		if tc.valid != nil || !useBitmap {
+			valid := tc.valid
+			if valid == nil {
+				valid = make([]bool, len(tc.values))
+				for i := range valid {
+					valid[i] = true
+				}
+			}
+			validBits = buildBitmap(valid, tc.validOffset)
+		}
+
+		var written int64
+		if useBitmap {
+			var bitmap []byte
+			if !tc.nilBitmap {
+				bitmap = buildBitmap(tc.values, tc.bitmapOffset)
+			}
+			written, err = bw.WriteBitmapBatchSpacedWithError(bitmap, tc.bitmapOffset, len(tc.values), tc.defLevels, tc.repLevels, validBits, tc.validOffset)
+		} else {
+			written, err = bw.WriteBatchSpacedWithError(tc.values, tc.defLevels, tc.repLevels, validBits, tc.validOffset)
+		}
+		require.NoError(t, err)
+		require.NoError(t, bw.Close())
+		require.NoError(t, rgw.Close())
+		require.NoError(t, w.Close())
+		return buf.Bytes(), written
+	}
+
+	type readResult struct {
+		vals       []bool
+		defs, reps []int16
+		stats      metadata.EncodedStatistics
+		bloom      [2]bool
+	}
+	readBack := func(t *testing.T, data []byte, numLevels int) readResult {
+		t.Helper()
+		r, err := file.NewParquetReader(bytes.NewReader(data))
+		require.NoError(t, err)
+		defer r.Close()
+		colChunk, err := r.MetaData().RowGroup(0).ColumnChunk(0)
+		require.NoError(t, err)
+		statsRaw, err := colChunk.Statistics()
+		require.NoError(t, err)
+		encStats, err := statsRaw.(*metadata.BooleanStatistics).Encode()
+		require.NoError(t, err)
+		var bloom [2]bool
+		rgBloom, err := r.GetBloomFilterReader().RowGroup(0)
+		require.NoError(t, err)
+		require.NoError(t, rgBloom.VisitColumnBloomFilter(0, func(filter metadata.BloomFilter) error {
+			tf := metadata.TypedBloomFilter[bool]{BloomFilter: filter}
+			bloom = [2]bool{tf.Check(false), tf.Check(true)}
+			return nil
+		}))
+		cr, err := r.RowGroup(0).Column(0)
+		require.NoError(t, err)
+		vals, defs, reps := make([]bool, numLevels), make([]int16, numLevels), make([]int16, numLevels)
+		total, nVals, err := cr.(*file.BooleanColumnChunkReader).ReadBatch(int64(numLevels), vals, defs, reps)
+		require.NoError(t, err)
+		require.EqualValues(t, numLevels, total)
+		return readResult{vals[:nVals], defs[:total], reps[:total], encStats, bloom}
+	}
+
+	for _, enc := range []parquet.Encoding{parquet.Encodings.Plain, parquet.Encodings.RLE} {
+		for _, tc := range cases {
+			t.Run(enc.String()+"/"+tc.name, func(t *testing.T) {
+				wantBytes, nWant := writeParquet(t, tc, enc, false)
+				gotBytes, nGot := writeParquet(t, tc, enc, true)
+				assert.EqualValues(t, len(tc.values), nWant)
+				assert.Equal(t, nWant, nGot)
+				assert.Equal(t, readBack(t, wantBytes, len(tc.defLevels)), readBack(t, gotBytes, len(tc.defLevels)))
+			})
+		}
+	}
+}

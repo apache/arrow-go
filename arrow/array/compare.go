@@ -404,6 +404,48 @@ type listOffset interface {
 	int32 | int64
 }
 
+// compareListViewRanges combines child ranges that are contiguous on both sides.
+func compareListViewRanges[T listOffset](
+	leftOffsets, rightOffsets, leftSizes, rightSizes []T,
+	validBits []byte, leftOffset, rightOffset, length int,
+	compareRanges func(lbeg, lend, rbeg, rend int64) bool) bool {
+	// Compare the first nonempty row immediately, then grow batches
+	// geometrically to avoid scanning the full view for early mismatches.
+	batch := 1
+	var lStart, lEnd, rStart, rEnd int64
+	pending := 0
+	for i := 0; i < length; i++ {
+		li, ri := leftOffset+i, rightOffset+i
+		if len(validBits) > 0 && bitutil.BitIsNotSet(validBits, li) {
+			continue
+		}
+		size := int64(leftSizes[li])
+		if size != int64(rightSizes[ri]) {
+			return false
+		}
+		if size == 0 {
+			continue
+		}
+		ls, rs := int64(leftOffsets[li]), int64(rightOffsets[ri])
+		if pending == 0 || ls != lEnd || rs != rEnd {
+			if pending != 0 && !compareRanges(lStart, lEnd, rStart, rEnd) {
+				return false
+			}
+			lStart, rStart, pending = ls, rs, 0
+		}
+		lEnd, rEnd = ls+size, rs+size
+		pending++
+		if pending == batch {
+			if !compareRanges(lStart, lEnd, rStart, rEnd) {
+				return false
+			}
+			pending = 0
+			batch *= 8
+		}
+	}
+	return pending == 0 || compareRanges(lStart, lEnd, rStart, rEnd)
+}
+
 func arrayEqualListOffsets[T listOffset](leftValues, rightValues arrow.Array,
 	leftOffsets, rightOffsets []T, leftOffset, rightOffset, length int, validBits []byte) bool {
 	if len(validBits) == 0 {
@@ -900,41 +942,19 @@ func arrayApproxEqualLargeList(left, right *LargeList, opt equalOption) bool {
 }
 
 func arrayApproxEqualListView(left, right *ListView, opt equalOption) bool {
-	for i := 0; i < left.Len(); i++ {
-		if left.IsNull(i) {
-			continue
-		}
-		o := func() bool {
-			l := left.newListValue(i)
-			defer l.Release()
-			r := right.newListValue(i)
-			defer r.Release()
-			return arrayApproxEqual(l, r, opt)
-		}()
-		if !o {
-			return false
-		}
-	}
-	return true
+	return compareListViewRanges(left.offsets, right.offsets,
+		left.sizes, right.sizes, left.NullBitmapBytes(), left.data.offset, right.data.offset, left.Len(),
+		func(lbeg, lend, rbeg, rend int64) bool {
+			return sliceApproxEqual(left.values, lbeg, lend, right.values, rbeg, rend, opt)
+		})
 }
 
 func arrayApproxEqualLargeListView(left, right *LargeListView, opt equalOption) bool {
-	for i := 0; i < left.Len(); i++ {
-		if left.IsNull(i) {
-			continue
-		}
-		o := func() bool {
-			l := left.newListValue(i)
-			defer l.Release()
-			r := right.newListValue(i)
-			defer r.Release()
-			return arrayApproxEqual(l, r, opt)
-		}()
-		if !o {
-			return false
-		}
-	}
-	return true
+	return compareListViewRanges(left.offsets, right.offsets,
+		left.sizes, right.sizes, left.NullBitmapBytes(), left.data.offset, right.data.offset, left.Len(),
+		func(lbeg, lend, rbeg, rend int64) bool {
+			return sliceApproxEqual(left.values, lbeg, lend, right.values, rbeg, rend, opt)
+		})
 }
 
 func arrayApproxEqualFixedSizeList(left, right *FixedSizeList, opt equalOption) bool {

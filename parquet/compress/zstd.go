@@ -22,21 +22,66 @@ import (
 	"sync"
 
 	"github.com/apache/arrow-go/v18/parquet/internal/debug"
+	"github.com/apache/arrow-go/v18/parquet/internal/zstdscope"
 	"github.com/klauspost/compress/zstd"
 )
 
-type zstdCodec struct{}
+// zstdCodec is the built-in zstd codec. state is nil for the registered codec,
+// which uses the process-wide encoders and decoders.
+type zstdCodec struct{ state *zstdState }
 
-type zstdcloser struct {
+type zstdcloser struct{ *zstd.Decoder }
+
+type scopedZstdCloser struct {
 	*zstd.Decoder
+	pool *sync.Pool
 }
 
-var (
-	dec            *zstd.Decoder
-	capDec         *zstd.Decoder
-	initDecoder    sync.Once
-	initCapDecoder sync.Once
-)
+type zstdDecoders struct {
+	initDec    sync.Once
+	dec        *zstd.Decoder // shared DecodeAll decoder, created on first use
+	initCapDec sync.Once
+	capDec     *zstd.Decoder // shared capped DecodeAll decoder, created on first use
+}
+
+func (d *zstdDecoders) decodeAll(dst, src []byte) ([]byte, error) {
+	// A frame may declare any content size, so bound the output by a non-nil
+	// dst like the other codecs instead of growing to the declared size.
+	if dst != nil {
+		d.initCapDec.Do(func() { d.capDec, _ = zstd.NewReader(nil, zstd.WithDecodeAllCapLimit(true)) })
+		return d.capDec.DecodeAll(src, dst[:0:len(dst)])
+	}
+	d.initDec.Do(func() { d.dec, _ = zstd.NewReader(nil) })
+	return d.dec.DecodeAll(src, dst)
+}
+
+// zstdState holds the encoders and decoders of one file.Reader or file.Writer.
+// State is per file so channels created inside a testing/synctest bubble do not
+// escape into the process-wide pools (apache/arrow-go#1631).
+type zstdState struct {
+	zstdDecoders
+	streams sync.Pool // streaming decoders, reset and reused
+	enc     zstdEncoderPool
+}
+
+func newZstdState() *zstdState {
+	return &zstdState{streams: sync.Pool{New: func() any { return newZstdStreamDecoder() }}}
+}
+
+type lazyZstdScope struct {
+	once  sync.Once
+	state *zstdState
+}
+
+func (s *lazyZstdScope) Bind(codec any) any {
+	if _, ok := codec.(zstdCodec); ok {
+		s.once.Do(func() { s.state = newZstdState() })
+		return zstdCodec{s.state}
+	}
+	return codec
+}
+
+var globalDecoders zstdDecoders
 
 const (
 	zstdMinWindowLog        = 19 // 512 KiB window (1 MiB history)
@@ -112,60 +157,62 @@ func (p *zstdEncoderPool) get(level zstd.EncoderLevel, windowLog uint8) (*sync.P
 	return pool, newZstdEncoder(level, windowLog)
 }
 
-func getdecoder() *zstd.Decoder {
-	initDecoder.Do(func() {
-		dec, _ = zstd.NewReader(nil)
-	})
-	return dec
-}
-
-// getCapDecoder returns a decoder that decodes into its destination's
-// capacity and fails rather than allocating past it.
-func getCapDecoder() *zstd.Decoder {
-	initCapDecoder.Do(func() {
-		capDec, _ = zstd.NewReader(nil, zstd.WithDecodeAllCapLimit(true))
-	})
-	return capDec
-}
-
-func (zstdCodec) Decode(dst, src []byte) []byte {
-	dst, err := (zstdCodec{}).DecodeWithError(dst, src)
+func (z zstdCodec) Decode(dst, src []byte) []byte {
+	dst, err := z.DecodeWithError(dst, src)
 	if err != nil {
 		panic(err)
 	}
 	return dst
 }
 
-func (zstdCodec) DecodeWithError(dst, src []byte) ([]byte, error) {
-	// A frame may declare any content size, so bound the output by a non-nil
-	// dst like the other codecs instead of growing to the declared size.
-	if dst != nil {
-		return getCapDecoder().DecodeAll(src, dst[:0:len(dst)])
+func (z zstdCodec) DecodeWithError(dst, src []byte) ([]byte, error) {
+	decoders := &globalDecoders
+	if z.state != nil {
+		decoders = &z.state.zstdDecoders
 	}
-	return getdecoder().DecodeAll(src, dst)
+	return decoders.decodeAll(dst, src)
+}
+
+func newZstdStreamDecoder() *zstd.Decoder {
+	dec, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	return dec
 }
 
 var globalDecoderPool = sync.Pool{
-	New: func() interface{} {
-		dec, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
-		return dec
-	},
+	New: func() interface{} { return newZstdStreamDecoder() },
 }
 
 func (z *zstdcloser) Close() error {
+	if z.Decoder != nil {
+		_ = z.Reset(nil)
+		globalDecoderPool.Put(z.Decoder)
+		z.Decoder = nil
+	}
+	return nil
+}
+
+func (z *scopedZstdCloser) Close() error {
 	if z.Decoder == nil {
 		return nil
 	}
+	// Reset releases the source reader before the decoder is pooled again.
 	_ = z.Reset(nil)
-	globalDecoderPool.Put(z.Decoder)
+	z.pool.Put(z.Decoder)
 	z.Decoder = nil
 	return nil
 }
 
-func (zstdCodec) NewReader(r io.Reader) io.ReadCloser {
-	dec := globalDecoderPool.Get().(*zstd.Decoder)
+func (z zstdCodec) NewReader(r io.Reader) io.ReadCloser {
+	pool := &globalDecoderPool
+	if z.state != nil {
+		pool = &z.state.streams
+	}
+	dec := pool.Get().(*zstd.Decoder)
 	_ = dec.Reset(r)
-	return &zstdcloser{dec}
+	if z.state == nil {
+		return &zstdcloser{dec}
+	}
+	return &scopedZstdCloser{dec, pool}
 }
 
 func (zstdCodec) NewWriter(w io.Writer) io.WriteCloser {
@@ -194,9 +241,13 @@ func (z zstdCodec) EncodeLevel(dst, src []byte, level int) []byte {
 	}
 
 	windowLog := zstdWindowLog(len(src), compressLevel)
-	pool, enc := globalEncoderPool.get(compressLevel, windowLog)
-	if pool != nil {
-		defer pool.Put(enc)
+	encoderPool := &globalEncoderPool
+	if z.state != nil {
+		encoderPool = &z.state.enc
+	}
+	bucket, enc := encoderPool.get(compressLevel, windowLog)
+	if bucket != nil {
+		defer bucket.Put(enc)
 	} else {
 		defer enc.Close()
 	}
@@ -216,4 +267,5 @@ func (zstdCodec) CompressBound(len int64) int64 {
 
 func init() {
 	RegisterCodec(Codecs.Zstd, zstdCodec{})
+	zstdscope.New = func() *zstdscope.Scope { return &zstdscope.Scope{Binder: &lazyZstdScope{}} }
 }

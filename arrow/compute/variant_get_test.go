@@ -388,6 +388,43 @@ func vgMixedResidual(t *testing.T, mem memory.Allocator, shredType arrow.DataTyp
 	return array.NewExtensionArrayWithStorage(vt, st).(*extensions.VariantArray)
 }
 
+func TestVariantGetRejectsInvalidResidual(t *testing.T) {
+	encoded, err := variant.Encode("abc")
+	require.NoError(t, err)
+	var b variant.Builder
+	require.NoError(t, b.UnsafeAppendEncoded(encoded[:len(encoded)-1]))
+	residual, err := b.Build()
+	require.NoError(t, err)
+
+	arr := vgMixedResidual(t, memory.DefaultAllocator,
+		arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int64}),
+		func(builder array.Builder) {
+			typed := builder.(*array.StructBuilder)
+			typed.Append(true)
+			a := typed.FieldBuilder(0).(*array.StructBuilder)
+			a.Append(true)
+			a.FieldBuilder(0).(*array.BinaryBuilder).AppendNull()
+			a.FieldBuilder(1).(*array.Int64Builder).Append(1)
+		}, residual)
+	defer arr.Release()
+
+	for _, tc := range []struct {
+		name   string
+		asType arrow.DataType
+	}{
+		{"variant", nil},
+		{"integer", arrow.PrimitiveTypes.Int64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := compute.VariantGet(context.Background(), arr, compute.VariantGetOptions{
+				Path: field("a"), AsType: tc.asType,
+			})
+			require.ErrorContains(t, err, "short string requires")
+			require.Nil(t, out)
+		})
+	}
+}
+
 // TestVariantGetResidualBackedField covers zeroshade's blocking :233 case for a root
 // field path: row 1's {"a":2} lives in the top residual, so $.a must return 2 not null.
 func TestVariantGetResidualBackedField(t *testing.T) {
