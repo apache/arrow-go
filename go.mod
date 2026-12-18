@@ -34,7 +34,7 @@ require (
 	github.com/google/flatbuffers v26.12.11+incompatible
 	github.com/google/uuid v1.6.0
 	github.com/hamba/avro/v2 v2.31.0
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	github.com/klauspost/cpuid/v2 v2.4.2
 	github.com/pierrec/lz4/v4 v4.1.35
 	github.com/pterm/pterm v0.12.85
