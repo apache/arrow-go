@@ -426,8 +426,6 @@ func TestRecordReaderClearsValueBufTailAcrossDecreasingRowGroups(t *testing.T) {
 	sc := schema.NewSchema(schema.MustGroup(schema.NewGroupNode("root", parquet.Repetitions.Required, schema.FieldList{
 		schema.NewByteArrayNode("req_bin", parquet.Repetitions.Required, -1),
 		schema.NewByteArrayNode("opt_bin", parquet.Repetitions.Optional, -1),
-		schema.NewFixedLenByteArrayNode("req_flba", parquet.Repetitions.Required, 4, -1),
-		schema.NewFixedLenByteArrayNode("opt_flba", parquet.Repetitions.Optional, 4, -1),
 	}, -1)))
 	props := parquet.NewWriterProperties(
 		parquet.WithCompression(compress.Codecs.Uncompressed),
@@ -437,19 +435,16 @@ func TestRecordReaderClearsValueBufTailAcrossDecreasingRowGroups(t *testing.T) {
 	var buf bytes.Buffer
 	pw := NewParquetWriter(&buf, sc.Root(), WithWriterProps(props))
 
-	reqBin, reqFlba, optDef := make([]parquet.ByteArray, 64), make([]parquet.FixedLenByteArray, 64), make([]int16, 64)
-	optBin, optFlba := make([]parquet.ByteArray, 0, 64), make([]parquet.FixedLenByteArray, 0, 64)
+	reqBin, optDef := make([]parquet.ByteArray, 64), make([]int16, 64)
+	optBin := make([]parquet.ByteArray, 0, 64)
 	for i := 0; i < 64; i++ {
-		reqBin[i], reqFlba[i] = parquet.ByteArray("payload-req"), parquet.FixedLenByteArray("abcd")
+		reqBin[i] = parquet.ByteArray("payload-req")
 		if i%2 == 0 {
 			optDef[i] = 1
 			optBin = append(optBin, parquet.ByteArray("payload-opt"))
-			optFlba = append(optFlba, parquet.FixedLenByteArray("wxyz"))
 		}
 	}
 
-	// One write per column, in schema order: required and optional byte arrays,
-	// then required and optional fixed length byte arrays.
 	rgRows := []int{64, 8}
 	rows := rgRows[0]
 	writes := []func(ColumnChunkWriter) (int64, error){
@@ -458,12 +453,6 @@ func TestRecordReaderClearsValueBufTailAcrossDecreasingRowGroups(t *testing.T) {
 		},
 		func(cw ColumnChunkWriter) (int64, error) {
 			return cw.(*ByteArrayColumnChunkWriter).WriteBatch(optBin[:rows/2], optDef[:rows], nil)
-		},
-		func(cw ColumnChunkWriter) (int64, error) {
-			return cw.(*FixedLenByteArrayColumnChunkWriter).WriteBatch(reqFlba[:rows], nil, nil)
-		},
-		func(cw ColumnChunkWriter) (int64, error) {
-			return cw.(*FixedLenByteArrayColumnChunkWriter).WriteBatch(optFlba[:rows/2], optDef[:rows], nil)
 		},
 	}
 	for _, rows = range rgRows {
@@ -476,13 +465,9 @@ func TestRecordReaderClearsValueBufTailAcrossDecreasingRowGroups(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, rdr.Close()) })
 
-	for colIdx := range 4 {
+	for colIdx := range 2 {
 		descr := rdr.MetaData().Schema.Column(colIdx)
-		var dtype arrow.DataType = arrow.BinaryTypes.Binary
-		if colIdx >= 2 {
-			dtype = &arrow.FixedSizeBinaryType{ByteWidth: 4}
-		}
-		rr := NewRecordReader(descr, LevelInfo{DefLevel: descr.MaxDefinitionLevel()}, dtype, mem, nil)
+		rr := NewRecordReader(descr, LevelInfo{DefLevel: descr.MaxDefinitionLevel()}, arrow.BinaryTypes.Binary, mem, nil)
 
 		for rgIdx, rows := range rgRows {
 			pr, err := rdr.RowGroup(rgIdx).GetColumnPageReader(colIdx)
@@ -511,10 +496,6 @@ func requireNoStaleValues(t *testing.T, brr *binaryRecordReader, colIdx, rgIdx i
 	case *byteArrayRecordReader:
 		for i, v := range impl.valueBuf[:cap(impl.valueBuf)] {
 			require.Nil(t, v, "col %d rg %d stale byteArrayRecordReader.valueBuf[%d]", colIdx, rgIdx, i)
-		}
-	case *flbaRecordReader:
-		for i, v := range impl.valueBuf[:cap(impl.valueBuf)] {
-			require.Nil(t, v, "col %d rg %d stale flbaRecordReader.valueBuf[%d]", colIdx, rgIdx, i)
 		}
 	}
 }

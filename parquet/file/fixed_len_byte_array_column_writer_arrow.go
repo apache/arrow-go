@@ -29,6 +29,12 @@ type fixedLenByteArrayArrowEncoder interface {
 	PutArrowSpaced([]byte, []byte, int64)
 }
 
+type fixedLenArrowStatistics interface {
+	IncNulls(int64)
+	UpdateFromArrowFixedWidth([]byte, int, int64)
+	UpdateFromArrowFixedWidthSpaced([]byte, int, []byte, int64, int64)
+}
+
 // SupportsArrowValues reports whether the active fixed-length byte-array
 // encoder and configured batch size support writing an Arrow value buffer directly.
 func (w *FixedLenByteArrayColumnChunkWriter) SupportsArrowValues() bool {
@@ -44,13 +50,13 @@ func (w *FixedLenByteArrayColumnChunkWriter) SupportsArrowValues() bool {
 	if w.pageStatistics == nil {
 		return true
 	}
-	_, ok := w.pageStatistics.(*metadata.FixedLenByteArrayStatistics)
+	_, ok := w.pageStatistics.(fixedLenArrowStatistics)
 	return ok
 }
 
 func (w *FixedLenByteArrayColumnChunkWriter) writeArrowValues(values []byte, byteWidth int, numNulls int64) {
 	w.currentEncoder.(fixedLenByteArrayArrowEncoder).PutArrow(values)
-	if stats, ok := w.pageStatistics.(*metadata.FixedLenByteArrayStatistics); ok {
+	if stats, ok := w.pageStatistics.(fixedLenArrowStatistics); ok {
 		stats.UpdateFromArrowFixedWidth(values, byteWidth, numNulls)
 	}
 	if w.bloomFilter != nil && w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
@@ -67,7 +73,7 @@ func (w *FixedLenByteArrayColumnChunkWriter) writeArrowValuesSpaced(values []byt
 		enc.PutArrowSpaced(values, validBits, validBitsOffset)
 	}
 
-	if stats, ok := w.pageStatistics.(*metadata.FixedLenByteArrayStatistics); ok {
+	if stats, ok := w.pageStatistics.(fixedLenArrowStatistics); ok {
 		stats.UpdateFromArrowFixedWidthSpaced(values, byteWidth, validBits, validBitsOffset, numSpaced-numRead)
 		stats.IncNulls(numValues - numSpaced)
 	}
@@ -104,6 +110,9 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchArrow(values []byte, defL
 		toWrite := w.writeLevels(batch, levelSliceOrNil(defLevels, offset, batch), levelSliceOrNil(repLevels, offset, batch))
 		start := int(valueOffset) * typeLen
 		end := int(valueOffset+toWrite) * typeLen
+		if end > len(values) {
+			panic("parquet: Arrow fixed-length value buffer too short")
+		}
 		w.writeArrowValues(values[start:end], typeLen, batch-toWrite)
 		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
@@ -143,13 +152,28 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchSpacedArrow(values []byte
 
 		start := int(valueOffset) * typeLen
 		end := int(valueOffset+info.numSpaced()) * typeLen
-		writeBits := validBits
-		writeBitsOffset := validBitsOffset + valueOffset
-		if w.bitsBuffer != nil {
-			writeBits = w.bitsBuffer.Bytes()
-			writeBitsOffset = 0
+		if info.batchNum == 0 {
+			if values != nil && end > len(values) {
+				panic("parquet: Arrow fixed-length value buffer too short")
+			}
+			if w.pageStatistics != nil {
+				w.pageStatistics.IncNulls(batch)
+			}
+		} else {
+			if end > len(values) {
+				panic("parquet: Arrow fixed-length value buffer too short")
+			}
+			writeBits := validBits
+			writeBitsOffset := validBitsOffset + valueOffset
+			if w.bitsBuffer != nil {
+				writeBits = w.bitsBuffer.Bytes()
+				writeBitsOffset = 0
+			}
+			if info.batchNum < info.numSpaced() && writeBits == nil {
+				panic("parquet: missing validity bitmap for spaced Arrow values")
+			}
+			w.writeArrowValuesSpaced(values[start:end], typeLen, info.batchNum, batch, writeBits, writeBitsOffset)
 		}
-		w.writeArrowValuesSpaced(values[start:end], typeLen, info.batchNum, batch, writeBits, writeBitsOffset)
 		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}

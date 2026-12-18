@@ -19,6 +19,7 @@ package encoding
 import (
 	"testing"
 
+	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 	"github.com/stretchr/testify/require"
@@ -127,4 +128,58 @@ func TestPlainFixedLenByteArrayEncoder_PutArrow(t *testing.T) {
 	sink.Reset(0)
 	encoder.PutArrowSpaced(values, []byte{0b1010}, 1)
 	require.Equal(t, []byte("abcdijkl"), sink.Bytes())
+}
+
+func TestDictFixedLenByteArrayEncoder_PutArrow(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	descr := schema.NewColumn(schema.NewFixedLenByteArrayNode("test", parquet.Repetitions.Required, 4, 0), 0, 0)
+	raw := []byte("abcd" + "efgh" + "abcd" + "ijkl" + "efgh")
+	typed := []parquet.FixedLenByteArray{raw[0:4], raw[4:8], raw[8:12], raw[12:16], raw[16:20]}
+
+	for _, tc := range []struct {
+		name string
+		fn   func(a, b *DictFixedLenByteArrayEncoder)
+	}{
+		{"PutArrow", func(a, b *DictFixedLenByteArrayEncoder) { a.PutArrow(nil); a.PutArrow(raw); b.Put(typed) }},
+		{"PutArrowSpaced_offset", func(a, b *DictFixedLenByteArrayEncoder) {
+			a.PutArrowSpaced(raw, []byte{0b010110}, 1)
+			b.PutSpaced(typed, []byte{0b010110}, 1)
+		}},
+		{"PutArrowSpaced_allNull", func(a, b *DictFixedLenByteArrayEncoder) {
+			a.PutArrowSpaced(raw, []byte{0}, 0)
+			b.PutSpaced(typed, []byte{0}, 0)
+		}},
+		{"PutArrowSpaced_nilBitmap", func(a, b *DictFixedLenByteArrayEncoder) { a.PutArrowSpaced(raw, nil, 0); b.Put(typed) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encA := NewEncoder(parquet.Types.FixedLenByteArray, parquet.Encodings.Plain, true, descr, mem).(*DictFixedLenByteArrayEncoder)
+			encB := NewEncoder(parquet.Types.FixedLenByteArray, parquet.Encodings.Plain, true, descr, mem).(*DictFixedLenByteArrayEncoder)
+			defer encA.Release()
+			defer encB.Release()
+
+			tc.fn(encA, encB)
+			require.Equal(t, encB.DictEncodedSize(), encA.DictEncodedSize())
+			require.Equal(t, encB.ObservedRawSize(), encA.ObservedRawSize())
+
+			dictA, dictB := make([]byte, encA.DictEncodedSize()), make([]byte, encB.DictEncodedSize())
+			encA.WriteDict(dictA)
+			encB.WriteDict(dictB)
+			require.Equal(t, dictB, dictA)
+
+			bufA, err := encA.FlushValues()
+			require.NoError(t, err)
+			defer bufA.Release()
+			bufB, err := encB.FlushValues()
+			require.NoError(t, err)
+			defer bufB.Release()
+			require.Equal(t, bufB.Bytes(), bufA.Bytes())
+		})
+	}
+
+	enc := NewEncoder(parquet.Types.FixedLenByteArray, parquet.Encodings.Plain, true, descr, mem).(*DictFixedLenByteArrayEncoder)
+	defer enc.Release()
+	require.Panics(t, func() { enc.PutArrow([]byte("abc")) })
+	require.Panics(t, func() { enc.PutArrowSpaced([]byte("abc"), []byte{1}, 0) })
 }

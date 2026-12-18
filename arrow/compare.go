@@ -37,6 +37,17 @@ func CheckMetadata() TypeEqualOption {
 	}
 }
 
+func unionChildFields(u UnionType) []Field {
+	switch t := u.(type) {
+	case *SparseUnionType:
+		return t.children
+	case *DenseUnionType:
+		return t.children
+	default:
+		return u.Fields()
+	}
+}
+
 // TypeEqual checks if two DataType are the same, optionally checking metadata
 // equality for STRUCT types.
 func TypeEqual(left, right DataType, opts ...TypeEqualOption) bool {
@@ -136,8 +147,12 @@ func TypeEqual(left, right DataType, opts ...TypeEqualOption) bool {
 			return false
 		}
 
-		for i := range l.Fields() {
-			leftField, rightField := l.Fields()[i], r.Fields()[i]
+		// Use the internal child slices for the built-in union types so a
+		// comparison does not copy the full field list on every child.
+		lFields, rFields := unionChildFields(l), unionChildFields(r)
+		lCodes, rCodes := l.TypeCodes(), r.TypeCodes()
+		for i := range lFields {
+			leftField, rightField := lFields[i], rFields[i]
 			switch {
 			case leftField.Name != rightField.Name:
 				return false
@@ -147,7 +162,7 @@ func TypeEqual(left, right DataType, opts ...TypeEqualOption) bool {
 				return false
 			case cfg.metadata && !leftField.Metadata.Equal(rightField.Metadata):
 				return false
-			case l.TypeCodes()[i] != r.TypeCodes()[i]:
+			case lCodes[i] != rCodes[i]:
 				return false
 			}
 		}

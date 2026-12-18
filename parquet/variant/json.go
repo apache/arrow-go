@@ -73,6 +73,9 @@ func (v ArrayValue) MarshalJSON() ([]byte, error) {
 
 // MarshalJSON implements the json.Marshaler interface for ObjectValue.
 func (v ObjectValue) MarshalJSON() ([]byte, error) {
+	if v.objectValueData == nil {
+		return []byte("{}"), nil
+	}
 	var dst []byte
 	if v.numElements > 0 {
 		dst = make([]byte, 0, estimateContainerJSONCap(len(v.value)))
@@ -135,7 +138,7 @@ func appendValueJSON(dst []byte, meta Metadata, value []byte, depth int) ([]byte
 		b := value[1 : 1+sz]
 		return appendJSONString(dst, unsafe.String(unsafe.SliceData(b), len(b))), nil
 	case BasicObject:
-		obj, err := parseObjectHeader(meta, value)
+		obj, err := parseObjectView(meta, value)
 		if err != nil {
 			return nil, err
 		}
@@ -254,64 +257,6 @@ func appendPrimitiveJSON(dst, value []byte) ([]byte, error) {
 	}
 }
 
-func parseObjectHeader(meta Metadata, value []byte) (ObjectValue, error) {
-	valueHdr := value[0] >> basicTypeBits
-	fieldOffsetSz := (valueHdr & 0b11) + 1
-	fieldIdSz := ((valueHdr >> 2) & 0b11) + 1
-	isLarge := ((valueHdr >> 4) & 0b1) == 1
-
-	var nelemSize uint8 = 1
-	if isLarge {
-		nelemSize = 4
-	}
-	if len(value) < int(1+nelemSize) {
-		return ObjectValue{}, fmt.Errorf("invalid variant value: object size requires %d bytes, got %d", 1+nelemSize, len(value))
-	}
-
-	numElements := readLEU32(value[1 : 1+nelemSize])
-	idStart := uint64(1 + nelemSize)
-	offsetStart := idStart + uint64(numElements)*uint64(fieldIdSz)
-	dataStart := offsetStart + (uint64(numElements)+1)*uint64(fieldOffsetSz)
-	if dataStart > uint64(len(value)) {
-		return ObjectValue{}, fmt.Errorf("invalid variant value: object offset table ends at %d, got %d bytes", dataStart, len(value))
-	}
-
-	return ObjectValue{
-		value:       value,
-		meta:        meta,
-		numElements: numElements,
-		offsetStart: offsetStart,
-		dataStart:   dataStart,
-		idSize:      fieldIdSz,
-		offsetSize:  fieldOffsetSz,
-		idStart:     idStart,
-	}, nil
-}
-
-func parseArrayHeader(value []byte) (numElements uint32, offsetSize uint8, offsetStart, dataStart uint64, err error) {
-	valueHdr := value[0] >> basicTypeBits
-	fieldOffsetSz := (valueHdr & 0b11) + 1
-	isLarge := ((valueHdr >> 2) & 0b1) == 1
-
-	if isLarge {
-		if len(value) < 5 {
-			return 0, 0, 0, 0, fmt.Errorf("invalid variant value: array size requires 5 bytes, got %d", len(value))
-		}
-		numElements, offsetStart = readLEU32(value[1:5]), 5
-	} else {
-		if len(value) < 2 {
-			return 0, 0, 0, 0, fmt.Errorf("invalid variant value: array size requires 2 bytes, got %d", len(value))
-		}
-		numElements, offsetStart = uint32(value[1]), 2
-	}
-
-	dataStart = offsetStart + (uint64(numElements)+1)*uint64(fieldOffsetSz)
-	if dataStart > uint64(len(value)) {
-		return 0, 0, 0, 0, fmt.Errorf("invalid variant value: array offset table ends at %d, got %d bytes", dataStart, len(value))
-	}
-	return numElements, fieldOffsetSz, offsetStart, dataStart, nil
-}
-
 func (v ArrayValue) appendJSON(dst []byte, depth int) ([]byte, error) {
 	if len(v.value) == 0 {
 		if v.numElements == 0 {
@@ -349,17 +294,7 @@ func (v ArrayValue) appendJSON(dst []byte, depth int) ([]byte, error) {
 	return append(dst, ']'), nil
 }
 
-func (v ObjectValue) fieldIDAt(i uint32) uint32 {
-	pos := v.idStart + uint64(i)*uint64(v.idSize)
-	return readLEU32(v.value[pos : pos+uint64(v.idSize)])
-}
-
-func (v ObjectValue) fieldOffsetAt(i uint32) uint32 {
-	pos := v.offsetStart + uint64(i)*uint64(v.offsetSize)
-	return readLEU32(v.value[pos : pos+uint64(v.offsetSize)])
-}
-
-func (v ObjectValue) inspectFields(dataSize uint32) (sortedKeys, monotonicOffsets bool, err error) {
+func (v *objectValueView) inspectFields(dataSize uint32) (sortedKeys, monotonicOffsets bool, err error) {
 	sortedKeys = true
 	monotonicOffsets = true
 	sortedMeta := v.meta.SortedAndUnique()
@@ -402,7 +337,7 @@ func (v ObjectValue) inspectFields(dataSize uint32) (sortedKeys, monotonicOffset
 	return sortedKeys, monotonicOffsets, nil
 }
 
-func (v ObjectValue) fillSortedFieldEnds(ends []uint32, dataSize uint32) error {
+func (v *objectValueView) fillSortedFieldEnds(ends []uint32, dataSize uint32) error {
 	for i := range v.numElements {
 		ends[i] = v.fieldOffsetAt(i)
 	}
@@ -416,7 +351,7 @@ func (v ObjectValue) fillSortedFieldEnds(ends []uint32, dataSize uint32) error {
 	return nil
 }
 
-func (v ObjectValue) fieldEnd(i, offset uint32, sortedEnds []uint32) uint32 {
+func (v *objectValueView) jsonFieldEnd(i, offset uint32, sortedEnds []uint32) uint32 {
 	if sortedEnds == nil {
 		return v.fieldOffsetAt(i + 1)
 	}
@@ -424,7 +359,7 @@ func (v ObjectValue) fieldEnd(i, offset uint32, sortedEnds []uint32) uint32 {
 	return sortedEnds[idx+1]
 }
 
-func (v ObjectValue) appendJSON(dst []byte, depth int) ([]byte, error) {
+func (v *objectValueView) appendJSON(dst []byte, depth int) ([]byte, error) {
 	if len(v.value) == 0 {
 		if v.numElements == 0 {
 			return append(dst, '{', '}'), nil
@@ -468,7 +403,7 @@ func (v ObjectValue) appendJSON(dst []byte, depth int) ([]byte, error) {
 		}
 		key, _ := v.meta.KeyAt(v.fieldIDAt(i))
 		offset := v.fieldOffsetAt(i)
-		end := v.fieldEnd(i, offset, sortedEnds)
+		end := v.jsonFieldEnd(i, offset, sortedEnds)
 		dst = appendJSONString(dst, key)
 		dst = append(dst, ':')
 		dst, err = appendValueJSON(dst, v.meta, data[offset:end], depth+1)
@@ -479,7 +414,7 @@ func (v ObjectValue) appendJSON(dst []byte, depth int) ([]byte, error) {
 	return append(dst, '}'), nil
 }
 
-func (v ObjectValue) appendJSONUnsorted(dst, data []byte, sortedEnds []uint32, depth int) ([]byte, error) {
+func (v *objectValueView) appendJSONUnsorted(dst, data []byte, sortedEnds []uint32, depth int) ([]byte, error) {
 	type fieldEntry struct {
 		key   string
 		start uint32
@@ -492,7 +427,7 @@ func (v ObjectValue) appendJSONUnsorted(dst, data []byte, sortedEnds []uint32, d
 		entries[i] = fieldEntry{
 			key:   key,
 			start: offset,
-			end:   v.fieldEnd(i, offset, sortedEnds),
+			end:   v.jsonFieldEnd(i, offset, sortedEnds),
 		}
 	}
 	slices.SortStableFunc(entries, func(a, b fieldEntry) int {
