@@ -98,15 +98,7 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchArrow(values []byte, defL
 	if typeLen <= 0 || len(values)%typeLen != 0 {
 		return 0, fmt.Errorf("parquet: Arrow fixed-length values are not aligned to the type length")
 	}
-	length := len(values) / typeLen
-	if defLevels != nil {
-		length = len(defLevels)
-	}
-	if length == 0 {
-		return 0, nil
-	}
-
-	w.doBatches(int64(length), repLevels, func(offset, batch int64) {
+	doByteArrayBatches(&w.columnWriter, values, int64(len(values)/typeLen), defLevels, repLevels, false, &valueOffset, func(offset, batch int64) {
 		toWrite := w.writeLevels(batch, levelSliceOrNil(defLevels, offset, batch), levelSliceOrNil(repLevels, offset, batch))
 		start := int(valueOffset) * typeLen
 		end := int(valueOffset+toWrite) * typeLen
@@ -138,15 +130,7 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchSpacedArrow(values []byte
 	if typeLen <= 0 || len(values)%typeLen != 0 {
 		return 0, fmt.Errorf("parquet: Arrow fixed-length values are not aligned to the type length")
 	}
-	length := len(defLevels)
-	if defLevels == nil {
-		length = len(values) / typeLen
-	}
-	if length == 0 {
-		return 0, nil
-	}
-
-	w.doBatches(int64(length), repLevels, func(offset, batch int64) {
+	doByteArrayBatches(&w.columnWriter, values, int64(len(values)/typeLen), defLevels, repLevels, true, &valueOffset, func(offset, batch int64) {
 		info := w.maybeCalculateValidityBits(levelSliceOrNil(defLevels, offset, batch), batch)
 		w.writeLevelsSpaced(batch, info, levelSliceOrNil(defLevels, offset, batch), levelSliceOrNil(repLevels, offset, batch))
 

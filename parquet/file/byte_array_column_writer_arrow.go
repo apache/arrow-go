@@ -29,7 +29,7 @@ import (
 )
 
 type byteArrayArrowOffset interface {
-	~int32 | ~int64
+	int32 | int64
 }
 
 type byteArrayArrowEncoder32 interface {
@@ -218,79 +218,18 @@ func writeArrowValuesSpaced[T byteArrayArrowOffset](w *ByteArrayColumnChunkWrite
 	}
 }
 
-const maxSafeArrowBatchDataSize int64 = 1 << 30
-
-func arrowBatchFits[T byteArrayArrowOffset](offsets []T, first, count int64) bool {
+func arrowBatchFits[T byteArrayArrowOffset](offsets []T, first, count, limit int64) bool {
 	if count <= 0 {
 		return true
 	}
 	start, end := int64(offsets[first]), int64(offsets[first+count])
-	return start >= 0 && end >= start && count <= maxSafeArrowBatchDataSize/4 &&
-		end-start <= maxSafeArrowBatchDataSize-4*count
+	return start >= 0 && end >= start && count <= limit/4 &&
+		end-start <= limit-4*count
 }
 
 func writeBatchArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, values []byte, offsets []T, defLevels, repLevels []int16) (valueOffset int64) {
-	var n int64
-	if defLevels != nil {
-		n = int64(len(defLevels))
-	} else if len(offsets) > 0 {
-		n = int64(len(offsets) - 1)
-	}
-	if n == 0 {
-		return 0
-	}
-
-	batchSize := w.props.WriteBatchSize()
-	maxDefLevel := w.descr.MaxDefinitionLevel()
-	requiresRowAlignment := (w.props.DataPageVersion() != parquet.DataPageV1 ||
-		w.props.PageIndexEnabledFor(w.descr.Path())) &&
-		repLevels != nil && w.descr.MaxRepetitionLevel() > 0
-	levelOffset := int64(0)
-	valueCount := int64(0)
-	if len(offsets) > 0 {
-		valueCount = int64(len(offsets) - 1)
-	}
-
-	if requiresRowAlignment {
-		if int64(len(repLevels)) < n {
-			panic("columnwriter: not enough repetition levels for batch to write")
-		}
-		if repLevels[0] != 0 {
-			panic("columnwriter: row-aligned batch writing must start at a row boundary")
-		}
-		repLevels = repLevels[:n]
-	}
-
-	for levelOffset < n {
-		remaining := n - levelOffset
-		batch := min(remaining, batchSize)
-
-		// At most batch physical values can be present. Usually their full
-		// range fits, even when definition levels lower the actual count.
-		if !arrowBatchFits(offsets, valueOffset, min(batch, valueCount-valueOffset)) {
-			var cumDataSize int64
-			valueScan := valueOffset
-			for li := int64(0); li < batch; li++ {
-				isValue := defLevels == nil || maxDefLevel == 0 || defLevels[levelOffset+li] == maxDefLevel
-				if isValue && valueScan < valueCount {
-					valueSize := int64(offsets[valueScan+1]) - int64(offsets[valueScan]) + 4
-					if cumDataSize+valueSize > maxSafeArrowBatchDataSize && li > 0 {
-						batch = li
-						break
-					}
-					cumDataSize += valueSize
-					valueScan++
-				}
-			}
-		}
-
-		if requiresRowAlignment {
-			batch = alignBatchToRowBoundary(repLevels, levelOffset, batch)
-		}
-		if batch < 1 {
-			batch = 1
-		}
-
+	valueCount := int64(max(0, len(offsets)-1))
+	doByteArrayBatches(&w.columnWriter, offsets, valueCount, defLevels, repLevels, false, &valueOffset, func(levelOffset, batch int64) {
 		toWrite := w.writeLevels(batch, levelSliceOrNil(defLevels, levelOffset, batch),
 			levelSliceOrNil(repLevels, levelOffset, batch))
 		batchOffsets := arrowOffsetsForBatch(offsets, valueOffset, toWrite)
@@ -299,68 +238,13 @@ func writeBatchArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, valu
 			panic(err)
 		}
 		valueOffset += toWrite
-		levelOffset += batch
-	}
+	})
 	return valueOffset
 }
 
 func writeBatchSpacedArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, values []byte, offsets []T, defLevels, repLevels []int16, validBits []byte, validBitsOffset int64) (valueOffset int64) {
-	length := len(defLevels)
-	if defLevels == nil {
-		if len(offsets) > 0 {
-			length = len(offsets) - 1
-		} else {
-			length = 0
-		}
-	}
-	if length == 0 {
-		return 0
-	}
-
-	batchSize := w.props.WriteBatchSize()
-	requiresRowAlignment := (w.props.DataPageVersion() != parquet.DataPageV1 ||
-		w.props.PageIndexEnabledFor(w.descr.Path())) &&
-		repLevels != nil && w.descr.MaxRepetitionLevel() > 0
-	levelOffset := int64(0)
-	n := int64(length)
-	valueCount := int64(0)
-	if len(offsets) > 0 {
-		valueCount = int64(len(offsets) - 1)
-	}
-
-	if requiresRowAlignment {
-		if int64(len(repLevels)) < n {
-			panic("columnwriter: not enough repetition levels for batch to write")
-		}
-		if repLevels[0] != 0 {
-			panic("columnwriter: row-aligned batch writing must start at a row boundary")
-		}
-		repLevels = repLevels[:n]
-	}
-
-	for levelOffset < n {
-		remaining := n - levelOffset
-		batch := min(remaining, batchSize)
-
-		if !arrowBatchFits(offsets, valueOffset, min(batch, valueCount-valueOffset)) {
-			var cumDataSize int64
-			for vi := int64(0); vi < batch && valueOffset+vi < valueCount; vi++ {
-				valueSize := int64(offsets[valueOffset+vi+1]) - int64(offsets[valueOffset+vi]) + 4
-				if cumDataSize+valueSize > maxSafeArrowBatchDataSize && vi > 0 {
-					batch = vi
-					break
-				}
-				cumDataSize += valueSize
-			}
-		}
-
-		if requiresRowAlignment {
-			batch = alignBatchToRowBoundary(repLevels, levelOffset, batch)
-		}
-		if batch < 1 {
-			batch = 1
-		}
-
+	valueCount := int64(max(0, len(offsets)-1))
+	doByteArrayBatches(&w.columnWriter, offsets, valueCount, defLevels, repLevels, true, &valueOffset, func(levelOffset, batch int64) {
 		info := w.maybeCalculateValidityBits(levelSliceOrNil(defLevels, levelOffset, batch), batch)
 		w.writeLevelsSpaced(batch, info, levelSliceOrNil(defLevels, levelOffset, batch),
 			levelSliceOrNil(repLevels, levelOffset, batch))
@@ -377,8 +261,7 @@ func writeBatchSpacedArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter
 			panic(err)
 		}
 		valueOffset += info.numSpaced()
-		levelOffset += batch
-	}
+	})
 	return valueOffset
 }
 

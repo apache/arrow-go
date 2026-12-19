@@ -52,11 +52,19 @@ func TestBinaryWriteBatchByteBudget(t *testing.T) {
 	}
 	for _, tc := range cases {
 		name := fmt.Sprintf("%s/fixed=%t/v%d/spaced=%t/dict=%t", tc.shape, tc.fixed, tc.version, tc.spaced, tc.dictionary)
-		t.Run(name, func(t *testing.T) { testBinaryWriteBatchByteBudget(t, tc) })
+		t.Run(name, func(t *testing.T) {
+			want := testBinaryWriteBatchByteBudget(t, tc, "slice")
+			if tc.version == parquet.DataPageV2 && (tc.shape == "list" || tc.shape == "nullable") {
+				require.Equal(t, want, testBinaryWriteBatchByteBudget(t, tc, "arrow"))
+				if !tc.fixed {
+					require.Equal(t, want, testBinaryWriteBatchByteBudget(t, tc, "arrow64"))
+				}
+			}
+		})
 	}
 }
 
-func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase) {
+func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase, input string) []int32 {
 	const batchLimit = 4 << 20
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
@@ -156,22 +164,26 @@ func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase) {
 	cw, err := rg.NextColumn()
 	require.NoError(t, err)
 	var written int64
-	switch writer := cw.(type) {
-	case *file.ByteArrayColumnChunkWriter:
-		if tc.spaced {
-			written, err = writer.WriteBatchSpacedWithError(values, defs, reps, valid, bitOffset)
-		} else {
-			written, err = writer.WriteBatch(values, defs, reps)
-		}
-	case *file.FixedLenByteArrayColumnChunkWriter:
-		fixedValues := make([]parquet.FixedLenByteArray, len(values))
-		for i, v := range values {
-			fixedValues[i] = parquet.FixedLenByteArray(v)
-		}
-		if tc.spaced {
-			written, err = writer.WriteBatchSpacedWithError(fixedValues, defs, reps, valid, bitOffset)
-		} else {
-			written, err = writer.WriteBatch(fixedValues, defs, reps)
+	if input != "slice" {
+		written, err = writeArrowBudgetBatch(cw, values, defs, reps, valid, bitOffset, valueSize, tc.spaced, input == "arrow64")
+	} else {
+		switch writer := cw.(type) {
+		case *file.ByteArrayColumnChunkWriter:
+			if tc.spaced {
+				written, err = writer.WriteBatchSpacedWithError(values, defs, reps, valid, bitOffset)
+			} else {
+				written, err = writer.WriteBatch(values, defs, reps)
+			}
+		case *file.FixedLenByteArrayColumnChunkWriter:
+			fixedValues := make([]parquet.FixedLenByteArray, len(values))
+			for i, v := range values {
+				fixedValues[i] = parquet.FixedLenByteArray(v)
+			}
+			if tc.spaced {
+				written, err = writer.WriteBatchSpacedWithError(fixedValues, defs, reps, valid, bitOffset)
+			} else {
+				written, err = writer.WriteBatch(fixedValues, defs, reps)
+			}
 		}
 	}
 	require.NoError(t, err)
@@ -185,14 +197,15 @@ func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase) {
 	pages, err := r.RowGroup(0).GetColumnPageReader(0)
 	require.NoError(t, err)
 	defer pages.Close()
-	pageCount, dictCount := 0, 0
+	var pageLevels []int32
+	dictCount := 0
 	for pages.Next() {
 		if _, ok := pages.Page().(*file.DictionaryPage); ok {
 			dictCount++
 			continue
 		}
 		page := pages.Page().(file.DataPage)
-		pageCount++
+		pageLevels = append(pageLevels, page.NumValues())
 		require.LessOrEqual(t, int(page.UncompressedSize()), batchLimit+maxRowBytes+4096)
 		if tc.shape == "list" {
 			var dec encoding.LevelDecoder
@@ -210,7 +223,7 @@ func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase) {
 		}
 	}
 	require.NoError(t, pages.Err())
-	require.Greater(t, pageCount, 1)
+	require.Greater(t, len(pageLevels), 1)
 	require.Equal(t, tc.dictionary && tc.shape != "oversized", dictCount > 0)
 	reader, err := r.RowGroup(0).Column(0)
 	require.NoError(t, err)
@@ -238,4 +251,35 @@ func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase) {
 	if descr.MaxRepetitionLevel() > 0 {
 		require.Equal(t, reps, readReps)
 	}
+	return pageLevels
+}
+
+func writeArrowBudgetBatch(cw file.ColumnChunkWriter, values []parquet.ByteArray, defs, reps []int16, valid []byte, bitOffset int64, width int, spaced, large bool) (int64, error) {
+	data := make([]byte, len(values)*width)
+	offsets := make([]int32, len(values)+1)
+	offsets64 := make([]int64, len(values)+1)
+	for i, v := range values {
+		// Leave a full width of padding for null slots. These bytes must
+		// not count towards the page budget.
+		copy(data[i*width:], v)
+		offsets[i+1] = int32((i + 1) * width)
+		offsets64[i+1] = int64((i + 1) * width)
+	}
+	if writer, ok := cw.(*file.FixedLenByteArrayColumnChunkWriter); ok {
+		if spaced {
+			return writer.WriteBatchSpacedArrow(data, defs, reps, valid, bitOffset)
+		}
+		return writer.WriteBatchArrow(data, defs, reps)
+	}
+	writer := cw.(*file.ByteArrayColumnChunkWriter)
+	if large {
+		if spaced {
+			return writer.WriteBatchSpacedArrow64(data, offsets64, defs, reps, valid, bitOffset)
+		}
+		return writer.WriteBatchArrow64(data, offsets64, defs, reps)
+	}
+	if spaced {
+		return writer.WriteBatchSpacedArrow(data, offsets, defs, reps, valid, bitOffset)
+	}
+	return writer.WriteBatchArrow(data, offsets, defs, reps)
 }

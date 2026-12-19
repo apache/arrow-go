@@ -462,11 +462,7 @@ func writeBatch[S valueStatistics[T], T parquet.ColumnTypes](w *columnWriter, va
 			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
-	n := len(defLevels)
-	if defLevels == nil {
-		n = len(values)
-	}
-	doValueBatches(w, values, int64(n), defLevels, repLevels, false, &valueOffset, func(offset, batch int64) {
+	doValueBatches(w, values, defLevels, repLevels, false, &valueOffset, func(offset, batch int64) {
 		var vals []T
 
 		toWrite := w.writeLevels(batch, levelSliceOrNil(defLevels, offset, batch), levelSliceOrNil(repLevels, offset, batch))
@@ -490,11 +486,7 @@ func writeBatchSpaced[S valueStatistics[T], T parquet.ColumnTypes](w *columnWrit
 			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
-	length := len(defLevels)
-	if defLevels == nil {
-		length = len(values)
-	}
-	doValueBatches(w, values, int64(length), defLevels, repLevels, true, &valueOffset, func(offset, batch int64) {
+	doValueBatches(w, values, defLevels, repLevels, true, &valueOffset, func(offset, batch int64) {
 		var vals []T
 		info := w.maybeCalculateValidityBits(levelSliceOrNil(defLevels, offset, batch), batch)
 
@@ -519,23 +511,50 @@ func writeBatchSpaced[S valueStatistics[T], T parquet.ColumnTypes](w *columnWrit
 // Byte arrays need a second batch limit to keep encoded page sizes within
 // int32 range. For packed values only non-null levels advance the scan.
 // The action advances valueOffset by the number of slots actually consumed.
-func doValueBatches[T parquet.ColumnTypes](w *columnWriter, values []T, n int64, defLevels, repLevels []int16, spaced bool, valueOffset *int64, action func(offset, batch int64)) {
-	var byteValues []parquet.ByteArray
+func doValueBatches[T parquet.ColumnTypes](w *columnWriter, values []T, defLevels, repLevels []int16, spaced bool, valueOffset *int64, action func(offset, batch int64)) {
 	switch v := any(values).(type) {
 	case []parquet.ByteArray:
-		byteValues = v
+		doByteArrayBatches(w, v, int64(len(v)), defLevels, repLevels, spaced, valueOffset, action)
 	case []parquet.FixedLenByteArray:
-		// Use the declared width, even for a nil value.
+		doByteArrayBatches(w, v, int64(len(v)), defLevels, repLevels, spaced, valueOffset, action)
 	default:
-		w.doBatches(n, repLevels, action)
-		return
+		n := len(values)
+		if defLevels != nil {
+			n = len(defLevels)
+		}
+		w.doBatches(int64(n), repLevels, action)
 	}
-	w.doByteArrayBatches(byteValues, int64(len(values)), n, defLevels, repLevels, spaced, valueOffset, action)
 }
 
-// byteValues is nil for fixed-length columns. Use the declared width in
-// that case, even for a nil value.
-func (w *columnWriter) doByteArrayBatches(byteValues []parquet.ByteArray, numValues, n int64, defLevels, repLevels []int16, spaced bool, valueOffset *int64, action func(offset, batch int64)) {
+type binaryBatchInput interface {
+	parquet.ByteArray | parquet.FixedLenByteArray | byte | byteArrayArrowOffset
+}
+
+// At most count slots can be consumed. Arrow offsets and fixed widths give an
+// upper bound in constant time, even when some levels have no value.
+func binaryBatchFits[T binaryBatchInput](values []T, first, count, width, limit int64) bool {
+	switch v := any(values).(type) {
+	case []int32:
+		return arrowBatchFits(v, first, count, limit)
+	case []int64:
+		return arrowBatchFits(v, first, count, limit)
+	case []parquet.FixedLenByteArray, []byte:
+		return count*width <= limit
+	default:
+		return false
+	}
+}
+
+func doByteArrayBatches[T binaryBatchInput](w *columnWriter, values []T, numValues int64, defLevels, repLevels []int16, spaced bool, valueOffset *int64, action func(offset, batch int64)) {
+	n := numValues
+	if defLevels != nil {
+		n = int64(len(defLevels))
+	}
+	if n == 0 {
+		return
+	}
+
+	width := int64(w.descr.TypeLength())
 	byteLimit := w.binaryBatchByteLimit()
 
 	batchSize := w.props.WriteBatchSize()
@@ -553,9 +572,6 @@ func (w *columnWriter) doByteArrayBatches(byteValues []parquet.ByteArray, numVal
 		if int64(len(repLevels)) < n {
 			panic("columnwriter: not enough repetition levels for batch to write")
 		}
-		if n == 0 {
-			return
-		}
 		repLevels = repLevels[:n]
 		if repLevels[0] != 0 {
 			panic("columnwriter: row-aligned batch writing must start at a row boundary")
@@ -566,26 +582,34 @@ func (w *columnWriter) doByteArrayBatches(byteValues []parquet.ByteArray, numVal
 		remaining := n - levelOffset
 		batch := min(remaining, batchSize)
 
-		valScan := *valueOffset
-		var dataSize int64
-		for i := int64(0); i < batch && valScan < numValues; i++ {
-			if defLevels != nil && maxDefLevel != 0 && defLevels[levelOffset+i] != maxDefLevel {
-				// A null leaf occupies a spaced slot, but a missing repeated ancestor does not.
-				if spaced && defLevels[levelOffset+i] >= w.levelInfo.RepeatedAncestorDefLevel {
-					valScan++
+		count := min(batch, numValues-*valueOffset)
+		if !binaryBatchFits(values, *valueOffset, count, width, byteLimit) {
+			valScan := *valueOffset
+			var dataSize int64
+			for i := int64(0); i < batch && valScan < numValues; i++ {
+				if defLevels != nil && maxDefLevel != 0 && defLevels[levelOffset+i] != maxDefLevel {
+					// A null leaf occupies a spaced slot, but a missing repeated ancestor does not.
+					if spaced && defLevels[levelOffset+i] >= w.levelInfo.RepeatedAncestorDefLevel {
+						valScan++
+					}
+					continue
 				}
-				continue
+				switch v := any(values).(type) {
+				case []parquet.ByteArray:
+					dataSize += int64(len(v[valScan])) + 4
+				case []parquet.FixedLenByteArray, []byte:
+					dataSize += width
+				case []int32:
+					dataSize += int64(v[valScan+1]) - int64(v[valScan]) + 4
+				case []int64:
+					dataSize += v[valScan+1] - v[valScan] + 4
+				}
+				if dataSize > byteLimit && i > 0 {
+					batch = i
+					break
+				}
+				valScan++
 			}
-			if byteValues != nil {
-				dataSize += int64(len(byteValues[valScan])) + 4
-			} else {
-				dataSize += int64(w.descr.TypeLength())
-			}
-			if dataSize > byteLimit && i > 0 {
-				batch = i
-				break
-			}
-			valScan++
 		}
 
 		// Row-boundary alignment: a repeated row must not span an indexed page boundary,
