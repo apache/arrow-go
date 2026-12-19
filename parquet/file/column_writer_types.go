@@ -462,7 +462,7 @@ func writeBatch[S valueStatistics[T], T parquet.ColumnTypes](w *columnWriter, va
 			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
-	doValueBatches(w, values, defLevels, repLevels, false, &valueOffset, func(offset, batch int64) {
+	doValueBatches(w, values, defLevels, repLevels, false, &valueOffset, func(offset, batch, valueOffset int64) int64 {
 		var vals []T
 
 		toWrite := w.writeLevels(batch, levelSliceOrNil(defLevels, offset, batch), levelSliceOrNil(repLevels, offset, batch))
@@ -475,7 +475,7 @@ func writeBatch[S valueStatistics[T], T parquet.ColumnTypes](w *columnWriter, va
 			panic(err)
 		}
 
-		valueOffset += toWrite
+		return toWrite
 	})
 	return
 }
@@ -486,7 +486,7 @@ func writeBatchSpaced[S valueStatistics[T], T parquet.ColumnTypes](w *columnWrit
 			err = w.recordError(utils.FormatRecoveredError("unknown error type", r))
 		}
 	}()
-	doValueBatches(w, values, defLevels, repLevels, true, &valueOffset, func(offset, batch int64) {
+	doValueBatches(w, values, defLevels, repLevels, true, &valueOffset, func(offset, batch, valueOffset int64) int64 {
 		var vals []T
 		info := w.maybeCalculateValidityBits(levelSliceOrNil(defLevels, offset, batch), batch)
 
@@ -503,49 +503,56 @@ func writeBatchSpaced[S valueStatistics[T], T parquet.ColumnTypes](w *columnWrit
 		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
-		valueOffset += info.numSpaced()
+		return info.numSpaced()
 	})
 	return
 }
 
-// Byte arrays need a second batch limit to keep encoded page sizes within
-// int32 range. For packed values only non-null levels advance the scan.
-// The action advances valueOffset by the number of slots actually consumed.
-func doValueBatches[T parquet.ColumnTypes](w *columnWriter, values []T, defLevels, repLevels []int16, spaced bool, valueOffset *int64, action func(offset, batch int64)) {
+// Each write returns the number of slots consumed. Keep the running offset
+// visible to the caller even if a later batch fails.
+type writeValueBatch func(levelOffset, batch, valueOffset int64) int64
+
+func doValueBatches[T parquet.ColumnTypes](w *columnWriter, values []T, defLevels, repLevels []int16, spaced bool, valueOffset *int64, write writeValueBatch) {
 	switch v := any(values).(type) {
 	case []parquet.ByteArray:
-		doByteArrayBatches(w, v, int64(len(v)), defLevels, repLevels, spaced, valueOffset, action)
+		doByteArrayBatches(w, byteArrayValues(v), defLevels, repLevels, spaced, valueOffset, write)
 	case []parquet.FixedLenByteArray:
-		doByteArrayBatches(w, v, int64(len(v)), defLevels, repLevels, spaced, valueOffset, action)
+		input := fixedWidthValues{count: len(v), width: w.descr.TypeLength()}
+		doByteArrayBatches(w, input, defLevels, repLevels, spaced, valueOffset, write)
 	default:
 		n := len(values)
 		if defLevels != nil {
 			n = len(defLevels)
 		}
-		w.doBatches(int64(n), repLevels, action)
+		w.doBatches(int64(n), repLevels, func(offset, batch int64) {
+			*valueOffset += write(offset, batch, *valueOffset)
+		})
 	}
 }
 
 type binaryBatchInput interface {
-	parquet.ByteArray | parquet.FixedLenByteArray | byte | byteArrayArrowOffset
+	numValues() int64
+	// fits reports whether the entire range is known to fit without scanning.
+	fits(first, count, limit int64) bool
+	valueSize(index int64) int64
 }
 
-// At most count slots can be consumed. Arrow offsets and fixed widths give an
-// upper bound in constant time, even when some levels have no value.
-func binaryBatchFits[T binaryBatchInput](values []T, first, count, width, limit int64) bool {
-	switch v := any(values).(type) {
-	case []int32:
-		return arrowBatchFits(v, first, count, limit)
-	case []int64:
-		return arrowBatchFits(v, first, count, limit)
-	case []parquet.FixedLenByteArray, []byte:
-		return count*width <= limit
-	default:
-		return false
-	}
+type byteArrayValues []parquet.ByteArray
+
+func (v byteArrayValues) numValues() int64        { return int64(len(v)) }
+func (byteArrayValues) fits(_, _, _ int64) bool   { return false }
+func (v byteArrayValues) valueSize(i int64) int64 { return int64(len(v[i])) + 4 }
+
+type fixedWidthValues struct {
+	count, width int
 }
 
-func doByteArrayBatches[T binaryBatchInput](w *columnWriter, values []T, numValues int64, defLevels, repLevels []int16, spaced bool, valueOffset *int64, action func(offset, batch int64)) {
+func (v fixedWidthValues) numValues() int64                { return int64(v.count) }
+func (v fixedWidthValues) fits(_, count, limit int64) bool { return count*int64(v.width) <= limit }
+func (v fixedWidthValues) valueSize(_ int64) int64         { return int64(v.width) }
+
+func doByteArrayBatches[T binaryBatchInput](w *columnWriter, values T, defLevels, repLevels []int16, spaced bool, valueOffset *int64, write writeValueBatch) {
+	numValues := values.numValues()
 	n := numValues
 	if defLevels != nil {
 		n = int64(len(defLevels))
@@ -554,7 +561,6 @@ func doByteArrayBatches[T binaryBatchInput](w *columnWriter, values []T, numValu
 		return
 	}
 
-	width := int64(w.descr.TypeLength())
 	byteLimit := w.binaryBatchByteLimit()
 
 	batchSize := w.props.WriteBatchSize()
@@ -583,7 +589,7 @@ func doByteArrayBatches[T binaryBatchInput](w *columnWriter, values []T, numValu
 		batch := min(remaining, batchSize)
 
 		count := min(batch, numValues-*valueOffset)
-		if !binaryBatchFits(values, *valueOffset, count, width, byteLimit) {
+		if !values.fits(*valueOffset, count, byteLimit) {
 			valScan := *valueOffset
 			var dataSize int64
 			for i := int64(0); i < batch && valScan < numValues; i++ {
@@ -594,16 +600,7 @@ func doByteArrayBatches[T binaryBatchInput](w *columnWriter, values []T, numValu
 					}
 					continue
 				}
-				switch v := any(values).(type) {
-				case []parquet.ByteArray:
-					dataSize += int64(len(v[valScan])) + 4
-				case []parquet.FixedLenByteArray, []byte:
-					dataSize += width
-				case []int32:
-					dataSize += int64(v[valScan+1]) - int64(v[valScan]) + 4
-				case []int64:
-					dataSize += v[valScan+1] - v[valScan] + 4
-				}
+				dataSize += values.valueSize(valScan)
 				if dataSize > byteLimit && i > 0 {
 					batch = i
 					break
@@ -622,7 +619,7 @@ func doByteArrayBatches[T binaryBatchInput](w *columnWriter, values []T, numValu
 			batch = 1
 		}
 
-		action(levelOffset, batch)
+		*valueOffset += write(levelOffset, batch, *valueOffset)
 		levelOffset += batch
 	}
 }

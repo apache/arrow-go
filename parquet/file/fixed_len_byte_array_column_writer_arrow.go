@@ -98,7 +98,8 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchArrow(values []byte, defL
 	if typeLen <= 0 || len(values)%typeLen != 0 {
 		return 0, fmt.Errorf("parquet: Arrow fixed-length values are not aligned to the type length")
 	}
-	doByteArrayBatches(&w.columnWriter, values, int64(len(values)/typeLen), defLevels, repLevels, false, &valueOffset, func(offset, batch int64) {
+	input := fixedWidthValues{count: len(values) / typeLen, width: typeLen}
+	doByteArrayBatches(&w.columnWriter, input, defLevels, repLevels, false, &valueOffset, func(offset, batch, valueOffset int64) int64 {
 		toWrite := w.writeLevels(batch, levelSliceOrNil(defLevels, offset, batch), levelSliceOrNil(repLevels, offset, batch))
 		start := int(valueOffset) * typeLen
 		end := int(valueOffset+toWrite) * typeLen
@@ -109,7 +110,7 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchArrow(values []byte, defL
 		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
-		valueOffset += toWrite
+		return toWrite
 	})
 	return valueOffset, nil
 }
@@ -130,7 +131,8 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchSpacedArrow(values []byte
 	if typeLen <= 0 || len(values)%typeLen != 0 {
 		return 0, fmt.Errorf("parquet: Arrow fixed-length values are not aligned to the type length")
 	}
-	doByteArrayBatches(&w.columnWriter, values, int64(len(values)/typeLen), defLevels, repLevels, true, &valueOffset, func(offset, batch int64) {
+	input := fixedWidthValues{count: len(values) / typeLen, width: typeLen}
+	doByteArrayBatches(&w.columnWriter, input, defLevels, repLevels, true, &valueOffset, func(offset, batch, valueOffset int64) int64 {
 		info := w.maybeCalculateValidityBits(levelSliceOrNil(defLevels, offset, batch), batch)
 		w.writeLevelsSpaced(batch, info, levelSliceOrNil(defLevels, offset, batch), levelSliceOrNil(repLevels, offset, batch))
 
@@ -161,7 +163,7 @@ func (w *FixedLenByteArrayColumnChunkWriter) WriteBatchSpacedArrow(values []byte
 		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
-		valueOffset += info.numSpaced()
+		return info.numSpaced()
 	})
 	return valueOffset, nil
 }

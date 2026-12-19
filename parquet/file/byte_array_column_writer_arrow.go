@@ -218,7 +218,14 @@ func writeArrowValuesSpaced[T byteArrayArrowOffset](w *ByteArrayColumnChunkWrite
 	}
 }
 
-func arrowBatchFits[T byteArrayArrowOffset](offsets []T, first, count, limit int64) bool {
+type arrowOffsets[T byteArrayArrowOffset] []T
+
+func (offsets arrowOffsets[T]) numValues() int64 { return int64(max(0, len(offsets)-1)) }
+func (offsets arrowOffsets[T]) valueSize(i int64) int64 {
+	return int64(offsets[i+1]) - int64(offsets[i]) + 4
+}
+
+func (offsets arrowOffsets[T]) fits(first, count, limit int64) bool {
 	if count <= 0 {
 		return true
 	}
@@ -228,8 +235,7 @@ func arrowBatchFits[T byteArrayArrowOffset](offsets []T, first, count, limit int
 }
 
 func writeBatchArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, values []byte, offsets []T, defLevels, repLevels []int16) (valueOffset int64) {
-	valueCount := int64(max(0, len(offsets)-1))
-	doByteArrayBatches(&w.columnWriter, offsets, valueCount, defLevels, repLevels, false, &valueOffset, func(levelOffset, batch int64) {
+	doByteArrayBatches(&w.columnWriter, arrowOffsets[T](offsets), defLevels, repLevels, false, &valueOffset, func(levelOffset, batch, valueOffset int64) int64 {
 		toWrite := w.writeLevels(batch, levelSliceOrNil(defLevels, levelOffset, batch),
 			levelSliceOrNil(repLevels, levelOffset, batch))
 		batchOffsets := arrowOffsetsForBatch(offsets, valueOffset, toWrite)
@@ -237,14 +243,13 @@ func writeBatchArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, valu
 		if err := w.commitWriteAndCheckLimits(batch, toWrite); err != nil {
 			panic(err)
 		}
-		valueOffset += toWrite
+		return toWrite
 	})
 	return valueOffset
 }
 
 func writeBatchSpacedArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter, values []byte, offsets []T, defLevels, repLevels []int16, validBits []byte, validBitsOffset int64) (valueOffset int64) {
-	valueCount := int64(max(0, len(offsets)-1))
-	doByteArrayBatches(&w.columnWriter, offsets, valueCount, defLevels, repLevels, true, &valueOffset, func(levelOffset, batch int64) {
+	doByteArrayBatches(&w.columnWriter, arrowOffsets[T](offsets), defLevels, repLevels, true, &valueOffset, func(levelOffset, batch, valueOffset int64) int64 {
 		info := w.maybeCalculateValidityBits(levelSliceOrNil(defLevels, levelOffset, batch), batch)
 		w.writeLevelsSpaced(batch, info, levelSliceOrNil(defLevels, levelOffset, batch),
 			levelSliceOrNil(repLevels, levelOffset, batch))
@@ -260,7 +265,7 @@ func writeBatchSpacedArrow[T byteArrayArrowOffset](w *ByteArrayColumnChunkWriter
 		if err := w.commitWriteAndCheckLimits(batch, info.numSpaced()); err != nil {
 			panic(err)
 		}
-		valueOffset += info.numSpaced()
+		return info.numSpaced()
 	})
 	return valueOffset
 }
