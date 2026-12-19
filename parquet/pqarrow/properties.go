@@ -122,6 +122,13 @@ func WithStoreSchema() WriterOption {
 // written as plain LIST. A present vector cannot contain null elements, NaN,
 // or infinity.
 //
+// Write, WriteBuffered, and WriteTable check for invalid vectors before
+// writing any data from the batch or table.
+//
+// WriteColumnData, WriteColumnChunked, and WriteArrowToColumn check vectors
+// as they write each column. If they find an invalid vector after writing
+// starts, the file may be left without the footer it needs to open.
+//
 // Older Arrow Go versions may panic when reading an unrecognized FINITE_VECTOR
 // annotation. Arrow Go versions with the unknown logical type fix can skip
 // the annotation. Readers that honor the legacy LIST tag can read the column
