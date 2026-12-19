@@ -37,6 +37,14 @@ type binaryBatchBudgetCase struct {
 	version                   parquet.DataPageVersion
 }
 
+type budgetInput uint8
+
+const (
+	sliceInput budgetInput = iota
+	arrowInput
+	largeArrowInput
+)
+
 func TestBinaryWriteBatchByteBudget(t *testing.T) {
 	var cases []binaryBatchBudgetCase
 	for _, shape := range []string{"required", "nullable", "list", "large-repeated", "oversized"} {
@@ -53,18 +61,18 @@ func TestBinaryWriteBatchByteBudget(t *testing.T) {
 	for _, tc := range cases {
 		name := fmt.Sprintf("%s/fixed=%t/v%d/spaced=%t/dict=%t", tc.shape, tc.fixed, tc.version, tc.spaced, tc.dictionary)
 		t.Run(name, func(t *testing.T) {
-			want := testBinaryWriteBatchByteBudget(t, tc, "slice")
+			want := testBinaryWriteBatchByteBudget(t, tc, sliceInput)
 			if tc.version == parquet.DataPageV2 && (tc.shape == "list" || tc.shape == "nullable") {
-				require.Equal(t, want, testBinaryWriteBatchByteBudget(t, tc, "arrow"))
+				require.Equal(t, want, testBinaryWriteBatchByteBudget(t, tc, arrowInput))
 				if !tc.fixed {
-					require.Equal(t, want, testBinaryWriteBatchByteBudget(t, tc, "arrow64"))
+					require.Equal(t, want, testBinaryWriteBatchByteBudget(t, tc, largeArrowInput))
 				}
 			}
 		})
 	}
 }
 
-func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase, input string) []int32 {
+func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase, input budgetInput) []int32 {
 	const batchLimit = 4 << 20
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
@@ -72,6 +80,9 @@ func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase, inpu
 	switch tc.shape {
 	case "list":
 		rows = 24
+		if !tc.fixed {
+			valueSize, rows = 192<<10, 8
+		}
 	case "oversized":
 		valueSize, rows = batchLimit+1, 2
 	case "large-repeated":
@@ -126,9 +137,12 @@ func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase, inpu
 					if i == 0 {
 						rep = 0
 					}
-					if i == 1 {
+					switch {
+					case i == 1:
 						add(2, rep, nil, true)
-					} else {
+					case !tc.fixed && rowWidth == 3 && i == 2:
+						add(3, rep, other[:32<<10], true)
+					default:
 						add(3, rep, value, true)
 					}
 				}
@@ -164,8 +178,8 @@ func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase, inpu
 	cw, err := rg.NextColumn()
 	require.NoError(t, err)
 	var written int64
-	if input != "slice" {
-		written, err = writeArrowBudgetBatch(cw, values, defs, reps, valid, bitOffset, valueSize, tc.spaced, input == "arrow64")
+	if input != sliceInput {
+		written, err = writeArrowBudgetBatch(cw, values, defs, reps, valid, bitOffset, valueSize, tc.spaced, input == largeArrowInput)
 	} else {
 		switch writer := cw.(type) {
 		case *file.ByteArrayColumnChunkWriter:
@@ -224,6 +238,12 @@ func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase, inpu
 	}
 	require.NoError(t, pages.Err())
 	require.Greater(t, len(pageLevels), 1)
+	if tc.shape == "list" && !tc.fixed {
+		// Each four-row group has 25 levels and 3,872 KiB of payload.
+		// The next 224 KiB list exceeds 4 MiB with length prefixes, so
+		// only the null and empty lists before it fit on the first page.
+		require.Equal(t, []int32{27, 23}, pageLevels)
+	}
 	require.Equal(t, tc.dictionary && tc.shape != "oversized", dictCount > 0)
 	reader, err := r.RowGroup(0).Column(0)
 	require.NoError(t, err)
@@ -255,17 +275,11 @@ func testBinaryWriteBatchByteBudget(t *testing.T, tc binaryBatchBudgetCase, inpu
 }
 
 func writeArrowBudgetBatch(cw file.ColumnChunkWriter, values []parquet.ByteArray, defs, reps []int16, valid []byte, bitOffset int64, width int, spaced, large bool) (int64, error) {
-	data := make([]byte, len(values)*width)
-	offsets := make([]int32, len(values)+1)
-	offsets64 := make([]int64, len(values)+1)
-	for i, v := range values {
-		// Leave a full width of padding for null slots. These bytes must
-		// not count towards the page budget.
-		copy(data[i*width:], v)
-		offsets[i+1] = int32((i + 1) * width)
-		offsets64[i+1] = int64((i + 1) * width)
-	}
 	if writer, ok := cw.(*file.FixedLenByteArrayColumnChunkWriter); ok {
+		data := make([]byte, len(values)*width)
+		for i, v := range values {
+			copy(data[i*width:], v)
+		}
 		if spaced {
 			return writer.WriteBatchSpacedArrow(data, defs, reps, valid, bitOffset)
 		}
@@ -273,13 +287,30 @@ func writeArrowBudgetBatch(cw file.ColumnChunkWriter, values []parquet.ByteArray
 	}
 	writer := cw.(*file.ByteArrayColumnChunkWriter)
 	if large {
+		data, offsets := budgetArrowValues[int64](values, width)
 		if spaced {
-			return writer.WriteBatchSpacedArrow64(data, offsets64, defs, reps, valid, bitOffset)
+			return writer.WriteBatchSpacedArrow64(data, offsets, defs, reps, valid, bitOffset)
 		}
-		return writer.WriteBatchArrow64(data, offsets64, defs, reps)
+		return writer.WriteBatchArrow64(data, offsets, defs, reps)
 	}
+	data, offsets := budgetArrowValues[int32](values, width)
 	if spaced {
 		return writer.WriteBatchSpacedArrow(data, offsets, defs, reps, valid, bitOffset)
 	}
 	return writer.WriteBatchArrow(data, offsets, defs, reps)
+}
+
+func budgetArrowValues[T int32 | int64](values []parquet.ByteArray, width int) ([]byte, []T) {
+	data := make([]byte, 0, len(values)*width)
+	offsets := make([]T, len(values)+1)
+	for i, v := range values {
+		if v == nil {
+			// Null slots can occupy space in the Arrow buffer.
+			data = data[:len(data)+width]
+		} else {
+			data = append(data, v...)
+		}
+		offsets[i+1] = T(len(data))
+	}
+	return data, offsets
 }
