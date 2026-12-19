@@ -60,7 +60,7 @@ func TestNonNullableSingleList(t *testing.T) {
 	arr := bldr.NewListArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, false)
+	mp, err := newMultipathLevelBuilder(arr, false, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -99,7 +99,7 @@ func TestNullableSingleListAllNulls(t *testing.T) {
 	arr := bldr.NewListArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -123,7 +123,7 @@ func TestNullableSingleListAllEmpty(t *testing.T) {
 	arr := bldr.NewListArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -153,7 +153,7 @@ func TestNullableSingleListAllNullEntries(t *testing.T) {
 	arr := bldr.NewListArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -186,7 +186,7 @@ func TestNullableSingleListAllPresentEntries(t *testing.T) {
 	arr := bldr.NewListArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -222,7 +222,7 @@ func TestNullableSingleListSomeNullEntriesSomeNullLists(t *testing.T) {
 	arr := bldr.NewListArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -279,7 +279,7 @@ func TestNestedListsWithSomeEntries(t *testing.T) {
 	arr := bldr.NewListArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -314,7 +314,7 @@ func TestNestedListsWithSomeNulls(t *testing.T) {
 	arr := bldr.NewListArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -349,7 +349,7 @@ func TestNestedListsSomeNullsSomeEmpty(t *testing.T) {
 	arr := bldr.NewListArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -394,7 +394,7 @@ func TestNestedExtensionListsWithSomeNulls(t *testing.T) {
 	arr := bldr.NewListArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -457,7 +457,7 @@ func TestTripleNestedAllPresent(t *testing.T) {
 	arr := bldr.NewListArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -517,7 +517,7 @@ func TestTripleNestedSomeNullsSomeEmpty(t *testing.T) {
 	arr := bldr.NewListArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -566,7 +566,7 @@ func TestStruct(t *testing.T) {
 	arr := bldr.NewArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -597,7 +597,7 @@ func TestFixedSizeListNullableElems(t *testing.T) {
 	arr := bldr.NewArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -632,7 +632,7 @@ func TestFixedSizeListMissingMiddleTwoVisitedRanges(t *testing.T) {
 	arr := bldr.NewArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -664,7 +664,7 @@ func TestPrimitiveNonNullable(t *testing.T) {
 	arr := bldr.NewArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, false)
+	mp, err := newMultipathLevelBuilder(arr, false, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 
@@ -702,7 +702,7 @@ func TestNullableLargeListSomeNullEntriesSomeNullLists(t *testing.T) {
 	arr := bldr.NewLargeListArray()
 	defer arr.Release()
 
-	mp, err := newMultipathLevelBuilder(arr, true)
+	mp, err := newMultipathLevelBuilder(arr, true, nil)
 	require.NoError(t, err)
 	defer mp.Release()
 

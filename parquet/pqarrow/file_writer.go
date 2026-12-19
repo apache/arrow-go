@@ -121,6 +121,7 @@ func WriteTable(tbl arrow.Table, w io.Writer, chunkSize int64, props *parquet.Wr
 	}
 
 	if err := writer.WriteTable(tbl, chunkSize); err != nil {
+		_ = writer.Close()
 		return err
 	}
 
@@ -371,6 +372,10 @@ func (fw *FileWriter) WriteBuffered(rec arrow.RecordBatch) error {
 		return fmt.Errorf("record schema does not match writer's. \nrecord: %s\nwriter: %s", rec.Schema(), fw.schema)
 	}
 
+	if err := fw.validateRecordVectors(rec); err != nil {
+		return err
+	}
+
 	var (
 		maxRows = fw.wr.Properties().MaxRowGroupLength()
 		curRows int
@@ -433,6 +438,10 @@ func (fw *FileWriter) Write(rec arrow.RecordBatch) error {
 		return fmt.Errorf("record schema does not match writer's. \nrecord: %s\nwriter: %s", rec.Schema(), fw.schema)
 	}
 
+	if err := fw.validateRecordVectors(rec); err != nil {
+		return err
+	}
+
 	rowgroupLen := fw.wr.Properties().MaxRowGroupLength()
 	if rec.NumRows() <= rowgroupLen {
 		if err := fw.NewRowGroupChecked(); err != nil {
@@ -463,6 +472,71 @@ func (fw *FileWriter) Write(rec arrow.RecordBatch) error {
 	return fw.rgw.Close()
 }
 
+func (fw *FileWriter) validateRecordVectors(rec arrow.RecordBatch) error {
+	return fw.validateVectorColumns(func(i int) []arrow.Array {
+		return []arrow.Array{rec.Column(i)}
+	})
+}
+
+// validateVectorColumns uses the writer's level builder to visit only the
+// element ranges that will be written, including when vectors are nested.
+func (fw *FileWriter) validateVectorColumns(chunksForColumn func(int) []arrow.Array) error {
+	if !fw.arrowProps.writeFiniteVector {
+		return nil
+	}
+
+	firstLeaf := 0
+	for i := range fw.schema.NumFields() {
+		leafCount := calcLeafCount(fw.schema.Field(i).Type)
+		vectorLeaves := finiteVectorLeaves(fw.manifest.descr, firstLeaf, leafCount)
+		if vectorLeaves != nil {
+			field, err := fw.manifest.GetColumnField(firstLeaf)
+			if err != nil {
+				return err
+			}
+			nullable := nullableRoot(fw.manifest, field)
+			for _, chunk := range chunksForColumn(i) {
+				if chunk.Len() == 0 {
+					continue
+				}
+				if err := fw.validateVectorChunk(chunk, nullable, firstLeaf, vectorLeaves); err != nil {
+					return err
+				}
+			}
+		}
+		firstLeaf += leafCount
+	}
+	return nil
+}
+
+func (fw *FileWriter) validateVectorChunk(chunk arrow.Array, nullable bool, firstLeaf int, vectorLeaves []bool) error {
+	builder, err := newMultipathLevelBuilder(chunk, nullable, vectorLeaves)
+	if err != nil {
+		return err
+	}
+	defer builder.Release()
+	if builder.leafCount() != len(vectorLeaves) {
+		return fmt.Errorf("data type leaf_count != builder leaf_count: %d - %d", len(vectorLeaves), builder.leafCount())
+	}
+
+	ctx := arrowWriteContext{props: fw.arrowProps}
+	for leaf, isVector := range vectorLeaves {
+		if !isVector {
+			continue
+		}
+		result, err := builder.write(leaf, &ctx)
+		if err != nil {
+			return err
+		}
+		err = validateFiniteVectorRanges(fw.manifest.descr.Column(firstLeaf+leaf), &result)
+		result.Release()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func newChunkedRecordColumns(rec arrow.RecordBatch) []*arrow.Chunked {
 	columns := make([]*arrow.Chunked, int(rec.NumCols()))
 	for i, column := range rec.Columns() {
@@ -488,7 +562,7 @@ func (fw *FileWriter) writeRecordBatchColumns(rec arrow.RecordBatch) error {
 		return fw.writeColumnsParallel(columns, 0, rec.NumRows())
 	}
 	for i := 0; i < int(rec.NumCols()); i++ {
-		if err := fw.WriteColumnData(rec.Column(i)); err != nil {
+		if err := fw.writeColumnData(rec.Column(i), true); err != nil {
 			return err
 		}
 	}
@@ -500,7 +574,7 @@ func (fw *FileWriter) writeRecordBatchRange(columns []*arrow.Chunked, offset, si
 		return fw.writeColumnsParallel(columns, offset, size)
 	}
 	for _, column := range columns {
-		if err := fw.WriteColumnChunked(column, offset, size); err != nil {
+		if err := fw.writeColumnChunked(column, offset, size, true); err != nil {
 			return err
 		}
 	}
@@ -537,7 +611,7 @@ func (fw *FileWriter) writeColumnsParallel(columns []*arrow.Chunked, offset, siz
 			continue
 		}
 		for leafIdx := range writers[i].leafCount {
-			job, err := writers[i].leafJob(leafIdx)
+			job, err := writers[i].leafJob(leafIdx, true)
 			if err != nil {
 				return err
 			}
@@ -566,12 +640,18 @@ func (fw *FileWriter) WriteTable(tbl arrow.Table, chunkSize int64) error {
 		chunkSize = fw.wr.Properties().MaxRowGroupLength()
 	}
 
+	if err := fw.validateVectorColumns(func(i int) []arrow.Array {
+		return tbl.Column(i).Data().Chunks()
+	}); err != nil {
+		return err
+	}
+
 	writeRowGroup := func(offset, size int64) error {
 		if err := fw.NewRowGroupChecked(); err != nil {
 			return err
 		}
 		for i := 0; i < int(tbl.NumCols()); i++ {
-			if err := fw.WriteColumnChunked(tbl.Column(i).Data(), offset, size); err != nil {
+			if err := fw.writeColumnChunked(tbl.Column(i).Data(), offset, size, true); err != nil {
 				return err
 			}
 		}
@@ -644,6 +724,10 @@ func (fw *FileWriter) closeOnce() {
 // building of writing columns to a file via arrow data without needing to already have
 // a record or table.
 func (fw *FileWriter) WriteColumnChunked(data *arrow.Chunked, offset, size int64) error {
+	return fw.writeColumnChunked(data, offset, size, false)
+}
+
+func (fw *FileWriter) writeColumnChunked(data *arrow.Chunked, offset, size int64, vectorsValidated bool) error {
 	if fw.closed {
 		return fmt.Errorf("invalid write call: FileWriter is already closed")
 	}
@@ -652,19 +736,23 @@ func (fw *FileWriter) WriteColumnChunked(data *arrow.Chunked, offset, size int64
 		return err
 	}
 	fw.colIdx += acw.leafCount
-	return acw.Write(&fw.arrowProps)
+	return acw.Write(&fw.arrowProps, vectorsValidated)
 }
 
 // WriteColumnData writes the entire array to the file as the next columns. Like WriteColumnChunked
 // it is based on the current column of the row group writer allowing progressive building
 // of the file by columns without needing a full record or table to write.
 func (fw *FileWriter) WriteColumnData(data arrow.Array) error {
+	return fw.writeColumnData(data, false)
+}
+
+func (fw *FileWriter) writeColumnData(data arrow.Array, vectorsValidated bool) error {
 	if fw.closed {
 		return fmt.Errorf("invalid write call: FileWriter is already closed")
 	}
 	chunked := arrow.NewChunked(data.DataType(), []arrow.Array{data})
 	defer chunked.Release()
-	return fw.WriteColumnChunked(chunked, 0, int64(data.Len()))
+	return fw.writeColumnChunked(chunked, 0, int64(data.Len()), vectorsValidated)
 }
 
 // FileMetadata returns the current state of the FileMetadata that would be written

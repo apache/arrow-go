@@ -320,6 +320,19 @@ func fieldToNode(name string, field arrow.Field, props *parquet.WriterProperties
 	case arrow.FIXED_SIZE_LIST, arrow.LIST, arrow.LARGE_LIST:
 		elemField := field.Type.(arrow.ListLikeType).ElemField()
 
+		if list, ok := field.Type.(*arrow.FixedSizeListType); ok && arrprops.writeFiniteVector &&
+			list.Len() > 0 && canProbeFiniteVectorElement(elemField.Type) {
+			required := elemField
+			required.Nullable = false
+			element, err := fieldToNode("element", required, props, arrprops)
+			if err != nil {
+				return nil, err
+			}
+			if schema.IsFiniteVectorElement(element) {
+				return schema.FiniteVectorOf(name, element, repType, list.Len(), fieldIDFromMeta(field.Metadata))
+			}
+		}
+
 		child, err := fieldToNode(name, elemField, props, arrprops)
 		if err != nil {
 			return nil, err
@@ -372,6 +385,16 @@ func fieldToNode(name string, field arrow.Field, props *parquet.WriterProperties
 	}
 
 	return schema.NewPrimitiveNodeLogical(name, repType, logicalType, typ, length, fieldIDFromMeta(field.Metadata))
+}
+
+// Dictionaries lose their encoding when converted to a Parquet schema node.
+// Null and nested elements also need to take the ordinary LIST conversion path.
+func canProbeFiniteVectorElement(typ arrow.DataType) bool {
+	for typ.ID() == arrow.EXTENSION {
+		typ = typ.(arrow.ExtensionType).StorageType()
+	}
+	id := typ.ID()
+	return id != arrow.DICTIONARY && id != arrow.NULL && !arrow.IsNested(id)
 }
 
 const fieldIDKey = "PARQUET:field_id"
@@ -978,7 +1001,13 @@ func variantToSchemaField(n *schema.GroupNode, currentLevels file.LevelInfo, ctx
 }
 
 func groupToSchemaField(n *schema.GroupNode, currentLevels file.LevelInfo, ctx *schemaTree, parent, out *SchemaField) error {
-	if n.LogicalType().Equals(schema.NewListLogicalType()) {
+	if vector, ok := n.LogicalType().(schema.FiniteVectorLogicalType); ok {
+		if err := listToSchemaField(n, currentLevels, ctx, parent, out); err != nil {
+			return err
+		}
+		out.Field.Type = arrow.FixedSizeListOfField(vector.NumElements(), *out.Children[0].Field)
+		return nil
+	} else if n.LogicalType().Equals(schema.NewListLogicalType()) {
 		return listToSchemaField(n, currentLevels, ctx, parent, out)
 	} else if n.LogicalType().Equals(schema.MapLogicalType{}) {
 		return mapToSchemaField(n, currentLevels, ctx, parent, out)
@@ -1131,6 +1160,13 @@ func getNestedFactory(origin, inferred arrow.DataType) func(fieldList []arrow.Fi
 				return arrow.LargeListOfField(list[0])
 			}
 		}
+	case arrow.FIXED_SIZE_LIST:
+		size := inferred.(*arrow.FixedSizeListType).Len()
+		if original, ok := origin.(*arrow.FixedSizeListType); ok && original.Len() == size {
+			return func(list []arrow.Field) arrow.DataType {
+				return arrow.FixedSizeListOfField(size, list[0])
+			}
+		}
 	case arrow.MAP:
 		if origin.ID() == arrow.MAP {
 			keysSorted := origin.(*arrow.MapType).KeysSorted
@@ -1158,7 +1194,7 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 			return
 		}
 
-		if modified && !arrow.TypeEqual(extType, inferred.Field.Type) {
+		if !arrow.TypeEqual(extType, inferred.Field.Type) {
 			// The inferred type may itself be an extension (e.g. recovered from
 			// a Parquet logical type); compare storage types in that case and
 			// let the stored schema win.
@@ -1167,12 +1203,13 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 				inf.ExtensionName() == extType.ExtensionName() {
 				inferredStorage = inf.StorageType()
 			}
-			if !arrow.TypeEqual(extType.StorageType(), inferredStorage) {
+			if arrow.TypeEqual(extType.StorageType(), inferredStorage) {
+				inferred.Field.Type = extType
+				modified = true
+			} else if modified {
 				return modified, fmt.Errorf("%w: mismatch storage type '%s' for extension type '%s'",
 					arrow.ErrInvalid, inferred.Field.Type, extType)
 			}
-
-			inferred.Field.Type = extType
 		}
 	case arrow.SPARSE_UNION, arrow.DENSE_UNION:
 		err = errors.New("unimplemented type")
@@ -1216,11 +1253,17 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 			// Parquet has no sorted keys flag, so the inferred map never has it.
 			modified = modified || m.KeysSorted
 		}
-		childModified, err := applyOriginalMetadata(arrow.Field{Type: origin.Type.(arrow.ListLikeType).Elem()}, &inferred.Children[0])
+		originalElement := origin.Type.(arrow.ListLikeType).ElemField()
+		childModified, err := applyOriginalMetadata(originalElement, &inferred.Children[0])
 		if err != nil {
 			return modified, err
 		}
 		modified = modified || childModified
+		if inferred.Field.Type.ID() == arrow.FIXED_SIZE_LIST &&
+			originalElement.Nullable && !inferred.Children[0].Field.Nullable {
+			inferred.Children[0].Field.Nullable = true
+			modified = true
+		}
 		if modified {
 			inferred.Field.Type = factory([]arrow.Field{*inferred.Children[0].Field})
 		}

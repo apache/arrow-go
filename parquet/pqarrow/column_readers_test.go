@@ -268,57 +268,103 @@ func TestBuildFixedSizeListArrayConcatenatesSpecializedChildren(t *testing.T) {
 	})
 }
 
-func TestBuildFixedSizeListArrayDirectChildren(t *testing.T) {
+func TestFixedSizeListPaddingKeepsDictionary(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
 
-	const (
-		length   = 2048
-		listSize = 2
-	)
-	validityBytes := make([]byte, bitutil.BytesForBits(length))
-	offsets := make([]int32, length+1)
-	validCount := 0
-	for i := 0; i < length; i++ {
-		offsets[i] = int32(validCount * listSize)
-		if i%2 == 0 {
-			bitutil.SetBit(validityBytes, i)
-			validCount++
-		}
-	}
-	offsets[length] = int32(validCount * listSize)
-
-	builder := array.NewInt32Builder(mem)
-	values := make([]int32, validCount*listSize)
-	for i := range values {
-		values[i] = int32(i)
-	}
-	builder.AppendValues(values, nil)
-	item := builder.NewArray()
-	builder.Release()
+	dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
+	item, err := array.DictArrayFromJSON(mem, dictType, `[0, 1]`, `["one", "two"]`)
+	require.NoError(t, err)
 	defer item.Release()
 
-	validity := memory.NewBufferBytes(validityBytes)
-	defer validity.Release()
-	listType := arrow.FixedSizeListOf(listSize, arrow.PrimitiveTypes.Int32)
-	field := arrow.Field{Type: listType, Nullable: true}
-	lr := &listReader{rctx: &readerCtx{mem: mem}, field: &field}
+	padding := makeValidListPadding(mem, item, 3).(*array.Dictionary)
+	defer padding.Release()
+	require.Same(t, item.Data().Dictionary(), padding.Data().Dictionary())
+	require.Zero(t, padding.NullN())
+	for i := range padding.Len() {
+		require.Equal(t, 0, padding.GetValueIndex(i))
+	}
+}
 
-	out, err := lr.buildFixedSizeListArray(length, offsets, validity, length/2, item)
-	require.NoError(t, err)
-	defer out.Release()
+func TestBuildFixedSizeListArrayDirectChildren(t *testing.T) {
+	const listSize = 2
+	for _, tc := range []struct {
+		name         string
+		length       int
+		nullableElem bool
+		allNull      bool
+	}{
+		{name: "concatenate required elements", length: 4},
+		{name: "take required elements", length: 2048},
+		{name: "take nullable elements", length: 2048, nullableElem: true},
+		{name: "all null lists with required elements", length: 4, allNull: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
 
-	list := out.Chunk(0).(*array.FixedSizeList)
-	valuesArray := list.ListValues().(*array.Int32)
-	require.Equal(t, length*listSize, valuesArray.Len())
-	for i := 0; i < length; i++ {
-		if i%2 == 0 {
-			assert.True(t, list.IsValid(i))
-			assert.Equal(t, int32((i/2)*listSize), valuesArray.Value(i*listSize))
-		} else {
-			assert.True(t, list.IsNull(i))
-			assert.True(t, valuesArray.IsNull(i*listSize))
-		}
+			validityBytes := make([]byte, bitutil.BytesForBits(int64(tc.length)))
+			offsets := make([]int32, tc.length+1)
+			validCount := 0
+			for i := range tc.length {
+				offsets[i] = int32(validCount * listSize)
+				if !tc.allNull && i%2 == 0 {
+					bitutil.SetBit(validityBytes, i)
+					validCount++
+				}
+			}
+			offsets[tc.length] = int32(validCount * listSize)
+
+			builder := array.NewInt32Builder(mem)
+			defer builder.Release()
+			values := make([]int32, validCount*listSize)
+			for i := range values {
+				values[i] = int32(i + 1)
+			}
+			builder.AppendValues(values, nil)
+			item := builder.NewArray()
+			defer item.Release()
+
+			validity := memory.NewBufferBytes(validityBytes)
+			defer validity.Release()
+			listType := arrow.FixedSizeListOfField(listSize, arrow.Field{
+				Name: "element", Type: arrow.PrimitiveTypes.Int32, Nullable: tc.nullableElem,
+			})
+			field := arrow.Field{Type: listType, Nullable: true}
+			lr := &listReader{rctx: &readerCtx{mem: mem}, field: &field}
+
+			nullCount := tc.length - validCount
+			out, err := lr.buildFixedSizeListArray(tc.length, offsets, validity, int64(nullCount), item)
+			require.NoError(t, err)
+			defer out.Release()
+
+			list := out.Chunk(0).(*array.FixedSizeList)
+			child := list.ListValues().(*array.Int32)
+			require.Equal(t, tc.length*listSize, child.Len())
+			require.Equal(t, nullCount, list.NullN())
+			if tc.nullableElem {
+				require.Equal(t, nullCount*listSize, child.NullN())
+			} else {
+				require.Zero(t, child.NullN())
+				require.Nil(t, child.Data().Buffers()[0])
+			}
+			for i := range tc.length {
+				start := i * listSize
+				if !tc.allNull && i%2 == 0 {
+					require.True(t, list.IsValid(i))
+					require.Equal(t, values[offsets[i]:offsets[i+1]], child.Int32Values()[start:start+listSize])
+				} else {
+					require.True(t, list.IsNull(i))
+					for j := range listSize {
+						if tc.nullableElem {
+							require.True(t, child.IsNull(start+j))
+						} else {
+							require.Zero(t, child.Value(start+j))
+						}
+					}
+				}
+			}
+		})
 	}
 }
 
