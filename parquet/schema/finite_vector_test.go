@@ -35,17 +35,15 @@ func TestFiniteVectorSchema(t *testing.T) {
 	list, err := NewGroupNode("list", parquet.Repetitions.Repeated, FieldList{element}, -1)
 	require.NoError(t, err)
 
-	for _, annotation := range []LogicalType{logical, &logical} {
-		_, err = NewGroupNodeLogical("v", parquet.Repetitions.Repeated, FieldList{list}, annotation, -1)
-		require.Error(t, err)
+	_, err = NewGroupNodeLogical("v", parquet.Repetitions.Repeated, FieldList{list}, logical, -1)
+	require.ErrorContains(t, err, "must be a required or optional group")
+	require.Nil(t, list.Parent(), "a rejected group must not become the child's parent")
+
+	for _, annotation := range []*FiniteVectorLogicalType{&logical, nil} {
+		_, err = NewGroupNodeLogical("v", parquet.Repetitions.Optional, FieldList{list}, annotation, -1)
+		require.ErrorContains(t, err, "requires a FiniteVectorLogicalType value")
 		require.Nil(t, list.Parent(), "a rejected group must not become the child's parent")
 	}
-	_, err = NewGroupNodeLogical("v", parquet.Repetitions.Optional, FieldList{list}, (*FiniteVectorLogicalType)(nil), -1)
-	require.Error(t, err)
-
-	pointerVector, err := NewGroupNodeLogical("v", parquet.Repetitions.Optional, FieldList{list}, &logical, -1)
-	require.NoError(t, err)
-	require.Equal(t, logical, pointerVector.LogicalType())
 
 	inputElement := NewFloat32Node("value", parquet.Repetitions.Required, 10)
 	vector, err := FiniteVectorOf("v", inputElement, parquet.Repetitions.Optional, 3, 11)
