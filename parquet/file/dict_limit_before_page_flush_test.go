@@ -281,9 +281,7 @@ func TestDictLimitBeforePageFlushUniqueColumns(t *testing.T) {
 			const n, width = 10000, 16
 			vals, rawBuf := makeUniqueFLBAs(n, width)
 			node := schema.NewFixedLenByteArrayNode("col", parquet.Repetitions.Required, width, -1)
-			// DictFixedLenByteArrayEncoder does not implement PutArrow, so the Arrow
-			// path runs on the PLAIN encoder through commitWriteAndCheckLimits.
-			rdr, chunk := writeSingleColumn(t, mem, node, makeProps(mem, !useArrow), false, func(cw file.ColumnChunkWriter) error {
+			rdr, chunk := writeSingleColumn(t, mem, node, makeProps(mem, true), false, func(cw file.ColumnChunkWriter) error {
 				fcw := cw.(*file.FixedLenByteArrayColumnChunkWriter)
 				if useArrow {
 					_, err := fcw.WriteBatchArrow(rawBuf, nil, nil)
@@ -522,7 +520,7 @@ func TestDictLimitBeforePageFlushSpaced(t *testing.T) {
 			}
 
 			node := schema.NewFixedLenByteArrayNode("col", parquet.Repetitions.Optional, width, -1)
-			rdr, chunk := writeSingleColumn(t, mem, node, makeProps(mem, !useArrow), false, func(cw file.ColumnChunkWriter) error {
+			rdr, chunk := writeSingleColumn(t, mem, node, makeProps(mem, true), false, func(cw file.ColumnChunkWriter) error {
 				fcw := cw.(*file.FixedLenByteArrayColumnChunkWriter)
 				if useArrow {
 					_, err := fcw.WriteBatchSpacedArrow(rawBuf, defLevels, nil, validBits, 0)

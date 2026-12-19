@@ -82,6 +82,12 @@ type ArraySpan struct {
 	Offset  int64
 	Buffers [3]BufferSpan
 
+	// ExtraBuffers holds the remaining buffers of a variadic layout.
+	// Binary and string view data starts at Buffers[2] and continues here.
+	// Kernels must honor each view's buffer index: the executor does not
+	// coalesce data buffers. Copying Buffers alone drops the remaining data.
+	ExtraBuffers []BufferSpan
+
 	// Scratch is a holding spot for things such as
 	// offsets or union type codes when converting from scalars
 	Scratch [2]uint64
@@ -96,9 +102,12 @@ func (a *ArraySpan) Release() {
 	for _, c := range a.Children {
 		c.Release()
 	}
+	a.releaseBuffers()
+}
 
-	for _, b := range a.Buffers {
-		if b.SelfAlloc {
+func (a *ArraySpan) releaseBuffers() {
+	for i := 0; i < len(a.Buffers)+len(a.ExtraBuffers); i++ {
+		if b := a.buffer(i); b.SelfAlloc && b.Owner != nil {
 			b.Owner.Release()
 		}
 	}
@@ -130,29 +139,27 @@ func (a *ArraySpan) UpdateNullCount() int64 {
 // we will always place as the first (and only) child if it exists.
 func (a *ArraySpan) Dictionary() *ArraySpan { return &a.Children[0] }
 
-// NumBuffers returns the number of expected buffers for this type
-func (a *ArraySpan) NumBuffers() int { return getNumBuffers(a.Type) }
+// NumBuffers returns the number of buffer slots in this span, including
+// ExtraBuffers. Spans of the same view type can have different counts.
+func (a *ArraySpan) NumBuffers() int { return getNumBuffers(a.Type) + len(a.ExtraBuffers) }
+
+func (a *ArraySpan) buffer(idx int) *BufferSpan {
+	if idx < len(a.Buffers) {
+		return &a.Buffers[idx]
+	}
+	return &a.ExtraBuffers[idx-len(a.Buffers)]
+}
 
 // MakeData generates an arrow.ArrayData object for this ArraySpan,
 // properly updating the buffer ref count if necessary.
 func (a *ArraySpan) MakeData() arrow.ArrayData {
-	var bufs [3]*memory.Buffer
+	bufs := make([]*memory.Buffer, a.NumBuffers())
 	for i := range bufs {
-		b := a.GetBuffer(i)
-		bufs[i] = b
-		if b != nil && a.Buffers[i].SelfAlloc {
-			// if this buffer is just a pointer to another existing buffer
-			// then we never bumped the refcount for that buffer.
-			// As a result, we won't call release here so that the call
-			// to array.NewData properly updates the ref counts of the buffers.
-			// If instead this buffer was allocated during calculation
-			// (such as during prealloc or by a kernel itself)
-			// then we need to release after we create the ArrayData so that it
-			// maintains the correct refcount of 1, giving the resulting
-			// ArrayData object ownership of this buffer.
-			defer b.Release()
-		}
+		bufs[i] = a.GetBuffer(i)
 	}
+	// NewData retains each buffer. Transfer our owned references to the
+	// result without deferring a separate Release for every view buffer.
+	defer a.releaseBuffers()
 
 	var (
 		nulls    = int(atomic.LoadInt64(&a.Nulls))
@@ -177,7 +184,7 @@ func (a *ArraySpan) MakeData() arrow.ArrayData {
 	}
 
 	if dt.ID() == arrow.DICTIONARY {
-		result := array.NewData(a.Type, length, bufs[:a.NumBuffers()], nil, nulls, off)
+		result := array.NewData(a.Type, length, bufs, nil, nulls, off)
 		dict := a.Dictionary().MakeData()
 		defer dict.Release()
 		result.SetDictionary(dict)
@@ -198,14 +205,13 @@ func (a *ArraySpan) MakeData() arrow.ArrayData {
 			children[i] = d
 		}
 	}
-	nbufs := a.NumBuffers()
-	if (dt.ID() == arrow.BINARY_VIEW || dt.ID() == arrow.STRING_VIEW) && bufs[2] == nil {
+	if len(bufs) == 3 && (dt.ID() == arrow.BINARY_VIEW || dt.ID() == arrow.STRING_VIEW) && bufs[2] == nil {
 		// A view array whose values are all inline has no data buffer, and
 		// consumers such as array.Concatenate expect each data buffer to be
 		// non-nil.
-		nbufs = 2
+		bufs = bufs[:2]
 	}
-	return array.NewData(a.Type, length, bufs[:nbufs], children, nulls, off)
+	return array.NewData(a.Type, length, bufs, children, nulls, off)
 }
 
 // MakeArray is a convenience function for calling array.MakeFromData(a.MakeData())
@@ -244,7 +250,7 @@ func (a *ArraySpan) SetSlice(off, length int64) {
 // to wrap it as a memory.Buffer. Can also return nil if there is no
 // buffer in this index.
 func (a *ArraySpan) GetBuffer(idx int) *memory.Buffer {
-	buf := a.Buffers[idx]
+	buf := a.buffer(idx)
 	switch {
 	case buf.Owner != nil:
 		return buf.Owner
@@ -273,6 +279,7 @@ func (a *ArraySpan) FillFromScalar(val scalar.Scalar) {
 		falseBit byte = 0x00
 	)
 
+	a.ExtraBuffers = nil
 	a.Type = val.DataType()
 	a.Len = 1
 	typeID := a.Type.ID()
@@ -482,54 +489,7 @@ func (a *ArraySpan) SetDictionary(span *ArraySpan) {
 // ArrayData can be released without negatively affecting this
 // ArraySpan
 func (a *ArraySpan) TakeOwnership(data arrow.ArrayData) {
-	a.Type = data.DataType()
-	a.Len = int64(data.Len())
-	if a.Type.ID() == arrow.NULL {
-		a.Nulls = a.Len
-	} else {
-		a.Nulls = int64(data.NullN())
-	}
-	a.Offset = int64(data.Offset())
-
-	for i, b := range data.Buffers() {
-		if b != nil {
-			a.Buffers[i].WrapBuffer(b)
-			b.Retain()
-		} else {
-			a.Buffers[i].Buf = nil
-			a.Buffers[i].Owner = nil
-			a.Buffers[i].SelfAlloc = false
-		}
-	}
-
-	typeID := a.Type.ID()
-	if a.Buffers[0].Buf == nil {
-		switch typeID {
-		case arrow.NULL, arrow.SPARSE_UNION, arrow.DENSE_UNION:
-		default:
-			// should already be zero, but we make sure
-			a.Nulls = 0
-		}
-	}
-
-	for i := len(data.Buffers()); i < 3; i++ {
-		a.Buffers[i].Buf = nil
-		a.Buffers[i].Owner = nil
-		a.Buffers[i].SelfAlloc = false
-	}
-
-	if typeID == arrow.DICTIONARY {
-		a.ResizeChildren(1)
-		dict := data.Dictionary()
-		if dict != (*array.Data)(nil) {
-			a.Children[0].TakeOwnership(dict)
-		}
-	} else {
-		a.ResizeChildren(len(data.Children()))
-		for i, c := range data.Children() {
-			a.Children[i].TakeOwnership(c)
-		}
-	}
+	a.setMembers(data, true)
 }
 
 // SetMembers populates this ArraySpan from the given ArrayData object.
@@ -537,6 +497,10 @@ func (a *ArraySpan) TakeOwnership(data arrow.ArrayData) {
 // be fully released while this ArraySpan is in use, otherwise any buffers
 // referenced will be released too
 func (a *ArraySpan) SetMembers(data arrow.ArrayData) {
+	a.setMembers(data, false)
+}
+
+func (a *ArraySpan) setMembers(data arrow.ArrayData, takeOwnership bool) {
 	a.Type = data.DataType()
 	a.Len = int64(data.Len())
 	if a.Type.ID() == arrow.NULL {
@@ -546,17 +510,28 @@ func (a *ArraySpan) SetMembers(data arrow.ArrayData) {
 	}
 	a.Offset = int64(data.Offset())
 
-	for i, b := range data.Buffers() {
-		if b != nil {
-			a.Buffers[i].SetBuffer(b)
+	bufs := data.Buffers()
+	a.ExtraBuffers = nil
+	if len(bufs) > len(a.Buffers) {
+		a.ExtraBuffers = make([]BufferSpan, len(bufs)-len(a.Buffers))
+	}
+	for i, b := range bufs {
+		dst := a.buffer(i)
+		if b == nil {
+			*dst = BufferSpan{}
+		} else if takeOwnership {
+			dst.WrapBuffer(b)
+			b.Retain()
 		} else {
-			a.Buffers[i].Buf = nil
-			a.Buffers[i].Owner = nil
-			a.Buffers[i].SelfAlloc = false
+			dst.SetBuffer(b)
 		}
 	}
+	clear(a.Buffers[min(len(bufs), len(a.Buffers)):])
 
 	typeID := a.Type.ID()
+	if typeID == arrow.EXTENSION {
+		typeID = a.Type.(arrow.ExtensionType).StorageType().ID()
+	}
 	if a.Buffers[0].Buf == nil {
 		switch typeID {
 		case arrow.NULL, arrow.SPARSE_UNION, arrow.DENSE_UNION:
@@ -566,26 +541,16 @@ func (a *ArraySpan) SetMembers(data arrow.ArrayData) {
 		}
 	}
 
-	for i := len(data.Buffers()); i < 3; i++ {
-		a.Buffers[i].Buf = nil
-		a.Buffers[i].Owner = nil
-		a.Buffers[i].SelfAlloc = false
-	}
-
 	if typeID == arrow.DICTIONARY {
 		a.ResizeChildren(1)
 		dict := data.Dictionary()
 		if dict != (*array.Data)(nil) {
-			a.Children[0].SetMembers(dict)
+			a.Children[0].setMembers(dict, takeOwnership)
 		}
 	} else {
-		if cap(a.Children) >= len(data.Children()) {
-			a.Children = a.Children[:len(data.Children())]
-		} else {
-			a.Children = make([]ArraySpan, len(data.Children()))
-		}
+		a.ResizeChildren(len(data.Children()))
 		for i, c := range data.Children() {
-			a.Children[i].SetMembers(c)
+			a.Children[i].setMembers(c, takeOwnership)
 		}
 	}
 }
@@ -632,15 +597,9 @@ func getNumBuffers(dt arrow.DataType) int {
 		arrow.DENSE_UNION:
 		return 3
 	case arrow.BINARY_VIEW, arrow.STRING_VIEW:
-		// bitmap + view-header buffer + a single overflow data buffer.
-		// ArraySpan's fixed buffer array limits additional data buffers,
-		// so callers producing multi-buffer views must keep their data
-		// within a single block (the default 32KB allocation in the
-		// builder is sufficient for most use cases).
+		// Validity, headers and the first optional data buffer.
 		return 3
 	case arrow.LIST_VIEW, arrow.LARGE_LIST_VIEW:
-		// validity + offsets + sizes. Unlike the view types above, this
-		// count is exact rather than a cap on variadic data buffers.
 		return 3
 	case arrow.EXTENSION:
 		return getNumBuffers(dt.(arrow.ExtensionType).StorageType())
@@ -652,6 +611,7 @@ func getNumBuffers(dt arrow.DataType) int {
 // FillZeroLength fills an ArraySpan with the appropriate information for
 // a Zero Length Array of the provided type.
 func FillZeroLength(dt arrow.DataType, span *ArraySpan) {
+	span.ExtraBuffers = nil
 	span.Scratch[0], span.Scratch[1] = 0, 0
 	span.Type = dt
 	span.Len = 0

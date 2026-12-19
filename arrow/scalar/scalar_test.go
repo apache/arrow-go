@@ -3562,6 +3562,42 @@ func TestGetScalarIndexOutOfRange(t *testing.T) {
 	assert.ErrorIs(t, err, arrow.ErrIndex)
 }
 
+func TestGetScalarPreservesListType(t *testing.T) {
+	field := arrow.Field{
+		Name:     "score",
+		Type:     arrow.PrimitiveTypes.Int32,
+		Metadata: arrow.MetadataFrom(map[string]string{"unit": "points"}),
+	}
+	m := arrow.MapOfFields(arrow.Field{Type: arrow.BinaryTypes.String}, field)
+	m.KeysSorted = true
+
+	for _, tt := range []struct {
+		dt     arrow.DataType
+		values string
+	}{
+		{arrow.ListOfField(field), `[null, [], [1, 2]]`},
+		{arrow.LargeListOfField(field), `[null, [], [1, 2]]`},
+		{m, `[null, [], [{"key": "a", "value": 1}, {"key": "b", "value": 2}]]`},
+	} {
+		t.Run(tt.dt.Name(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			arr, _, err := array.FromJSON(mem, tt.dt, strings.NewReader(tt.values))
+			require.NoError(t, err)
+			defer arr.Release()
+
+			for i := 0; i < arr.Len(); i++ {
+				got, err := scalar.GetScalar(arr, i)
+				require.NoError(t, err)
+				defer releaseScalar(got)
+				assert.Equal(t, arr.DataType(), got.DataType())
+				assert.NoError(t, got.ValidateFull())
+			}
+		})
+	}
+}
+
 func TestGetScalarSlicedListLike(t *testing.T) {
 	i32 := arrow.PrimitiveTypes.Int32
 	tests := []struct {

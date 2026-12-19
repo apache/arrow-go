@@ -24,8 +24,6 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/parquet"
-	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
-	"github.com/apache/arrow-go/v18/parquet/internal/thrift"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -73,12 +71,15 @@ func assertCausePreserved(t *testing.T, err error) {
 	require.Len(t, unwrapper.Unwrap(), 2)
 }
 
-func TestDeserializeColumnIndexRepanicsRuntimeErrors(t *testing.T) {
-	var serialized bytes.Buffer
-	_, err := thrift.NewThriftSerializer().Serialize(&format.ColumnIndex{}, &serialized, nil)
-	require.NoError(t, err)
-
+// The runtime error comes from a bounds check rather than a nil dereference:
+// recovering a hardware fault can crash the process on some Windows hosts
+// (golang/go#81238).
+func TestRecoverIndexDecodeErrorRepanicsRuntimeErrors(t *testing.T) {
+	var outOfRange []int
+	i := 1
 	assert.Panics(t, func() {
-		deserializeColumnIndex(nil, serialized.Bytes(), nil)
+		var err error
+		defer recoverIndexDecodeError(&err, "invalid column index")
+		_ = outOfRange[i]
 	})
 }

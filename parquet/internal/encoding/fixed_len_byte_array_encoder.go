@@ -203,6 +203,46 @@ func (enc *DictFixedLenByteArrayEncoder) PutSpaced(in []parquet.FixedLenByteArra
 	})
 }
 
+// PutArrow writes fixed-width values already laid out in an Arrow value buffer
+// to a dictionary encoded column.
+func (enc *DictFixedLenByteArrayEncoder) PutArrow(values []byte) {
+	if len(values) == 0 {
+		return
+	}
+	if enc.typeLen <= 0 || len(values)%enc.typeLen != 0 {
+		panic("parquet: Arrow fixed-length values are not aligned to the type length")
+	}
+
+	memo := enc.memo.(BinaryMemoTable)
+	for off := 0; off < len(values); off += enc.typeLen {
+		memoIdx, found, err := memo.InsertOrGet(values[off : off+enc.typeLen])
+		if err != nil {
+			panic(err)
+		}
+		if !found {
+			enc.dictEncodedSize += enc.typeLen
+		}
+		enc.addIndex(memoIdx)
+	}
+	enc.AddRawSize(int64(len(values)))
+}
+
+// PutArrowSpaced writes fixed-width values from an Arrow value buffer to a
+// dictionary encoded column while skipping values whose validity bits are unset.
+func (enc *DictFixedLenByteArrayEncoder) PutArrowSpaced(values []byte, validBits []byte, validBitsOffset int64) {
+	if validBits == nil {
+		enc.PutArrow(values)
+		return
+	}
+	if enc.typeLen <= 0 || len(values)%enc.typeLen != 0 {
+		panic("parquet: Arrow fixed-length values are not aligned to the type length")
+	}
+
+	bitutils.VisitSetBitRunsNoErr(validBits, validBitsOffset, int64(len(values)/enc.typeLen), func(pos, length int64) {
+		enc.PutArrow(values[int(pos)*enc.typeLen : int(pos+length)*enc.typeLen])
+	})
+}
+
 func (enc *DictFixedLenByteArrayEncoder) NormalizeDict(values arrow.Array) (arrow.Array, error) {
 	values.Retain()
 	return values, nil

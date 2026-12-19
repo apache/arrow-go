@@ -610,20 +610,65 @@ func FieldsFromSubstrait(typeList []types.Type, nextName func() string, ext Exte
 		out[i].Name = nextName()
 		out[i].Nullable = IsNullable(t)
 
-		if st, ok := t.(*types.StructType); ok {
-			fields, err := FieldsFromSubstrait(st.Types, nextName, ext)
-			if err != nil {
-				return nil, err
-			}
-			out[i].Type = arrow.StructOf(fields...)
-		} else {
-			out[i].Type, _, err = FromSubstraitType(t, ext)
-			if err != nil {
-				return nil, err
-			}
+		out[i].Type, err = namedTypeFromSubstrait(t, nextName, ext)
+		if err != nil {
+			return nil, err
 		}
 	}
 	return
+}
+
+// namedTypeFromSubstrait converts a substrait type like FromSubstraitType,
+// but it takes the names of the struct fields inside it from nextName. It
+// looks into struct, list and map types in the same depth-first order that
+// Substrait uses for the names of a NamedStruct.
+func namedTypeFromSubstrait(t types.Type, nextName func() string, ext ExtensionIDSet) (arrow.DataType, error) {
+	// A type variation replaces the whole type, as in FromSubstraitType.
+	// Substrait still lists the names inside it, so they are skipped to keep
+	// the names after it in the right place.
+	if t.GetTypeVariationReference() > 0 {
+		if _, dt, ok := ext.DecodeTypeArrow(t.GetTypeVariationReference()); ok {
+			skip := (&types.StructType{Types: []types.Type{t}}).DepthFirstNameCount() - 1
+			for i := 0; i < skip; i++ {
+				nextName()
+			}
+			return dt, nil
+		}
+	}
+
+	switch t := t.(type) {
+	case *types.StructType:
+		fields, err := FieldsFromSubstrait(t.Types, nextName, ext)
+		if err != nil {
+			return nil, err
+		}
+		return arrow.StructOf(fields...), nil
+	case *types.ListType:
+		elem, err := namedTypeFromSubstrait(t.Type, nextName, ext)
+		if err != nil {
+			return nil, err
+		}
+		return arrow.ListOfField(arrow.Field{Name: "item", Type: elem, Nullable: IsNullable(t.Type)}), nil
+	case *types.MapType:
+		key, err := namedTypeFromSubstrait(t.Key, nextName, ext)
+		if err != nil {
+			return nil, err
+		}
+		if IsNullable(t.Key) {
+			return nil, fmt.Errorf("%w: encountered nullable key field when converting to arrow.Map",
+				arrow.ErrInvalid)
+		}
+		value, err := namedTypeFromSubstrait(t.Value, nextName, ext)
+		if err != nil {
+			return nil, err
+		}
+		ret := arrow.MapOf(key, value)
+		ret.SetItemNullable(IsNullable(t.Value))
+		return ret, nil
+	default:
+		dt, _, err := FromSubstraitType(t, ext)
+		return dt, err
+	}
 }
 
 func substraitToArrowTimeUnit(in types.TimePrecision) arrow.TimeUnit {
@@ -919,30 +964,18 @@ func FromSubstraitType(t types.Type, ext ExtensionIDSet) (arrow.DataType, bool, 
 		}
 
 		return arrow.StructOf(fields...), nullable, nil
-	case *types.ListType:
-		elem, elemNullable, err := FromSubstraitType(t.Type, ext)
+	case *types.ListType, *types.MapType:
+		// The struct fields inside get made-up names, as in the StructType
+		// case above.
+		i := 0
+		dt, err := namedTypeFromSubstrait(t, func() string {
+			i++
+			return strconv.Itoa(i)
+		}, ext)
 		if err != nil {
 			return nil, false, err
 		}
-		return arrow.ListOfField(arrow.Field{Name: "item", Type: elem, Nullable: elemNullable}),
-			nullable, nil
-	case *types.MapType:
-		key, keyNullable, err := FromSubstraitType(t.Key, ext)
-		if err != nil {
-			return nil, false, err
-		}
-		if keyNullable {
-			return nil, false, fmt.Errorf("%w: encountered nullable key field when converting to arrow.Map",
-				arrow.ErrInvalid)
-		}
-
-		value, valueNullable, err := FromSubstraitType(t.Value, ext)
-		if err != nil {
-			return nil, false, err
-		}
-		ret := arrow.MapOf(key, value)
-		ret.SetItemNullable(valueNullable)
-		return ret, nullable, nil
+		return dt, nullable, nil
 	case *types.UserDefinedType:
 		anchor := t.TypeReference
 		_, dt, ok := ext.DecodeTypeArrow(anchor)

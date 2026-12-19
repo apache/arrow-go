@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,18 +100,7 @@ func TestVariantExtensionType(t *testing.T) {
 			arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary, Nullable: false},
 			arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
 			arrow.Field{Name: "typed_value", Type: extensions.NewOpaqueType(arrow.Null, "null", "test"), Nullable: true}),
-			"typed_value field must not be null type"},
-		{arrow.StructOf(
-			arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary, Nullable: false},
-			arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
-			arrow.Field{Name: "typed_value", Type: extensions.NewOpaqueType(
-				extensions.NewOpaqueType(arrow.Null, "null", "test"), "null", "test"), Nullable: true}),
-			"typed_value field must not be null type"},
-		{arrow.StructOf(
-			arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary, Nullable: false},
-			arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
-			arrow.Field{Name: "typed_value", Type: extensions.NewOpaqueType(nil, "null", "test"), Nullable: true}),
-			"typed_value field has invalid storage type"},
+			"extension typed_value arrow.opaque is not a valid shredded variant type"},
 		{arrow.StructOf(
 			arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary, Nullable: false},
 			arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
@@ -393,7 +383,102 @@ func TestVariantExtensionBadNestedTypes(t *testing.T) {
 
 			_, err := extensions.NewVariantType(storage)
 			assert.Error(t, err)
-			assert.ErrorContains(t, err, "typed_value field must be a valid nested type, got "+tt.dt.String())
+			assert.ErrorContains(t, err, "typed_value field must be a valid nested type")
+		})
+	}
+}
+
+func TestShreddedVariantRejectsDictionaryTypedValue(t *testing.T) {
+	dict := &arrow.DictionaryType{
+		IndexType: arrow.PrimitiveTypes.Uint8,
+		ValueType: arrow.BinaryTypes.Binary,
+	}
+	typed := func(dt arrow.DataType) arrow.Field {
+		return arrow.Field{Name: "typed_value", Type: dt, Nullable: true}
+	}
+	for _, tc := range []struct {
+		name string
+		dt   arrow.DataType
+	}{
+		{"root", dict},
+		{"object field", arrow.StructOf(arrow.Field{Name: "child", Type: arrow.StructOf(typed(dict))})},
+		{"list element", arrow.ListOfNonNullable(arrow.StructOf(typed(dict)))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := arrow.StructOf(
+				arrow.Field{Name: "metadata", Type: dict},
+				arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
+				typed(tc.dt),
+			)
+			_, err := extensions.NewVariantType(storage)
+			require.ErrorIs(t, err, arrow.ErrInvalid)
+			require.ErrorContains(t, err, "dictionary typed_value is not a valid shredded variant type")
+		})
+	}
+}
+
+func TestShreddedVariantExtensionTypedValue(t *testing.T) {
+	pair := func(dt arrow.DataType) *arrow.StructType {
+		return arrow.StructOf(arrow.Field{Name: "typed_value", Type: dt, Nullable: true})
+	}
+	storage := func(dt arrow.DataType) *arrow.StructType {
+		return arrow.StructOf(
+			arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary},
+			arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
+			arrow.Field{Name: "typed_value", Type: dt, Nullable: true},
+		)
+	}
+	positions := func(dt arrow.DataType) []struct {
+		name string
+		dt   arrow.DataType
+	} {
+		return []struct {
+			name string
+			dt   arrow.DataType
+		}{
+			{"root", dt},
+			{"object field", arrow.StructOf(arrow.Field{Name: "child", Type: pair(dt)})},
+			{"list element", arrow.ListOfNonNullable(pair(dt))},
+		}
+	}
+
+	t.Run("uuid", func(t *testing.T) {
+		for _, pos := range positions(extensions.NewUUIDType()) {
+			t.Run(pos.name, func(t *testing.T) {
+				_, err := extensions.NewVariantType(storage(pos.dt))
+				require.NoError(t, err)
+			})
+		}
+	})
+
+	jsonType, err := extensions.NewJSONType(arrow.BinaryTypes.String)
+	require.NoError(t, err)
+	// The storage refers back to the extension itself.
+	recursive := extensions.NewOpaqueType(nil, "recursive", "test")
+	recursive.Storage = arrow.ListOfNonNullable(pair(recursive))
+
+	for _, tc := range []struct {
+		name    string
+		dt      arrow.DataType
+		extName string
+	}{
+		{"opaque", extensions.NewOpaqueType(arrow.PrimitiveTypes.Int32, "test", "test"), "arrow.opaque"},
+		{"opaque wrapping opaque", extensions.NewOpaqueType(
+			extensions.NewOpaqueType(arrow.PrimitiveTypes.Int32, "test", "test"), "test", "test"), "arrow.opaque"},
+		{"opaque without storage", extensions.NewOpaqueType(nil, "test", "test"), "arrow.opaque"},
+		{"self-referential opaque", recursive, "arrow.opaque"},
+		{"bool8", extensions.NewBool8Type(), "arrow.bool8"},
+		{"json", jsonType, "arrow.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, pos := range positions(tc.dt) {
+				t.Run(pos.name, func(t *testing.T) {
+					_, err := extensions.NewVariantType(storage(pos.dt))
+					require.ErrorIs(t, err, arrow.ErrInvalid)
+					require.ErrorContains(t, err, "extension typed_value "+tc.extName+" is not a valid shredded variant type")
+				})
+			}
+			assert.Nil(t, extensions.NewShreddedVariantType(tc.dt))
 		})
 	}
 }
@@ -481,6 +566,12 @@ func TestShreddedPrimitiveVariant(t *testing.T) {
 	valueBldr.AppendNull()
 	typedValueBldr.Append(100)
 
+	// Even an empty residual conflicts with a typed primitive if it is present.
+	bldr.Append(true)
+	metaBldr.Append(variant.EmptyMetadataBytes[:])
+	valueBldr.AppendEmptyValue()
+	typedValueBldr.Append(100)
+
 	arr := bldr.NewArray()
 	defer arr.Release()
 
@@ -492,7 +583,7 @@ func TestShreddedPrimitiveVariant(t *testing.T) {
 	variantArr := array.NewExtensionArrayWithStorage(vt, arr)
 	defer variantArr.Release()
 
-	assert.Equal(t, 4, variantArr.Len())
+	assert.Equal(t, 5, variantArr.Len())
 	assert.IsType(t, &extensions.VariantArray{}, variantArr)
 	varr := variantArr.(*extensions.VariantArray)
 
@@ -519,6 +610,288 @@ func TestShreddedPrimitiveVariant(t *testing.T) {
 	// converting to variant will use the smallest integer type
 	assert.Equal(t, variant.Int8, v.Type())
 	assert.EqualValues(t, 100, v.Value())
+
+	_, err = varr.Value(4)
+	require.ErrorContains(t, err, "conflicting value and typed_value")
+}
+
+func TestShreddedVariantPhysicalNull(t *testing.T) {
+	vt := extensions.NewShreddedVariantType(arrow.PrimitiveTypes.Int64)
+	bldr := array.NewStructBuilder(memory.DefaultAllocator, vt.StorageType().(*arrow.StructType))
+	defer bldr.Release()
+
+	// Give both rows the same child values and vary only the parent validity.
+	bldr.AppendValues([]bool{false, true})
+	meta := bldr.FieldBuilder(0).(*array.BinaryBuilder)
+	residual := bldr.FieldBuilder(1).(*array.BinaryBuilder)
+	typed := bldr.FieldBuilder(2).(*array.Int64Builder)
+	for range 2 {
+		meta.Append(variant.EmptyMetadataBytes[:])
+		residual.AppendEmptyValue()
+		typed.AppendNull()
+	}
+
+	storage := bldr.NewArray()
+	defer storage.Release()
+	arr := array.NewExtensionArrayWithStorage(vt, storage).(*extensions.VariantArray)
+	defer arr.Release()
+
+	v, err := arr.Value(0)
+	require.NoError(t, err)
+	assert.Equal(t, variant.NullValue, v)
+
+	nullOnly := array.NewSlice(arr, 0, 1).(*extensions.VariantArray)
+	defer nullOnly.Release()
+	values, err := nullOnly.Values()
+	require.NoError(t, err)
+	assert.Equal(t, []variant.Value{variant.NullValue}, values)
+
+	_, err = arr.Value(1)
+	require.ErrorContains(t, err, "invalid variant value: empty")
+}
+
+func TestShreddedVariantResidualValidation(t *testing.T) {
+	longString := strings.Repeat("a", 64)
+	binaryValue := []byte{1, 2, 3}
+	shortEncoded, err := variant.Encode("abc")
+	require.NoError(t, err)
+	longEncoded, err := variant.Encode(longString)
+	require.NoError(t, err)
+	binaryEncoded, err := variant.Encode(binaryValue)
+	require.NoError(t, err)
+	tests := []struct {
+		name         string
+		value        any
+		encoded      []byte
+		truncateTo   int
+		nested       bool
+		typedList    bool
+		nullResidual bool
+		wantErr      string
+	}{
+		{name: "valid residual", value: longString, encoded: longEncoded},
+		{name: "short string data", encoded: shortEncoded, truncateTo: 3, wantErr: "short string requires 4 bytes, got 3"},
+		{name: "long string length", encoded: longEncoded, truncateTo: 4, wantErr: "String length prefix requires 5 bytes, got 4"},
+		{name: "long string data", encoded: longEncoded, truncateTo: 68, wantErr: "String data requires 64 bytes, got 63"},
+		{name: "binary length", encoded: binaryEncoded, truncateTo: 4, wantErr: "Binary length prefix requires 5 bytes, got 4"},
+		{name: "binary data", encoded: binaryEncoded, truncateTo: 7, wantErr: "Binary data requires 3 bytes, got 2"},
+		{name: "nested binary data", encoded: binaryEncoded, truncateTo: 7, nested: true, wantErr: "Binary data requires 3 bytes, got 2"},
+		{name: "empty residual", wantErr: "invalid variant value: empty"},
+		{name: "empty list element residual", nested: true, wantErr: "invalid variant value: empty"},
+		{name: "null residual with backing bytes", encoded: []byte{0xfc}, nullResidual: true},
+		{name: "typed list with malformed residual", encoded: []byte{0xfc}, typedList: true, wantErr: "conflicting value and typed_value"},
+		{name: "typed list with empty residual", typedList: true, wantErr: "conflicting value and typed_value"},
+	}
+
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	vt := extensions.NewShreddedVariantType(arrow.ListOf(arrow.BinaryTypes.String))
+	bldr := array.NewStructBuilder(mem, vt.StorageType().(*arrow.StructType))
+	defer bldr.Release()
+
+	metaBldr := bldr.FieldBuilder(0).(*array.BinaryBuilder)
+	valueBldr := bldr.FieldBuilder(1).(*array.BinaryBuilder)
+	listBldr := bldr.FieldBuilder(2).(*array.ListBuilder)
+	elemBldr := listBldr.ValueBuilder().(*array.StructBuilder)
+	elemValueBldr := elemBldr.FieldBuilder(0).(*array.BinaryBuilder)
+	elemTypedBldr := elemBldr.FieldBuilder(1).(*array.StringBuilder)
+
+	for _, tc := range tests {
+		encoded := tc.encoded
+		if tc.truncateTo != 0 {
+			encoded = encoded[:tc.truncateTo]
+		}
+
+		bldr.Append(true)
+		metaBldr.Append(variant.EmptyMetadataBytes[:])
+		if tc.nested {
+			valueBldr.AppendNull()
+			listBldr.Append(true)
+			elemBldr.Append(true)
+			elemValueBldr.Append(encoded)
+			elemTypedBldr.AppendNull()
+		} else {
+			valueBldr.AppendValues([][]byte{encoded}, []bool{!tc.nullResidual})
+			listBldr.Append(tc.typedList)
+		}
+	}
+
+	storage := bldr.NewArray()
+	defer storage.Release()
+	arr := array.NewExtensionArrayWithStorage(vt, storage).(*extensions.VariantArray)
+	defer arr.Release()
+
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v, err := arr.Value(i)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.value, v.Value())
+			assert.Equal(t, tc.nullResidual, arr.IsNull(i))
+		})
+	}
+}
+
+func TestShreddedVariantRejectsDuplicateShreddedFields(t *testing.T) {
+	field := arrow.StructOf(arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary})
+	duplicate := arrow.StructOf(
+		arrow.Field{Name: "x", Type: field},
+		arrow.Field{Name: "x", Type: field},
+	)
+	wrap := func(dt arrow.DataType) *arrow.StructType {
+		return arrow.StructOf(arrow.Field{Name: "typed_value", Type: dt, Nullable: true})
+	}
+	for _, tc := range []struct {
+		name string
+		dt   arrow.DataType
+	}{
+		{"root object", duplicate},
+		{"nested object", arrow.StructOf(arrow.Field{Name: "child", Type: wrap(duplicate)})},
+		{"list element", arrow.ListOfNonNullable(wrap(duplicate))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := arrow.StructOf(
+				arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary},
+				arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
+				arrow.Field{Name: "typed_value", Type: tc.dt, Nullable: true},
+			)
+			_, err := extensions.NewVariantType(storage)
+			require.ErrorIs(t, err, arrow.ErrInvalid)
+			require.ErrorContains(t, err, `duplicate shredded object field "x"`)
+		})
+	}
+
+	require.Nil(t, extensions.NewShreddedVariantType(arrow.StructOf(
+		arrow.Field{Name: "x", Type: arrow.BinaryTypes.String},
+		arrow.Field{Name: "x", Type: arrow.BinaryTypes.String},
+	)))
+}
+
+func TestShreddedVariantRejectsDuplicateFieldsInChildData(t *testing.T) {
+	vt := extensions.NewShreddedVariantType(arrow.StructOf(
+		arrow.Field{Name: "x", Type: arrow.BinaryTypes.String},
+		arrow.Field{Name: "y", Type: arrow.BinaryTypes.String},
+	))
+	bldr := extensions.NewVariantBuilder(memory.DefaultAllocator, vt)
+	defer bldr.Release()
+	require.NoError(t, bldr.UnmarshalJSON([]byte(`[{"x":"first","y":"second"}]`)))
+	valid := bldr.NewArray().(*extensions.VariantArray)
+	defer valid.Release()
+
+	// Keep the extension schema valid but give the actual typed_value child
+	// duplicate names through the low-level data constructor.
+	typed := valid.Shredded().Data()
+	objectType := typed.DataType().(*arrow.StructType)
+	first, second := objectType.Field(0), objectType.Field(1)
+	second.Name = first.Name
+	duplicate := array.NewData(arrow.StructOf(first, second), typed.Len(), typed.Buffers(), typed.Children(), typed.NullN(), typed.Offset())
+	defer duplicate.Release()
+
+	data := valid.Data()
+	children := []arrow.ArrayData{data.Children()[0], data.Children()[1], duplicate}
+	bad := array.NewData(vt, data.Len(), data.Buffers(), children, data.NullN(), data.Offset())
+	defer bad.Release()
+	arr := array.NewExtensionData(bad).(*extensions.VariantArray)
+	defer arr.Release()
+
+	_, err := arr.Value(0)
+	require.ErrorIs(t, err, arrow.ErrInvalid)
+	require.ErrorContains(t, err, `duplicate shredded object field "x"`)
+}
+
+func TestShreddedVariantDuplicateFieldValidation(t *testing.T) {
+	field := arrow.StructOf(
+		arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
+		arrow.Field{Name: "typed_value", Type: arrow.BinaryTypes.String, Nullable: true})
+	s := arrow.StructOf(
+		arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary},
+		arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
+		arrow.Field{Name: "typed_value", Type: arrow.StructOf(
+			arrow.Field{Name: "x", Type: field},
+			arrow.Field{Name: "y", Type: field},
+		), Nullable: true})
+	vt, err := extensions.NewVariantType(s)
+	require.NoError(t, err)
+
+	var encoded variant.Builder
+	encoded.AddKey("x")
+	start := encoded.Offset()
+	fields := []variant.FieldEntry{encoded.NextField(start, "y")}
+	require.NoError(t, encoded.AppendString("override"))
+	require.NoError(t, encoded.FinishObject(start, fields))
+	residual, err := encoded.Build()
+	require.NoError(t, err)
+
+	bldr := array.NewStructBuilder(memory.DefaultAllocator, s)
+	defer bldr.Release()
+	meta := bldr.FieldBuilder(0).(*array.BinaryBuilder)
+	value := bldr.FieldBuilder(1).(*array.BinaryBuilder)
+	typed := bldr.FieldBuilder(2).(*array.StructBuilder)
+	x := typed.FieldBuilder(0).(*array.StructBuilder)
+	y := typed.FieldBuilder(1).(*array.StructBuilder)
+
+	tests := []struct {
+		name        string
+		fieldValue  []byte
+		fieldNull   bool
+		emptyObject bool
+		wantErr     string
+	}{
+		{name: "invalid field residual", fieldValue: []byte{0xfc}, wantErr: "unknown primitive type"},
+		{name: "empty field residual", wantErr: "invalid variant value: empty"},
+		{name: "empty object residual", fieldValue: variant.NullValue.Bytes(), emptyObject: true, wantErr: "invalid variant value: empty"},
+		{name: "explicit null field", fieldValue: variant.NullValue.Bytes()},
+		{name: "missing field with null residual backing", fieldValue: []byte{0xfc}, fieldNull: true},
+	}
+	for _, tc := range tests {
+		bldr.Append(true)
+		meta.Append(residual.Metadata().Bytes())
+		if tc.emptyObject {
+			value.AppendEmptyValue()
+		} else {
+			value.Append(residual.Bytes())
+		}
+		typed.Append(true)
+		x.Append(true)
+		x.FieldBuilder(0).(*array.BinaryBuilder).AppendValues([][]byte{tc.fieldValue}, []bool{!tc.fieldNull})
+		x.FieldBuilder(1).(*array.StringBuilder).AppendNull()
+		y.Append(true)
+		y.FieldBuilder(0).(*array.BinaryBuilder).AppendNull()
+		y.FieldBuilder(1).(*array.StringBuilder).Append("original")
+	}
+
+	storage := bldr.NewArray()
+	defer storage.Release()
+	arr := array.NewExtensionArrayWithStorage(vt, storage).(*extensions.VariantArray)
+	defer arr.Release()
+
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v, err := arr.Value(i)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+
+			require.NoError(t, err)
+			obj := v.Value().(variant.ObjectValue)
+			y, err := obj.ValueByKey("y")
+			require.NoError(t, err)
+			assert.Equal(t, "override", y.Value.Value())
+
+			x, err := obj.ValueByKey("x")
+			if tc.fieldNull {
+				require.ErrorIs(t, err, arrow.ErrNotFound)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, variant.Null, x.Value.Type())
+			}
+		})
+	}
 }
 
 func TestShreddedArrayVariant(t *testing.T) {
@@ -541,10 +914,10 @@ func TestShreddedArrayVariant(t *testing.T) {
 	typedValueElemTypedValueBldr := typedValueElemBldr.FieldBuilder(1).(*array.StringBuilder)
 
 	// we'll create a shredded column of the following list:
-	// ["comedy", "drama"], ["horror", null], ["comedy", "drama", "romance"], null
+	// ["comedy", "drama"], ["horror", null, null], ["comedy", "drama", "romance"], null
 	bldr.Append(true)
 	metaBldr.Append(variant.EmptyMetadataBytes[:])
-	valueBldr.AppendNull()
+	valueBldr.AppendValues([][]byte{{0xfc}}, []bool{false})
 	typedValueBldr.Append(true)
 	typedValueElemBldr.Append(true)
 	typedValueElemValueBldr.AppendNull()
@@ -562,6 +935,9 @@ func TestShreddedArrayVariant(t *testing.T) {
 	typedValueElemTypedValueBldr.Append("horror")
 	typedValueElemBldr.Append(true)
 	typedValueElemValueBldr.Append(variant.NullValue.Bytes())
+	typedValueElemTypedValueBldr.AppendNull()
+	typedValueElemBldr.Append(true)
+	typedValueElemValueBldr.AppendValues([][]byte{{0xfc}}, []bool{false})
 	typedValueElemTypedValueBldr.AppendNull()
 
 	bldr.Append(true)
@@ -593,11 +969,11 @@ func TestShreddedArrayVariant(t *testing.T) {
 	assert.IsType(t, &extensions.VariantArray{}, variantArr)
 
 	varr := variantArr.(*extensions.VariantArray)
-	assert.Equal(t, `VariantArray[["comedy","drama"] ["horror",null] ["comedy","drama","romance"] (null)]`, varr.String())
+	assert.Equal(t, `VariantArray[["comedy","drama"] ["horror",null,null] ["comedy","drama","romance"] (null)]`, varr.String())
 
 	out, err := json.Marshal(varr)
 	require.NoError(t, err)
-	assert.JSONEq(t, `[["comedy","drama"], ["horror", null], ["comedy","drama","romance"], null]`, string(out))
+	assert.JSONEq(t, `[["comedy","drama"], ["horror", null, null], ["comedy","drama","romance"], null]`, string(out))
 }
 
 func TestShreddedBuilderArrayVariant(t *testing.T) {
@@ -1345,7 +1721,7 @@ func TestManyTypesShredded(t *testing.T) {
 		"int32": 1234567890,
 		"int64_from_uint32": 1234567890,
 		"bytes": "3q2+7w==",
-		"timemicro": "`+time.UnixMicro(43200000000).In(time.Local).Format("15:04:05.999999Z0700")+`",
+		"timemicro": "`+time.UnixMicro(43200000000).UTC().Format("15:04:05.999999")+`",
 		"uuid": "123e4567-e89b-12d3-a456-426614174000",
 		"event_day": "2024-10-24",
 		"location": {
@@ -1435,8 +1811,8 @@ func TestVariantBuilderTimestamps(t *testing.T) {
 	arr := bldr.NewArray()
 	defer arr.Release()
 
-	microLocal := tmMicro.ToTime(arrow.Microsecond).Local().Format("2006-01-02 15:04:05.999999Z0700")
-	nanoLocal := tmNano.ToTime(arrow.Nanosecond).Local().Format("2006-01-02 15:04:05.999999999Z0700")
+	microNTZ := tmMicro.ToTime(arrow.Microsecond).Format("2006-01-02 15:04:05.999999")
+	nanoNTZ := tmNano.ToTime(arrow.Nanosecond).Format("2006-01-02 15:04:05.999999999")
 
 	out, err := json.Marshal(arr)
 	require.NoError(t, err)
@@ -1454,16 +1830,16 @@ func TestVariantBuilderTimestamps(t *testing.T) {
 			"tsnano_ntz": "2024-10-24 12:34:56.789012Z"
 		},
 		{
-			"tsmicro": "`+nanoLocal+`",
-			"tsmicro_ntz": "`+nanoLocal+`",
-			"tsnano": "`+nanoLocal+`",
-			"tsnano_ntz": "`+nanoLocal+`"
+			"tsmicro": "`+nanoNTZ+`",
+			"tsmicro_ntz": "`+nanoNTZ+`",
+			"tsnano": "`+nanoNTZ+`",
+			"tsnano_ntz": "`+nanoNTZ+`"
 		},
 		{
-			"tsmicro": "`+microLocal+`",
-			"tsmicro_ntz": "`+microLocal+`",
-			"tsnano": "`+microLocal+`",
-			"tsnano_ntz": "`+microLocal+`"
+			"tsmicro": "`+microNTZ+`",
+			"tsmicro_ntz": "`+microNTZ+`",
+			"tsnano": "`+microNTZ+`",
+			"tsnano_ntz": "`+microNTZ+`"
 		}
 	]`, string(out))
 }
@@ -1907,13 +2283,7 @@ func TestNewSimpleShreddedVariantType(t *testing.T) {
 		extensions.NewShreddedVariantType(nil)))
 	assert.True(t, arrow.TypeEqual(extensions.NewDefaultVariantType(),
 		extensions.NewShreddedVariantType(arrow.Null)))
-	assert.True(t, arrow.TypeEqual(extensions.NewDefaultVariantType(),
-		extensions.NewShreddedVariantType(extensions.NewOpaqueType(arrow.Null, "null", "test"))))
-	assert.True(t, arrow.TypeEqual(extensions.NewDefaultVariantType(),
-		extensions.NewShreddedVariantType(extensions.NewOpaqueType(
-			extensions.NewOpaqueType(arrow.Null, "null", "test"), "null", "test"))))
-	assert.True(t, arrow.TypeEqual(extensions.NewDefaultVariantType(),
-		extensions.NewShreddedVariantType(extensions.NewOpaqueType(nil, "null", "test"))))
+	assert.Nil(t, extensions.NewShreddedVariantType(extensions.NewOpaqueType(arrow.Null, "null", "test")))
 
 	vt := extensions.NewShreddedVariantType(arrow.PrimitiveTypes.Float32)
 	s := arrow.StructOf(
@@ -2004,34 +2374,6 @@ func TestUnshredVariant(t *testing.T) {
 		bldr.Append(v)
 	}
 
-	rowJSON := func(t *testing.T, a *extensions.VariantArray, i int) string {
-		t.Helper()
-		v, err := a.Value(i)
-		require.NoError(t, err)
-		j, err := v.MarshalJSON()
-		require.NoError(t, err)
-
-		return string(j)
-	}
-
-	// unshred reassembles a shredded array, checks the result is non-shredded and
-	// preserves each row's null-ness, and returns it for value assertions. The
-	// caller releases the result.
-	unshred := func(t *testing.T, shreddedArr *extensions.VariantArray) *extensions.VariantArray {
-		t.Helper()
-		require.True(t, shreddedArr.IsShredded())
-
-		out, err := extensions.UnshredVariant(shreddedArr, mem)
-		require.NoError(t, err)
-		assert.False(t, out.IsShredded())
-		require.Equal(t, shreddedArr.Len(), out.Len())
-		for i := 0; i < shreddedArr.Len(); i++ {
-			assert.Equalf(t, shreddedArr.Storage().IsNull(i), out.Storage().IsNull(i), "row %d null-ness", i)
-		}
-
-		return out
-	}
-
 	t.Run("scalar primitive", func(t *testing.T) {
 		bldr := extensions.NewVariantBuilder(mem, extensions.NewShreddedVariantType(arrow.PrimitiveTypes.Int64))
 		defer bldr.Release()
@@ -2041,11 +2383,11 @@ func TestUnshredVariant(t *testing.T) {
 		arr := bldr.NewArray().(*extensions.VariantArray)
 		defer arr.Release()
 
-		out := unshred(t, arr)
+		out := unshredVariant(t, arr, mem)
 		defer out.Release()
-		assert.JSONEq(t, `7`, rowJSON(t, out, 0))
+		assert.JSONEq(t, `7`, variantRowJSON(t, out, 0))
 		assert.True(t, out.Storage().IsNull(1))
-		assert.JSONEq(t, `-3`, rowJSON(t, out, 2))
+		assert.JSONEq(t, `-3`, variantRowJSON(t, out, 2))
 	})
 
 	t.Run("list", func(t *testing.T) {
@@ -2055,9 +2397,9 @@ func TestUnshredVariant(t *testing.T) {
 		arr := bldr.NewArray().(*extensions.VariantArray)
 		defer arr.Release()
 
-		out := unshred(t, arr)
+		out := unshredVariant(t, arr, mem)
 		defer out.Release()
-		assert.JSONEq(t, `["comedy","drama"]`, rowJSON(t, out, 0))
+		assert.JSONEq(t, `["comedy","drama"]`, variantRowJSON(t, out, 0))
 	})
 
 	t.Run("nested object", func(t *testing.T) {
@@ -2070,9 +2412,9 @@ func TestUnshredVariant(t *testing.T) {
 		arr := bldr.NewArray().(*extensions.VariantArray)
 		defer arr.Release()
 
-		out := unshred(t, arr)
+		out := unshredVariant(t, arr, mem)
 		defer out.Release()
-		assert.JSONEq(t, `{"a":1,"c":{"x":9}}`, rowJSON(t, out, 0))
+		assert.JSONEq(t, `{"a":1,"c":{"x":9}}`, variantRowJSON(t, out, 0))
 	})
 
 	t.Run("scalar falling to residual", func(t *testing.T) {
@@ -2084,9 +2426,9 @@ func TestUnshredVariant(t *testing.T) {
 		arr := bldr.NewArray().(*extensions.VariantArray)
 		defer arr.Release()
 
-		out := unshred(t, arr)
+		out := unshredVariant(t, arr, mem)
 		defer out.Release()
-		assert.JSONEq(t, `"hello"`, rowJSON(t, out, 0))
+		assert.JSONEq(t, `"hello"`, variantRowJSON(t, out, 0))
 	})
 
 	t.Run("object with residual and nulls", func(t *testing.T) {
@@ -2100,10 +2442,10 @@ func TestUnshredVariant(t *testing.T) {
 		arr := bldr.NewArray().(*extensions.VariantArray)
 		defer arr.Release()
 
-		out := unshred(t, arr)
+		out := unshredVariant(t, arr, mem)
 		defer out.Release()
 		// row 0: the shredded field and the residual field are both present.
-		assert.JSONEq(t, `{"a":7,"extra":"x"}`, rowJSON(t, out, 0))
+		assert.JSONEq(t, `{"a":7,"extra":"x"}`, variantRowJSON(t, out, 0))
 		// row 1 is a physical null; row 2 is a present variant-null, not collapsed.
 		assert.True(t, out.Storage().IsNull(1))
 		assert.False(t, out.Storage().IsNull(2))
@@ -2196,6 +2538,910 @@ func TestShreddedEmptyArrayRows(t *testing.T) {
 					got = append(got, item.Value().(string))
 				}
 				assert.Equal(t, expected, got)
+			}
+		})
+	}
+}
+
+func TestVariantBuilderOmittedValueOrTypedValue(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	meta := arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary}
+	val := arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true}
+	typed := func(dt arrow.DataType) arrow.Field { return arrow.Field{Name: "typed_value", Type: dt, Nullable: true} }
+	typedOnly := func(dt arrow.DataType) arrow.DataType { return arrow.StructOf(typed(dt)) }
+	valueOnly := arrow.StructOf(val)
+	nestedObj := typedOnly(arrow.StructOf(arrow.Field{Name: "x", Type: typedOnly(arrow.PrimitiveTypes.Int64)}))
+
+	cases := []struct {
+		name    string
+		storage *arrow.StructType
+		rows    []string
+	}{
+		{
+			name: "omitted leaf value",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(
+				arrow.Field{Name: "a", Type: typedOnly(arrow.PrimitiveTypes.Int64)},
+				arrow.Field{Name: "b", Type: typedOnly(arrow.BinaryTypes.String)},
+			))),
+			rows: []string{`{"a":1,"b":"x"}`, `{"a":2}`, "", `{"a":3,"extra":"y"}`, `"scalar"`},
+		},
+		{
+			name:    "nested omitted value object",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(arrow.Field{Name: "nested", Type: nestedObj}))),
+			rows:    []string{`{"nested":{"x":1}}`, `{"nested":{}}`, `{}`, "", `"scalar"`},
+		},
+		{
+			name:    "omitted root value primitive",
+			storage: arrow.StructOf(meta, typed(arrow.PrimitiveTypes.Int64)),
+			rows:    []string{`42`, "", `-7`},
+		},
+		{
+			name:    "omitted root value struct",
+			storage: arrow.StructOf(meta, typed(arrow.StructOf(arrow.Field{Name: "a", Type: typedOnly(arrow.PrimitiveTypes.Int64)}))),
+			rows:    []string{`{"a":10}`, `{}`, ""},
+		},
+		{
+			name:    "omitted root value list",
+			storage: arrow.StructOf(meta, typed(arrow.ListOfNonNullable(typedOnly(arrow.PrimitiveTypes.Int64)))),
+			rows:    []string{`[1,2]`, `[]`, ""},
+		},
+		{
+			name:    "omitted list element value",
+			storage: arrow.StructOf(meta, val, typed(arrow.ListOfNonNullable(typedOnly(arrow.BinaryTypes.String)))),
+			rows:    []string{`["a","b"]`, `[]`, "", `"scalar"`},
+		},
+		{
+			name: "omitted object field typed_value",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(
+				arrow.Field{Name: "raw", Type: valueOnly},
+				arrow.Field{Name: "n", Type: typedOnly(arrow.PrimitiveTypes.Int64)},
+			))),
+			rows: []string{`{"raw":"hi","n":1}`, `{"raw":null}`, `{}`, `{"n":2}`, "", `"scalar"`},
+		},
+		{
+			name:    "omitted list element typed_value",
+			storage: arrow.StructOf(meta, val, typed(arrow.ListOfNonNullable(valueOnly))),
+			rows:    []string{`[1,null,"two",true]`, `[]`, ""},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			vt, err := extensions.NewVariantType(tc.storage)
+			require.NoError(t, err)
+			bldr := extensions.NewVariantBuilder(mem, vt)
+			defer bldr.Release()
+
+			for _, row := range tc.rows {
+				if row == "" {
+					bldr.AppendNull()
+					continue
+				}
+				v, err := variant.ParseJSON(row, false)
+				require.NoError(t, err)
+				bldr.Append(v)
+			}
+
+			arr := bldr.NewArray().(*extensions.VariantArray)
+			defer arr.Release()
+			unshredded, err := extensions.UnshredVariant(arr, mem)
+			require.NoError(t, err)
+			defer unshredded.Release()
+
+			vals, err := arr.Values()
+			require.NoError(t, err)
+			require.Len(t, vals, len(tc.rows))
+
+			for i, want := range tc.rows {
+				isNull := want == ""
+				assert.Equal(t, isNull, arr.Storage().IsNull(i))
+				assert.Equal(t, isNull, arr.IsNull(i))
+				assert.Equal(t, isNull, unshredded.Storage().IsNull(i))
+				assert.Equal(t, isNull, unshredded.IsNull(i))
+				if isNull {
+					assert.Equal(t, variant.Null, vals[i].Type())
+					continue
+				}
+				uval, err := unshredded.Value(i)
+				require.NoError(t, err)
+				for _, v := range []variant.Value{vals[i], uval} {
+					got, err := v.MarshalJSON()
+					require.NoError(t, err)
+					assert.JSONEq(t, want, string(got))
+				}
+			}
+		})
+	}
+
+	t.Run("parent null mask without child nulls", func(t *testing.T) {
+		storageType := arrow.StructOf(meta, typed(arrow.PrimitiveTypes.Int64))
+		vt, err := extensions.NewVariantType(storageType)
+		require.NoError(t, err)
+
+		bldr := extensions.NewVariantBuilder(mem, vt)
+		defer bldr.Release()
+		v, err := variant.ParseJSON(`7`, false)
+		require.NoError(t, err)
+		bldr.Append(v)
+		bldr.SetNull(0)
+		fromSetNull := bldr.NewArray().(*extensions.VariantArray)
+		defer fromSetNull.Release()
+
+		mb, tb := array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary), array.NewInt64Builder(mem)
+		defer mb.Release()
+		defer tb.Release()
+		mb.Append(v.Metadata().Bytes())
+		tb.Append(7)
+		metaArr, typedArr := mb.NewArray(), tb.NewArray()
+		defer metaArr.Release()
+		defer typedArr.Release()
+		nullBuf := memory.NewBufferBytes([]byte{0})
+		st, err := array.NewStructArrayWithFieldsAndNulls([]arrow.Array{metaArr, typedArr}, storageType.Fields(), nullBuf, 1, 0)
+		require.NoError(t, err)
+		defer st.Release()
+		fromRaw := array.NewExtensionArrayWithStorage(vt, st).(*extensions.VariantArray)
+		defer fromRaw.Release()
+
+		for _, a := range []*extensions.VariantArray{fromSetNull, fromRaw} {
+			assert.True(t, a.IsNull(0))
+			got, err := a.Value(0)
+			require.NoError(t, err)
+			assert.Equal(t, variant.NullValue, got)
+			all, err := a.Values()
+			require.NoError(t, err)
+			assert.Equal(t, []variant.Value{variant.NullValue}, all)
+		}
+	})
+
+	reqTypedOnly := arrow.StructOf(arrow.Field{Name: "typed_value", Type: arrow.PrimitiveTypes.Int64, Nullable: false})
+	panicCases := []struct {
+		name    string
+		storage *arrow.StructType
+		input   string
+		wantMsg string
+	}{
+		{
+			name:    "residual leaf without value",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(arrow.Field{Name: "a", Type: typedOnly(arrow.PrimitiveTypes.Int64)}))),
+			input:   `{"a":"not-an-int"}`,
+			wantMsg: `cannot encode untyped residual value for field "a" without a 'value' field`,
+		},
+		{
+			name:    "encoded null leaf without value",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(arrow.Field{Name: "a", Type: typedOnly(arrow.PrimitiveTypes.Int64)}))),
+			input:   `{"a":null}`,
+			wantMsg: `cannot encode untyped residual value for field "a" without a 'value' field`,
+		},
+		{
+			name:    "nested residual object without value",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(arrow.Field{Name: "nested", Type: nestedObj}))),
+			input:   `{"nested":{"x":1,"extra":2}}`,
+			wantMsg: `cannot encode untyped residual value for field "nested" without a 'value' field`,
+		},
+		{
+			name:    "residual root without value",
+			storage: arrow.StructOf(meta, typed(arrow.StructOf(arrow.Field{Name: "a", Type: typedOnly(arrow.PrimitiveTypes.Int64)}))),
+			input:   `{"a":1,"extra":"x"}`,
+			wantMsg: `cannot encode untyped residual value for variant root without a 'value' field`,
+		},
+		{
+			name:    "encoded null root without value",
+			storage: arrow.StructOf(meta, typed(arrow.PrimitiveTypes.Int64)),
+			input:   `null`,
+			wantMsg: `cannot encode untyped residual value for variant root without a 'value' field`,
+		},
+		{
+			name:    "residual list element without value",
+			storage: arrow.StructOf(meta, val, typed(arrow.ListOfNonNullable(typedOnly(arrow.PrimitiveTypes.Int64)))),
+			input:   `["not-an-int"]`,
+			wantMsg: `cannot encode untyped residual value for list element without a 'value' field`,
+		},
+		{
+			name:    "missing required single-column field",
+			storage: arrow.StructOf(meta, val, typed(arrow.StructOf(arrow.Field{Name: "a", Type: reqTypedOnly}))),
+			input:   `{}`,
+			wantMsg: `missing required field "a"`,
+		},
+	}
+
+	for _, tc := range panicCases {
+		t.Run("panic/"+tc.name, func(t *testing.T) {
+			vt, err := extensions.NewVariantType(tc.storage)
+			require.NoError(t, err)
+			bldr := extensions.NewVariantBuilder(mem, vt)
+			defer bldr.Release()
+
+			v, err := variant.ParseJSON(tc.input, false)
+			require.NoError(t, err)
+			assert.PanicsWithValue(t, "variant builder: "+tc.wantMsg, func() {
+				bldr.Append(v)
+			})
+		})
+
+		t.Run("unmarshal_error/"+tc.name, func(t *testing.T) {
+			vt, err := extensions.NewVariantType(tc.storage)
+			require.NoError(t, err)
+			bldr := extensions.NewVariantBuilder(mem, vt)
+			defer bldr.Release()
+
+			data := []byte("[" + tc.input + "]")
+			err = bldr.UnmarshalJSON(data)
+			require.ErrorContains(t, err, "variant builder: "+tc.wantMsg)
+
+			arr, _, err := array.FromJSON(mem, vt, bytes.NewReader(data))
+			if arr != nil {
+				arr.Release()
+			}
+			require.ErrorContains(t, err, "variant builder: "+tc.wantMsg)
+		})
+	}
+
+	t.Run("unmarshal_error/root int64 typed_value without value", func(t *testing.T) {
+		vt, err := extensions.NewVariantType(arrow.StructOf(meta, typed(arrow.PrimitiveTypes.Int64)))
+		require.NoError(t, err)
+
+		data := []byte(`[1, "str"]`)
+		bldr := extensions.NewVariantBuilder(mem, vt)
+		defer bldr.Release()
+		err = bldr.UnmarshalJSON(data)
+		require.ErrorContains(t, err, "without a 'value' field")
+
+		arr, _, err := array.FromJSON(mem, vt, bytes.NewReader(data))
+		if arr != nil {
+			arr.Release()
+		}
+		require.ErrorContains(t, err, "without a 'value' field")
+	})
+}
+
+func TestShreddedObjBuilderReuseAndEdgeCases(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	vt := extensions.NewShreddedVariantType(arrow.StructOf(
+		arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+		arrow.Field{Name: "name", Type: arrow.BinaryTypes.String},
+		arrow.Field{Name: "nested", Type: arrow.StructOf(
+			arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Int64},
+			arrow.Field{Name: "y", Type: arrow.BinaryTypes.String},
+		)},
+	))
+
+	rows := []struct {
+		json        string
+		untypedNull bool
+	}{
+		{`{"id":1,"name":"a","nested":{"x":10,"y":"ok"}}`, true},
+		{`{"id":2,"name":"b","extra":"r1","nested":{"x":20,"z":true}}`, false},
+		{`{"id":3,"name":"c","nested":{"x":30,"y":"clean"}}`, true},
+		{`{"id":4,"nested":{"y":"only-y"}}`, true},
+		{`{}`, true},
+		{`"not-an-object"`, false},
+		{`{"extra":"r2","other":99}`, false},
+		{`{"name":"d"}`, true},
+		{`null`, false},
+	}
+
+	bldr := extensions.NewVariantBuilder(mem, vt)
+	defer bldr.Release()
+
+	for _, row := range rows {
+		v, err := variant.ParseJSON(row.json, false)
+		require.NoError(t, err)
+		bldr.Append(v)
+	}
+
+	arr := bldr.NewArray().(*extensions.VariantArray)
+	defer arr.Release()
+
+	untyped := arr.UntypedValues()
+	vals, err := arr.Values()
+	require.NoError(t, err)
+	require.Len(t, vals, len(rows))
+
+	for i, row := range rows {
+		assert.Equalf(t, row.untypedNull, untyped.IsNull(i), "row %d untyped null", i)
+		assert.JSONEqf(t, row.json, vals[i].String(), "row %d Values()", i)
+	}
+
+	for _, j := range []string{`{}`, `{"id":"bad","extra":"r"}`} {
+		v, err := variant.ParseJSON(j, false)
+		require.NoError(t, err)
+		bldr.Append(v)
+	}
+	arr2 := bldr.NewArray().(*extensions.VariantArray)
+	defer arr2.Release()
+	vals2, err := arr2.Values()
+	require.NoError(t, err)
+	assert.True(t, arr2.UntypedValues().IsNull(0))
+	assert.False(t, arr2.UntypedValues().IsNull(1))
+	assert.JSONEq(t, `{}`, vals2[0].String())
+	assert.JSONEq(t, `{"id":"bad","extra":"r"}`, vals2[1].String())
+}
+
+func BenchmarkShreddedVariantBuilderAppend(b *testing.B) {
+	vt := extensions.NewShreddedVariantType(arrow.StructOf(
+		arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+		arrow.Field{Name: "name", Type: arrow.BinaryTypes.String},
+		arrow.Field{Name: "active", Type: arrow.FixedWidthTypes.Boolean},
+		arrow.Field{Name: "score", Type: arrow.PrimitiveTypes.Float64},
+	))
+
+	buildRow := func(m map[string]any) variant.Value {
+		var vb variant.Builder
+		if err := vb.Append(m); err != nil {
+			b.Fatal(err)
+		}
+		v, err := vb.Build()
+		if err != nil {
+			b.Fatal(err)
+		}
+		return v
+	}
+
+	cases := []struct {
+		name string
+		rows []variant.Value
+	}{
+		{
+			name: "AllShredded",
+			rows: []variant.Value{
+				buildRow(map[string]any{"id": int64(1), "name": "alpha", "active": true, "score": 1.5}),
+				buildRow(map[string]any{"id": int64(2), "name": "beta", "active": false, "score": 2.5}),
+			},
+		},
+		{
+			name: "MissingFields",
+			rows: []variant.Value{
+				buildRow(map[string]any{"id": int64(1), "name": "alpha"}),
+				buildRow(map[string]any{"active": true}),
+			},
+		},
+		{
+			name: "WithResidual",
+			rows: []variant.Value{
+				buildRow(map[string]any{"id": int64(1), "name": "alpha", "active": true, "score": 1.5, "extra": "x"}),
+				buildRow(map[string]any{"id": int64(2), "name": "beta", "other": int64(42)}),
+			},
+		},
+	}
+
+	const batchSize = 1024
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			bldr := extensions.NewVariantBuilder(memory.DefaultAllocator, vt)
+			defer bldr.Release()
+			bldr.Reserve(batchSize)
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if i > 0 && i%batchSize == 0 {
+					b.StopTimer()
+					bldr.NewArray().Release()
+					bldr.Reserve(batchSize)
+					b.StartTimer()
+				}
+				bldr.Append(tc.rows[i%len(tc.rows)])
+			}
+			b.StopTimer()
+		})
+	}
+}
+
+func variantRowJSON(t *testing.T, a *extensions.VariantArray, i int) string {
+	t.Helper()
+	v, err := a.Value(i)
+	require.NoError(t, err)
+	j, err := v.MarshalJSON()
+	require.NoError(t, err)
+	return string(j)
+}
+
+// unshredVariant reassembles a shredded array, checks the result is non-shredded
+// and preserves each row's null-ness, and returns it for value assertions. The
+// caller releases the result.
+func unshredVariant(t *testing.T, shreddedArr *extensions.VariantArray, mem memory.Allocator) *extensions.VariantArray {
+	t.Helper()
+	require.True(t, shreddedArr.IsShredded())
+
+	out, err := extensions.UnshredVariant(shreddedArr, mem)
+	require.NoError(t, err)
+	assert.False(t, out.IsShredded())
+	require.Equal(t, shreddedArr.Len(), out.Len())
+	for i := 0; i < shreddedArr.Len(); i++ {
+		assert.Equalf(t, shreddedArr.Storage().IsNull(i), out.Storage().IsNull(i), "row %d null-ness", i)
+	}
+
+	return out
+}
+
+func TestUnshredVariantPrimitivesAndStructures(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	t.Run("all primitive types", func(t *testing.T) {
+		uid := uuid.MustParse("123e4567-e89b-12d3-a456-426614174000")
+		day := arrow.Date32FromTime(time.Date(2025, 3, 14, 0, 0, 0, 0, time.UTC))
+		tm := arrow.Time64(43200123456)
+		tsUs := arrow.Timestamp(1729773296789012)
+		tsNs := arrow.Timestamp(1729773296789012345)
+
+		cases := []struct {
+			name string
+			dt   arrow.DataType
+			val  any
+			opts []variant.AppendOpt
+		}{
+			{"bool", arrow.FixedWidthTypes.Boolean, true, nil},
+			{"int8", arrow.PrimitiveTypes.Int8, int8(-42), nil},
+			{"int16", arrow.PrimitiveTypes.Int16, int16(12345), nil},
+			{"int32", arrow.PrimitiveTypes.Int32, int32(123456789), nil},
+			{"int64", arrow.PrimitiveTypes.Int64, int64(9000000000000), nil},
+			{"float32", arrow.PrimitiveTypes.Float32, float32(3.5), nil},
+			{"float64", arrow.PrimitiveTypes.Float64, float64(-123.456), nil},
+			{"string", arrow.BinaryTypes.String, "hello world", nil},
+			{"large_string", arrow.BinaryTypes.LargeString, strings.Repeat("x", 80), nil},
+			{"binary", arrow.BinaryTypes.Binary, []byte{0xde, 0xad, 0xbe, 0xef}, nil},
+			{"large_binary", arrow.BinaryTypes.LargeBinary, []byte{0x01, 0x02, 0x03}, nil},
+			{"date32", arrow.FixedWidthTypes.Date32, day, nil},
+			{"time64_us", arrow.FixedWidthTypes.Time64us, tm, nil},
+			{"ts_us_utc", arrow.FixedWidthTypes.Timestamp_us, tsUs, []variant.AppendOpt{variant.OptTimestampUTC}},
+			{"ts_us_ntz", &arrow.TimestampType{Unit: arrow.Microsecond}, tsUs, nil},
+			{"ts_ns_utc", arrow.FixedWidthTypes.Timestamp_ns, tsNs, []variant.AppendOpt{variant.OptTimestampNano, variant.OptTimestampUTC}},
+			{"ts_ns_ntz", &arrow.TimestampType{Unit: arrow.Nanosecond}, tsNs, []variant.AppendOpt{variant.OptTimestampNano}},
+			{"uuid", extensions.NewUUIDType(), uid, nil},
+			{"decimal32", &arrow.Decimal32Type{Precision: 6, Scale: 2}, variant.DecimalValue[decimal.Decimal32]{Value: decimal.Decimal32(12345), Scale: 2}, nil},
+			{"decimal64", &arrow.Decimal64Type{Precision: 10, Scale: 4}, variant.DecimalValue[decimal.Decimal64]{Value: decimal.Decimal64(12345678), Scale: 4}, nil},
+			{"decimal128", &arrow.Decimal128Type{Precision: 18, Scale: 3}, variant.DecimalValue[decimal.Decimal128]{Value: decimal128.FromI64(123456789012), Scale: 3}, nil},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				vt := extensions.NewShreddedVariantType(tc.dt)
+				require.NotNil(t, vt)
+				bldr := extensions.NewVariantBuilder(mem, vt)
+				defer bldr.Release()
+
+				var vb variant.Builder
+				require.NoError(t, vb.Append(tc.val, tc.opts...))
+				want, err := vb.Build()
+				require.NoError(t, err)
+
+				bldr.Append(want)
+				bldr.AppendNull()
+				bldr.Append(variant.NullValue)
+
+				arr := bldr.NewArray().(*extensions.VariantArray)
+				defer arr.Release()
+				require.False(t, arr.Shredded().IsNull(0))
+
+				out := unshredVariant(t, arr, mem)
+				defer out.Release()
+
+				assert.False(t, out.IsShredded())
+				require.Equal(t, 3, out.Len())
+
+				got, err := out.Value(0)
+				require.NoError(t, err)
+				assert.Equal(t, want.Type(), got.Type())
+				assert.Equal(t, want.Value(), got.Value())
+
+				assert.True(t, out.Storage().IsNull(1))
+				assert.False(t, out.Storage().IsNull(2))
+				assert.True(t, out.IsNull(2))
+			})
+		}
+	})
+
+	t.Run("objects and lists", func(t *testing.T) {
+		vt := extensions.NewShreddedVariantType(arrow.StructOf(
+			arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+			arrow.Field{Name: "label", Type: arrow.BinaryTypes.String},
+			arrow.Field{Name: "nested", Type: arrow.StructOf(
+				arrow.Field{Name: "flag", Type: arrow.FixedWidthTypes.Boolean},
+				arrow.Field{Name: "score", Type: arrow.PrimitiveTypes.Float64},
+			)},
+			arrow.Field{Name: "items", Type: arrow.ListOf(arrow.StructOf(
+				arrow.Field{Name: "k", Type: arrow.BinaryTypes.String},
+				arrow.Field{Name: "v", Type: arrow.PrimitiveTypes.Int64},
+			))},
+			arrow.Field{Name: "tags", Type: arrow.ListOf(arrow.BinaryTypes.String)},
+		))
+
+		rows := []string{
+			`{"id":1,"label":"a","nested":{"flag":true,"score":1.5},"items":[{"k":"p","v":10},{"k":"q","v":20}],"tags":["x","y"]}`,
+			`{"id":2,"extra":"res","nested":{"flag":false,"more":9},"items":[{"k":"r","v":30,"z":true}],"tags":[]}`,
+			`{"only_residual":123}`,
+			`{"id":null,"label":"only"}`,
+			`{}`,
+			`{"items":[],"tags":["one",null,"two"]}`,
+			`"scalar-fallback"`,
+		}
+
+		bldr := extensions.NewVariantBuilder(mem, vt)
+		defer bldr.Release()
+		for _, r := range rows {
+			v, err := variant.ParseJSON(r, false)
+			require.NoError(t, err)
+			bldr.Append(v)
+		}
+
+		arr := bldr.NewArray().(*extensions.VariantArray)
+		defer arr.Release()
+
+		out := unshredVariant(t, arr, mem)
+		defer out.Release()
+
+		require.Equal(t, len(rows), out.Len())
+		for i, wantJSON := range rows {
+			assert.JSONEqf(t, wantJSON, variantRowJSON(t, out, i), "row %d", i)
+		}
+	})
+
+	t.Run("nested list of lists", func(t *testing.T) {
+		vt := extensions.NewShreddedVariantType(arrow.ListOf(arrow.ListOf(arrow.PrimitiveTypes.Int64)))
+		rows := []string{
+			`[[1,2],[],[3,null,4]]`,
+			`[]`,
+			`[[],[5]]`,
+		}
+
+		bldr := extensions.NewVariantBuilder(mem, vt)
+		defer bldr.Release()
+		for _, r := range rows {
+			v, err := variant.ParseJSON(r, false)
+			require.NoError(t, err)
+			bldr.Append(v)
+		}
+
+		arr := bldr.NewArray().(*extensions.VariantArray)
+		defer arr.Release()
+
+		out := unshredVariant(t, arr, mem)
+		defer out.Release()
+
+		require.Equal(t, len(rows), out.Len())
+		for i, wantJSON := range rows {
+			assert.JSONEqf(t, wantJSON, variantRowJSON(t, arr, i), "arr row %d", i)
+			assert.JSONEqf(t, wantJSON, variantRowJSON(t, out, i), "out row %d", i)
+		}
+	})
+}
+
+func TestUnshredVariantSlicedAndMetadataPaths(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	t.Run("sliced input array", func(t *testing.T) {
+		vt := extensions.NewShreddedVariantType(arrow.StructOf(
+			arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+			arrow.Field{Name: "tags", Type: arrow.ListOf(arrow.BinaryTypes.String)},
+		))
+		bldr := extensions.NewVariantBuilder(mem, vt)
+		defer bldr.Release()
+
+		rows := []string{
+			`{"id":0,"tags":["zero"]}`,
+			`{"id":1,"tags":["a","b"],"extra":"r1"}`,
+			``,
+			`{"id":3,"tags":[]}`,
+			`null`,
+			`{"id":5,"tags":["last"]}`,
+		}
+		for _, r := range rows {
+			if r == "" {
+				bldr.AppendNull()
+				continue
+			}
+			v, err := variant.ParseJSON(r, false)
+			require.NoError(t, err)
+			bldr.Append(v)
+		}
+		arr := bldr.NewArray().(*extensions.VariantArray)
+		defer arr.Release()
+
+		sliced := array.NewSlice(arr, 1, 5).(*extensions.VariantArray)
+		defer sliced.Release()
+
+		out := unshredVariant(t, sliced, mem)
+		defer out.Release()
+
+		require.Equal(t, 4, out.Len())
+		assert.JSONEq(t, `{"id":1,"tags":["a","b"],"extra":"r1"}`, variantRowJSON(t, out, 0))
+		assert.True(t, out.Storage().IsNull(1))
+		assert.JSONEq(t, `{"id":3,"tags":[]}`, variantRowJSON(t, out, 2))
+		assert.False(t, out.Storage().IsNull(3))
+		assert.True(t, out.IsNull(3))
+	})
+
+	t.Run("new keys, unsorted, duplicate-key metadata, and residual override", func(t *testing.T) {
+		vt := extensions.NewShreddedVariantType(arrow.StructOf(
+			arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int64},
+			arrow.Field{Name: "c", Type: arrow.BinaryTypes.String},
+		))
+		bldr := array.NewStructBuilder(mem, vt.StorageType().(*arrow.StructType))
+		defer bldr.Release()
+
+		metaBldr := bldr.FieldBuilder(0).(*array.BinaryBuilder)
+		valBldr := bldr.FieldBuilder(1).(*array.BinaryBuilder)
+		typedBldr := bldr.FieldBuilder(2).(*array.StructBuilder)
+		aBldr := typedBldr.FieldBuilder(0).(*array.StructBuilder)
+		cBldr := typedBldr.FieldBuilder(1).(*array.StructBuilder)
+
+		appendRow := func(meta, residual []byte, aVal *int64, cVal *string) {
+			bldr.Append(true)
+			metaBldr.Append(meta)
+			if residual == nil {
+				valBldr.AppendNull()
+			} else {
+				valBldr.Append(residual)
+			}
+			typedBldr.Append(true)
+			aBldr.Append(true)
+			aBldr.FieldBuilder(0).(*array.BinaryBuilder).AppendNull()
+			if aVal == nil {
+				aBldr.FieldBuilder(1).(*array.Int64Builder).AppendNull()
+			} else {
+				aBldr.FieldBuilder(1).(*array.Int64Builder).Append(*aVal)
+			}
+			cBldr.Append(true)
+			cBldr.FieldBuilder(0).(*array.BinaryBuilder).AppendNull()
+			if cVal == nil {
+				cBldr.FieldBuilder(1).(*array.StringBuilder).AppendNull()
+			} else {
+				cBldr.FieldBuilder(1).(*array.StringBuilder).Append(*cVal)
+			}
+		}
+
+		i64 := func(v int64) *int64 { return &v }
+		str := func(v string) *string { return &v }
+
+		// Row 0: empty metadata primes st.b; shredded keys "a" and "c" are added to output metadata.
+		appendRow(variant.EmptyMetadataBytes[:], nil, i64(11), str("hello"))
+
+		// Row 1: duplicate-key source metadata ["a", "a", "b"] (ID 2 is "b"), residual {"b": {"b": "nested"}}, no new keys.
+		dupMetaBytes := []byte{0x01, 0x03, 0x00, 0x01, 0x02, 0x03, 'a', 'a', 'b'}
+		dupMeta, err := variant.NewMetadata(dupMetaBytes)
+		require.NoError(t, err)
+		resBldr := variant.NewBuilderFromMeta(dupMeta)
+		outerStart := resBldr.Offset()
+		outerFields := []variant.FieldEntry{resBldr.NextField(outerStart, "b")}
+		innerStart := resBldr.Offset()
+		innerFields := []variant.FieldEntry{resBldr.NextField(innerStart, "b")}
+		require.NoError(t, resBldr.AppendString("nested"))
+		require.NoError(t, resBldr.FinishObject(innerStart, innerFields))
+		require.NoError(t, resBldr.FinishObject(outerStart, outerFields))
+		dupResidual := resBldr.BuildWithoutMeta()
+		appendRow(dupMetaBytes, dupResidual, i64(10), nil)
+
+		// Row 2: duplicate-key source metadata plus a new shredded key "c" not in source metadata.
+		appendRow(dupMetaBytes, dupResidual, i64(10), str("added"))
+
+		// Row 3: subsequent unique-metadata row verifying builder reuse after duplicate-key fallback,
+		// with residual overriding shredded key "c" (SetAllowDuplicates).
+		var overrideBldr variant.Builder
+		overrideStart := overrideBldr.Offset()
+		overrideFields := []variant.FieldEntry{overrideBldr.NextField(overrideStart, "c")}
+		require.NoError(t, overrideBldr.AppendString("override"))
+		require.NoError(t, overrideBldr.FinishObject(overrideStart, overrideFields))
+		overrideVal, err := overrideBldr.Build()
+		require.NoError(t, err)
+		appendRow(overrideVal.Metadata().Bytes(), overrideVal.Bytes(), i64(30), str("original"))
+
+		// Row 4: invalid sorted=1 flag on unsorted keys ["b", "a"] must be normalized in output metadata.
+		badSortedMeta := []byte{0x11, 0x02, 0x00, 0x01, 0x02, 'b', 'a'}
+		appendRow(badSortedMeta, nil, i64(40), nil)
+
+		storage := bldr.NewArray()
+		defer storage.Release()
+		arr := array.NewExtensionArrayWithStorage(vt, storage).(*extensions.VariantArray)
+		defer arr.Release()
+
+		out := unshredVariant(t, arr, mem)
+		defer out.Release()
+
+		wantRows := []string{
+			`{"a":11,"c":"hello"}`,
+			`{"a":10,"b":{"b":"nested"}}`,
+			`{"a":10,"b":{"b":"nested"},"c":"added"}`,
+			`{"a":30,"c":"override"}`,
+			`{"a":40}`,
+		}
+		for i, want := range wantRows {
+			assert.JSONEqf(t, want, variantRowJSON(t, arr, i), "arr row %d", i)
+			assert.JSONEqf(t, want, variantRowJSON(t, out, i), "out row %d", i)
+		}
+
+		arrRow4, err := arr.Value(4)
+		require.NoError(t, err)
+		outRow4, err := out.Value(4)
+		require.NoError(t, err)
+		assert.Equal(t, arrRow4.Metadata().Bytes(), outRow4.Metadata().Bytes())
+		assert.Zero(t, outRow4.Metadata().Bytes()[0]&0x10, "sorted flag should be cleared for unsorted dictionary")
+	})
+}
+
+func TestUnshredVariantErrors(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	strBytes, err := variant.Encode("not-an-object")
+	require.NoError(t, err)
+
+	cases := []struct {
+		name    string
+		dt      arrow.DataType
+		build   func(bldr *array.StructBuilder)
+		wantIs  error
+		wantErr string
+	}{
+		{
+			name: "conflicting value and typed_value on primitive",
+			dt:   arrow.PrimitiveTypes.Int64,
+			build: func(bldr *array.StructBuilder) {
+				bldr.FieldBuilder(1).(*array.BinaryBuilder).AppendEmptyValue()
+				bldr.FieldBuilder(2).(*array.Int64Builder).Append(7)
+			},
+			wantErr: "conflicting value and typed_value",
+		},
+		{
+			name: "conflicting value and typed_value on list",
+			dt:   arrow.ListOf(arrow.BinaryTypes.String),
+			build: func(bldr *array.StructBuilder) {
+				bldr.FieldBuilder(1).(*array.BinaryBuilder).Append([]byte{0xfc})
+				bldr.FieldBuilder(2).(*array.ListBuilder).Append(true)
+			},
+			wantErr: "conflicting value and typed_value",
+		},
+		{
+			name: "corrupt residual bytes",
+			dt:   arrow.PrimitiveTypes.Int64,
+			build: func(bldr *array.StructBuilder) {
+				bldr.FieldBuilder(1).(*array.BinaryBuilder).Append([]byte{0xfc})
+				bldr.FieldBuilder(2).(*array.Int64Builder).AppendNull()
+			},
+			wantErr: "unknown primitive type",
+		},
+		{
+			name: "non-object residual on shredded object",
+			dt:   arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int64}),
+			build: func(bldr *array.StructBuilder) {
+				bldr.FieldBuilder(1).(*array.BinaryBuilder).Append(strBytes)
+				typedBldr := bldr.FieldBuilder(2).(*array.StructBuilder)
+				typedBldr.Append(true)
+				aBldr := typedBldr.FieldBuilder(0).(*array.StructBuilder)
+				aBldr.Append(true)
+				aBldr.FieldBuilder(0).(*array.BinaryBuilder).AppendNull()
+				aBldr.FieldBuilder(1).(*array.Int64Builder).Append(1)
+			},
+			wantIs:  arrow.ErrInvalid,
+			wantErr: "expected object value",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			vt := extensions.NewShreddedVariantType(tc.dt)
+			bldr := array.NewStructBuilder(mem, vt.StorageType().(*arrow.StructType))
+			defer bldr.Release()
+
+			bldr.Append(true)
+			bldr.FieldBuilder(0).(*array.BinaryBuilder).Append(variant.EmptyMetadataBytes[:])
+			tc.build(bldr)
+
+			storage := bldr.NewArray()
+			defer storage.Release()
+			arr := array.NewExtensionArrayWithStorage(vt, storage).(*extensions.VariantArray)
+			defer arr.Release()
+
+			_, err := extensions.UnshredVariant(arr, mem)
+			if tc.wantIs != nil {
+				require.ErrorIs(t, err, tc.wantIs)
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+func BenchmarkUnshredVariant(b *testing.B) {
+	const batchSize = 1024
+
+	buildShredded := func(b *testing.B, vt *extensions.VariantType, rows []string) *extensions.VariantArray {
+		b.Helper()
+		bldr := extensions.NewVariantBuilder(memory.DefaultAllocator, vt)
+		defer bldr.Release()
+		bldr.Reserve(batchSize)
+
+		parsed := make([]variant.Value, len(rows))
+		for i, r := range rows {
+			v, err := variant.ParseJSON(r, false)
+			if err != nil {
+				b.Fatal(err)
+			}
+			parsed[i] = v
+		}
+		for i := range batchSize {
+			bldr.Append(parsed[i%len(parsed)])
+		}
+		return bldr.NewArray().(*extensions.VariantArray)
+	}
+
+	flatVT := extensions.NewShreddedVariantType(arrow.StructOf(
+		arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+		arrow.Field{Name: "name", Type: arrow.BinaryTypes.String},
+		arrow.Field{Name: "active", Type: arrow.FixedWidthTypes.Boolean},
+		arrow.Field{Name: "score", Type: arrow.PrimitiveTypes.Float64},
+	))
+
+	nestedVT := extensions.NewShreddedVariantType(arrow.StructOf(
+		arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+		arrow.Field{Name: "meta", Type: arrow.StructOf(
+			arrow.Field{Name: "kind", Type: arrow.BinaryTypes.String},
+			arrow.Field{Name: "version", Type: arrow.PrimitiveTypes.Int64},
+		)},
+		arrow.Field{Name: "metrics", Type: arrow.StructOf(
+			arrow.Field{Name: "count", Type: arrow.PrimitiveTypes.Int64},
+			arrow.Field{Name: "ratio", Type: arrow.PrimitiveTypes.Float64},
+		)},
+	))
+
+	listVT := extensions.NewShreddedVariantType(arrow.StructOf(
+		arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+		arrow.Field{Name: "items", Type: arrow.ListOf(arrow.StructOf(
+			arrow.Field{Name: "k", Type: arrow.BinaryTypes.String},
+			arrow.Field{Name: "v", Type: arrow.PrimitiveTypes.Int64},
+		))},
+	))
+
+	cases := []struct {
+		name string
+		arr  *extensions.VariantArray
+	}{
+		{
+			name: "FlatObject",
+			arr: buildShredded(b, flatVT, []string{
+				`{"id":1,"name":"alpha","active":true,"score":1.5}`,
+				`{"id":2,"name":"beta","active":false,"score":2.5}`,
+			}),
+		},
+		{
+			name: "NestedObject",
+			arr: buildShredded(b, nestedVT, []string{
+				`{"id":1,"meta":{"kind":"a","version":3},"metrics":{"count":10,"ratio":0.25}}`,
+				`{"id":2,"meta":{"kind":"b","version":4},"metrics":{"count":20,"ratio":0.75}}`,
+			}),
+		},
+		{
+			name: "WithResidual",
+			arr: buildShredded(b, flatVT, []string{
+				`{"id":1,"name":"alpha","active":true,"score":1.5,"extra":"x"}`,
+				`{"id":2,"name":"beta","active":false,"score":2.5,"other":42}`,
+			}),
+		},
+		{
+			name: "ListOfObjects",
+			arr: buildShredded(b, listVT, []string{
+				`{"id":1,"items":[{"k":"a","v":1},{"k":"b","v":2},{"k":"c","v":3}]}`,
+				`{"id":2,"items":[{"k":"d","v":4},{"k":"e","v":5}]}`,
+			}),
+		},
+	}
+	for _, tc := range cases {
+		defer tc.arr.Release()
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				out, err := extensions.UnshredVariant(tc.arr, memory.DefaultAllocator)
+				if err != nil {
+					b.Fatal(err)
+				}
+				out.Release()
 			}
 		})
 	}

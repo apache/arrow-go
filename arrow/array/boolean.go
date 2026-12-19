@@ -25,7 +25,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
-	"github.com/apache/arrow-go/v18/internal/json"
 )
 
 // A type which represents an immutable sequence of boolean values.
@@ -106,15 +105,21 @@ func (a *Boolean) ValueAsAny(i int) any {
 }
 
 func (a *Boolean) MarshalJSON() ([]byte, error) {
-	vals := make([]interface{}, a.Len())
+	out := make([]byte, 0, a.Len()*6+2)
+	out = append(out, '[')
 	for i := 0; i < a.Len(); i++ {
-		if a.IsValid(i) {
-			vals[i] = a.Value(i)
+		if i > 0 {
+			out = append(out, ',')
+		}
+		if a.IsNull(i) {
+			out = append(out, "null"...)
+		} else if a.Value(i) {
+			out = append(out, "true"...)
 		} else {
-			vals[i] = nil
+			out = append(out, "false"...)
 		}
 	}
-	return json.Marshal(vals)
+	return append(out, ']'), nil
 }
 
 func arrayEqualBoolean(left, right *Boolean) bool {

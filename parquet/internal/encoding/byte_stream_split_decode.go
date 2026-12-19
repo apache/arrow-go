@@ -39,3 +39,26 @@ func decodeByteStreamSplitBatchFLBA(data []byte, nValues, stride, width int, out
 		}
 	}
 }
+
+// decodeByteStreamSplitBytesGeneric decodes nValues fixed-width values from BYTE_STREAM_SPLIT
+// streams directly into the contiguous output buffer out (nValues * width bytes).
+func decodeByteStreamSplitBytesGeneric(data []byte, nValues, stride, width int, out []byte) {
+	if nValues == 0 {
+		return
+	}
+	debug.Assert(len(out) >= nValues*width, "not enough space in output buffer for decoding")
+	debug.Assert(len(data) >= (width-1)*stride+nValues, "not enough data for decoding")
+	const blockSize = 256
+	for base := 0; base < nValues; base += blockSize {
+		blockLen := min(blockSize, nValues-base)
+		blockOut := out[base*width : (base+blockLen)*width]
+		for stream := 0; stream < width; stream++ {
+			src := data[stride*stream+base : stride*stream+base+blockLen]
+			off := stream
+			for i := range blockLen {
+				blockOut[off] = src[i]
+				off += width
+			}
+		}
+	}
+}

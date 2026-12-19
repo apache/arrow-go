@@ -20,10 +20,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"math"
+	"sync"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -36,56 +39,116 @@ import (
 )
 
 func TestPageReaderScratchCacheLimit(t *testing.T) {
-	const limit = 1 << 20
-	tests := []struct {
-		name           string
-		decompressSize int
-		dataSize       int
-		cachedPairs    int
-	}{
-		{"at the limit", limit, limit, 1},
-		{"lazy data buffer only", 0, limit, 1},
-		{"oversized decompress buffer", limit + 1, limit, 0},
-		{"oversized data buffer", limit, limit + 1, 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			pool := make(chan pageReaderBuffers, 1)
-			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
-			defer mem.AssertSize(t, 0)
+	t.Run("scratchBucket invariants", func(t *testing.T) {
+		for _, size := range []int{math.MinInt, -1, 0, maxPooledScratchSize + 1, math.MaxInt} {
+			idx, bucketCap, ok := scratchBucket(size)
+			require.False(t, ok, "size=%d", size)
+			require.Zero(t, idx, "size=%d", size)
+			require.Zero(t, bucketCap, "size=%d", size)
+		}
+		for _, size := range []int{1, 4096, 4097, 65536, maxPooledScratchSize} {
+			idx, bucketCap, ok := scratchBucket(size)
+			require.True(t, ok, "size=%d", size)
+			require.GreaterOrEqual(t, idx, 0, "size=%d", size)
+			require.Less(t, idx, numScratchBuckets, "size=%d", size)
+			require.GreaterOrEqual(t, bucketCap, size, "size=%d", size)
+			rtIdx, rtCap, rtOK := scratchBucket(bucketCap)
+			require.True(t, rtOK, "size=%d", size)
+			require.Equal(t, idx, rtIdx, "size=%d", size)
+			require.Equal(t, bucketCap, rtCap, "size=%d", size)
+		}
+	})
 
-			p := &serializedPageReader{mem: mem, bufferPool: pool}
-			if tt.decompressSize > 0 {
-				p.resizeScratch(&p.decompressBuffer, tt.decompressSize)
-			}
-			if tt.dataSize > 0 {
-				p.resizeScratch(&p.dataPageBuffer, tt.dataSize)
-			}
+	t.Run("pooled slots clip capacity grow buckets and reject oversized", func(t *testing.T) {
+		pr, err := NewPageReader(utils.NewByteReader(nil), 0, compress.Codecs.Uncompressed, memory.NewGoAllocator(), nil)
+		require.NoError(t, err)
+		p := pr.(*serializedPageReader)
+		require.True(t, p.poolScratch)
 
-			require.NoError(t, p.Close())
-			require.Len(t, pool, tt.cachedPairs)
+		b := p.resizeScratch(&p.dataPageBuffer, 100)
+		require.Len(t, b, 100)
+		require.Equal(t, 100, cap(b))
+		require.Equal(t, minPooledScratchSize, p.dataPageBuffer.Cap())
 
-			if tt.cachedPairs > 0 {
-				// Verify a second reader reuses the pooled pair (including partial/nil pairs) cleanly.
-				p2 := &serializedPageReader{mem: mem, bufferPool: pool}
-				if tt.dataSize > 0 {
-					buf := p2.resizeScratch(&p2.dataPageBuffer, 64)
-					require.Len(t, buf, 64)
-					require.GreaterOrEqual(t, p2.dataPageBuffer.Cap(), tt.dataSize)
-				}
-				if tt.decompressSize > 0 {
-					buf := p2.resizeScratch(&p2.decompressBuffer, 64)
-					require.Len(t, buf, 64)
-					require.GreaterOrEqual(t, p2.decompressBuffer.Cap(), tt.decompressSize)
-				} else {
-					require.Nil(t, p2.decompressBuffer)
-				}
-				// Clear bufferPool so Close releases the buffers back to mem.
-				p2.bufferPool = nil
-				require.NoError(t, p2.Close())
-			}
-		})
-	}
+		// Grow across buckets: 4 KiB -> 64 KiB.
+		b = p.resizeScratch(&p.dataPageBuffer, 50000)
+		require.Len(t, b, 50000)
+		require.Equal(t, 50000, cap(b))
+		require.Equal(t, 65536, p.dataPageBuffer.Cap())
+
+		// Oversized (> 1 MiB) falls back to unpooled allocation.
+		const oversized = maxPooledScratchSize + 1
+		b = p.resizeScratch(&p.dataPageBuffer, oversized)
+		require.Len(t, b, oversized)
+		require.Equal(t, oversized, cap(b))
+		require.GreaterOrEqual(t, p.dataPageBuffer.Cap(), oversized)
+
+		_ = p.resizeScratch(&p.decompressBuffer, 128)
+		_ = p.resizeScratch(&p.dictPageBuffer, 128)
+
+		require.NoError(t, p.Close())
+		require.Nil(t, p.decompressBuffer)
+		require.Nil(t, p.dataPageBuffer)
+		require.Nil(t, p.dictPageBuffer)
+
+		// putPooledScratch releases a non-bucket-sized buffer rather than pooling it.
+		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+		defer mem.AssertSize(t, 0)
+		oddBuf := memory.NewResizableBuffer(mem)
+		oddBuf.Reserve(minPooledScratchSize + 64)
+		putPooledScratch(oddBuf)
+	})
+
+	t.Run("CheckedAllocator disables pooling and releases all slots", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+		defer mem.AssertSize(t, 0)
+
+		pr, err := NewPageReader(utils.NewByteReader(nil), 0, compress.Codecs.Uncompressed, mem, nil)
+		require.NoError(t, err)
+		p := pr.(*serializedPageReader)
+		require.False(t, p.poolScratch)
+
+		for _, slot := range []**memory.Buffer{&p.decompressBuffer, &p.dataPageBuffer, &p.dictPageBuffer} {
+			b := p.resizeScratch(slot, 8192)
+			require.Len(t, b, 8192)
+			require.Equal(t, 8192, cap(b))
+		}
+		require.NoError(t, p.Close())
+	})
+
+	t.Run("encrypted NewPageReader and Reset disable pooling", func(t *testing.T) {
+		const key = "0123456789012345"
+		encProps := parquet.NewFileEncryptionProperties(key)
+		fdec := encryption.NewFileDecryptor(parquet.NewFileDecryptionProperties(parquet.WithFooterKey(key)),
+			encProps.FileAad(), parquet.AesGcm, "", memory.NewGoAllocator())
+		ctx := &CryptoContext{
+			MetaDecryptor: fdec.GetFooterDecryptorForColumnMeta(""),
+			DataDecryptor: fdec.GetFooterDecryptorForColumnData(""),
+		}
+
+		pr, err := NewPageReader(utils.NewByteReader(nil), 0, compress.Codecs.Uncompressed, memory.NewGoAllocator(), ctx)
+		require.NoError(t, err)
+		p := pr.(*serializedPageReader)
+		require.False(t, p.poolScratch)
+		_ = p.resizeScratch(&p.dataPageBuffer, 4096)
+
+		// Transitioning from encrypted back to unencrypted must release plaintext
+		// scratch and keep pooling disabled.
+		p.Reset(utils.NewByteReader(nil), 0, compress.Codecs.Uncompressed, nil)
+		require.False(t, p.poolScratch)
+		require.Nil(t, p.dataPageBuffer)
+		require.NoError(t, p.Close())
+
+		pr2, err := NewPageReader(utils.NewByteReader(nil), 0, compress.Codecs.Uncompressed, memory.NewGoAllocator(), nil)
+		require.NoError(t, err)
+		p2 := pr2.(*serializedPageReader)
+		require.True(t, p2.poolScratch)
+		_ = p2.resizeScratch(&p2.dataPageBuffer, 4096)
+		p2.Reset(utils.NewByteReader(nil), 0, compress.Codecs.Uncompressed, ctx)
+		require.False(t, p2.poolScratch)
+		require.Nil(t, p2.dataPageBuffer)
+		require.NoError(t, p2.Close())
+	})
 }
 
 func TestPageReaderRejectsOversizedPages(t *testing.T) {
@@ -589,4 +652,274 @@ func TestResetReusesClosedPageReader(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte{10, 0, 0, 0, 20, 0, 0, 0}, dict.Data())
 	require.NoError(t, p.Close())
+}
+
+func TestColumnChunkReaderPostCloseSafety(t *testing.T) {
+	chunk := serializePage(t, dataPageSpec(4, format.Encoding_PLAIN, []byte{
+		1, 0, 0, 0,
+		2, 0, 0, 0,
+		3, 0, 0, 0,
+		4, 0, 0, 0,
+	}))
+	p, _ := unencryptedChunkReader(t, 4, chunk)
+	cr := requiredInt32Column(t, p)
+
+	// Read part of the page, then close mid-page.
+	vals := make([]int32, 2)
+	_, n, err := cr.ReadBatch(2, vals, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, []int32{1, 2}, vals[:n])
+
+	require.NoError(t, cr.Close())
+	require.False(t, cr.HasNext())
+
+	total, read, err := cr.ReadBatch(2, vals, nil, nil)
+	require.NoError(t, err)
+	require.Zero(t, total)
+	require.Zero(t, read)
+
+	total, read, err = cr.ReadBatchInPage(2, vals, nil, nil)
+	require.NoError(t, err)
+	require.Zero(t, total)
+	require.Zero(t, read)
+
+	skipped, err := cr.Skip(2)
+	require.NoError(t, err)
+	require.Zero(t, skipped)
+
+	require.ErrorIs(t, cr.SeekToRow(0), errPageReaderClosed)
+	require.ErrorIs(t, p.SeekToPageWithRow(0), errPageReaderClosed)
+
+	// Installing a fresh page reader after Close restores reading.
+	p2, _ := unencryptedChunkReader(t, 4, chunk)
+	require.NoError(t, cr.setPageReader(p2))
+	_, n, err = cr.ReadBatch(2, vals, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, []int32{1, 2}, vals[:n])
+	require.NoError(t, cr.Close())
+}
+
+func TestConcurrentSeekToRowReadBatchPooledScratch(t *testing.T) {
+	const (
+		numRows    = 2048
+		goroutines = 8
+		iters      = 32
+	)
+	sc := schema.NewSchema(schema.MustGroup(schema.NewGroupNode("root", parquet.Repetitions.Required, schema.FieldList{
+		schema.NewByteArrayNode("dict_str", parquet.Repetitions.Required, -1),
+	}, -1)))
+	props := parquet.NewWriterProperties(
+		parquet.WithCompression(compress.Codecs.Zstd),
+		parquet.WithDictionaryDefault(true),
+		parquet.WithDataPageSize(512),
+		parquet.WithPageIndexEnabled(true),
+	)
+
+	type fileFixture struct {
+		bytes []byte
+		want  []parquet.ByteArray
+	}
+	fixtures := make([]fileFixture, goroutines)
+	for g := range goroutines {
+		want := make([]parquet.ByteArray, numRows)
+		for i := range want {
+			want[i] = parquet.ByteArray(fmt.Sprintf("g%02d-val-%04d", g, i%64))
+		}
+		var buf bytes.Buffer
+		pw := NewParquetWriter(&buf, sc.Root(), WithWriterProps(props))
+		rgw := pw.AppendRowGroup()
+		cw, err := rgw.NextColumn()
+		require.NoError(t, err)
+		_, err = cw.(*ByteArrayColumnChunkWriter).WriteBatch(want, nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, cw.Close())
+		require.NoError(t, rgw.Close())
+		require.NoError(t, pw.Close())
+		fixtures[g] = fileFixture{bytes: buf.Bytes(), want: want}
+	}
+
+	errCh := make(chan error, goroutines)
+	var wg sync.WaitGroup
+	wg.Add(goroutines)
+	for g := range goroutines {
+		go func(g int) {
+			defer wg.Done()
+			fix := fixtures[g]
+			metaRdr, err := NewParquetReader(bytes.NewReader(fix.bytes))
+			if err != nil {
+				errCh <- err
+				return
+			}
+			meta := metaRdr.MetaData()
+			if err := metaRdr.Close(); err != nil {
+				errCh <- err
+				return
+			}
+
+			for i := range iters {
+				rdr, err := NewParquetReader(bytes.NewReader(fix.bytes), WithMetadata(meta))
+				if err != nil {
+					errCh <- err
+					return
+				}
+				col, err := rdr.RowGroup(0).Column(0)
+				if err != nil {
+					_ = rdr.Close()
+					errCh <- err
+					return
+				}
+				baCol := col.(*ByteArrayColumnChunkReader)
+
+				row := int64(((g*iters + i) * 37) % (numRows - 16))
+				if err := baCol.SeekToRow(row); err != nil {
+					_ = baCol.Close()
+					_ = rdr.Close()
+					errCh <- err
+					return
+				}
+				got := make([]parquet.ByteArray, 16)
+				_, n, err := baCol.ReadBatch(16, got, nil, nil)
+				if err != nil || n != 16 {
+					_ = baCol.Close()
+					_ = rdr.Close()
+					errCh <- fmt.Errorf("g=%d i=%d: ReadBatch n=%d err=%v", g, i, n, err)
+					return
+				}
+
+				if err := baCol.Close(); err != nil {
+					_ = rdr.Close()
+					errCh <- err
+					return
+				}
+				if err := rdr.Close(); err != nil {
+					errCh <- err
+					return
+				}
+
+				for j := range got {
+					if !bytes.Equal(fix.want[row+int64(j)], got[j]) {
+						errCh <- fmt.Errorf("g=%d i=%d j=%d: got %q want %q", g, i, j, got[j], fix.want[row+int64(j)])
+						return
+					}
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		require.NoError(t, err)
+	}
+}
+
+func TestRecordReaderSetPageReaderDiscardsUnreadLevels(t *testing.T) {
+	sc := schema.NewSchema(schema.MustGroup(schema.NewGroupNode("root", parquet.Repetitions.Required, schema.FieldList{
+		schema.NewInt32Node("opt_i32", parquet.Repetitions.Optional, -1),
+	}, -1)))
+	props := parquet.NewWriterProperties(
+		parquet.WithCompression(compress.Codecs.Uncompressed),
+		parquet.WithDictionaryDefault(false),
+		parquet.WithDataPageSize(16),
+	)
+
+	const numRows = 32
+	vals := make([]int32, numRows)
+	defs := make([]int16, numRows)
+	for i := range vals {
+		vals[i] = int32(i + 1)
+		defs[i] = 1
+	}
+
+	var buf bytes.Buffer
+	pw := NewParquetWriter(&buf, sc.Root(), WithWriterProps(props))
+	rgw := pw.AppendRowGroup()
+	cw, err := rgw.NextColumn()
+	require.NoError(t, err)
+	_, err = cw.(*Int32ColumnChunkWriter).WriteBatch(vals, defs, nil)
+	require.NoError(t, err)
+	require.NoError(t, cw.Close())
+	require.NoError(t, rgw.Close())
+	require.NoError(t, pw.Close())
+
+	rdr, err := NewParquetReader(bytes.NewReader(buf.Bytes()))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, rdr.Close()) })
+
+	descr := rdr.MetaData().Schema.Column(0)
+	rr := NewRecordReader(descr, LevelInfo{DefLevel: 1}, arrow.PrimitiveTypes.Int32, memory.NewGoAllocator(), nil)
+	t.Cleanup(func() { rr.Release() })
+
+	pr1, err := rdr.RowGroup(0).GetColumnPageReader(0)
+	require.NoError(t, err)
+	require.NoError(t, rr.(*recordReader).SetPageReaderWithError(pr1))
+
+	// Read fewer records than the page's prefetched levels, then swap page readers.
+	n, err := rr.ReadRecords(2)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), n)
+
+	pr2, err := rdr.RowGroup(0).GetColumnPageReader(0)
+	require.NoError(t, err)
+	require.NoError(t, rr.(*recordReader).SetPageReaderWithError(pr2))
+
+	n, err = rr.ReadRecords(4)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), n)
+	got := arrow.Int32Traits.CastFromBytes(rr.Values())[:rr.ValuesWritten()]
+	require.Equal(t, []int32{1, 2, 1, 2, 3, 4}, got)
+}
+
+func TestByteArrayReadBatchClonesPartialOnError(t *testing.T) {
+	// PLAIN ByteArray page claiming 2 values: first is "hello", second has truncated length/body.
+	body := []byte{
+		5, 0, 0, 0, 'h', 'e', 'l', 'l', 'o',
+		10, 0, 0, 0, 'x', 'y',
+	}
+	chunk := serializePage(t, dataPageSpec(2, format.Encoding_PLAIN, body))
+	pr, err := NewPageReader(utils.NewBufferedReader(bytes.NewReader(chunk), 64), 2, compress.Codecs.Uncompressed, memory.NewGoAllocator(), nil)
+	require.NoError(t, err)
+
+	sc := schema.NewColumn(schema.NewByteArrayNode("b", parquet.Repetitions.Required, -1), 0, 0)
+	cr := NewColumnReader(sc, pr, memory.NewGoAllocator(), nil).(*ByteArrayColumnChunkReader)
+
+	got := make([]parquet.ByteArray, 2)
+	_, n, err := cr.ReadBatch(2, got, nil, nil)
+	require.Error(t, err)
+	require.Equal(t, 1, n)
+
+	// Mutate the page reader's backing dataPageBuffer and close it; cloned value must survive.
+	spr := pr.(*serializedPageReader)
+	require.NotNil(t, spr.dataPageBuffer)
+	clear(spr.dataPageBuffer.Bytes())
+	require.NoError(t, cr.Close())
+
+	require.Equal(t, parquet.ByteArray("hello"), got[0])
+}
+
+type allocReturningCodec struct {
+	compress.Codec
+}
+
+func (c allocReturningCodec) Decode(dst, src []byte) []byte {
+	out := c.Codec.Decode(nil, src)
+	return out
+}
+
+func (c allocReturningCodec) DecodeWithError(dst, src []byte) ([]byte, error) {
+	return compress.Decode(c.Codec, nil, src)
+}
+
+func TestCustomCodecV2NormalizesIntoDataPageBuffer(t *testing.T) {
+	orig, err := compress.GetCodec(compress.Codecs.Snappy)
+	require.NoError(t, err)
+	registerStagingCodec(t, compress.Codecs.Snappy, allocReturningCodec{Codec: orig})
+
+	values := int32Values(8, 100, 1)
+	levels := []byte{0x02, 0x01, 0x05, 0x03}
+	pg := dataPageV2Spec(8, 8, format.Encoding_PLAIN, true, levels, values)
+	chunk := serializePageWithCodec(t, pg, compress.Codecs.Snappy)
+
+	spr := stagingPageReader(t, stagingAlloc(t), utils.NewByteReader(chunk), 8, compress.Codecs.Snappy, nil)
+	require.True(t, spr.Next())
+	require.Equal(t, pg.body, spr.Page().Data())
 }

@@ -404,6 +404,48 @@ type listOffset interface {
 	int32 | int64
 }
 
+// compareListViewRanges combines child ranges that are contiguous on both sides.
+func compareListViewRanges[T listOffset](
+	leftOffsets, rightOffsets, leftSizes, rightSizes []T,
+	validBits []byte, leftOffset, rightOffset, length int,
+	compareRanges func(lbeg, lend, rbeg, rend int64) bool) bool {
+	// Compare the first nonempty row immediately, then grow batches
+	// geometrically to avoid scanning the full view for early mismatches.
+	batch := 1
+	var lStart, lEnd, rStart, rEnd int64
+	pending := 0
+	for i := 0; i < length; i++ {
+		li, ri := leftOffset+i, rightOffset+i
+		if len(validBits) > 0 && bitutil.BitIsNotSet(validBits, li) {
+			continue
+		}
+		size := int64(leftSizes[li])
+		if size != int64(rightSizes[ri]) {
+			return false
+		}
+		if size == 0 {
+			continue
+		}
+		ls, rs := int64(leftOffsets[li]), int64(rightOffsets[ri])
+		if pending == 0 || ls != lEnd || rs != rEnd {
+			if pending != 0 && !compareRanges(lStart, lEnd, rStart, rEnd) {
+				return false
+			}
+			lStart, rStart, pending = ls, rs, 0
+		}
+		lEnd, rEnd = ls+size, rs+size
+		pending++
+		if pending == batch {
+			if !compareRanges(lStart, lEnd, rStart, rEnd) {
+				return false
+			}
+			pending = 0
+			batch *= 8
+		}
+	}
+	return pending == 0 || compareRanges(lStart, lEnd, rStart, rEnd)
+}
+
 func arrayEqualListOffsets[T listOffset](leftValues, rightValues arrow.Array,
 	leftOffsets, rightOffsets []T, leftOffset, rightOffset, length int, validBits []byte) bool {
 	if len(validBits) == 0 {
@@ -900,41 +942,19 @@ func arrayApproxEqualLargeList(left, right *LargeList, opt equalOption) bool {
 }
 
 func arrayApproxEqualListView(left, right *ListView, opt equalOption) bool {
-	for i := 0; i < left.Len(); i++ {
-		if left.IsNull(i) {
-			continue
-		}
-		o := func() bool {
-			l := left.newListValue(i)
-			defer l.Release()
-			r := right.newListValue(i)
-			defer r.Release()
-			return arrayApproxEqual(l, r, opt)
-		}()
-		if !o {
-			return false
-		}
-	}
-	return true
+	return compareListViewRanges(left.offsets, right.offsets,
+		left.sizes, right.sizes, left.NullBitmapBytes(), left.data.offset, right.data.offset, left.Len(),
+		func(lbeg, lend, rbeg, rend int64) bool {
+			return sliceApproxEqual(left.values, lbeg, lend, right.values, rbeg, rend, opt)
+		})
 }
 
 func arrayApproxEqualLargeListView(left, right *LargeListView, opt equalOption) bool {
-	for i := 0; i < left.Len(); i++ {
-		if left.IsNull(i) {
-			continue
-		}
-		o := func() bool {
-			l := left.newListValue(i)
-			defer l.Release()
-			r := right.newListValue(i)
-			defer r.Release()
-			return arrayApproxEqual(l, r, opt)
-		}()
-		if !o {
-			return false
-		}
-	}
-	return true
+	return compareListViewRanges(left.offsets, right.offsets,
+		left.sizes, right.sizes, left.NullBitmapBytes(), left.data.offset, right.data.offset, left.Len(),
+		func(lbeg, lend, rbeg, rend int64) bool {
+			return sliceApproxEqual(left.values, lbeg, lend, right.values, rbeg, rend, opt)
+		})
 }
 
 func arrayApproxEqualFixedSizeList(left, right *FixedSizeList, opt equalOption) bool {
@@ -1007,6 +1027,39 @@ func arrayApproxEqualSingleMapEntry(left, right *Struct, opt equalOption) bool {
 		return false
 	case left.NullN() == left.Len():
 		return true
+	}
+
+	// A unique string key identifies a single candidate. Keep the general
+	// matching loop for duplicate keys, including collisions after trimming.
+	lk, lok := left.Field(0).(*String)
+	rk, rok := right.Field(0).(*String)
+	if lok && rok && left.NullN() == 0 && lk.NullN() == 0 && rk.NullN() == 0 {
+		// Skip the index when the columns already match. Limit this to flat
+		// values so a mismatch doesn't recursively compare nested maps twice.
+		id := left.Field(1).DataType().ID()
+		if (arrow.IsPrimitive(id) || arrow.IsBaseBinary(id)) && arrayApproxEqualString(lk, rk) {
+			n := int64(lk.Len())
+			if sliceApproxEqual(left.Field(1), 0, n, right.Field(1), 0, n, opt) {
+				return true
+			}
+			// Duplicate keys can still match with their values permuted.
+		}
+
+		index := make(map[string]int, rk.Len())
+		for j := 0; j < rk.Len(); j++ {
+			index[stripNulls(rk.Value(j))] = j
+		}
+		if len(index) == rk.Len() {
+			for i := 0; i < lk.Len(); i++ {
+				key := stripNulls(lk.Value(i))
+				j, found := index[key]
+				if !found || !sliceApproxEqual(left.Field(1), int64(i), int64(i+1), right.Field(1), int64(j), int64(j+1), opt) {
+					return false
+				}
+				delete(index, key)
+			}
+			return true
+		}
 	}
 
 	used := make(map[int]bool, right.Len())

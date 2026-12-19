@@ -22,6 +22,8 @@ import (
 	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
+	"github.com/apache/arrow-go/v18/arrow/float16"
 )
 
 // Edit represents one entry in the edit script to compare two arrays.
@@ -218,9 +220,29 @@ func newDiffValueEqual(base, target arrow.Array) func(baseIndex, targetIndex int
 		return makeDiffValueEqual[arrow.Timestamp](base, target)
 	case arrow.DURATION:
 		return makeDiffValueEqual[arrow.Duration](base, target)
-	case arrow.STRING, arrow.LARGE_STRING:
+	case arrow.FLOAT16:
+		return makeDiffValueEqual[float16.Num](base, target)
+	case arrow.FLOAT32:
+		return makeDiffValueEqual[float32](base, target)
+	case arrow.FLOAT64:
+		return makeDiffValueEqual[float64](base, target)
+	case arrow.DECIMAL32:
+		return makeDiffValueEqual[decimal.Decimal32](base, target)
+	case arrow.DECIMAL64:
+		return makeDiffValueEqual[decimal.Decimal64](base, target)
+	case arrow.DECIMAL128:
+		return makeDiffValueEqual[decimal.Decimal128](base, target)
+	case arrow.DECIMAL256:
+		return makeDiffValueEqual[decimal.Decimal256](base, target)
+	case arrow.INTERVAL_MONTHS:
+		return makeDiffValueEqual[arrow.MonthInterval](base, target)
+	case arrow.INTERVAL_DAY_TIME:
+		return makeDiffValueEqual[arrow.DayTimeInterval](base, target)
+	case arrow.INTERVAL_MONTH_DAY_NANO:
+		return makeDiffValueEqual[arrow.MonthDayNanoInterval](base, target)
+	case arrow.STRING, arrow.LARGE_STRING, arrow.STRING_VIEW:
 		return makeDiffValueEqual[string](base, target)
-	case arrow.BINARY, arrow.LARGE_BINARY, arrow.FIXED_SIZE_BINARY:
+	case arrow.BINARY, arrow.LARGE_BINARY, arrow.FIXED_SIZE_BINARY, arrow.BINARY_VIEW:
 		return makeDiffBytesEqual(base, target)
 	default:
 		return nil

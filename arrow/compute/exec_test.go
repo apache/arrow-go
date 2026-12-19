@@ -651,7 +651,7 @@ func TestCallScalarFunctions(t *testing.T) {
 
 // A string view array whose values fill more than one data buffer, as the
 // builder makes once they pass its 32KB block size, must not panic in
-// exec.ArraySpan.SetMembers, which has room for a single data buffer.
+// exec.ArraySpan.SetMembers.
 func TestCallFunctionMultiBufferViewInput(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)

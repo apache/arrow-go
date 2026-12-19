@@ -81,7 +81,9 @@ func normalizeFieldForParquet(f arrow.Field) (arrow.Field, error) {
 		if err != nil {
 			return arrow.Field{}, err
 		}
-		return arrow.Field{Name: f.Name, Type: arrow.MapOfFields(key, item), Nullable: f.Nullable, Metadata: f.Metadata}, nil
+		mapType := arrow.MapOfFields(key, item)
+		mapType.KeysSorted = dt.KeysSorted
+		return arrow.Field{Name: f.Name, Type: mapType, Nullable: f.Nullable, Metadata: f.Metadata}, nil
 	case *arrow.RunEndEncodedType:
 		return arrow.Field{}, fmt.Errorf("RunEndEncoded types are not supported for writing to Parquet files: field %s", f.Name)
 	case *arrow.ListViewType:

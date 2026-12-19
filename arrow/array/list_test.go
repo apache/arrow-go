@@ -17,13 +17,16 @@
 package array_test
 
 import (
+	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestListArray(t *testing.T) {
@@ -859,6 +862,230 @@ func TestRangeOfValuesUsed(t *testing.T) {
 			} else {
 				assert.Equal(t, 9, len)
 			}
+
+			// Sliced array must only consider the logical rows, not values
+			// referenced by rows outside the slice.
+			full, _, err := array.FromJSON(pool, tt.dt, strings.NewReader(
+				`[[1,2],[3,4,5],[6,7],[8],[9,10]]`))
+			require.NoError(t, err)
+			defer full.Release()
+			sliced := array.NewSlice(full, 1, 3)
+			defer sliced.Release()
+			offset, len = array.RangeOfValuesUsed(sliced.(array.VarLenListLike))
+			assert.Equal(t, 2, offset)
+			assert.Equal(t, 5, len)
+		})
+	}
+}
+
+func TestRangeOfValuesUsedSlicedMap(t *testing.T) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(t, 0)
+
+	dt := arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32)
+	full, _, err := array.FromJSON(pool, dt, strings.NewReader(
+		`[[{"key":"a","value":1}],[{"key":"b","value":2},{"key":"c","value":3}],[{"key":"d","value":4}]]`))
+	require.NoError(t, err)
+	defer full.Release()
+	sliced := array.NewSlice(full, 1, 2)
+	defer sliced.Release()
+	offset, length := array.RangeOfValuesUsed(sliced.(array.VarLenListLike))
+	assert.Equal(t, 1, offset)
+	assert.Equal(t, 2, length)
+}
+
+func buildInt32ListViewForTest(t *testing.T, mem memory.Allocator, large bool,
+	values []int32, valueValid []bool, offsets, sizes []int64, valid []bool) arrow.Array {
+	t.Helper()
+	if large {
+		b := array.NewLargeListViewBuilder(mem, arrow.PrimitiveTypes.Int32)
+		defer b.Release()
+		b.ValueBuilder().(*array.Int32Builder).AppendValues(values, valueValid)
+		b.AppendValuesWithSizes(offsets, sizes, valid)
+		return b.NewArray()
+	}
+	b := array.NewListViewBuilder(mem, arrow.PrimitiveTypes.Int32)
+	defer b.Release()
+	b.ValueBuilder().(*array.Int32Builder).AppendValues(values, valueValid)
+	offs32 := make([]int32, len(offsets))
+	sz32 := make([]int32, len(sizes))
+	for i := range offsets {
+		offs32[i] = int32(offsets[i])
+		sz32[i] = int32(sizes[i])
+	}
+	b.AppendValuesWithSizes(offs32, sz32, valid)
+	return b.NewArray()
+}
+
+func TestListViewEqual(t *testing.T) {
+	for _, large := range []bool{false, true} {
+		name := "listview"
+		if large {
+			name = "large-listview"
+		}
+		t.Run(name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+
+			t.Run("different layouts", func(t *testing.T) {
+				// Row 1 is null and its offset and size are ignored.
+				left := buildInt32ListViewForTest(t, mem, large,
+					[]int32{1, 2, 3, 4, 5, 6, 7, 8}, nil,
+					[]int64{0, 999, 7, 3}, []int64{2, 77, 0, 3},
+					[]bool{true, false, true, true})
+				defer left.Release()
+				right := buildInt32ListViewForTest(t, mem, large,
+					[]int32{9, 9, 1, 2, 4, 5, 6, 9}, nil,
+					[]int64{2, -3, 6, 4}, []int64{2, 5, 0, 3},
+					[]bool{true, false, true, true})
+				defer right.Release()
+
+				assert.True(t, array.Equal(left, right))
+				assert.True(t, array.ApproxEqual(left, right))
+
+				different := buildInt32ListViewForTest(t, mem, large,
+					[]int32{9, 9, 1, 2, 4, 0, 6, 9}, nil,
+					[]int64{2, -3, 6, 4}, []int64{2, 5, 0, 3},
+					[]bool{true, false, true, true})
+				defer different.Release()
+				assert.False(t, array.Equal(left, different))
+				assert.False(t, array.Equal(different, left))
+				assert.False(t, array.ApproxEqual(left, different))
+			})
+
+			t.Run("sliced views with different offsets", func(t *testing.T) {
+				const rows = 15
+				values := make([]int32, 0, rows*3)
+				offsets := make([]int64, rows)
+				sizes := make([]int64, rows)
+				valid := make([]bool, rows)
+				for i := 0; i < rows; i++ {
+					values = append(values, 7, 8, 9)
+					offsets[i] = int64(i * 3)
+					sizes[i] = 3
+					valid[i] = i%3 != 0
+				}
+				full := buildInt32ListViewForTest(t, mem, large, values, nil, offsets, sizes, valid)
+				defer full.Release()
+				for _, shift := range []int64{3, 6} {
+					i1, j1 := int64(0), int64(9)
+					i2, j2 := i1+shift, j1+shift
+					l := array.NewSlice(full, i1, j1)
+					r := array.NewSlice(full, i2, j2)
+					assert.True(t, array.Equal(l, r))
+					assert.True(t, array.ApproxEqual(l, r))
+					assert.True(t, array.SliceEqual(full, i1, j1, full, i2, j2))
+					assert.True(t, array.SliceApproxEqual(full, i1, j1, full, i2, j2))
+					l.Release()
+					r.Release()
+				}
+			})
+
+			t.Run("child nulls", func(t *testing.T) {
+				childValid := []bool{true, false, true, true}
+				left := buildInt32ListViewForTest(t, mem, large,
+					[]int32{1, 2, 3, 4}, childValid,
+					[]int64{0, 2}, []int64{2, 2}, []bool{true, true})
+				defer left.Release()
+				right := buildInt32ListViewForTest(t, mem, large,
+					[]int32{1, 99, 3, 4}, childValid,
+					[]int64{0, 2}, []int64{2, 2}, []bool{true, true})
+				defer right.Release()
+				// Values under a null child slot are ignored.
+				assert.True(t, array.Equal(left, right))
+				assert.True(t, array.ApproxEqual(left, right))
+
+				mismatch := buildInt32ListViewForTest(t, mem, large,
+					[]int32{1, 99, 3, 4}, []bool{true, true, true, true},
+					[]int64{0, 2}, []int64{2, 2}, []bool{true, true})
+				defer mismatch.Release()
+				assert.False(t, array.Equal(left, mismatch))
+			})
+
+			t.Run("length mismatch", func(t *testing.T) {
+				left := buildInt32ListViewForTest(t, mem, large,
+					[]int32{1, 2, 3}, nil,
+					[]int64{0}, []int64{2}, []bool{true})
+				defer left.Release()
+				right := buildInt32ListViewForTest(t, mem, large,
+					[]int32{1, 2, 3}, nil,
+					[]int64{0}, []int64{3}, []bool{true})
+				defer right.Release()
+				assert.False(t, array.Equal(left, right))
+				assert.False(t, array.ApproxEqual(left, right))
+			})
+		})
+	}
+}
+
+func TestListViewApproxEqual(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	for _, large := range []bool{false, true} {
+		name := "listview"
+		if large {
+			name = "large-listview"
+		}
+		t.Run(name, func(t *testing.T) {
+			build := func(values []float64, offsets, sizes []int64) arrow.Array {
+				if large {
+					b := array.NewLargeListViewBuilder(mem, arrow.PrimitiveTypes.Float64)
+					defer b.Release()
+					b.ValueBuilder().(*array.Float64Builder).AppendValues(values, nil)
+					b.AppendValuesWithSizes(offsets, sizes, []bool{true, true})
+					return b.NewArray()
+				}
+				b := array.NewListViewBuilder(mem, arrow.PrimitiveTypes.Float64)
+				defer b.Release()
+				b.ValueBuilder().(*array.Float64Builder).AppendValues(values, nil)
+				offs32 := []int32{int32(offsets[0]), int32(offsets[1])}
+				sz32 := []int32{int32(sizes[0]), int32(sizes[1])}
+				b.AppendValuesWithSizes(offs32, sz32, []bool{true, true})
+				return b.NewArray()
+			}
+			left := build([]float64{1, 2, 3, math.NaN()}, []int64{0, 2}, []int64{2, 2})
+			defer left.Release()
+			right := build([]float64{3, math.NaN(), 1.001, 2}, []int64{2, 0}, []int64{2, 2})
+			defer right.Release()
+			assert.False(t, array.Equal(left, right))
+			assert.False(t, array.ApproxEqual(left, right))
+			assert.False(t, array.ApproxEqual(left, right, array.WithNaNsEqual(true)))
+			assert.True(t, array.ApproxEqual(left, right, array.WithAbsTolerance(0.01), array.WithNaNsEqual(true)))
+		})
+	}
+}
+
+func TestListViewApproxEqualStringTrimsNulls(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	for _, large := range []bool{false, true} {
+		name := "listview"
+		if large {
+			name = "large-listview"
+		}
+		t.Run(name, func(t *testing.T) {
+			build := func(values []string, off0, off1 int64) arrow.Array {
+				if large {
+					b := array.NewLargeListViewBuilder(mem, arrow.BinaryTypes.String)
+					defer b.Release()
+					b.ValueBuilder().(*array.StringBuilder).AppendValues(values, nil)
+					b.AppendValuesWithSizes([]int64{off0, off1}, []int64{2, 1}, []bool{true, true})
+					return b.NewArray()
+				}
+				b := array.NewListViewBuilder(mem, arrow.BinaryTypes.String)
+				defer b.Release()
+				b.ValueBuilder().(*array.StringBuilder).AppendValues(values, nil)
+				b.AppendValuesWithSizes([]int32{int32(off0), int32(off1)}, []int32{2, 1}, []bool{true, true})
+				return b.NewArray()
+			}
+			left := build([]string{"x", "a\x00", "b", "c"}, 1, 0)
+			defer left.Release()
+			right := build([]string{"q", "q", "a", "b", "x"}, 2, 4)
+			defer right.Release()
+			assert.False(t, array.Equal(left, right))
+			assert.True(t, array.ApproxEqual(left, right))
 		})
 	}
 }
