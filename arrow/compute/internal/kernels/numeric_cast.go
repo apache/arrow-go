@@ -701,6 +701,9 @@ func checkFloatToIntTrunc(in, out *exec.ArraySpan) error {
 }
 
 func checkIntToFloatTrunc(in *exec.ArraySpan, outType arrow.Type) error {
+	if outType == arrow.FLOAT16 {
+		return checkIntToFloat16Trunc(in)
+	}
 	switch in.Type.ID() {
 	case arrow.INT8, arrow.INT16, arrow.UINT8, arrow.UINT16:
 		// small integers are all exactly representable as whole numbers
@@ -730,6 +733,30 @@ func checkIntToFloatTrunc(in *exec.ArraySpan, outType arrow.Type) error {
 		return intsInRange(in, 0, uint64(1<<53))
 	}
 	debug.Assert(false, "intToFloatTrunc should only be called with int input")
+	return nil
+}
+
+// checkIntToFloat16Trunc checks that every integer is exactly representable
+// in float16, which has an 11-bit significand.
+func checkIntToFloat16Trunc(in *exec.ArraySpan) error {
+	const limit = 1 << 11
+	switch in.Type.ID() {
+	case arrow.INT8, arrow.UINT8:
+		return nil
+	case arrow.INT16:
+		return intsInRange(in, int16(-limit), int16(limit))
+	case arrow.UINT16:
+		return intsInRange(in, 0, uint16(limit))
+	case arrow.INT32:
+		return intsInRange(in, int32(-limit), int32(limit))
+	case arrow.UINT32:
+		return intsInRange(in, 0, uint32(limit))
+	case arrow.INT64:
+		return intsInRange(in, int64(-limit), int64(limit))
+	case arrow.UINT64:
+		return intsInRange(in, 0, uint64(limit))
+	}
+	debug.Assert(false, "intToFloat16Trunc should only be called with int input")
 	return nil
 }
 
@@ -792,6 +819,11 @@ func getParseStringExec[OffsetT int32 | int64](out arrow.Type) exec.ArrayKernelE
 	case arrow.FLOAT64:
 		return parseStringToNumberImpl[float64, OffsetT](func(s string) (float64, error) {
 			return strconv.ParseFloat(s, 64)
+		})
+	case arrow.FLOAT16:
+		return parseStringToNumberImpl[float16.Num, OffsetT](func(s string) (float16.Num, error) {
+			v, err := strconv.ParseFloat(s, 32)
+			return float16.New(float32(v)), err
 		})
 	}
 	panic("invalid type for getParseStringExec")
