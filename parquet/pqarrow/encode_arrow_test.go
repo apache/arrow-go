@@ -2710,6 +2710,27 @@ func (ps *ParquetIOTestSuite) TestArrowMapTypeRoundTrip() {
 	ps.roundTripTable(mem, tbl, true)
 }
 
+func (ps *ParquetIOTestSuite) TestArrowMapKeysSortedRoundTrip() {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(ps.T(), 0)
+
+	typ := arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32)
+	typ.KeysSorted = true
+	for _, field := range []arrow.Field{
+		{Name: "f", Type: typ, Nullable: true},
+		{Name: "f", Type: arrow.StructOf(arrow.Field{Name: "m", Type: typ, Nullable: true}), Nullable: true},
+	} {
+		row := `{"f": [{"key": "a", "value": 1}, {"key": "b", "value": 2}]}`
+		if field.Type.ID() == arrow.STRUCT {
+			row = `{"f": {"m": [{"key": "a", "value": 1}, {"key": "b", "value": 2}]}}`
+		}
+		tbl, err := array.TableFromJSON(mem, arrow.NewSchema([]arrow.Field{field}, nil), []string{`[` + row + `, {"f": null}]`})
+		ps.Require().NoError(err)
+		ps.roundTripTable(mem, tbl, true)
+		tbl.Release()
+	}
+}
+
 func (ps *ParquetIOTestSuite) TestArrowExtensionTypeRoundTrip() {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(ps.T(), 0)

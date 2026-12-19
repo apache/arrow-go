@@ -1169,9 +1169,12 @@ func getNestedFactory(origin, inferred arrow.DataType) func(fieldList []arrow.Fi
 		}
 	case arrow.MAP:
 		if origin.ID() == arrow.MAP {
+			keysSorted := origin.(*arrow.MapType).KeysSorted
 			return func(list []arrow.Field) arrow.DataType {
 				valType := list[0].Type.(*arrow.StructType)
-				return arrow.MapOfFields(valType.Field(0), valType.Field(1))
+				typ := arrow.MapOfFields(valType.Field(0), valType.Field(1))
+				typ.KeysSorted = keysSorted
+				return typ
 			}
 		}
 	}
@@ -1246,6 +1249,10 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 		}
 
 		modified = origin.Type.ID() != inferred.Field.Type.ID()
+		if m, ok := origin.Type.(*arrow.MapType); ok {
+			// Parquet has no sorted keys flag, so the inferred map never has it.
+			modified = modified || m.KeysSorted
+		}
 		originalElement := origin.Type.(arrow.ListLikeType).ElemField()
 		childModified, err := applyOriginalMetadata(originalElement, &inferred.Children[0])
 		if err != nil {

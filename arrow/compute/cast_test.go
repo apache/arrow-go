@@ -2171,11 +2171,11 @@ func (c *CastSuite) TestBinaryLikeToBinaryViewLargePayload() {
 	}
 }
 
-// TestMultiBufferViewInputCoalesced verifies that a BinaryView/StringView
-// input whose payload already spans multiple builder blocks (>32KB) must
-// be coalesced into a single-buffer view before entering compute, since
-// exec.ArraySpan's fixed [3]BufferSpan cannot carry multi-buffer views.
-func (c *CastSuite) TestMultiBufferViewInputCoalesced() {
+// TestMultiBufferViewInput verifies casting BinaryView/StringView inputs whose
+// payload spans multiple builder blocks (>32KB). View-to-binary casts
+// materialize directly from all variadic data buffers, while
+// BinaryView<->StringView preserves the multi-buffer layout zero-copy.
+func (c *CastSuite) TestMultiBufferViewInput() {
 	const (
 		perValue = 200
 		count    = 500 // ~100KB of non-inline payload, forces multi-buffer view
@@ -2250,9 +2250,14 @@ func (c *CastSuite) TestMultiBufferViewInputCoalesced() {
 
 		sv := got.(*array.StringView)
 		c.Equal(count, sv.Len())
-		c.LessOrEqualf(len(got.Data().Buffers()), 3,
-			"coalesced output must fit in ArraySpan's 3 buffers, got %d",
-			len(got.Data().Buffers()))
+		c.Equal(len(in.Data().Buffers()), len(got.Data().Buffers()))
+		c.Greater(len(got.Data().Buffers()), 3)
+		for i := range in.Data().Buffers() {
+			c.Same(in.Data().Buffers()[i], got.Data().Buffers()[i])
+		}
+		for i := 0; i < sv.Len(); i++ {
+			c.Equalf(longStr, sv.Value(i), "row %d mismatch", i)
+		}
 	})
 }
 
@@ -2363,11 +2368,9 @@ func (c *CastSuite) TestNumericToStringViewLargePayload() {
 	})
 }
 
-// TestChunkedMultiBufferViewInputCoalesced verifies that a *ChunkedDatum
-// whose chunks are multi-buffer view arrays must also be coalesced by
-// the cast meta function before dispatch; otherwise executor.SetMembers
-// on the second chunk panics.
-func (c *CastSuite) TestChunkedMultiBufferViewInputCoalesced() {
+// TestChunkedMultiBufferViewInput verifies casting a *ChunkedDatum whose
+// chunks are multi-buffer view arrays directly into String without coalescing.
+func (c *CastSuite) TestChunkedMultiBufferViewInput() {
 	const (
 		perValue = 200
 		count    = 500 // ~100KB non-inline payload per chunk
@@ -4475,6 +4478,44 @@ func BenchmarkCasting(b *testing.B) {
 				b.Run(fmt.Sprintf("sz=%d/nullprob=%.2f/from=%s/to=%s/safe=%t", arraySize, nullProb, tt.from, tt.to, tt.safe), func(b *testing.B) {
 					tt.fn(b, tt.from, tt.to, *opts, arraySize, tt.min, tt.max, nullProb)
 				})
+			}
+		}
+	}
+}
+
+func TestIntegerToDecimalScalarMatchesArray(t *testing.T) {
+	ctx := context.Background()
+	for _, from := range []arrow.DataType{
+		arrow.PrimitiveTypes.Int8, arrow.PrimitiveTypes.Uint8,
+		arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Uint16,
+		arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Uint32,
+		arrow.PrimitiveTypes.Int64, arrow.PrimitiveTypes.Uint64,
+	} {
+		val, err := scalar.ParseScalar(from, "7")
+		require.NoError(t, err)
+		arr, err := scalar.MakeArrayFromScalar(val, 1, memory.DefaultAllocator)
+		require.NoError(t, err)
+		defer arr.Release()
+
+		for _, scale := range []int32{-2, 0, 2} {
+			for precision := int32(1); precision <= 38; precision++ {
+				for _, to := range []arrow.DataType{
+					&arrow.Decimal128Type{Precision: precision, Scale: scale},
+					&arrow.Decimal256Type{Precision: precision, Scale: scale},
+				} {
+					got, scalarErr := val.CastTo(to)
+					out, arrayErr := compute.CastArray(ctx, arr, compute.SafeCastOptions(to))
+					if arrayErr != nil {
+						assert.ErrorIs(t, scalarErr, arrow.ErrInvalid, "%s to %s", from, to)
+						continue
+					}
+					want, err := scalar.GetScalar(out, 0)
+					out.Release()
+					require.NoError(t, err)
+					if assert.NoError(t, scalarErr, "%s to %s", from, to) {
+						assert.True(t, scalar.Equals(want, got), "%s to %s: want %s, got %s", from, to, want, got)
+					}
+				}
 			}
 		}
 	}

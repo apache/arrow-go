@@ -1172,6 +1172,102 @@ func TestWritePayload(t *testing.T) {
 	require.True(t, msg.Type() == MessageRecordBatch)
 }
 
+type poisonAllocator struct {
+	memory.Allocator
+}
+
+func (a *poisonAllocator) Free(b []byte) {
+	for i := range b {
+		b[i] = 0xDE
+	}
+	a.Allocator.Free(b)
+}
+
+func TestSlicedPayloadRetainsParentBuffers(t *testing.T) {
+	checked := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer checked.AssertSize(t, 0)
+	alloc := &poisonAllocator{Allocator: checked}
+
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+		{Name: "s", Type: arrow.BinaryTypes.String},
+	}, nil)
+
+	b := array.NewRecordBuilder(alloc, schema)
+	defer b.Release()
+
+	idB := b.Field(0).(*array.Int64Builder)
+	strB := b.Field(1).(*array.StringBuilder)
+	for i := range 20 {
+		idB.Append(int64(1000 + i))
+		strB.Append(fmt.Sprintf("val-%02d", i))
+	}
+	rec := b.NewRecordBatch()
+	sliced := rec.NewSlice(5, 12)
+
+	schemaPayload := GetSchemaPayload(sliced.Schema(), alloc)
+	defer schemaPayload.Release()
+	dataPayload, err := GetRecordBatchPayload(sliced, WithAllocator(alloc))
+	require.NoError(t, err)
+
+	// Retain meta and body buffers independently, then release the batch and payload.
+	// If truncated buffers did not retain their parent, Free() would poison them with 0xDE.
+	meta := dataPayload.Meta()
+	defer meta.Release()
+
+	retained := make([]*memory.Buffer, 0, len(dataPayload.BodyBuffers()))
+	for _, buf := range dataPayload.BodyBuffers() {
+		if buf != nil {
+			buf.Retain()
+		}
+		retained = append(retained, buf)
+	}
+	defer func() {
+		for _, buf := range retained {
+			if buf != nil {
+				buf.Release()
+			}
+		}
+	}()
+
+	dataPayload.Release()
+	sliced.Release()
+	rec.Release()
+
+	var body bytes.Buffer
+	for _, buf := range retained {
+		if buf == nil || buf.Len() == 0 {
+			continue
+		}
+		body.Write(buf.Bytes())
+		if rem := buf.Len() % 8; rem != 0 {
+			body.Write(make([]byte, 8-rem))
+		}
+	}
+
+	schemaMeta := schemaPayload.Meta()
+	defer schemaMeta.Release()
+	msgrdr := &testMsgReader{
+		messages: []*Message{
+			NewMessage(schemaMeta, memory.NewBufferBytes(nil)),
+			NewMessage(meta, memory.NewBufferBytes(body.Bytes())),
+		},
+	}
+	rdr, err := NewReaderFromMessageReader(msgrdr, WithAllocator(alloc))
+	require.NoError(t, err)
+	defer rdr.Release()
+
+	got, err := rdr.Read()
+	require.NoError(t, err)
+	require.EqualValues(t, 7, got.NumRows())
+	gotIDs := got.Column(0).(*array.Int64)
+	gotStrs := got.Column(1).(*array.String)
+	for i := range 7 {
+		assert.Equal(t, int64(1005+i), gotIDs.Value(i))
+		assert.Equal(t, fmt.Sprintf("val-%02d", 5+i), gotStrs.Value(i))
+	}
+}
+
 func TestReaderRejectsRecordBatchBeforeInitialDictionary(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
