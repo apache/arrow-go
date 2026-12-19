@@ -385,6 +385,13 @@ func (w *columnWriter) commitWrite(numLevels, numValues int64) {
 	w.numDataValues += numValues
 }
 
+// Page and dictionary limits are checked only after a batch is encoded.
+// Allow at least 4 MiB so the first dictionary cost check can see repeated
+// large values, while keeping the existing 1 GiB safeguard for int32 page sizes.
+func (w *columnWriter) binaryBatchByteLimit() int64 {
+	return min(1<<30, max(4<<20, w.props.DataPageSize()))
+}
+
 func (w *columnWriter) checkPageSizeLimit() error {
 	// While dictionary encoding is active we size pages by raw input bytes
 	// instead of the RLE-indices' encoded size. Mirrors parquet-mr's
