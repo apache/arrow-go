@@ -213,6 +213,19 @@ type statistics struct {
 	encoder encoding.TypedEncoder
 }
 
+// NewStatisticsWithSizeLimit constructs statistics like NewStatistics, but bounds
+// the extrema retained for unsigned byte arrays to maxSize bytes. Oversized
+// extrema retain only a comparison prefix and are omitted from Encode, EncodeMin,
+// EncodeMax, Min and Max. Other physical types and sort orders are unchanged.
+// A negative maxSize disables the collection limit.
+func NewStatisticsWithSizeLimit(descr *schema.Column, mem memory.Allocator, maxSize int64) TypedStatistics {
+	stats := NewStatistics(descr, mem)
+	if s, ok := stats.(*ByteArrayStatistics); ok && s.order == schema.SortUNSIGNED && maxSize >= 0 {
+		s.sizeLimit = maxSize
+	}
+	return stats
+}
+
 func (s *statistics) IncNumValues(n int64) {
 	s.nvalues += n
 }

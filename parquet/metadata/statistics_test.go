@@ -17,6 +17,8 @@
 package metadata_test
 
 import (
+	"bytes"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"reflect"
@@ -33,6 +35,210 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestByteArrayStatisticsSizeLimit(t *testing.T) {
+	descr := schema.NewColumn(schema.NewByteArrayNode("value", parquet.Repetitions.Optional, -1), 1, 0)
+	for _, tc := range []struct {
+		name   string
+		limit  int64
+		values []parquet.ByteArray
+	}{
+		{"recover both extrema", 2, []parquet.ByteArray{[]byte("mmX"), []byte("a"), []byte("z")}},
+		{"equal prefix", 2, []parquet.ByteArray{[]byte("aaX"), []byte("aa")}},
+		{"update clipped extrema", 2, []parquet.ByteArray{[]byte("aaX"), []byte("zzX"), []byte("bb")}},
+		{"complete then clipped", 2, []parquet.ByteArray{[]byte("aa"), []byte("aaX")}},
+		{"different clipped suffixes", 2, []parquet.ByteArray{[]byte("aaZ"), []byte("aaA"), []byte("ab")}},
+		{"shorter prefix", 2, []parquet.ByteArray{[]byte("aaX"), []byte("a"), []byte("ab")}},
+		{"binary order", 2, []parquet.ByteArray{{0, 255, 1}, {0, 255}, {255}}},
+		{"empty and null", 2, []parquet.ByteArray{nil, {}, []byte("aaX")}},
+		{"null only", 2, []parquet.ByteArray{nil, nil}},
+		{"zero limit", 0, []parquet.ByteArray{[]byte("a"), {}}},
+		{"negative limit", -1, []parquet.ByteArray{[]byte("aaX"), []byte("zzX")}},
+		{"default boundary", 4096, []parquet.ByteArray{bytes.Repeat([]byte("a"), 4096), bytes.Repeat([]byte("a"), 4097)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reference := metadata.NewStatistics(descr, memory.DefaultAllocator).(*metadata.ByteArrayStatistics)
+			for _, value := range tc.values {
+				if value == nil {
+					reference.Update(nil, 1)
+				} else {
+					reference.Update([]parquet.ByteArray{value}, 0)
+				}
+			}
+			want, err := reference.Encode()
+			require.NoError(t, err)
+			if tc.limit >= 0 {
+				want.ApplyStatSizeLimits(int(tc.limit))
+			}
+			page := metadata.NewStatisticsWithSizeLimit(descr, memory.DefaultAllocator, tc.limit).(*metadata.ByteArrayStatistics)
+			for _, merge := range []bool{false, true} {
+				stats := metadata.NewStatisticsWithSizeLimit(descr, memory.DefaultAllocator, tc.limit).(*metadata.ByteArrayStatistics)
+				for _, value := range tc.values {
+					target := stats
+					if merge {
+						page.Reset()
+						target = page
+					}
+					if value == nil {
+						target.Update(nil, 1)
+					} else {
+						target.Update([]parquet.ByteArray{value}, 0)
+					}
+					if merge {
+						stats.Merge(page)
+					}
+				}
+				got, err := stats.Encode()
+				require.NoError(t, err)
+				require.Equal(t, want, got, "merge=%v", merge)
+				require.Equal(t, reference.NumValues(), stats.NumValues())
+				require.Equal(t, got.HasMin && got.HasMax, stats.HasMinMax())
+				if reference.HasMinMax() {
+					require.Equal(t, got.Min, []byte(stats.Min()))
+					require.Equal(t, got.Max, []byte(stats.Max()))
+				}
+				require.Equal(t, got.Min, stats.EncodeMin())
+				require.Equal(t, got.Max, stats.EncodeMax())
+			}
+		})
+	}
+}
+
+func TestByteArrayStatisticsSizeLimitUpdatePaths(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	descr := schema.NewColumn(schema.NewByteArrayNode("value", parquet.Repetitions.Optional, -1), 1, 0)
+	stats := metadata.NewStatisticsWithSizeLimit(descr, mem, 2).(*metadata.ByteArrayStatistics)
+	input := []byte("aaX")
+	stats.UpdateSpaced([]parquet.ByteArray{nil, input}, []byte{2}, 0, 1)
+	copy(input, "zzZ")
+	require.Nil(t, stats.Min())
+	require.Nil(t, stats.Max())
+	stats.Update([]parquet.ByteArray{[]byte("bb")}, 0)
+	encoded, err := stats.Encode()
+	require.NoError(t, err)
+	require.False(t, encoded.HasMin)
+	require.Equal(t, []byte("bb"), encoded.Max)
+	require.EqualValues(t, 1, encoded.NullCount)
+
+	stats.Reset()
+	b := array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary)
+	b.AppendValues([][]byte{[]byte("unused"), []byte("aaX"), nil, []byte("aa")}, []bool{true, true, false, true})
+	arr := b.NewArray()
+	b.Release()
+	sliced := array.NewSlice(arr, 1, 4)
+	require.NoError(t, stats.UpdateFromArrow(sliced, true))
+	sliced.Release()
+	arr.Release()
+	encoded, err = stats.Encode()
+	require.NoError(t, err)
+	require.Equal(t, []byte("aa"), encoded.Min)
+	require.False(t, encoded.HasMax)
+	require.EqualValues(t, 1, encoded.NullCount)
+	require.EqualValues(t, 2, stats.NumValues())
+
+	stats.Reset()
+	stats.Update([]parquet.ByteArray{[]byte("a"), []byte("z")}, 0)
+	require.True(t, stats.HasMinMax())
+	unlimited := metadata.NewStatistics(descr, mem).(*metadata.ByteArrayStatistics)
+	require.Panics(t, func() { stats.Merge(unlimited) })
+
+	node := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("decimal", parquet.Repetitions.Required,
+		schema.NewDecimalLogicalType(6, 0), parquet.Types.ByteArray, -1, -1))
+	signed := metadata.NewStatisticsWithSizeLimit(schema.NewColumn(node, 0, 0), mem, 1).(*metadata.ByteArrayStatistics)
+	signed.Update([]parquet.ByteArray{{1, 0}, {2}}, 0)
+	require.Equal(t, parquet.ByteArray{1, 0}, signed.Max())
+	// Equivalent signed values can have different encodings: min keeps the last
+	// encoding, while max keeps the first.
+	for _, values := range [][2]parquet.ByteArray{
+		{{0, 1}, {1}},
+		{{1}, {0, 1}},
+		{{255, 128}, {128}},
+		{{128}, {255, 128}},
+	} {
+		signed.Reset()
+		signed.Update([]parquet.ByteArray{values[0]}, 0)
+		signed.Update([]parquet.ByteArray{values[1]}, 0)
+		require.Equal(t, values[1], signed.Min())
+		require.Equal(t, values[0], signed.Max())
+		encoded, err := signed.Encode()
+		require.NoError(t, err)
+		encoded.ApplyStatSizeLimits(1)
+		require.Equal(t, len(values[1]) <= 1, encoded.HasMin)
+		require.Equal(t, len(values[0]) <= 1, encoded.HasMax)
+	}
+}
+
+func TestByteArrayStatisticsSizeLimitEquality(t *testing.T) {
+	descr := schema.NewColumn(schema.NewByteArrayNode("value", parquet.Repetitions.Required, -1), 0, 0)
+	left := metadata.NewStatisticsWithSizeLimit(descr, nil, 2).(*metadata.ByteArrayStatistics)
+	left.Update([]parquet.ByteArray{[]byte("aaX")}, 0)
+	for _, tc := range []struct {
+		value string
+		equal bool
+	}{
+		{"aaY", true},
+		{"bbX", false},
+		{"aa", false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			right := metadata.NewStatisticsWithSizeLimit(descr, nil, 2).(*metadata.ByteArrayStatistics)
+			right.Update([]parquet.ByteArray{[]byte(tc.value)}, 0)
+			require.Equal(t, tc.equal, left.MinMaxEqual(right))
+			require.Equal(t, tc.equal, left.Equals(right))
+		})
+	}
+}
+
+func FuzzByteArrayStatisticsSizeLimit(f *testing.F) {
+	f.Add([]byte("aaX"), []byte("zzX"), []byte("bb"), uint8(2))
+	f.Add([]byte("aaX"), []byte("aa"), []byte("a"), uint8(2))
+	f.Add([]byte{}, []byte{0}, []byte{255, 0}, uint8(0))
+	descr := schema.NewColumn(schema.NewByteArrayNode("value", parquet.Repetitions.Required, -1), 0, 0)
+	f.Fuzz(func(t *testing.T, a, b, c []byte, limit uint8) {
+		values := []parquet.ByteArray{a, b, c}
+		for i, value := range values {
+			if value == nil {
+				values[i] = parquet.ByteArray{}
+			}
+		}
+		full := metadata.NewStatistics(descr, memory.DefaultAllocator).(*metadata.ByteArrayStatistics)
+		full.Update(values, 0)
+		want, err := full.Encode()
+		require.NoError(t, err)
+		want.ApplyStatSizeLimits(int(limit))
+		for split := 0; split <= len(values); split++ {
+			left := metadata.NewStatisticsWithSizeLimit(descr, memory.DefaultAllocator, int64(limit)).(*metadata.ByteArrayStatistics)
+			right := metadata.NewStatisticsWithSizeLimit(descr, memory.DefaultAllocator, int64(limit)).(*metadata.ByteArrayStatistics)
+			left.Update(values[:split], 0)
+			right.Update(values[split:], 0)
+			left.Merge(right)
+			got, err := left.Encode()
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		}
+	})
+}
+
+func BenchmarkByteArrayStatisticsSizeLimit(b *testing.B) {
+	descr := schema.NewColumn(schema.NewByteArrayNode("value", parquet.Repetitions.Required, -1), 0, 0)
+	for _, size := range []int{64, 4096, 1 << 20} {
+		values := []parquet.ByteArray{bytes.Repeat([]byte("a"), size)}
+		for _, limit := range []int64{-1, 4096} {
+			b.Run(fmt.Sprintf("bytes=%d/limit=%d", size, limit), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					stats := metadata.NewStatisticsWithSizeLimit(descr, memory.DefaultAllocator, limit).(*metadata.ByteArrayStatistics)
+					stats.Update(values, 0)
+					_, err := stats.Encode()
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}
 
 // NOTE(zeroshade): tests will be added and updated after merging the "file" package
 // since the tests that I wrote relied on the file writer/reader for ease of use.

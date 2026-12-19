@@ -203,8 +203,13 @@ func newColumnWriterBase(metaData *metadata.ColumnChunkMetaDataBuilder, pager Pa
 		ret.compressedTemp = new(bytes.Buffer)
 	}
 	if props.StatisticsEnabledFor(ret.descr.Path()) && ret.descr.SortOrder() != schema.SortUNKNOWN {
-		ret.pageStatistics = metadata.NewStatistics(ret.descr, props.Allocator())
-		ret.chunkStatistics = metadata.NewStatistics(ret.descr, props.Allocator())
+		maxStatsSize := props.MaxStatsSizeFor(ret.descr.Path())
+		if props.ColumnChunkBoundsObserver() != nil {
+			// The observer requires complete bounds, even when metadata omits them.
+			maxStatsSize = -1
+		}
+		ret.pageStatistics = metadata.NewStatisticsWithSizeLimit(ret.descr, props.Allocator(), maxStatsSize)
+		ret.chunkStatistics = metadata.NewStatisticsWithSizeLimit(ret.descr, props.Allocator(), maxStatsSize)
 	}
 
 	if props.StatisticsEnabledFor(ret.descr.Path()) && ret.descr.PhysicalType() == parquet.Types.ByteArray {
