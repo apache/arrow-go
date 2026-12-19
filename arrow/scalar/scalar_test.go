@@ -2000,6 +2000,31 @@ func TestMakeArrayFromScalar(t *testing.T) {
 	}
 }
 
+func TestMakeArrayFromScalarStoresOneRunEnd(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	const length = 4096
+	for _, endType := range []arrow.DataType{arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64} {
+		t.Run(endType.Name(), func(t *testing.T) {
+			dt := arrow.RunEndEncodedOf(endType, arrow.PrimitiveTypes.Int64)
+			sc := scalar.NewRunEndEncodedScalar(scalar.NewInt64Scalar(42), dt)
+			defer sc.Release()
+
+			arr, err := scalar.MakeArrayFromScalar(sc, length, mem)
+			require.NoError(t, err)
+			defer arr.Release()
+			require.NoError(t, array.ValidateFull(arr))
+
+			ends := arr.(*array.RunEndEncoded).RunEndsArr()
+			assert.Equal(t, length, arr.Len())
+			require.Equal(t, 1, ends.Len())
+			assert.Equal(t, strconv.Itoa(length), ends.ValueStr(0))
+			assert.Equal(t, endType.(arrow.FixedWidthDataType).Bytes(), ends.Data().Buffers()[1].Len())
+		})
+	}
+}
+
 func TestMakeArrayFromScalarUsesCorrectBinaryOffsetWidth(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)

@@ -1148,8 +1148,11 @@ func MakeArrayFromScalar(sc Scalar, length int, mem memory.Allocator) (arrow.Arr
 			endBytes = (*[8]byte)(unsafe.Pointer(&v))[:]
 		}
 
-		endBuf := createBuffer(endBytes)
+		// The repeated scalar forms one run, regardless of its logical length.
+		endBuf := memory.NewResizableBuffer(mem)
 		defer endBuf.Release()
+		endBuf.Resize(len(endBytes))
+		copy(endBuf.Bytes(), endBytes)
 
 		valueArr, err := MakeArrayFromScalar(s.Value, 1, mem)
 		if err != nil {
