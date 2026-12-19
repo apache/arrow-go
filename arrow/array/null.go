@@ -95,7 +95,17 @@ func (a *Null) ValueAsAny(i int) any {
 }
 
 func (a *Null) MarshalJSON() ([]byte, error) {
-	return json.Marshal(make([]interface{}, a.Len()))
+	if a.Len() == 0 {
+		return []byte("[]"), nil
+	}
+	// Each null needs four bytes and a separator. Replace the last comma with ']'.
+	out := make([]byte, 1, 1+5*a.Len())
+	out[0] = '['
+	for i := 0; i < a.Len(); i++ {
+		out = append(out, "null,"...)
+	}
+	out[len(out)-1] = ']'
+	return out, nil
 }
 
 type NullBuilder struct {

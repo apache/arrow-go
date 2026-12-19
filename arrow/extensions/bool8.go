@@ -17,7 +17,9 @@
 package extensions
 
 import (
+	"bytes"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -184,26 +186,35 @@ func (b *Bool8Builder) UnmarshalOne(dec *json.Decoder) error {
 		return err
 	}
 
+	// Preserve the int8 storage values accepted by the embedded builder.
+	var n float64
 	switch v := t.(type) {
 	case bool:
 		b.Append(v)
 		return nil
-	case string:
-		return b.AppendValueFromString(v)
-	case int8:
-		b.ExtensionBuilder.Builder.(*array.Int8Builder).Append(v)
-		return nil
 	case nil:
 		b.AppendNull()
 		return nil
-	default:
-		return &json.UnmarshalTypeError{
-			Value:  fmt.Sprint(t),
-			Type:   reflect.TypeOf([]byte{}),
-			Offset: dec.InputOffset(),
-			Struct: "Bool8Builder",
+	case string:
+		boolErr := b.AppendValueFromString(v)
+		if boolErr == nil {
+			return nil
 		}
+		if n, err = strconv.ParseFloat(v, 64); err != nil {
+			return boolErr
+		}
+	case json.Number:
+		n, err = v.Float64()
+	case float64:
+		n = v
+	default:
+		return &json.UnmarshalTypeError{Value: fmt.Sprint(t), Type: reflect.TypeOf(false), Offset: dec.InputOffset()}
 	}
+	if err != nil || n < math.MinInt8 || n > math.MaxInt8 || math.Trunc(n) != n {
+		return &json.UnmarshalTypeError{Value: fmt.Sprint(t), Type: reflect.TypeOf(int8(0)), Offset: dec.InputOffset()}
+	}
+	b.ExtensionBuilder.Builder.(*array.Int8Builder).Append(int8(n))
+	return nil
 }
 
 func (b *Bool8Builder) Unmarshal(dec *json.Decoder) error {
@@ -213,6 +224,21 @@ func (b *Bool8Builder) Unmarshal(dec *json.Decoder) error {
 		}
 	}
 	return nil
+}
+
+func (b *Bool8Builder) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	t, err := dec.Token()
+	if err != nil {
+		return err
+	}
+
+	if delim, ok := t.(json.Delim); !ok || delim != '[' {
+		return fmt.Errorf("bool8 builder must unpack from json array, found %v", t)
+	}
+
+	return b.Unmarshal(dec)
 }
 
 var (

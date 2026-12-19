@@ -69,6 +69,12 @@ type ReaderProperties struct {
 	// level region; the decoded values read through RowGroup.Column()/ReadBatch are the
 	// same as without streaming.
 	PageStreamingEnabled bool
+	// ZstdPerFile enables isolated state when reading with the built-in zstd codec
+	// inside testing/synctest bubbles. It is disabled by default.
+	// Set it before NewParquetReader; state lives while the reader is reachable, even
+	// after Close, and a reader must not be shared across synctest bubbles.
+	// Dependent row-group, column or page readers and checked-out streams can also retain the state.
+	ZstdPerFile bool
 	// MaxCompressedPageSize limits the compressed body size declared by a page
 	// header. Values less than or equal to zero use DefaultMaxCompressedPageSize.
 	MaxCompressedPageSize int64

@@ -23,10 +23,15 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/decimal128"
+	"github.com/apache/arrow-go/v18/arrow/decimal256"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
+	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/file"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -250,6 +255,115 @@ func TestWriteArrowFixedSizeBinaryBatchSizeFallback(t *testing.T) {
 				data := writeParquetTable(t, tbl, tbl.NumRows(), props)
 				got := readParquetTable(t, data, pqarrow.ArrowReadProperties{})
 				defer got.Release()
+				assertTableColumnsEqual(t, tbl, got)
+			})
+		}
+	}
+}
+
+func TestReadArrowFLBALogicalTypesRoundTrip(t *testing.T) {
+	const numRows = 128
+
+	encodings := []struct {
+		name    string
+		enc     parquet.Encoding
+		useDict bool
+	}{
+		{"Plain", parquet.Encodings.Plain, false},
+		{"RLEDict", parquet.Encodings.Plain, true},
+		{"ByteStreamSplit", parquet.Encodings.ByteStreamSplit, false},
+		{"DeltaByteArray", parquet.Encodings.DeltaByteArray, false},
+	}
+
+	nullModes := []struct {
+		name   string
+		isNull func(i int) bool
+	}{
+		{"Dense", func(int) bool { return false }},
+		{"PartialNulls", func(i int) bool { return i%7 == 0 || i%13 == 0 }},
+		{"AllNulls", func(int) bool { return true }},
+	}
+
+	sch := arrow.NewSchema([]arrow.Field{
+		{Name: "fsb", Type: &arrow.FixedSizeBinaryType{ByteWidth: 16}, Nullable: true},
+		{Name: "uuid", Type: extensions.NewUUIDType(), Nullable: true},
+		{Name: "float16", Type: arrow.FixedWidthTypes.Float16, Nullable: true},
+		{Name: "decimal128", Type: &arrow.Decimal128Type{Precision: 38, Scale: 6}, Nullable: true},
+		{Name: "decimal256", Type: &arrow.Decimal256Type{Precision: 40, Scale: 4}, Nullable: true},
+	}, nil)
+
+	buildTable := func(mem memory.Allocator, isNull func(int) bool, repeatDict bool) arrow.Table {
+		rb := array.NewRecordBuilder(mem, sch)
+		defer rb.Release()
+
+		fsbBldr := rb.Field(0).(*array.FixedSizeBinaryBuilder)
+		uuidBldr := rb.Field(1).(*extensions.UUIDBuilder)
+		f16Bldr := rb.Field(2).(*array.Float16Builder)
+		dec128Bldr := rb.Field(3).(*array.Decimal128Builder)
+		dec256Bldr := rb.Field(4).(*array.Decimal256Builder)
+
+		for i := range numRows {
+			if isNull(i) {
+				fsbBldr.AppendNull()
+				uuidBldr.AppendNull()
+				f16Bldr.AppendNull()
+				dec128Bldr.AppendNull()
+				dec256Bldr.AppendNull()
+				continue
+			}
+			v := i
+			if repeatDict {
+				v = i % 8
+			}
+			var raw [16]byte
+			for j := range 16 {
+				raw[j] = byte((v*19 + j*3) & 0xff)
+			}
+			fsbBldr.Append(raw[:])
+			uuidBldr.Append(uuid.UUID(raw))
+			f16Bldr.Append(float16.New(float32(v) * 0.25))
+			dec128Bldr.Append(decimal128.FromI64(int64(v*1000 - 5000)))
+			dec256Bldr.Append(decimal256.FromI64(int64(v*10000 - 50000)))
+		}
+
+		rec := rb.NewRecordBatch()
+		defer rec.Release()
+		return array.NewTableFromRecords(sch, []arrow.RecordBatch{rec})
+	}
+
+	for _, enc := range encodings {
+		for _, nm := range nullModes {
+			t.Run(enc.name+"/"+nm.name, func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(t, 0)
+
+				tbl := buildTable(mem, nm.isNull, enc.useDict)
+				defer tbl.Release()
+
+				writerOpts := []parquet.WriterProperty{
+					parquet.WithDictionaryDefault(enc.useDict),
+					parquet.WithDataPageSize(256),
+					parquet.WithAllocator(mem),
+				}
+				if !enc.useDict {
+					writerOpts = append(writerOpts, parquet.WithEncoding(enc.enc))
+				}
+				data := writeParquetTable(t, tbl, numRows/2, parquet.NewWriterProperties(writerOpts...))
+
+				pr, err := file.NewParquetReader(bytes.NewReader(data), file.WithReadProps(parquet.NewReaderProperties(mem)))
+				require.NoError(t, err)
+				defer func() { require.NoError(t, pr.Close()) }()
+
+				dec256Col := pr.MetaData().Schema.Column(4)
+				require.Equal(t, parquet.Types.FixedLenByteArray, dec256Col.PhysicalType())
+				require.Equal(t, 17, dec256Col.TypeLength())
+
+				fr, err := pqarrow.NewFileReader(pr, pqarrow.ArrowReadProperties{}, mem)
+				require.NoError(t, err)
+				got, err := fr.ReadTable(t.Context())
+				require.NoError(t, err)
+				defer got.Release()
+
 				assertTableColumnsEqual(t, tbl, got)
 			})
 		}

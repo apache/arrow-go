@@ -708,3 +708,73 @@ func TestTimestampWithOffsetTypeBatchIPCRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestTimestampWithOffsetBuilderUnmarshalJSON(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	for name, offsetType := range allAllowedOffsetTypes {
+		t.Run(name, func(t *testing.T) {
+			b, err := extensions.NewTimestampWithOffsetBuilder(mem, testTimeUnit, offsetType)
+			require.NoError(t, err)
+			defer b.Release()
+
+			data := []byte(`["2025-01-01T00:00:00+01:00",null,"2024-12-31T15:30:00-08:30"]`)
+			require.NoError(t, b.UnmarshalJSON(data))
+			arr := b.NewArray().(*extensions.TimestampWithOffsetArray)
+			defer arr.Release()
+			require.NoError(t, array.ValidateFull(arr))
+			require.Equal(t, 3, arr.Len())
+			assert.True(t, arr.IsValid(0))
+			assert.True(t, arr.IsNull(1))
+			assert.True(t, arr.IsValid(2))
+
+			want0 := time.Date(2024, 12, 31, 23, 0, 0, 0, time.UTC)
+			_, off0 := arr.Value(0).Zone()
+			assert.Equal(t, 60*60, off0)
+			assert.Truef(t, want0.Equal(arr.Value(0)), "want %s, got %s", want0, arr.Value(0))
+
+			want2 := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+			_, off2 := arr.Value(2).Zone()
+			assert.Equal(t, -8*60*60-30*60, off2)
+			assert.Truef(t, want2.Equal(arr.Value(2)), "want %s, got %s", want2, arr.Value(2))
+		})
+	}
+}
+
+func TestTimestampWithOffsetBuilderUnmarshalJSONObject(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	for name, offsetType := range allAllowedOffsetTypes {
+		t.Run(name, func(t *testing.T) {
+			b, err := extensions.NewTimestampWithOffsetBuilder(mem, arrow.Second, offsetType)
+			require.NoError(t, err)
+			defer b.Release()
+
+			// Strings and storage objects can be mixed, also within an offset run.
+			require.NoError(t, b.UnmarshalJSON([]byte(`[
+				"1970-01-01T01:00:01+01:00",
+				{"timestamp": 2, "offset_minutes": 60},
+				{"offset_minutes": 60, "timestamp": 3},
+				"1970-01-01T01:00:04+01:00",
+				null,
+				{"timestamp": 5, "offset_minutes": -90}
+			]`)))
+			arr := b.NewArray().(*extensions.TimestampWithOffsetArray)
+			defer arr.Release()
+			require.NoError(t, array.ValidateFull(arr))
+			require.Equal(t, 6, arr.Len())
+			require.True(t, arr.IsNull(4))
+			for i, want := range map[int][2]int64{0: {1, 60}, 1: {2, 60}, 2: {3, 60}, 3: {4, 60}, 5: {5, -90}} {
+				_, offset := arr.Value(i).Zone()
+				assert.Equal(t, want, [2]int64{arr.Value(i).Unix(), int64(offset / 60)}, i)
+			}
+
+			for _, input := range []string{`[{"timestamp": 1}]`, `[{"offset_minutes": 1}]`, `[true]`, `["bad"]`, `true`} {
+				require.Error(t, b.UnmarshalJSON([]byte(input)), input)
+				require.Zero(t, b.Len(), input)
+			}
+		})
+	}
+}

@@ -257,10 +257,14 @@ func (suite *RunEndEncodeDecodeSuite) TestDecodeWithChildOffset() {
 		suite.T().SkipNow()
 	}
 
-	const offset = 100
-
 	var newValuesData arrow.ArrayData
 	valuesData := expected.Value.Children()[1]
+	if valuesData.DataType().ID() == arrow.NULL {
+		// a null child has no buffers that can carry a child offset
+		suite.T().SkipNow()
+	}
+
+	const offset = 100
 	newLength := offset + int64(valuesData.Len()) + offset
 	byteLen := bitutil.BytesForBits(newLength)
 
@@ -354,7 +358,9 @@ func TestRunEndFunctions(t *testing.T) {
 		{"empty str array", []string{`[]`}, arrow.BinaryTypes.String},
 		{"empty chunked", []string{`[]`, `[]`, `[]`}, arrow.FixedWidthTypes.Boolean},
 		{"fsb", []string{`["` + valAba + `", "` + valAba + `", null, "` + valAbc + `", "` + valAbd + `", "` + valAbd + `", "` + valAbd + `"]`}, &arrow.FixedSizeBinaryType{ByteWidth: 3}},
-		{"fsb chunked", []string{`["` + valAba + `", "` + valAba + `", null]`, `["` + valAbc + `", "` + valAbd + `", "` + valAbd + `", "` + valAbd + `"]`, `[]`}, &arrow.FixedSizeBinaryType{ByteWidth: 3}}}
+		{"fsb chunked", []string{`["` + valAba + `", "` + valAba + `", null]`, `["` + valAbc + `", "` + valAbd + `", "` + valAbd + `", "` + valAbd + `"]`, `[]`}, &arrow.FixedSizeBinaryType{ByteWidth: 3}},
+		{"null", []string{`[null, null, null]`}, arrow.Null},
+		{"null chunked", []string{`[null, null]`, `[]`, `[null]`}, arrow.Null}}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

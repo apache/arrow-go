@@ -92,3 +92,44 @@ func (d *DeltaByteArrayFixedLenByteArrayDecoder) DecodeSpaced(out []parquet.Fixe
 	}
 	return spacedExpandSwap(out, nullCount, validBits, validBitsOffset), nil
 }
+
+func (d *DeltaByteArrayFixedLenByteArrayDecoder) DecodeBytes(out []byte, length int) (int, error) {
+	n, w, err := d.prepareFLBABytes(out, length)
+	if err != nil || n == 0 {
+		return 0, err
+	}
+	if _, err := d.decodedArenaSize(n); err != nil {
+		return 0, err
+	}
+
+	prefixes := d.prefixLengths[:n]
+	suffixes := d.lengths[:n]
+	data := d.data
+	prev := d.lastVal
+	dstOff := 0
+	for i := range n {
+		pLen := int(prefixes[i])
+		sLen := int(suffixes[i])
+		dst := out[dstOff : dstOff+w]
+		if pLen > 0 {
+			copy(dst[:pLen], prev[:pLen])
+		}
+		if sLen > 0 {
+			copy(dst[pLen:], data[:sLen])
+			data = data[sLen:]
+		}
+		prev = dst
+		dstOff += w
+	}
+
+	d.setDiscardLastValue(prev, nil)
+	d.data = data
+	d.lengths = d.lengths[n:]
+	d.prefixLengths = d.prefixLengths[n:]
+	d.nvals -= n
+	return n, nil
+}
+
+func (d *DeltaByteArrayFixedLenByteArrayDecoder) DecodeSpacedBytes(out []byte, length, nullCount int, validBits []byte, validBitsOffset int64) (int, error) {
+	return decodeSpacedFLBABytes(d, d.typeLen, out, length, nullCount, validBits, validBitsOffset)
+}

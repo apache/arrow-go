@@ -214,7 +214,11 @@ func init() {
 	}
 }
 
-// GetCodec returns a Codec interface for the requested Compression type
+// GetCodec returns a Codec interface for the requested Compression type.
+//
+// The built-in Zstd codec returned here keeps process-wide state and is not safe
+// to share between testing/synctest bubbles. For file readers and writers, see
+// parquet.ReaderProperties.ZstdPerFile and parquet.WithZstdPerFile.
 func GetCodec(typ Compression) (Codec, error) {
 	ret, ok := codecs[typ]
 	if !ok {

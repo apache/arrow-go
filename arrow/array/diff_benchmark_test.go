@@ -92,6 +92,28 @@ func benchmarkBinaryArrays(n int, changed bool) (base, target *array.Binary) {
 	return
 }
 
+func benchmarkFloat64Arrays(n int, changed bool) (base, target *array.Float64) {
+	values := make([]float64, n)
+	for i := range values {
+		values[i] = float64(i) * 0.5
+	}
+	targetValues := append([]float64(nil), values...)
+	if changed {
+		targetValues[n-1]++
+	}
+
+	baseBuilder := array.NewFloat64Builder(memory.DefaultAllocator)
+	baseBuilder.AppendValues(values, nil)
+	base = baseBuilder.NewFloat64Array()
+	baseBuilder.Release()
+
+	targetBuilder := array.NewFloat64Builder(memory.DefaultAllocator)
+	targetBuilder.AppendValues(targetValues, nil)
+	target = targetBuilder.NewFloat64Array()
+	targetBuilder.Release()
+	return
+}
+
 func BenchmarkDiffInt64Equal(b *testing.B) {
 	base, target := benchmarkInt64Arrays(65536, false)
 	defer base.Release()
@@ -154,6 +176,30 @@ func BenchmarkDiffBinaryEqual(b *testing.B) {
 
 func BenchmarkDiffBinaryChangedLast(b *testing.B) {
 	base, target := benchmarkBinaryArrays(65536, true)
+	defer base.Release()
+	defer target.Release()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		diffBenchmarkEdits, _ = array.Diff(base, target)
+	}
+}
+
+func BenchmarkDiffFloat64Equal(b *testing.B) {
+	base, target := benchmarkFloat64Arrays(65536, false)
+	defer base.Release()
+	defer target.Release()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		diffBenchmarkEdits, _ = array.Diff(base, target)
+	}
+}
+
+func BenchmarkDiffFloat64ChangedLast(b *testing.B) {
+	base, target := benchmarkFloat64Arrays(65536, true)
 	defer base.Release()
 	defer target.Release()
 

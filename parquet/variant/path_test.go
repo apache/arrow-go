@@ -26,10 +26,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func buildVar(t *testing.T, v any) variant.Value {
+func buildVar(t *testing.T, v any, opts ...variant.AppendOpt) variant.Value {
 	t.Helper()
 	var b variant.Builder
-	require.NoError(t, b.Append(v))
+	require.NoError(t, b.Append(v, opts...))
 	val, err := b.Build()
 	require.NoError(t, err)
 
@@ -111,6 +111,17 @@ func TestGetByPathEmptyKey(t *testing.T) {
 
 	// Index(0) on the object must not match the "" key.
 	_, found, err = v.GetByPath(variant.VariantPath{}.Index(0))
+	require.NoError(t, err)
+	assert.False(t, found)
+}
+
+func TestGetByPathZeroValue(t *testing.T) {
+	var zero variant.Value
+	_, found, err := zero.GetByPath(variant.VariantPath{}.Field("a"))
+	require.ErrorIs(t, err, arrow.ErrInvalid)
+	assert.False(t, found)
+
+	_, found, err = zero.GetByPath(variant.VariantPath{}.Index(0))
 	require.NoError(t, err)
 	assert.False(t, found)
 }
