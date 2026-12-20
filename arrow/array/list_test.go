@@ -1132,3 +1132,84 @@ func TestListBuildersReserveOnlyPhysicalBuffers(t *testing.T) {
 		})
 	}
 }
+
+// listSpareCapacityAllocator models a pool that returns a requested-length
+// slice of a larger block. On a move it copies only the owned bytes.
+type listSpareCapacityAllocator struct {
+	*memory.GoAllocator
+}
+
+func (a *listSpareCapacityAllocator) Allocate(size int) []byte {
+	return a.GoAllocator.Allocate(size + 1024)[:size]
+}
+
+func (a *listSpareCapacityAllocator) Reallocate(size int, old []byte) []byte {
+	buf := a.Allocate(size)
+	copy(buf, old)
+	return buf
+}
+
+func TestListBuildersWithSpareAllocatorCapacity(t *testing.T) {
+	for _, dt := range []arrow.DataType{
+		arrow.ListOf(arrow.Null), arrow.LargeListOf(arrow.Null),
+		arrow.ListViewOf(arrow.Null), arrow.LargeListViewOf(arrow.Null),
+	} {
+		t.Run(dt.Name(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(&listSpareCapacityAllocator{memory.NewGoAllocator()})
+			defer mem.AssertSize(t, 0)
+			b := array.NewBuilder(mem, dt).(array.VarLenListLikeBuilder)
+			defer b.Release()
+
+			const rows = 96
+			for range rows {
+				b.AppendWithSize(true, 1)
+				b.ValueBuilder().AppendNull()
+			}
+			arr := b.NewArray().(array.ListLike)
+			defer arr.Release()
+
+			require.NoError(t, arr.(interface{ ValidateFull() error }).ValidateFull())
+			require.Equal(t, rows, arr.Len())
+			for i := range arr.Len() {
+				start, end := arr.ValueOffsets(i)
+				require.Equal(t, int64(i), start)
+				require.Equal(t, int64(i+1), end)
+			}
+		})
+	}
+}
+
+func TestListBuildersResizeShrinksDimensionBuffers(t *testing.T) {
+	for _, dt := range []arrow.DataType{
+		arrow.ListOf(arrow.Null), arrow.LargeListOf(arrow.Null),
+		arrow.ListViewOf(arrow.Null), arrow.LargeListViewOf(arrow.Null),
+	} {
+		t.Run(dt.Name(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+			b := array.NewBuilder(mem, dt)
+			defer b.Release()
+
+			b.Reserve(4096)
+			b.AppendEmptyValue()
+			b.AppendNull()
+			b.AppendEmptyValues(64)
+			before := mem.CurrentAlloc()
+
+			b.Resize(64)
+			// Only the parent bitmap and dimension buffers are allocated;
+			// trimming the bitmap alone cannot drop usage below this bound.
+			require.Less(t, mem.CurrentAlloc(), before/4)
+			require.Equal(t, 64, b.Len())
+			require.Equal(t, 1, b.NullN())
+
+			b.AppendEmptyValue()
+			arr := b.NewArray().(array.ListLike)
+			defer arr.Release()
+			require.NoError(t, arr.(interface{ ValidateFull() error }).ValidateFull())
+			require.Equal(t, 65, arr.Len())
+			require.True(t, arr.IsNull(1))
+			require.True(t, arr.IsValid(64))
+		})
+	}
+}

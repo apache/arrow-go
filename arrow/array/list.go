@@ -513,7 +513,7 @@ func (b *baseListBuilder[T]) Resize(n int) {
 		b.truncate(n)
 	}
 	b.resizeHelper(n)
-	b.offsets.Reserve(n - b.offsets.Len())
+	b.offsets.Resize(b.capacity + 1) // Include the terminal offset.
 }
 
 func (b *baseListBuilder[T]) truncate(n int) {
@@ -1293,8 +1293,8 @@ func (b *baseListViewBuilder[T]) Resize(n int) {
 		b.truncate(n)
 	}
 	b.resizeHelper(n)
-	b.offsets.Reserve(n - b.offsets.Len())
-	b.sizes.Reserve(n - b.sizes.Len())
+	b.offsets.Resize(b.capacity)
+	b.sizes.Resize(b.capacity)
 }
 
 func (b *baseListViewBuilder[T]) truncate(n int) {

@@ -42,21 +42,38 @@ func (b *BufferBuilder[T]) Cap() int { return cap(b.data) }
 // Values aliases the buffer and is valid until the next modification.
 func (b *BufferBuilder[T]) Values() []T { return b.data }
 
+// Reserve makes room for additional values without shrinking the buffer.
 func (b *BufferBuilder[T]) Reserve(additional int) {
-	if additional <= cap(b.data)-len(b.data) {
+	if additional <= b.Cap()-b.Len() {
 		return
 	}
+	if additional > math.MaxInt-b.Len() {
+		panic("arrow: buffer capacity overflow")
+	}
+	b.Resize(b.Len() + additional)
+}
+
+// Resize adjusts the reserved capacity without discarding existing values.
+func (b *BufferBuilder[T]) Resize(capacity int) {
+	length := b.Len()
+	capacity = max(capacity, length)
 	var zero T
 	width := int(unsafe.Sizeof(zero))
 	// memory.Buffer rounds its allocations up to a multiple of 64 bytes.
-	if additional > (math.MaxInt-63)/width-len(b.data) {
+	if capacity > (math.MaxInt-63)/width {
 		panic("arrow: buffer capacity overflow")
 	}
 	if b.buf == nil {
+		if capacity == 0 {
+			return
+		}
 		b.buf = memory.NewResizableBuffer(b.mem)
 	}
-	b.buf.ResizeNoShrink((len(b.data) + additional) * width)
-	b.data = arrow.GetData[T](b.buf.Buf())[:len(b.data)]
+	b.buf.Resize(capacity * width)
+	raw := b.buf.Buf()
+	// The allocator can return a slice of a larger block. The buffer
+	// accounts for and preserves only len(raw) bytes across reallocations.
+	b.data = arrow.GetData[T](raw[:len(raw):len(raw)])[:length]
 }
 
 func (b *BufferBuilder[T]) UnsafeAppend(value T) {
