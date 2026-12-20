@@ -302,6 +302,46 @@ func unsafeUpscaleDecimal128Out(inputType arrow.Type, by int32) exec.ArrayKernel
 	})
 }
 
+func unsafeUpscaleDecimal64Out(inputType arrow.Type, by int32) exec.ArrayKernelExec {
+	switch inputType {
+	case arrow.DECIMAL32:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal32, err *error) dec.Decimal64 {
+			return dec.Decimal64(val).IncreaseScaleBy(by)
+		})
+	case arrow.DECIMAL64:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal64, err *error) dec.Decimal64 {
+			return val.IncreaseScaleBy(by)
+		})
+	case arrow.DECIMAL128:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) dec.Decimal64 {
+			return dec.Decimal64(int64(val.IncreaseScaleBy(by).LowBits()))
+		})
+	}
+	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) dec.Decimal64 {
+		return dec.Decimal64(int64(val.IncreaseScaleBy(by).Array()[0]))
+	})
+}
+
+func unsafeUpscaleDecimal32Out(inputType arrow.Type, by int32) exec.ArrayKernelExec {
+	switch inputType {
+	case arrow.DECIMAL32:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal32, err *error) dec.Decimal32 {
+			return val.IncreaseScaleBy(by)
+		})
+	case arrow.DECIMAL64:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal64, err *error) dec.Decimal32 {
+			return dec.Decimal32(val.IncreaseScaleBy(by))
+		})
+	case arrow.DECIMAL128:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) dec.Decimal32 {
+			return dec.Decimal32(int64(val.IncreaseScaleBy(by).LowBits()))
+		})
+	}
+	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) dec.Decimal32 {
+		return dec.Decimal32(int64(val.IncreaseScaleBy(by).Array()[0]))
+	})
+}
+
 func unsafeDownscaleDecimal256Out(inputType arrow.Type, by int32) exec.ArrayKernelExec {
 	switch inputType {
 	case arrow.DECIMAL32:
@@ -340,6 +380,46 @@ func unsafeDownscaleDecimal128Out(inputType arrow.Type, by int32) exec.ArrayKern
 	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) dec.Decimal128 {
 		vals := val.ReduceScaleBy(by, false).Array()
 		return dec.NewDecimal128(int64(vals[1]), vals[0])
+	})
+}
+
+func unsafeDownscaleDecimal64Out(inputType arrow.Type, by int32) exec.ArrayKernelExec {
+	switch inputType {
+	case arrow.DECIMAL32:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal32, err *error) dec.Decimal64 {
+			return dec.Decimal64(val).ReduceScaleBy(by, false)
+		})
+	case arrow.DECIMAL64:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal64, err *error) dec.Decimal64 {
+			return val.ReduceScaleBy(by, false)
+		})
+	case arrow.DECIMAL128:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) dec.Decimal64 {
+			return dec.Decimal64(int64(val.ReduceScaleBy(by, false).LowBits()))
+		})
+	}
+	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) dec.Decimal64 {
+		return dec.Decimal64(int64(val.ReduceScaleBy(by, false).Array()[0]))
+	})
+}
+
+func unsafeDownscaleDecimal32Out(inputType arrow.Type, by int32) exec.ArrayKernelExec {
+	switch inputType {
+	case arrow.DECIMAL32:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal32, err *error) dec.Decimal32 {
+			return val.ReduceScaleBy(by, false)
+		})
+	case arrow.DECIMAL64:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal64, err *error) dec.Decimal32 {
+			return dec.Decimal32(val.ReduceScaleBy(by, false))
+		})
+	case arrow.DECIMAL128:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) dec.Decimal32 {
+			return dec.Decimal32(int64(val.ReduceScaleBy(by, false).LowBits()))
+		})
+	}
+	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) dec.Decimal32 {
+		return dec.Decimal32(int64(val.ReduceScaleBy(by, false).Array()[0]))
 	})
 }
 
@@ -425,6 +505,108 @@ func safeRescaleDecimal128Out(inputType arrow.Type, outScale, outPrecision, inSc
 	})
 }
 
+func safeRescaleDecimal64Out(inputType arrow.Type, outScale, outPrecision, inScale int32) exec.ArrayKernelExec {
+	rescale := func(val dec.Decimal64, err *error) dec.Decimal64 {
+		out, e := val.Rescale(inScale, outScale)
+		if e != nil {
+			*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
+			return 0
+		}
+		if out.FitsInPrecision(outPrecision) {
+			return out
+		}
+		*err = fmt.Errorf("%w: decimal value does not fit in precision", arrow.ErrInvalid)
+		return 0
+	}
+
+	switch inputType {
+	case arrow.DECIMAL32:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal32, err *error) dec.Decimal64 {
+			return rescale(dec.Decimal64(val), err)
+		})
+	case arrow.DECIMAL64:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal64, err *error) dec.Decimal64 {
+			return rescale(val, err)
+		})
+	case arrow.DECIMAL128:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) dec.Decimal64 {
+			out, e := val.Rescale(inScale, outScale)
+			if e != nil {
+				*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
+				return 0
+			}
+			if out.FitsInPrecision(outPrecision) {
+				return dec.Decimal64(int64(out.LowBits()))
+			}
+			*err = fmt.Errorf("%w: decimal value does not fit in precision", arrow.ErrInvalid)
+			return 0
+		})
+	}
+	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) dec.Decimal64 {
+		out, e := val.Rescale(inScale, outScale)
+		if e != nil {
+			*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
+			return 0
+		}
+		if out.FitsInPrecision(outPrecision) {
+			return dec.Decimal64(int64(out.Array()[0]))
+		}
+		*err = fmt.Errorf("%w: decimal value does not fit in precision", arrow.ErrInvalid)
+		return 0
+	})
+}
+
+func safeRescaleDecimal32Out(inputType arrow.Type, outScale, outPrecision, inScale int32) exec.ArrayKernelExec {
+	rescale := func(val dec.Decimal64, err *error) dec.Decimal32 {
+		out, e := val.Rescale(inScale, outScale)
+		if e != nil {
+			*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
+			return 0
+		}
+		if out.FitsInPrecision(outPrecision) {
+			return dec.Decimal32(out)
+		}
+		*err = fmt.Errorf("%w: decimal value does not fit in precision", arrow.ErrInvalid)
+		return 0
+	}
+
+	switch inputType {
+	case arrow.DECIMAL32:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal32, err *error) dec.Decimal32 {
+			return rescale(dec.Decimal64(val), err)
+		})
+	case arrow.DECIMAL64:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal64, err *error) dec.Decimal32 {
+			return rescale(val, err)
+		})
+	case arrow.DECIMAL128:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal128, err *error) dec.Decimal32 {
+			out, e := val.Rescale(inScale, outScale)
+			if e != nil {
+				*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
+				return 0
+			}
+			if out.FitsInPrecision(outPrecision) {
+				return dec.Decimal32(int64(out.LowBits()))
+			}
+			*err = fmt.Errorf("%w: decimal value does not fit in precision", arrow.ErrInvalid)
+			return 0
+		})
+	}
+	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val dec.Decimal256, err *error) dec.Decimal32 {
+		out, e := val.Rescale(inScale, outScale)
+		if e != nil {
+			*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
+			return 0
+		}
+		if out.FitsInPrecision(outPrecision) {
+			return dec.Decimal32(int64(out.Array()[0]))
+		}
+		*err = fmt.Errorf("%w: decimal value does not fit in precision", arrow.ErrInvalid)
+		return 0
+	})
+}
+
 func CastDecimalToDecimal(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
 	var (
 		opts              = ctx.State.(CastState)
@@ -446,6 +628,12 @@ func CastDecimalToDecimal(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 	}
 
 	switch dt := outType.(type) {
+	case *arrow.Decimal32Type:
+		outScale = dt.Scale
+		outPrecision = dt.Precision
+	case *arrow.Decimal64Type:
+		outScale = dt.Scale
+		outPrecision = dt.Precision
 	case *arrow.Decimal128Type:
 		outScale = dt.Scale
 		outPrecision = dt.Precision
@@ -457,30 +645,42 @@ func CastDecimalToDecimal(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 	if opts.AllowDecimalTruncate {
 		if inScale < outScale {
 			// unsafe upscale
-			if outType.ID() == arrow.DECIMAL128 {
-				ex := unsafeUpscaleDecimal128Out(inType.ID(), outScale-inScale)
-				return ex(ctx, batch, out)
+			switch outType.ID() {
+			case arrow.DECIMAL32:
+				return unsafeUpscaleDecimal32Out(inType.ID(), outScale-inScale)(ctx, batch, out)
+			case arrow.DECIMAL64:
+				return unsafeUpscaleDecimal64Out(inType.ID(), outScale-inScale)(ctx, batch, out)
+			case arrow.DECIMAL128:
+				return unsafeUpscaleDecimal128Out(inType.ID(), outScale-inScale)(ctx, batch, out)
+			default:
+				return unsafeUpscaleDecimal256Out(inType.ID(), outScale-inScale)(ctx, batch, out)
 			}
-			ex := unsafeUpscaleDecimal256Out(inType.ID(), outScale-inScale)
-			return ex(ctx, batch, out)
 		} else {
 			// unsafe downscale
-			if outType.ID() == arrow.DECIMAL128 {
-				ex := unsafeDownscaleDecimal128Out(inType.ID(), inScale-outScale)
-				return ex(ctx, batch, out)
+			switch outType.ID() {
+			case arrow.DECIMAL32:
+				return unsafeDownscaleDecimal32Out(inType.ID(), inScale-outScale)(ctx, batch, out)
+			case arrow.DECIMAL64:
+				return unsafeDownscaleDecimal64Out(inType.ID(), inScale-outScale)(ctx, batch, out)
+			case arrow.DECIMAL128:
+				return unsafeDownscaleDecimal128Out(inType.ID(), inScale-outScale)(ctx, batch, out)
+			default:
+				return unsafeDownscaleDecimal256Out(inType.ID(), inScale-outScale)(ctx, batch, out)
 			}
-			ex := unsafeDownscaleDecimal256Out(inType.ID(), inScale-outScale)
-			return ex(ctx, batch, out)
 		}
 	}
 
 	// safe rescale
-	if outType.ID() == arrow.DECIMAL128 {
-		ex := safeRescaleDecimal128Out(inType.ID(), outScale, outPrecision, inScale)
-		return ex(ctx, batch, out)
+	switch outType.ID() {
+	case arrow.DECIMAL32:
+		return safeRescaleDecimal32Out(inType.ID(), outScale, outPrecision, inScale)(ctx, batch, out)
+	case arrow.DECIMAL64:
+		return safeRescaleDecimal64Out(inType.ID(), outScale, outPrecision, inScale)(ctx, batch, out)
+	case arrow.DECIMAL128:
+		return safeRescaleDecimal128Out(inType.ID(), outScale, outPrecision, inScale)(ctx, batch, out)
+	default:
+		return safeRescaleDecimal256Out(inType.ID(), outScale, outPrecision, inScale)(ctx, batch, out)
 	}
-	ex := safeRescaleDecimal256Out(inType.ID(), outScale, outPrecision, inScale)
-	return ex(ctx, batch, out)
 }
 
 func CastFloat32ToDecimal(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
@@ -967,6 +1167,34 @@ func GetCastToFloating[T constraints.Float | float16.Num](outType arrow.DataType
 
 func resolveOutputFromOptions(ctx *exec.KernelCtx, _ []arrow.DataType) (arrow.DataType, error) {
 	return ctx.State.(CastState).ToType, nil
+}
+
+func GetCastToDecimal32() []exec.ScalarKernel {
+	outputType := exec.NewComputedOutputType(resolveOutputFromOptions)
+
+	kernels := make([]exec.ScalarKernel, 0)
+	kernels = append(kernels, GetCommonCastKernels(arrow.DECIMAL32, outputType)...)
+
+	for _, inID := range []arrow.Type{arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256} {
+		kernels = append(kernels, exec.NewScalarKernel(
+			[]exec.InputType{exec.NewIDInput(inID)}, outputType,
+			CastDecimalToDecimal, nil))
+	}
+	return kernels
+}
+
+func GetCastToDecimal64() []exec.ScalarKernel {
+	outputType := exec.NewComputedOutputType(resolveOutputFromOptions)
+
+	kernels := make([]exec.ScalarKernel, 0)
+	kernels = append(kernels, GetCommonCastKernels(arrow.DECIMAL64, outputType)...)
+
+	for _, inID := range []arrow.Type{arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256} {
+		kernels = append(kernels, exec.NewScalarKernel(
+			[]exec.InputType{exec.NewIDInput(inID)}, outputType,
+			CastDecimalToDecimal, nil))
+	}
+	return kernels
 }
 
 func GetCastToDecimal128() []exec.ScalarKernel {
