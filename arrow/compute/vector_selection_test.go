@@ -1329,6 +1329,51 @@ func (tk *TakeKernelTestFSB) TestFixedSizeBinary() {
 	tk.ErrorIs(err, arrow.ErrIndex)
 }
 
+type TakeKernelTestDecimal struct {
+	TakeKernelTestTyped
+}
+
+func (tk *TakeKernelTestDecimal) TestTakeDecimal() {
+	tk.Run(tk.dt.String(), func() {
+		tk.assertTake(`["-12.30", "0.00", "45.67"]`, `[2, 0, 2]`, `["45.67", "-12.30", "45.67"]`)
+		tk.assertTake(`[null, "0.00", "45.67"]`, `[0, 1, 0]`, `[null, "0.00", null]`)
+		tk.assertTake(`["-12.30", "0.00", "45.67"]`, `[null, 1, 0]`, `[null, "0.00", "-12.30"]`)
+
+		tk.assertNoValidityBitmapUnknownNullCountJSON(tk.dt, `["-12.30", "0.00", "45.67"]`, `[0, 1, 0]`)
+
+		_, err := tk.takeJSON(tk.dt, `["-12.30", "0.00", "45.67"]`, arrow.PrimitiveTypes.Int8, `[0, 9, 0]`)
+		tk.ErrorIs(err, arrow.ErrIndex)
+
+		// Chunked input values
+		vals, _, err := array.FromJSON(tk.mem, tk.dt, strings.NewReader(`["-12.30", "0.00", "45.67", null]`))
+		tk.Require().NoError(err)
+		defer vals.Release()
+		c1 := array.NewSlice(vals, 0, 2)
+		defer c1.Release()
+		c2 := array.NewSlice(vals, 2, 4)
+		defer c2.Release()
+		chunked := arrow.NewChunked(tk.dt, []arrow.Array{c1, c2})
+		defer chunked.Release()
+		indices, _, err := array.FromJSON(tk.mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[2, null, 0, 3, 2]`))
+		tk.Require().NoError(err)
+		defer indices.Release()
+		exp, _, err := array.FromJSON(tk.mem, tk.dt, strings.NewReader(`["45.67", null, "-12.30", null, "45.67"]`))
+		tk.Require().NoError(err)
+		defer exp.Release()
+
+		chunkedDatum := compute.NewDatum(chunked)
+		defer chunkedDatum.Release()
+		indicesDatum := compute.NewDatum(indices)
+		defer indicesDatum.Release()
+		chunkedOut, err := compute.Take(context.Background(), *compute.DefaultTakeOptions(), chunkedDatum, indicesDatum)
+		tk.Require().NoError(err)
+		defer chunkedOut.Release()
+		gotChunked := chunkedOut.(*compute.ChunkedDatum).Value
+		tk.Require().Equal(1, len(gotChunked.Chunks()))
+		tk.Truef(array.Equal(exp, gotChunked.Chunk(0)), "expected %s, got %s", exp, gotChunked.Chunk(0))
+	})
+}
+
 type TakeKernelTestString struct {
 	TakeKernelTestTyped
 }
@@ -2301,6 +2346,12 @@ func TestTakeKernels(t *testing.T) {
 		suite.Run(t, &TakeKernelTestNumeric{TakeKernelTestTyped: TakeKernelTestTyped{dt: dt}})
 	}
 	suite.Run(t, new(TakeKernelTestFSB))
+	for _, dt := range []arrow.DataType{
+		&arrow.Decimal32Type{Precision: 7, Scale: 2},
+		&arrow.Decimal64Type{Precision: 15, Scale: 2},
+	} {
+		suite.Run(t, &TakeKernelTestDecimal{TakeKernelTestTyped: TakeKernelTestTyped{dt: dt}})
+	}
 	for _, dt := range baseBinaryTypes {
 		suite.Run(t, &TakeKernelTestString{TakeKernelTestTyped: TakeKernelTestTyped{dt: dt}})
 	}
@@ -2320,7 +2371,12 @@ func TestFilterKernels(t *testing.T) {
 	for _, dt := range numericTypes {
 		suite.Run(t, &FilterKernelNumeric{dt: dt})
 	}
-	for _, dt := range []arrow.DataType{&arrow.Decimal128Type{Precision: 3, Scale: 2}, &arrow.Decimal256Type{Precision: 3, Scale: 2}} {
+	for _, dt := range []arrow.DataType{
+		&arrow.Decimal32Type{Precision: 3, Scale: 2},
+		&arrow.Decimal64Type{Precision: 3, Scale: 2},
+		&arrow.Decimal128Type{Precision: 3, Scale: 2},
+		&arrow.Decimal256Type{Precision: 3, Scale: 2},
+	} {
 		suite.Run(t, &FilterKernelWithDecimal{dt: dt})
 	}
 	for _, dt := range baseBinaryTypes {
