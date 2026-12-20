@@ -1571,6 +1571,74 @@ func (c *CastSuite) TestDecimal256ToDecimal128() {
 	})
 }
 
+func (c *CastSuite) TestNarrowDecimalToDecimal128And256() {
+	inputs := []struct {
+		name string
+		dt   arrow.DataType
+		json string
+		want map[int32]string
+	}{
+		{
+			name: "decimal32",
+			dt:   &arrow.Decimal32Type{Precision: 7, Scale: 2},
+			json: `["-123.45", "0.00", "456.78", null]`,
+			want: map[int32]string{
+				2: `["-123.45", "0.00", "456.78", null]`,
+				4: `["-123.4500", "0.0000", "456.7800", null]`,
+			},
+		},
+		{
+			name: "decimal64",
+			dt:   &arrow.Decimal64Type{Precision: 15, Scale: 2},
+			json: `["-1234567890.12", "0.00", "9876543210.34", null]`,
+			want: map[int32]string{
+				2: `["-1234567890.12", "0.00", "9876543210.34", null]`,
+				4: `["-1234567890.1200", "0.0000", "9876543210.3400", null]`,
+			},
+		},
+	}
+
+	for _, in := range inputs {
+		for _, target := range []struct {
+			name    string
+			newType func(p, s int32) arrow.DataType
+		}{
+			{"decimal128", func(p, s int32) arrow.DataType { return &arrow.Decimal128Type{Precision: p, Scale: s} }},
+			{"decimal256", func(p, s int32) arrow.DataType { return &arrow.Decimal256Type{Precision: p, Scale: s} }},
+		} {
+			c.Run(in.name+"_to_"+target.name, func() {
+				src, _, err := array.FromJSON(c.mem, in.dt, strings.NewReader(in.json))
+				c.Require().NoError(err)
+				defer src.Release()
+
+				for _, scale := range []int32{2, 4} {
+					toType := target.newType(20, scale)
+					exp, _, err := array.FromJSON(c.mem, toType, strings.NewReader(in.want[scale]))
+					c.Require().NoError(err)
+					defer exp.Release()
+					checkCast(c.T(), src, exp, compute.CastOptions{ToType: toType})
+				}
+
+				// Safe downscale with fractional digits fails.
+				truncType := target.newType(20, 1)
+				checkCastFails(c.T(), src, compute.CastOptions{ToType: truncType})
+
+				// AllowDecimalTruncate allows downscale.
+				got, err := compute.CastArray(context.Background(), src, &compute.CastOptions{
+					ToType:               truncType,
+					AllowDecimalTruncate: true,
+				})
+				c.Require().NoError(err)
+				got.Release()
+
+				// Precision overflow fails when AllowDecimalTruncate is false.
+				overflowType := target.newType(3, 2)
+				checkCastFails(c.T(), src, compute.CastOptions{ToType: overflowType})
+			})
+		}
+	}
+}
+
 func (c *CastSuite) TestFloatingToDecimal() {
 	for _, fltType := range []arrow.DataType{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64} {
 		c.Run("from "+fltType.String(), func() {
