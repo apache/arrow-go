@@ -1713,6 +1713,12 @@ func (c *CastSuite) TestDecimalToNarrowDecimal() {
 					c.Require().NoError(err)
 					defer exp.Release()
 					checkCast(c.T(), src, exp, compute.CastOptions{ToType: toType})
+					if scale > 2 {
+						checkCast(c.T(), src, exp, compute.CastOptions{
+							ToType:               toType,
+							AllowDecimalTruncate: true,
+						})
+					}
 				}
 
 				// Safe downscale with fractional digits fails.
@@ -1735,6 +1741,27 @@ func (c *CastSuite) TestDecimalToNarrowDecimal() {
 		}
 	}
 
+	c.Run("downscale_into_narrow_width", func() {
+		src64, _, err := array.FromJSON(c.mem, &arrow.Decimal64Type{Precision: 15, Scale: 2}, strings.NewReader(`["10000000.00", "-10000000.00"]`))
+		c.Require().NoError(err)
+		defer src64.Release()
+
+		dst32 := &arrow.Decimal32Type{Precision: 9, Scale: 0}
+		exp32, _, err := array.FromJSON(c.mem, dst32, strings.NewReader(`["10000000", "-10000000"]`))
+		c.Require().NoError(err)
+		defer exp32.Release()
+		checkCast(c.T(), src64, exp32, compute.CastOptions{ToType: dst32})
+
+		src128, _, err := array.FromJSON(c.mem, &arrow.Decimal128Type{Precision: 20, Scale: 2}, strings.NewReader(`["100000000.00", "-100000000.00"]`))
+		c.Require().NoError(err)
+		defer src128.Release()
+
+		exp128To32, _, err := array.FromJSON(c.mem, dst32, strings.NewReader(`["100000000", "-100000000"]`))
+		c.Require().NoError(err)
+		defer exp128To32.Release()
+		checkCast(c.T(), src128, exp128To32, compute.CastOptions{ToType: dst32})
+	})
+
 	c.Run("width_overflow", func() {
 		cases := []struct {
 			name string
@@ -1743,9 +1770,11 @@ func (c *CastSuite) TestDecimalToNarrowDecimal() {
 			dst  arrow.DataType
 		}{
 			{"decimal64_to_decimal32", &arrow.Decimal64Type{Precision: 15, Scale: 2}, `["10000000.00"]`, &arrow.Decimal32Type{Precision: 9, Scale: 2}},
+			{"decimal64_to_decimal32_neg", &arrow.Decimal64Type{Precision: 15, Scale: 2}, `["-10000000.00"]`, &arrow.Decimal32Type{Precision: 9, Scale: 2}},
 			{"decimal128_to_decimal32", &arrow.Decimal128Type{Precision: 20, Scale: 2}, `["10000000.00"]`, &arrow.Decimal32Type{Precision: 9, Scale: 2}},
 			{"decimal256_to_decimal32", &arrow.Decimal256Type{Precision: 40, Scale: 2}, `["10000000.00"]`, &arrow.Decimal32Type{Precision: 9, Scale: 2}},
 			{"decimal128_to_decimal64", &arrow.Decimal128Type{Precision: 25, Scale: 2}, `["10000000000000000.00"]`, &arrow.Decimal64Type{Precision: 18, Scale: 2}},
+			{"decimal128_to_decimal64_neg", &arrow.Decimal128Type{Precision: 25, Scale: 2}, `["-10000000000000000.00"]`, &arrow.Decimal64Type{Precision: 18, Scale: 2}},
 			{"decimal256_to_decimal64", &arrow.Decimal256Type{Precision: 40, Scale: 2}, `["10000000000000000.00"]`, &arrow.Decimal64Type{Precision: 18, Scale: 2}},
 		}
 		for _, tc := range cases {
@@ -1756,6 +1785,85 @@ func (c *CastSuite) TestDecimalToNarrowDecimal() {
 				checkCastFails(c.T(), src, compute.CastOptions{ToType: tc.dst})
 			})
 		}
+	})
+
+	c.Run("large_scale_delta_truncate", func() {
+		// Build Decimal32 with scale=9 and Decimal64 with scale=18 directly to avoid JSON formatting quirks with negative scales.
+		b32 := array.NewDecimal32Builder(c.mem, &arrow.Decimal32Type{Precision: 9, Scale: 9})
+		defer b32.Release()
+		b32.Append(123456789)
+		b32.Append(0)
+		b32.AppendNull()
+		src32 := b32.NewArray()
+		defer src32.Release()
+
+		// Downscale delta = 11 (> 9) -> all digits truncated to 0.
+		dst32Neg := &arrow.Decimal32Type{Precision: 9, Scale: -2}
+		exp32B := array.NewDecimal32Builder(c.mem, dst32Neg)
+		defer exp32B.Release()
+		exp32B.Append(0)
+		exp32B.Append(0)
+		exp32B.AppendNull()
+		exp32 := exp32B.NewArray()
+		defer exp32.Release()
+		checkCast(c.T(), src32, exp32, compute.CastOptions{ToType: dst32Neg, AllowDecimalTruncate: true})
+
+		// Upscale delta = 11 (> 9) with nonzero value fails cleanly.
+		b32Neg := array.NewDecimal32Builder(c.mem, dst32Neg)
+		defer b32Neg.Release()
+		b32Neg.Append(1)
+		src32Neg := b32Neg.NewArray()
+		defer src32Neg.Release()
+		checkCastFails(c.T(), src32Neg, compute.CastOptions{
+			ToType:               &arrow.Decimal32Type{Precision: 9, Scale: 9},
+			AllowDecimalTruncate: true,
+		})
+
+		// Upscale delta = 11 (> 9) with zero value succeeds.
+		b32NegZero := array.NewDecimal32Builder(c.mem, dst32Neg)
+		defer b32NegZero.Release()
+		b32NegZero.Append(0)
+		src32NegZero := b32NegZero.NewArray()
+		defer src32NegZero.Release()
+		exp32ZeroB := array.NewDecimal32Builder(c.mem, &arrow.Decimal32Type{Precision: 9, Scale: 9})
+		defer exp32ZeroB.Release()
+		exp32ZeroB.Append(0)
+		exp32Zero := exp32ZeroB.NewArray()
+		defer exp32Zero.Release()
+		checkCast(c.T(), src32NegZero, exp32Zero, compute.CastOptions{
+			ToType:               &arrow.Decimal32Type{Precision: 9, Scale: 9},
+			AllowDecimalTruncate: true,
+		})
+
+		// Decimal64 downscale delta = 20 (> 18) -> 0.
+		b64 := array.NewDecimal64Builder(c.mem, &arrow.Decimal64Type{Precision: 18, Scale: 18})
+		defer b64.Release()
+		b64.Append(123456789012345678)
+		b64.Append(0)
+		b64.AppendNull()
+		src64 := b64.NewArray()
+		defer src64.Release()
+
+		dst64Neg := &arrow.Decimal64Type{Precision: 18, Scale: -2}
+		exp64B := array.NewDecimal64Builder(c.mem, dst64Neg)
+		defer exp64B.Release()
+		exp64B.Append(0)
+		exp64B.Append(0)
+		exp64B.AppendNull()
+		exp64 := exp64B.NewArray()
+		defer exp64.Release()
+		checkCast(c.T(), src64, exp64, compute.CastOptions{ToType: dst64Neg, AllowDecimalTruncate: true})
+
+		// Decimal64 upscale delta = 20 (> 18) with nonzero value fails cleanly.
+		b64Neg := array.NewDecimal64Builder(c.mem, dst64Neg)
+		defer b64Neg.Release()
+		b64Neg.Append(1)
+		src64Neg := b64Neg.NewArray()
+		defer src64Neg.Release()
+		checkCastFails(c.T(), src64Neg, compute.CastOptions{
+			ToType:               &arrow.Decimal64Type{Precision: 18, Scale: 18},
+			AllowDecimalTruncate: true,
+		})
 	})
 }
 
