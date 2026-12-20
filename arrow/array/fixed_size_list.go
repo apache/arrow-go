@@ -169,7 +169,7 @@ func (a *FixedSizeList) MarshalJSON() ([]byte, error) {
 }
 
 type FixedSizeListBuilder struct {
-	baseListBuilder
+	baseListBuilder[int32]
 	n int32 // number of elements in the fixed-size list.
 }
 
@@ -177,7 +177,7 @@ type FixedSizeListBuilder struct {
 // The created list builder will create a list whose elements will be of type etype.
 func NewFixedSizeListBuilder(mem memory.Allocator, n int32, etype arrow.DataType) *FixedSizeListBuilder {
 	fslb := &FixedSizeListBuilder{
-		baseListBuilder{
+		baseListBuilder[int32]{
 			builder: builder{mem: mem},
 			values:  NewBuilder(mem, etype),
 			dt:      arrow.FixedSizeListOf(n, etype),
@@ -193,7 +193,7 @@ func NewFixedSizeListBuilder(mem memory.Allocator, n int32, etype arrow.DataType
 // to ensure nullability context is preserved.
 func NewFixedSizeListBuilderWithField(mem memory.Allocator, n int32, field arrow.Field) *FixedSizeListBuilder {
 	fslb := &FixedSizeListBuilder{
-		baseListBuilder{
+		baseListBuilder[int32]{
 			builder: builder{mem: mem},
 			values:  NewBuilder(mem, field.Type),
 			dt:      arrow.FixedSizeListOfField(n, field),

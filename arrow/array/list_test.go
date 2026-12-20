@@ -1089,3 +1089,46 @@ func TestListViewApproxEqualStringTrimsNulls(t *testing.T) {
 		})
 	}
 }
+
+// listBufferAllocCounter counts allocator-backed buffers, not Go heap objects.
+type listBufferAllocCounter struct {
+	memory.Allocator
+	allocations int
+}
+
+func (a *listBufferAllocCounter) Allocate(n int) []byte {
+	a.allocations++
+	return a.Allocator.Allocate(n)
+}
+
+func TestListBuildersReserveOnlyPhysicalBuffers(t *testing.T) {
+	for _, tc := range []struct {
+		dt      arrow.DataType
+		buffers int
+	}{
+		{arrow.ListOf(arrow.Null), 2}, {arrow.LargeListOf(arrow.Null), 2},
+		{arrow.ListViewOf(arrow.Null), 3}, {arrow.LargeListViewOf(arrow.Null), 3},
+	} {
+		t.Run(tc.dt.Name(), func(t *testing.T) {
+			checked := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer checked.AssertSize(t, 0)
+			mem := &listBufferAllocCounter{Allocator: checked}
+			b := array.NewBuilder(mem, tc.dt)
+			defer b.Release()
+
+			// Reserve only the parent validity buffer and its dimensions. The
+			// offset and size buffers contain no nulls of their own.
+			b.Reserve(64)
+			require.Equal(t, tc.buffers, mem.allocations)
+			b.AppendEmptyValues(64)
+			first := b.NewArray()
+			defer first.Release()
+			b.AppendNull()
+			second := b.NewArray()
+			defer second.Release()
+			require.Equal(t, 64, first.Len())
+			require.Zero(t, first.NullN())
+			require.True(t, second.IsNull(0))
+		})
+	}
+}
