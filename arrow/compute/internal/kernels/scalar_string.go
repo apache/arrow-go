@@ -32,7 +32,8 @@ import (
 
 // MatchSubstringOptions controls the substring matching functions such as
 // starts_with, ends_with and match_substring, which match Pattern literally, not as a regular
-// expression. With IgnoreCase, string input matches Unicode simple case
+// expression. match_like interprets Pattern as a SQL LIKE pattern.
+// With IgnoreCase, string input matches Unicode simple case
 // folds and binary input matches ASCII case folds.
 type MatchSubstringOptions struct {
 	Pattern    string `compute:"pattern"`
@@ -62,6 +63,7 @@ const (
 	MatchPrefix SubstringMatch = iota
 	MatchSuffix
 	MatchContains
+	MatchLike
 )
 
 func initMatchSubstring(utf8Input bool, mode SubstringMatch) exec.KernelInitFn {
@@ -76,6 +78,8 @@ func initMatchSubstring(utf8Input bool, mode SubstringMatch) exec.KernelInitFn {
 		}
 
 		switch {
+		case mode == MatchLike:
+			return compileLike(opts, utf8Input)
 		case !opts.IgnoreCase:
 			return matchSubstringState{pattern: []byte(opts.Pattern)}, nil
 		case utf8Input:
@@ -191,6 +195,8 @@ func matchSubstringView(mode SubstringMatch) exec.ArrayKernelExec {
 			default:
 				visitValid = visitMatch(literal)
 			}
+		case *likePattern:
+			visitValid = visitMatch(literal)
 		case foldUTF8State:
 			visitValid = visitMatch(foldUTF8)
 		case foldASCIIState:
@@ -341,6 +347,9 @@ func (mode SubstringMatch) matchers() (literal, foldedUTF8, foldedASCII substrin
 		return endsWith, endsWithFoldUTF8, endsWithFoldASCII
 	case MatchContains:
 		return containsSubstring, containsFoldUTF8, containsFoldASCII
+	case MatchLike:
+		// The compiled LIKE pattern already incorporates the case-folding mode.
+		return matchLike, matchLike, matchLike
 	default:
 		panic("invalid substring match mode")
 	}

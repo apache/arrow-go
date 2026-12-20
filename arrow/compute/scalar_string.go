@@ -27,6 +27,7 @@ import (
 
 // MatchSubstringOptions controls the substring matching functions such as
 // starts_with, ends_with and match_substring, which match Pattern literally.
+// match_like instead interprets Pattern as a SQL LIKE pattern.
 // With IgnoreCase, string and string_view input match Unicode
 // simple case folds and require a valid UTF-8 pattern, while binary and
 // binary_view input match ASCII case folds only. String case folding uses
@@ -63,6 +64,16 @@ var matchSubstringDoc = FunctionDoc{
 		"An empty pattern matches every non-null input. Null inputs emit null.\n" +
 		"Dictionary inputs are decoded to their value type, and extension\n" +
 		"inputs use their storage type.",
+	ArgNames:        []string{"strings"},
+	OptionsType:     "MatchSubstringOptions",
+	OptionsRequired: true,
+}
+
+var matchLikeDoc = FunctionDoc{
+	Summary: "Match strings against a SQL LIKE pattern",
+	Description: "Match the entire value. '%' matches any sequence, '_' one character.\n" +
+		"Both include newlines. Backslash escapes the next character. Binary\n" +
+		"input counts bytes; string input counts code points. Nulls emit null.",
 	ArgNames:        []string{"strings"},
 	OptionsType:     "MatchSubstringOptions",
 	OptionsRequired: true,
@@ -119,6 +130,8 @@ func RegisterScalarString(reg FunctionRegistry) {
 			kernels.GetMatchSubstringKernels(kernels.MatchSuffix)},
 		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("match_substring", Unary(), matchSubstringDoc)},
 			kernels.GetMatchSubstringKernels(kernels.MatchContains)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("match_like", Unary(), matchLikeDoc)},
+			kernels.GetMatchSubstringKernels(kernels.MatchLike)},
 		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("binary_length", Unary(), binaryLengthDoc)},
 			kernels.GetBinaryLengthKernels()},
 		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("utf8_length", Unary(), utf8LengthDoc)},
@@ -158,6 +171,14 @@ func EndsWith(ctx context.Context, opts MatchSubstringOptions, input Datum) (Dat
 // extension inputs use their storage type.
 func MatchSubstring(ctx context.Context, opts MatchSubstringOptions, input Datum) (Datum, error) {
 	return CallFunction(ctx, "match_substring", &opts, input)
+}
+
+// MatchLike reports whether each entire value matches opts.Pattern. The SQL
+// wildcards '%' and '_' match any sequence and any single character,
+// respectively. Backslash escapes the next character. String input matches
+// Unicode code points; binary input matches bytes. Null values produce null.
+func MatchLike(ctx context.Context, opts MatchSubstringOptions, input Datum) (Datum, error) {
+	return CallFunction(ctx, "match_like", &opts, input)
 }
 
 // Utf8Length returns, for each value in input, its length in Unicode code
