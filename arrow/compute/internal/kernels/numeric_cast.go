@@ -745,6 +745,16 @@ func CastDecimalToFloat16(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 	)
 
 	switch dt := batch.Values[0].Array.Type.(type) {
+	case *arrow.Decimal32Type:
+		scale := dt.Scale
+		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal32, err *error) float16.Num {
+			return float16.New(v.ToFloat32(scale))
+		})
+	case *arrow.Decimal64Type:
+		scale := dt.Scale
+		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal64, err *error) float16.Num {
+			return float16.New(v.ToFloat32(scale))
+		})
 	case *arrow.Decimal128Type:
 		scale := dt.Scale
 		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal128, err *error) float16.Num {
@@ -766,6 +776,16 @@ func CastDecimalToFloating[OutT constraints.Float](ctx *exec.KernelCtx, batch *e
 	)
 
 	switch dt := batch.Values[0].Array.Type.(type) {
+	case *arrow.Decimal32Type:
+		scale := dt.Scale
+		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal32, err *error) OutT {
+			return OutT(v.ToFloat64(scale))
+		})
+	case *arrow.Decimal64Type:
+		scale := dt.Scale
+		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal64, err *error) OutT {
+			return OutT(v.ToFloat64(scale))
+		})
 	case *arrow.Decimal128Type:
 		scale := dt.Scale
 		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal128, err *error) OutT {
@@ -1108,32 +1128,30 @@ func GetCastToFloating[T constraints.Float | float16.Num](outType arrow.DataType
 			CastFloatingToFloating, nil))
 	}
 
+	decIDs := []arrow.Type{arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256}
 	var z T
 	switch any(z).(type) {
 	case float16.Num:
 		kernels = addFloat16Casts(outType, kernels)
-		kernels = append(kernels, exec.NewScalarKernel(
-			[]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)}, output,
-			CastDecimalToFloat16, nil))
-		kernels = append(kernels, exec.NewScalarKernel(
-			[]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)}, output,
-			CastDecimalToFloat16, nil))
+		for _, id := range decIDs {
+			kernels = append(kernels, exec.NewScalarKernel(
+				[]exec.InputType{exec.NewIDInput(id)}, output,
+				CastDecimalToFloat16, nil))
+		}
 	case float32:
 		kernels = addCommonNumberCasts[float32](outType, kernels)
-		kernels = append(kernels, exec.NewScalarKernel(
-			[]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)}, output,
-			CastDecimalToFloating[float32], nil))
-		kernels = append(kernels, exec.NewScalarKernel(
-			[]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)}, output,
-			CastDecimalToFloating[float32], nil))
+		for _, id := range decIDs {
+			kernels = append(kernels, exec.NewScalarKernel(
+				[]exec.InputType{exec.NewIDInput(id)}, output,
+				CastDecimalToFloating[float32], nil))
+		}
 	case float64:
 		kernels = addCommonNumberCasts[float64](outType, kernels)
-		kernels = append(kernels, exec.NewScalarKernel(
-			[]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)}, output,
-			CastDecimalToFloating[float64], nil))
-		kernels = append(kernels, exec.NewScalarKernel(
-			[]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)}, output,
-			CastDecimalToFloating[float64], nil))
+		for _, id := range decIDs {
+			kernels = append(kernels, exec.NewScalarKernel(
+				[]exec.InputType{exec.NewIDInput(id)}, output,
+				CastDecimalToFloating[float64], nil))
+		}
 	}
 
 	return kernels

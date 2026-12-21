@@ -2022,7 +2022,12 @@ func (c *CastSuite) TestFloatingToDecimal() {
 func (c *CastSuite) TestDecimalToFloating() {
 	for _, flt := range []arrow.DataType{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64} {
 		c.Run(flt.String(), func() {
-			for _, dec := range []arrow.DataType{&arrow.Decimal128Type{Precision: 5, Scale: 2}, &arrow.Decimal256Type{Precision: 5, Scale: 2}} {
+			for _, dec := range []arrow.DataType{
+				&arrow.Decimal32Type{Precision: 5, Scale: 2},
+				&arrow.Decimal64Type{Precision: 5, Scale: 2},
+				&arrow.Decimal128Type{Precision: 5, Scale: 2},
+				&arrow.Decimal256Type{Precision: 5, Scale: 2},
+			} {
 				c.Run(dec.String(), func() {
 					c.checkCast(dec, flt, `["0.00", null, "123.45", "999.99"]`,
 						`[0.0, null, 123.45, 999.99]`)
