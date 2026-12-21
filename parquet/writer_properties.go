@@ -473,8 +473,10 @@ func WithMaxStatsSizePath(path ColumnPath, maxStatsSize int64) WriterProperty {
 }
 
 // WithStatsTruncateLength sets the default maximum byte length for truncated
-// BYTE_ARRAY min/max statistics written to column chunk metadata and data page
-// headers. A value of 0 disables truncation (default).
+// BYTE_ARRAY min/max statistics written to column chunk metadata and, when the
+// page index is disabled, data page headers. When the page index is enabled,
+// page statistics feed the column index instead and use WithColumnIndexTruncateLength.
+// A value of 0 disables truncation (default).
 func WithStatsTruncateLength(maxLen int64) WriterProperty {
 	return func(cfg *writerPropConfig) {
 		validateNonNegative("stats truncate length", maxLen)
