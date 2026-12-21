@@ -112,12 +112,13 @@ func NewFileReader(rdr *file.Reader, props ArrowReadProperties, mem memory.Alloc
 // SchemaManifest, avoiding repeated schema conversion and ARROW:schema IPC
 // deserialization when reopening files with cached metadata.
 //
-// The manifest must match the Parquet schema of rdr. Callers must not mutate
-// a shared SchemaManifest while any FileReader is using it, and must treat
-// nested DataTypes and field metadata returned by Schema as read-only while
-// the manifest is shared. Arrow field types and dictionary-read or force-large
-// settings follow manifest; props controls read execution options such as
-// Parallel, MaxConcurrency, BatchSize, PreAllocBinaryData, and PreBuffer.
+// The manifest must match the Parquet schema of rdr; rdr's own ARROW:schema
+// metadata is ignored. Callers must not mutate a shared SchemaManifest while
+// any FileReader is using it, and must treat nested DataTypes and field
+// metadata returned by Schema as read-only while the manifest is shared. Arrow
+// field types and dictionary-read or force-large settings follow manifest;
+// props controls read execution options such as Parallel, MaxConcurrency,
+// BatchSize, PreAllocBinaryData, and PreBuffer.
 func NewFileReaderWithManifest(rdr *file.Reader, manifest *SchemaManifest, props ArrowReadProperties, mem memory.Allocator) (*FileReader, error) {
 	if rdr == nil || rdr.MetaData() == nil || rdr.MetaData().Schema == nil {
 		return nil, fmt.Errorf("%w: parquet file reader and schema metadata must be non-nil", arrow.ErrInvalid)
