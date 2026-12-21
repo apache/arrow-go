@@ -269,17 +269,14 @@ type decimalWork[T dec.DecimalTypes] interface {
 func unsafeUpscaleDecimal[In, Out dec.DecimalTypes, Work decimalWork[Work]](
 	by int32, widen func(In) Work, narrow func(Work) Out,
 ) exec.ArrayKernelExec {
-	if by > int32(dec.MaxPrecision[Work]()) {
-		var zeroOut Out
-		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val In, err *error) Out {
-			if widen(val).Sign() != 0 {
-				*err = fmt.Errorf("%w: rescale data loss", arrow.ErrInvalid)
-			}
+	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val In, err *error) Out {
+		res, rescaleErr := widen(val).Rescale(0, by)
+		if rescaleErr != nil {
+			*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, rescaleErr)
+			var zeroOut Out
 			return zeroOut
-		})
-	}
-	return ScalarUnaryNotNull(func(_ *exec.KernelCtx, val In, _ *error) Out {
-		return narrow(widen(val).IncreaseScaleBy(by))
+		}
+		return narrow(res)
 	})
 }
 

@@ -1867,6 +1867,73 @@ func (c *CastSuite) TestDecimalToNarrowDecimal() {
 	})
 }
 
+func (c *CastSuite) TestDecimalUnsafeUpscaleOverflow() {
+	cases := []struct {
+		name  string
+		build func() arrow.Array
+		to    arrow.DataType
+	}{
+		{
+			name: "decimal32",
+			build: func() arrow.Array {
+				b := array.NewDecimal32Builder(c.mem, &arrow.Decimal32Type{Precision: 9, Scale: 9})
+				defer b.Release()
+				b.Append(1_000_000)
+				return b.NewArray()
+			},
+			to: &arrow.Decimal32Type{Precision: 9, Scale: 13},
+		},
+		{
+			name: "decimal64",
+			build: func() arrow.Array {
+				b := array.NewDecimal64Builder(c.mem, &arrow.Decimal64Type{Precision: 18, Scale: 18})
+				defer b.Release()
+				b.Append(100_000_000_000_000)
+				return b.NewArray()
+			},
+			to: &arrow.Decimal64Type{Precision: 18, Scale: 24},
+		},
+		{
+			name: "decimal128",
+			build: func() arrow.Array {
+				v, err := decimal128.FromString("6512884991416719738266362345", 37, 0)
+				c.Require().NoError(err)
+				b := array.NewDecimal128Builder(c.mem, &arrow.Decimal128Type{Precision: 37, Scale: 37})
+				defer b.Release()
+				b.Append(v)
+				return b.NewArray()
+			},
+			to: &arrow.Decimal128Type{Precision: 7, Scale: 65},
+		},
+		{
+			name: "decimal256",
+			build: func() arrow.Array {
+				v, err := decimal256.FromString("65128849914167197382663623456512884991416719738266362345", 76, 0)
+				c.Require().NoError(err)
+				b := array.NewDecimal256Builder(c.mem, &arrow.Decimal256Type{Precision: 76, Scale: 76})
+				defer b.Release()
+				b.Append(v)
+				return b.NewArray()
+			},
+			to: &arrow.Decimal256Type{Precision: 76, Scale: 120},
+		},
+	}
+
+	for _, tc := range cases {
+		c.Run(tc.name, func() {
+			src := tc.build()
+			defer src.Release()
+
+			_, err := compute.CastArray(context.Background(), src, &compute.CastOptions{
+				ToType:               tc.to,
+				AllowDecimalTruncate: true,
+			})
+			c.ErrorIs(err, arrow.ErrInvalid)
+			c.Contains(err.Error(), "rescale data loss")
+		})
+	}
+}
+
 func (c *CastSuite) TestFloatingToDecimal() {
 	for _, fltType := range []arrow.DataType{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64} {
 		c.Run("from "+fltType.String(), func() {
