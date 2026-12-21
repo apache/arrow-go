@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -792,7 +793,10 @@ func transferColumnData(rdr file.RecordReader, valueType arrow.DataType, descr *
 	case arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL, arrow.DECIMAL256:
 		switch descr.PhysicalType() {
 		case parquet.Types.Int32, parquet.Types.Int64:
-			data = transferDecimalInteger(rdr, valueType)
+			data, err = transferDecimalInteger(rdr, valueType)
+			if err != nil {
+				return nil, err
+			}
 		case parquet.Types.ByteArray, parquet.Types.FixedLenByteArray:
 			return transferDecimalBytes(rdr.(file.BinaryRecordReader), valueType)
 		default:
@@ -1039,61 +1043,78 @@ func transferInt96(rdr file.RecordReader, dt arrow.DataType) (arrow.ArrayData, e
 }
 
 // convert physical integer storage of a decimal logical type to a decimal typed array
-func transferDecimalIntegerValues[In parquetInteger](values []In, dt arrow.Type) []byte {
+func transferDecimalIntegerValues[In parquetInteger](values []In, dt arrow.Type, nullmap []byte) ([]byte, error) {
 	switch dt {
 	case arrow.DECIMAL32:
 		data := make([]byte, arrow.Decimal32Traits.BytesRequired(len(values)))
 		out := arrow.Decimal32Traits.CastFromBytes(data)
 		for i, value := range values {
-			out[i] = decimal.Decimal32(value)
+			v := int64(value)
+			if (nullmap == nil || bitutil.BitIsSet(nullmap, i)) && (v < math.MinInt32 || v > math.MaxInt32) {
+				return nil, fmt.Errorf("%w: parquet decimal INT64 value %d overflows Decimal32", arrow.ErrInvalid, v)
+			}
+			out[i] = decimal.Decimal32(v)
 		}
-		return data
+		return data, nil
 	case arrow.DECIMAL64:
 		data := make([]byte, arrow.Decimal64Traits.BytesRequired(len(values)))
 		out := arrow.Decimal64Traits.CastFromBytes(data)
 		for i, value := range values {
 			out[i] = decimal.Decimal64(value)
 		}
-		return data
+		return data, nil
 	case arrow.DECIMAL128:
 		data := make([]byte, arrow.Decimal128Traits.BytesRequired(len(values)))
 		out := arrow.Decimal128Traits.CastFromBytes(data)
 		for i, value := range values {
 			out[i] = decimal.Decimal128FromI64(int64(value))
 		}
-		return data
+		return data, nil
 	case arrow.DECIMAL256:
 		data := make([]byte, arrow.Decimal256Traits.BytesRequired(len(values)))
 		out := arrow.Decimal256Traits.CastFromBytes(data)
 		for i, value := range values {
 			out[i] = decimal.Decimal256FromI64(int64(value))
 		}
-		return data
+		return data, nil
 	}
-	return nil
+	return nil, nil
 }
 
-func transferDecimalInteger(rdr file.RecordReader, dt arrow.DataType) arrow.ArrayData {
+func transferDecimalInteger(rdr file.RecordReader, dt arrow.DataType) (arrow.ArrayData, error) {
 	length := rdr.ValuesWritten()
 
-	var data []byte
+	var (
+		nullmap   *memory.Buffer
+		nullBytes []byte
+	)
+	if rdr.NullCount() > 0 {
+		nullmap = rdr.ReleaseValidBits()
+		if nullmap != nil {
+			defer nullmap.Release()
+			nullBytes = nullmap.Bytes()
+		}
+	}
+
+	var (
+		data []byte
+		err  error
+	)
 	switch rdr.Type() {
 	case parquet.Types.Int32:
 		values := arrow.Int32Traits.CastFromBytes(rdr.Values())[:length]
-		data = transferDecimalIntegerValues(values, dt.ID())
+		data, err = transferDecimalIntegerValues(values, dt.ID(), nullBytes)
 	case parquet.Types.Int64:
 		values := arrow.Int64Traits.CastFromBytes(rdr.Values())[:length]
-		data = transferDecimalIntegerValues(values, dt.ID())
+		data, err = transferDecimalIntegerValues(values, dt.ID(), nullBytes)
+	}
+	if err != nil {
+		return nil, err
 	}
 
-	var nullmap *memory.Buffer
-	if rdr.NullCount() > 0 {
-		nullmap = rdr.ReleaseValidBits()
-		defer nullmap.Release()
-	}
 	return array.NewData(dt, length, []*memory.Buffer{
 		nullmap, memory.NewBufferBytes(data),
-	}, nil, int(rdr.NullCount()), 0)
+	}, nil, int(rdr.NullCount()), 0), nil
 }
 
 // signExtendBigEndian decodes 1..8 big-endian two's-complement bytes into a sign-extended int64.

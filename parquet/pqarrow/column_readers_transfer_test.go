@@ -26,6 +26,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -39,15 +40,20 @@ type integerTransferRecordReader struct {
 	physicalType parquet.Type
 	values       []byte
 	valuesBuf    *memory.Buffer
+	validBits    []byte
+	nullCount    int64
 	length       int
 }
 
 func (r *integerTransferRecordReader) ValuesWritten() int { return r.length }
 func (r *integerTransferRecordReader) Type() parquet.Type { return r.physicalType }
 func (r *integerTransferRecordReader) Values() []byte     { return r.values }
-func (r *integerTransferRecordReader) NullCount() int64   { return 0 }
+func (r *integerTransferRecordReader) NullCount() int64   { return r.nullCount }
 func (r *integerTransferRecordReader) ReleaseValidBits() *memory.Buffer {
-	return nil
+	if r.validBits == nil {
+		return nil
+	}
+	return memory.NewBufferBytes(r.validBits)
 }
 func (r *integerTransferRecordReader) ReleaseValues() *memory.Buffer {
 	buf := r.valuesBuf
@@ -162,14 +168,16 @@ func TestTransferDecimalIntegerValues(t *testing.T) {
 			length:       len(values),
 		}
 
-		data128 := transferDecimalInteger(rdr, &arrow.Decimal128Type{Precision: 9})
+		data128, err := transferDecimalInteger(rdr, &arrow.Decimal128Type{Precision: 9})
+		require.NoError(t, err)
 		defer data128.Release()
 		got128 := arrow.Decimal128Traits.CastFromBytes(data128.Buffers()[1].Bytes())
 		for i, value := range values {
 			require.Equal(t, decimal128.FromI64(int64(value)), got128[i])
 		}
 
-		data256 := transferDecimalInteger(rdr, &arrow.Decimal256Type{Precision: 9})
+		data256, err := transferDecimalInteger(rdr, &arrow.Decimal256Type{Precision: 9})
+		require.NoError(t, err)
 		defer data256.Release()
 		got256 := arrow.Decimal256Traits.CastFromBytes(data256.Buffers()[1].Bytes())
 		for i, value := range values {
@@ -185,19 +193,79 @@ func TestTransferDecimalIntegerValues(t *testing.T) {
 			length:       len(values),
 		}
 
-		data128 := transferDecimalInteger(rdr, &arrow.Decimal128Type{Precision: 18})
+		data128, err := transferDecimalInteger(rdr, &arrow.Decimal128Type{Precision: 18})
+		require.NoError(t, err)
 		defer data128.Release()
 		got128 := arrow.Decimal128Traits.CastFromBytes(data128.Buffers()[1].Bytes())
 		for i, value := range values {
 			require.Equal(t, decimal128.FromI64(value), got128[i])
 		}
 
-		data256 := transferDecimalInteger(rdr, &arrow.Decimal256Type{Precision: 18})
+		data256, err := transferDecimalInteger(rdr, &arrow.Decimal256Type{Precision: 18})
+		require.NoError(t, err)
 		defer data256.Release()
 		got256 := arrow.Decimal256Traits.CastFromBytes(data256.Buffers()[1].Bytes())
 		for i, value := range values {
 			require.Equal(t, decimal256.FromI64(value), got256[i])
 		}
+	})
+
+	t.Run("int64 to decimal32", func(t *testing.T) {
+		values := []int64{math.MinInt32, -1, 0, 1, math.MaxInt32}
+		rdr := &integerTransferRecordReader{
+			physicalType: parquet.Types.Int64,
+			values:       arrow.Int64Traits.CastToBytes(values),
+			length:       len(values),
+		}
+
+		data, err := transferDecimalInteger(rdr, &arrow.Decimal32Type{Precision: 9})
+		require.NoError(t, err)
+		defer data.Release()
+		got := arrow.Decimal32Traits.CastFromBytes(data.Buffers()[1].Bytes())
+		for i, value := range values {
+			require.Equal(t, decimal.Decimal32(value), got[i])
+		}
+	})
+
+	t.Run("int64 to decimal32 overflow", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			val  int64
+		}{
+			{"above max int32", math.MaxInt32 + 1},
+			{"below min int32", math.MinInt32 - 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				values := []int64{0, tc.val}
+				rdr := &integerTransferRecordReader{
+					physicalType: parquet.Types.Int64,
+					values:       arrow.Int64Traits.CastToBytes(values),
+					length:       len(values),
+				}
+
+				data, err := transferDecimalInteger(rdr, &arrow.Decimal32Type{Precision: 9})
+				require.Nil(t, data)
+				require.ErrorIs(t, err, arrow.ErrInvalid)
+				require.Contains(t, err.Error(), "overflows Decimal32")
+			})
+		}
+	})
+
+	t.Run("int64 to decimal32 ignores null overflow", func(t *testing.T) {
+		values := []int64{42, math.MaxInt64}
+		rdr := &integerTransferRecordReader{
+			physicalType: parquet.Types.Int64,
+			values:       arrow.Int64Traits.CastToBytes(values),
+			validBits:    []byte{0b00000001},
+			nullCount:    1,
+			length:       len(values),
+		}
+
+		data, err := transferDecimalInteger(rdr, &arrow.Decimal32Type{Precision: 9})
+		require.NoError(t, err)
+		defer data.Release()
+		got := arrow.Decimal32Traits.CastFromBytes(data.Buffers()[1].Bytes())
+		require.Equal(t, decimal.Decimal32(42), got[0])
 	})
 }
 

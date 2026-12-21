@@ -101,7 +101,10 @@ func BenchmarkTransferDecimalInteger(b *testing.B) {
 			b.SetBytes(int64(len(values) * arrow.Int64SizeBytes))
 			b.ResetTimer()
 			for range b.N {
-				data := transferDecimalInteger(rdr, &arrow.Decimal128Type{Precision: 18})
+				data, err := transferDecimalInteger(rdr, &arrow.Decimal128Type{Precision: 18})
+				if err != nil {
+					b.Fatal(err)
+				}
 				data.Release()
 			}
 		})
@@ -111,7 +114,10 @@ func BenchmarkTransferDecimalInteger(b *testing.B) {
 			b.SetBytes(int64(len(values) * arrow.Int64SizeBytes))
 			b.ResetTimer()
 			for range b.N {
-				data := transferDecimalInteger(rdr, &arrow.Decimal256Type{Precision: 18})
+				data, err := transferDecimalInteger(rdr, &arrow.Decimal256Type{Precision: 18})
+				if err != nil {
+					b.Fatal(err)
+				}
 				data.Release()
 			}
 		})
