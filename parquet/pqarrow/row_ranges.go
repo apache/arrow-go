@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/apache/arrow-go/v18/arrow"
 )
@@ -42,17 +43,17 @@ type RowRange struct {
 // are shorter than the configured batch size. An isolated single-row range
 // produces a one-row batch.
 //
-// For projections containing repeated columns, gaps are read sequentially to
-// preserve row alignment across page boundaries.
+// For projections containing repeated columns, gaps within the current row
+// group are read sequentially to avoid reopening the same column chunks.
 func (fr *FileReader) GetRecordReaderWithRowRanges(ctx context.Context, colIndices, rowGroups []int, ranges []RowRange) (RecordReader, error) {
 	return fr.getRecordReader(ctx, colIndices, rowGroups, ranges)
 }
 
 type rowRangeSelection struct {
-	ranges             []RowRange
-	index              int
-	nextRow            int64
-	hasRepeatedColumns bool
+	ranges            []RowRange
+	index             int
+	nextRow           int64
+	repeatedGroupEnds []int64
 }
 
 func newRowRangeSelection(ranges []RowRange, numRows int64) (*rowRangeSelection, error) {
@@ -91,7 +92,7 @@ func (r *recordReader) seekToSelectedRow(row int64) error {
 		length := rows.End - rows.Start
 		if remaining < length {
 			inputRow := rows.Start + remaining
-			if err := r.seekToRangeRow(inputRow); err != nil {
+			if err := r.seekToInputRow(inputRow); err != nil {
 				r.err = err
 				return err
 			}
@@ -105,19 +106,6 @@ func (r *recordReader) seekToSelectedRow(row int64) error {
 	return fmt.Errorf("%w: row index %d exceeds %d selected rows", arrow.ErrIndex, row, row-remaining)
 }
 
-func (r *recordReader) seekToRangeRow(row int64) error {
-	if !r.selection.hasRepeatedColumns {
-		return r.seekToInputRow(row)
-	}
-	if err := r.seekToInputRow(0); err != nil {
-		return err
-	}
-	return r.readThroughGap(row)
-}
-
-// Arbitrary seeks into repeated Data Page V1 columns without offset indexes
-// can lose row alignment (GH-1522). Read through gaps in repeated projections.
-// Remove this workaround once https://github.com/apache/arrow-go/pull/1608 lands.
 func (r *recordReader) readThroughGap(rows int64) error {
 	for rows > 0 {
 		if !r.readBatch(min(r.batchSize, rows)) {
@@ -145,7 +133,9 @@ func (r *recordReader) nextSelectedBatch() bool {
 	rows := s.ranges[s.index]
 	if s.nextRow < rows.Start {
 		var err error
-		if s.hasRepeatedColumns {
+		// At a group boundary the last row read belongs to the preceding group.
+		i, _ := slices.BinarySearch(s.repeatedGroupEnds, s.nextRow)
+		if i < len(s.repeatedGroupEnds) && rows.Start < s.repeatedGroupEnds[i] {
 			err = r.readThroughGap(rows.Start - s.nextRow)
 		} else {
 			err = r.seekToInputRow(rows.Start)

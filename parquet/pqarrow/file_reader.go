@@ -606,13 +606,14 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 	if err != nil {
 		return nil, err
 	}
+	var hasRepeatedColumns bool
 	if selection != nil {
 		if len(selection.ranges) == 0 {
 			rowGroups = []int{}
 		}
 		for _, col := range colIndices {
 			if fr.rdr.MetaData().Schema.Column(col).MaxRepetitionLevel() > 0 {
-				selection.hasRepeatedColumns = true
+				hasRepeatedColumns = true
 				break
 			}
 		}
@@ -637,7 +638,7 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 	}
 
 	var rgEnds []int64
-	if fr.Props.PreBuffer && len(rowGroups) > 1 {
+	if hasRepeatedColumns || (fr.Props.PreBuffer && len(rowGroups) > 1) {
 		rgEnds = make([]int64, 0, len(rowGroups))
 		var end int64
 		for _, rg := range rowGroups {
@@ -646,7 +647,10 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 				rgEnds = append(rgEnds, end)
 			}
 		}
-		if len(rgEnds) <= 1 {
+		if hasRepeatedColumns {
+			selection.repeatedGroupEnds = rgEnds
+		}
+		if !fr.Props.PreBuffer || len(rgEnds) <= 1 {
 			rgEnds = nil
 		}
 	}
@@ -1004,6 +1008,7 @@ func (r *recordReader) seekToInputRow(row int64) error {
 				return err
 			}
 		}
+		r.curRow = row
 		return nil
 	}
 
