@@ -1101,3 +1101,32 @@ func TestCastViewFastPathTrimsTrailingNilVariadicBuffers(t *testing.T) {
 	assert.Equal(t, "short1", sv.Value(2))
 	assert.Equal(t, "short2", sv.Value(3))
 }
+
+func TestTemporalStringFallback(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+	check := func(in arrow.Array, want []string) {
+		t.Helper()
+		defer in.Release()
+		for _, dt := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView} {
+			out, err := compute.CastArray(ctx, in, compute.SafeCastOptions(dt))
+			require.NoError(t, err)
+			defer out.Release()
+			for i, v := range want {
+				require.Equal(t, v == "", out.IsNull(i))
+				if v != "" {
+					require.Equal(t, v, out.ValueStr(i))
+				}
+			}
+		}
+	}
+	dates := array.NewDate64Builder(mem)
+	defer dates.Release()
+	dates.AppendValues([]arrow.Date64{-1, 253402300800000, 0, -86400000}, []bool{true, true, false, true})
+	check(dates.NewArray(), []string{"1970-01-01", "10000-01-01", "", "1969-12-31"})
+	ts := array.NewTimestampBuilder(mem, &arrow.TimestampType{Unit: arrow.Millisecond, TimeZone: "-03:30"})
+	defer ts.Release()
+	ts.AppendValues([]arrow.Timestamp{-1, 253402300800000, 2534023008000000, 0}, nil)
+	check(ts.NewArray(), []string{"1969-12-31 20:29:59.999-0330", "9999-12-31 20:30:00.000-0330", "2534023008000000", "1969-12-31 20:30:00.000-0330"})
+}

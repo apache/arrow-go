@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -274,12 +275,88 @@ func GetFsbCastKernels() []exec.ScalarKernel {
 }
 
 func float16Formatter(v float16.Num) string                 { return v.String() }
-func date32Formatter(v arrow.Date32) string                 { return v.FormattedString() }
-func date64Formatter(v arrow.Date64) string                 { return v.FormattedString() }
 func numericFormatterSigned[T arrow.IntType](v T) string    { return strconv.FormatInt(int64(v), 10) }
 func numericFormatterUnsigned[T arrow.UintType](v T) string { return strconv.FormatUint(uint64(v), 10) }
 func float32Formatter(v float32) string                     { return strconv.FormatFloat(float64(v), 'g', -1, 32) }
 func float64Formatter(v float64) string                     { return strconv.FormatFloat(v, 'g', -1, 64) }
+
+func appendPadded(buf []byte, v int64, width int) []byte {
+	var tmp [10]byte
+	for i := width - 1; i >= 0; i-- {
+		tmp[i] = byte('0' + v%10)
+		v /= 10
+	}
+	return append(buf, tmp[:width]...)
+}
+
+func appendDate(buf []byte, year, month, day int64) []byte {
+	buf = appendPadded(buf, year, 4)
+	buf = append(buf, '-')
+	buf = appendPadded(buf, month, 2)
+	buf = append(buf, '-')
+	return appendPadded(buf, day, 2)
+}
+
+func appendFormattedCast[T arrow.FixedWidthType](ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult, perValueBytes int, formatter func([]byte, T) ([]byte, bool)) error {
+	var (
+		input     = &batch.Values[0].Array
+		inputData = exec.GetSpanValues[T](input, 1)
+		bldr      = array.NewBuilder(exec.GetAllocator(ctx.Ctx), out.Type).(array.StringLikeBuilder)
+	)
+	defer bldr.Release()
+
+	bldr.Reserve(int(input.Len))
+	if err := reserveFormattedData(bldr, input, perValueBytes); err != nil {
+		return err
+	}
+
+	var scratch [36]byte
+	fast := true
+	bitutils.VisitBitBlocks(input.Buffers[0].Buf, input.Offset, input.Len,
+		func(pos int64) {
+			b, fit := formatter(scratch[:0], inputData[pos])
+			if fit && fast {
+				bldr.UnsafeAppend(b)
+			} else {
+				// A longer fallback value can grow the data buffer, so use
+				// safe appends once one appears.
+				fast = false
+				bldr.Append(string(b))
+			}
+		}, func() { bldr.AppendNull() })
+
+	arr := bldr.NewArray()
+	out.TakeOwnership(arr.Data())
+	arr.Release()
+	return nil
+}
+
+func appendDateDays(buf []byte, days int64) ([]byte, bool) {
+	value := time.Unix(days*86400, 0).UTC()
+	year, month, day := value.Date()
+	if year < 0 || year > 9999 {
+		return buf, false
+	}
+	return appendDate(buf, int64(year), int64(month), int64(day)), true
+}
+
+func date32ToStringCastExec(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
+	return appendFormattedCast[arrow.Date32](ctx, batch, out, maxFormattedBytes(batch.Values[0].Type()), func(buf []byte, v arrow.Date32) ([]byte, bool) {
+		if b, ok := appendDateDays(buf, int64(v)); ok {
+			return b, true
+		}
+		return append(buf, v.FormattedString()...), false
+	})
+}
+
+func date64ToStringCastExec(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
+	return appendFormattedCast[arrow.Date64](ctx, batch, out, maxFormattedBytes(batch.Values[0].Type()), func(buf []byte, v arrow.Date64) ([]byte, bool) {
+		if b, ok := appendDateDays(buf, int64(v)/86400000); ok {
+			return b, true
+		}
+		return append(buf, v.FormattedString()...), false
+	})
+}
 
 func boolToStringCastExec(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
 	var (
@@ -478,68 +555,80 @@ func maxFormattedBytes(dt arrow.DataType) int {
 	return 0
 }
 
-func castTimestampToString(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
-	var (
-		input     = &batch.Values[0].Array
-		inputData = exec.GetSpanValues[arrow.Timestamp](input, 1)
-		inputType = input.Type.(*arrow.TimestampType)
-		bldr      = array.NewBuilder(exec.GetAllocator(ctx.Ctx), out.Type).(array.StringLikeBuilder)
-	)
-	defer bldr.Release()
+func appendTimestamp(buf []byte, raw arrow.Timestamp, unit arrow.TimeUnit, hasTZ bool, loc *time.Location) ([]byte, bool) {
+	value := raw.ToTime(unit).In(loc)
+	offset := 0
+	if loc != time.UTC {
+		// Look up the zone once; Date and Clock on a UTC value skip IANA lookups.
+		_, offset = value.Zone()
+		value = value.UTC().Add(time.Duration(offset) * time.Second)
+	}
+	year, month, day := value.Date()
+	if year < 0 || year > 9999 {
+		return strconv.AppendInt(buf, int64(raw), 10), false
+	}
+	buf = appendDate(buf, int64(year), int64(month), int64(day))
+	buf = append(buf, ' ')
+	hour, minute, sec := value.Clock()
+	buf = appendPadded(buf, int64(hour), 2)
+	buf = append(buf, ':')
+	buf = appendPadded(buf, int64(minute), 2)
+	buf = append(buf, ':')
+	buf = appendPadded(buf, int64(sec), 2)
+	nsec := value.Nanosecond()
+	switch unit {
+	case arrow.Millisecond:
+		buf = append(buf, '.')
+		buf = appendPadded(buf, int64(nsec/1e6), 3)
+	case arrow.Microsecond:
+		buf = append(buf, '.')
+		buf = appendPadded(buf, int64(nsec/1e3), 6)
+	case arrow.Nanosecond:
+		buf = append(buf, '.')
+		buf = appendPadded(buf, int64(nsec), 9)
+	}
+	if hasTZ {
+		if offset == 0 {
+			buf = append(buf, 'Z')
+		} else {
+			sign := byte('+')
+			if offset < 0 {
+				sign = '-'
+				offset = -offset
+			}
+			buf = append(buf, sign)
+			buf = appendPadded(buf, int64(offset/3600), 2)
+			buf = appendPadded(buf, int64(offset/60%60), 2)
+			if offset%60 != 0 {
+				buf = appendPadded(buf, int64(offset%60), 2)
+			}
+		}
+	}
+	return buf, true
+}
 
-	toTime, err := inputType.GetToTimeFunc()
+func castTimestampToString(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
+	inputType := batch.Values[0].Type().(*arrow.TimestampType)
+	loc, err := inputType.GetZone()
 	if err != nil {
 		return err
 	}
-
-	// prealloc
-	fmtstring := "2006-01-02 15:04:05"
+	hasTZ := inputType.TimeZone != ""
+	perValue := 19 // "YYYY-MM-DD HH:MM:SS"
 	switch inputType.Unit {
 	case arrow.Millisecond:
-		fmtstring += ".000"
+		perValue += 4
 	case arrow.Microsecond:
-		fmtstring += ".000000"
+		perValue += 7
 	case arrow.Nanosecond:
-		fmtstring += ".000000000"
+		perValue += 10
 	}
-
-	if inputType.TimeZone != "" {
-		fmtstring += "Z0700"
+	if hasTZ {
+		perValue += 7 // "Z" or +-HHMMSS for historical offsets
 	}
-
-	strlen := len(fmtstring)
-	if inputType.TimeZone != "" {
-		// Historical IANA offsets can include seconds, which need two extra
-		// characters compared with the usual ±HHMM form.
-		strlen += 2
-	}
-	bldr.Reserve(int(input.Len))
-	if err := reserveFormattedData(bldr, input, strlen); err != nil {
-		return err
-	}
-
-	bitutils.VisitBitBlocks(input.Buffers[0].Buf, input.Offset, input.Len,
-		func(pos int64) {
-			value := toTime(inputData[pos])
-			if value.Year() < 0 || value.Year() > 9999 {
-				bldr.Append(strconv.FormatInt(int64(inputData[pos]), 10))
-				return
-			}
-			valueFormat := fmtstring
-			if inputType.TimeZone != "" {
-				_, offset := value.Zone()
-				if offset%60 != 0 {
-					valueFormat = fmtstring[:len(fmtstring)-5] + "Z070000"
-				}
-			}
-			bldr.Append(value.Format(valueFormat))
-		},
-		func() { bldr.AppendNull() })
-
-	arr := bldr.NewArray()
-	out.TakeOwnership(arr.Data())
-	arr.Release()
-	return nil
+	return appendFormattedCast[arrow.Timestamp](ctx, batch, out, perValue, func(buf []byte, v arrow.Timestamp) ([]byte, bool) {
+		return appendTimestamp(buf, v, inputType.Unit, hasTZ, loc)
+	})
 }
 
 func getNumericToStringCastExec(inType arrow.Type) exec.ArrayKernelExec {
@@ -569,9 +658,9 @@ func getNumericToStringCastExec(inType arrow.Type) exec.ArrayKernelExec {
 	case arrow.BOOL:
 		return boolToStringCastExec
 	case arrow.DATE32:
-		return numericToStringCastExec(date32Formatter)
+		return date32ToStringCastExec
 	case arrow.DATE64:
-		return numericToStringCastExec(date64Formatter)
+		return date64ToStringCastExec
 	case arrow.TIME32:
 		return timeToStringCastExec[arrow.Time32]
 	case arrow.TIME64:
