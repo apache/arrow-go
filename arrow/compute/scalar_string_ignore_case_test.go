@@ -187,6 +187,16 @@ func TestMatchSubstringIgnoreCaseASCIIAndUnicodeFallback(t *testing.T) {
 			want:   "1110",
 		},
 		{
+			name: "unicode fold after ascii in suffix window", mode: "ends_with", pattern: "abck", types: strTypes,
+			values: []string{"abc\u212a", "xabc\u212a", "abc\u212b"},
+			want:   "110",
+		},
+		{
+			name: "long s after ascii in suffix window", mode: "ends_with", pattern: "xyzs", types: strTypes,
+			values: []string{"xyz\u017f", "XYZ\u017f", "xyy\u017f"},
+			want:   "110",
+		},
+		{
 			name: "binary prefix folds ascii only", mode: "starts_with", pattern: "\xe0a", types: binTypes,
 			values: []string{"\xe0A", "\xe0a", "\xc0A", "\xe0"},
 			want:   "1100",

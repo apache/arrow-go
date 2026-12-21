@@ -90,6 +90,9 @@ func initMatchSubstring(utf8Input bool, mode SubstringMatch) exec.KernelInitFn {
 			}
 			state := foldUTF8State{pattern: []rune(opts.Pattern)}
 			if mode == MatchContains {
+				// containsFoldASCIIValue also uses this table with asciiPattern and
+				// equalByte. That is safe: for ASCII runes, simple-fold equality is
+				// the same as folded byte equality.
 				state.failure = substringFailureTable(state.pattern, equalSimpleFold)
 			}
 			// When the pattern is entirely ASCII, values that are also
@@ -272,8 +275,21 @@ func endsWithFoldUTF8(ctx *exec.KernelCtx, v []byte, _ *error) bool {
 		if len(v) < n {
 			return false
 		}
-		if matched, decided := startsWithFoldASCIIBytes(v[len(v)-n:], state.asciiPattern); decided {
-			return matched
+		// Scan from the end so every byte compared before the first
+		// non-ASCII byte is a whole character in the right position.
+		tail := v[len(v)-n:]
+		decided := true
+		for i := n - 1; i >= 0; i-- {
+			if tail[i] >= utf8.RuneSelf {
+				decided = false
+				break
+			}
+			if foldASCII(tail[i]) != state.asciiPattern[i] {
+				return false
+			}
+		}
+		if decided {
+			return true
 		}
 	}
 	pattern := state.pattern
