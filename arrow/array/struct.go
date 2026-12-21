@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -634,6 +635,8 @@ func (b *StructBuilder) UnmarshalOne(dec *json.Decoder) error {
 		b.AppendNull()
 	default:
 		return &json.UnmarshalTypeError{
+			Type:   reflect.TypeFor[map[string]any](),
+			Value:  fmt.Sprint(t),
 			Offset: dec.InputOffset(),
 			Struct: fmt.Sprint(b.dtype),
 		}

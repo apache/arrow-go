@@ -1189,6 +1189,7 @@ func (b *SparseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 
 		if int(typeCode) >= len(b.typeIDtoChildID) {
 			return &json.UnmarshalTypeError{
+				Type:   reflect.TypeFor[int8](),
 				Offset: dec.InputOffset(),
 				Value:  "invalid type code",
 			}
@@ -1197,6 +1198,7 @@ func (b *SparseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 		childNum := b.typeIDtoChildID[typeCode]
 		if childNum == arrow.InvalidUnionChildID {
 			return &json.UnmarshalTypeError{
+				Type:   reflect.TypeFor[int8](),
 				Offset: dec.InputOffset(),
 				Value:  "invalid type code",
 			}
@@ -1220,6 +1222,7 @@ func (b *SparseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 
 		if endArr != json.Delim(']') {
 			return &json.UnmarshalTypeError{
+				Type:   reflect.TypeFor[[]any](),
 				Offset: dec.InputOffset(),
 				Value:  "union value array should have exactly 2 elements",
 			}
@@ -1228,6 +1231,7 @@ func (b *SparseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 		b.AppendNull()
 	default:
 		return &json.UnmarshalTypeError{
+			Type:   reflect.TypeFor[[]any](),
 			Offset: dec.InputOffset(),
 			Value:  fmt.Sprint(t),
 			Struct: fmt.Sprint(b.Type()),
@@ -1450,6 +1454,7 @@ func (b *DenseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 
 		if int(typeCode) >= len(b.typeIDtoChildID) {
 			return &json.UnmarshalTypeError{
+				Type:   reflect.TypeFor[int8](),
 				Offset: dec.InputOffset(),
 				Value:  "invalid type code",
 			}
@@ -1458,6 +1463,7 @@ func (b *DenseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 		childNum := b.typeIDtoChildID[typeCode]
 		if childNum == arrow.InvalidUnionChildID {
 			return &json.UnmarshalTypeError{
+				Type:   reflect.TypeFor[int8](),
 				Offset: dec.InputOffset(),
 				Value:  "invalid type code",
 			}
@@ -1475,6 +1481,7 @@ func (b *DenseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 
 		if endArr != json.Delim(']') {
 			return &json.UnmarshalTypeError{
+				Type:   reflect.TypeFor[[]any](),
 				Offset: dec.InputOffset(),
 				Value:  "union value array should have exactly 2 elements",
 			}
@@ -1483,6 +1490,7 @@ func (b *DenseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 		b.AppendNull()
 	default:
 		return &json.UnmarshalTypeError{
+			Type:   reflect.TypeFor[[]any](),
 			Offset: dec.InputOffset(),
 			Value:  fmt.Sprint(t),
 			Struct: fmt.Sprint(b.Type()),

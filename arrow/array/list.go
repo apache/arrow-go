@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -651,6 +652,7 @@ func (b *baseListBuilder) UnmarshalOne(dec *json.Decoder) error {
 		b.AppendNull()
 	default:
 		return &json.UnmarshalTypeError{
+			Type:   reflect.TypeFor[[]any](),
 			Value:  fmt.Sprint(t),
 			Struct: b.dt.String(),
 		}
@@ -1472,6 +1474,7 @@ func (b *baseListViewBuilder) UnmarshalOne(dec *json.Decoder) error {
 		b.AppendNull()
 	default:
 		return &json.UnmarshalTypeError{
+			Type:   reflect.TypeFor[[]any](),
 			Value:  fmt.Sprint(t),
 			Struct: b.dt.String(),
 		}
