@@ -182,3 +182,37 @@ func makeUnionEqualBenchmarkStringArray(b *testing.B, values []string) arrow.Arr
 	builder.Release()
 	return result
 }
+
+func BenchmarkSparseUnionApproxEqualLongFloatRuns(b *testing.B) {
+	const rows = 65536
+	codes := make([]int8, rows)
+	values := make([]float64, rows)
+	for i := range codes {
+		codes[i] = int8((i / 4096) % 2)
+		values[i] = float64(i)
+	}
+	ids := makeUnionEqualBenchmarkInt8Array(b, codes)
+	defer ids.Release()
+	ints := makeUnionEqualBenchmarkInt32Array(b, make([]int32, rows))
+	defer ints.Release()
+	build := func() *array.SparseUnion {
+		fb := array.NewFloat64Builder(memory.DefaultAllocator)
+		defer fb.Release()
+		fb.AppendValues(values, nil)
+		floats := fb.NewArray()
+		defer floats.Release()
+		u, err := array.NewSparseUnionFromArrays(ids, []arrow.Array{ints, floats})
+		if err != nil {
+			b.Fatal(err)
+		}
+		return u
+	}
+	left, right := build(), build()
+	defer left.Release()
+	defer right.Release()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		benchmarkUnionEqualResult = array.ApproxEqual(left, right)
+	}
+}

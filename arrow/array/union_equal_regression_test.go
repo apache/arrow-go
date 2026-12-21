@@ -221,3 +221,48 @@ func TestUnionEqualSlicedTypeCodeTails(t *testing.T) {
 	defer other.Release()
 	require.False(t, array.Equal(denseSlice, other))
 }
+
+func TestSparseUnionEqualWideActivePositions(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	const width = 12
+	codes := make([]int8, 3*width)
+	for i := range codes {
+		codes[i] = int8(i % width)
+	}
+	ids := newUnionRegressionInt8(t, mem, codes)
+	defer ids.Release()
+
+	build := func(changeLast bool, inactive int32) *array.SparseUnion {
+		children := make([]arrow.Array, width)
+		for id := range children {
+			values := make([]int32, len(codes))
+			for i, code := range codes {
+				if int(code) == id {
+					values[i] = int32(i)
+				} else {
+					values[i] = inactive
+				}
+			}
+			if changeLast && id == width-1 {
+				values[len(values)-1]++
+			}
+			children[id] = newUnionRegressionInt32(t, mem, values, nil)
+			defer children[id].Release()
+		}
+		u, err := array.NewSparseUnionFromArrays(ids, children)
+		require.NoError(t, err)
+		return u
+	}
+	left := build(false, -1)
+	defer left.Release()
+	right := build(false, -2)
+	defer right.Release()
+	changed := build(true, -2)
+	defer changed.Release()
+	require.True(t, array.Equal(left, right))
+	require.True(t, array.ApproxEqual(left, right))
+	require.False(t, array.Equal(left, changed))
+	require.False(t, array.ApproxEqual(left, changed))
+}

@@ -18,11 +18,9 @@ package array
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
-	"math/bits"
 	"reflect"
 	"strings"
 
@@ -449,821 +447,88 @@ func (a *SparseUnion) GetFlattenedField(mem memory.Allocator, index int) (arrow.
 	return MakeFromData(childData), nil
 }
 
-type unionPendingRange struct {
-	leftStart, leftEnd   int64
-	rightStart, rightEnd int64
-	active               bool
-}
-
-// unionSliceValidityState compares the validity bitmaps of equal-length child
-// ranges. leftAllValid reports whether the left range contains no nulls.
-func unionSliceValidityState(left, right arrow.Array, lbeg, lend, rbeg, rend int64) (equal, leftAllValid, consistent bool) {
-	if left.NullN() == 0 && right.NullN() == 0 {
-		return true, true, true
-	}
-	n := lend - lbeg
-	leftBitmap := left.NullBitmapBytes()
-	rightBitmap := right.NullBitmapBytes()
-	leftOff := left.Data().Offset() + int(lbeg)
-	rightOff := right.Data().Offset() + int(rbeg)
-	leftAllValid = len(leftBitmap) == 0 || bitutil.BitmapAllSet(leftBitmap, leftOff, int(n))
-	rightAllValid := len(rightBitmap) == 0 || bitutil.BitmapAllSet(rightBitmap, rightOff, int(n))
-	// A zero null count with a partial bitmap, or a non-zero null count with no
-	// bitmap, is inconsistent. Fall back to SliceEqual to preserve its behavior
-	// on malformed arrays.
-	if left.NullN() == 0 && !leftAllValid || right.NullN() == 0 && !rightAllValid ||
-		left.NullN() != 0 && len(leftBitmap) == 0 || right.NullN() != 0 && len(rightBitmap) == 0 {
-		return false, false, false
-	}
-	if leftAllValid || rightAllValid {
-		return leftAllValid == rightAllValid, leftAllValid, true
-	}
-	return bitutil.BitmapEquals(leftBitmap, rightBitmap, int64(leftOff), int64(rightOff), n), false, true
-}
-
-func unionBooleanEqualRange(left, right *Boolean, lbeg, lend, rbeg, rend int64) bool {
-	equal, allValid, ok := unionSliceValidityState(left, right, lbeg, lend, rbeg, rend)
-	if !ok {
-		return SliceEqual(left, lbeg, lend, right, rbeg, rend)
-	}
-	if !equal {
-		return false
-	}
-	n := lend - lbeg
-	if n == 0 {
-		return true
-	}
-	leftOff := int64(left.Data().Offset()) + lbeg
-	rightOff := int64(right.Data().Offset()) + rbeg
-	if allValid {
-		return booleanBitsEqual(left.values, right.values, leftOff, rightOff, n)
-	}
-	runs := bitutils.NewSetBitRunReader(left.NullBitmapBytes(), leftOff, n)
-	for {
-		run := runs.NextRun()
-		if run.Length == 0 {
-			return true
-		}
-		if !booleanBitsEqual(left.values, right.values,
-			leftOff+run.Pos, rightOff+run.Pos, run.Length) {
-			return false
-		}
-	}
-}
-
-func unionVariableWidthRunEqual[T binaryOffset, V ~[]byte | ~string](
-	leftOffsets, rightOffsets []T, leftValues, rightValues V,
-	leftOff, rightOff, length int, equalValues func(V, V) bool,
-) bool {
-	if length == 0 {
-		return true
-	}
-	leftStart, leftEnd := leftOffsets[leftOff], leftOffsets[leftOff+length]
-	rightStart, rightEnd := rightOffsets[rightOff], rightOffsets[rightOff+length]
-	if leftEnd-leftStart != rightEnd-rightStart {
-		return false
-	}
-	if !equalValues(leftValues[leftStart:leftEnd], rightValues[rightStart:rightEnd]) {
-		return false
-	}
-	if length == 1 || leftStart == rightStart &&
-		bytes.Equal(arrow.GetBytes(leftOffsets[leftOff:leftOff+length+1]),
-			arrow.GetBytes(rightOffsets[rightOff:rightOff+length+1])) {
-		return true
-	}
-	for i := 0; i < length; i++ {
-		if leftOffsets[leftOff+i+1]-leftOffsets[leftOff+i] !=
-			rightOffsets[rightOff+i+1]-rightOffsets[rightOff+i] {
-			return false
-		}
-	}
-	return true
-}
-
-func unionVariableWidthRangeEqual[T binaryOffset, V ~[]byte | ~string](
-	left, right arrow.Array, lbeg, lend, rbeg, rend int64,
-	leftOffsets, rightOffsets []T, leftValues, rightValues V,
-	equalValues func(V, V) bool,
-) bool {
-	equal, allValid, ok := unionSliceValidityState(left, right, lbeg, lend, rbeg, rend)
-	if !ok {
-		return SliceEqual(left, lbeg, lend, right, rbeg, rend)
-	}
-	if !equal {
-		return false
-	}
-	n := int(lend - lbeg)
-	if n == 0 {
-		return true
-	}
-	leftOff := left.Data().Offset() + int(lbeg)
-	rightOff := right.Data().Offset() + int(rbeg)
-	if allValid {
-		return unionVariableWidthRunEqual(leftOffsets, rightOffsets, leftValues, rightValues,
-			leftOff, rightOff, n, equalValues)
-	}
-	runs := bitutils.NewSetBitRunReader(left.NullBitmapBytes(), int64(leftOff), int64(n))
-	for {
-		run := runs.NextRun()
-		if run.Length == 0 {
-			return true
-		}
-		if !unionVariableWidthRunEqual(leftOffsets, rightOffsets, leftValues, rightValues,
-			leftOff+int(run.Pos), rightOff+int(run.Pos), int(run.Length), equalValues) {
-			return false
-		}
-	}
-}
-
-// unionFixedWidthEqualRange compares raw fixed-width value buffers without
-// constructing slices. handled is false for non-fixed-width layouts.
-func unionFixedWidthEqualRange(left, right arrow.Array, lbeg, lend, rbeg, rend int64) (handled, equal bool) {
-	switch left.DataType().ID() {
-	case arrow.INT8, arrow.INT16, arrow.INT32, arrow.INT64,
-		arrow.UINT8, arrow.UINT16, arrow.UINT32, arrow.UINT64,
-		arrow.DATE32, arrow.DATE64, arrow.TIME32, arrow.TIME64,
-		arrow.TIMESTAMP, arrow.DURATION,
-		arrow.INTERVAL_MONTHS, arrow.INTERVAL_DAY_TIME, arrow.INTERVAL_MONTH_DAY_NANO,
-		arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256,
-		arrow.FIXED_SIZE_BINARY:
-	default:
-		return false, false
-	}
-	if right.DataType().ID() != left.DataType().ID() {
-		return true, false
-	}
-	width := left.DataType().(arrow.FixedWidthDataType).Bytes()
-	full, allValid, ok := unionSliceValidityState(left, right, lbeg, lend, rbeg, rend)
-	if !ok {
-		return true, SliceEqual(left, lbeg, lend, right, rbeg, rend)
-	}
-	if !full {
-		return true, false
-	}
-	n := int(lend - lbeg)
-	if n == 0 || width == 0 {
-		return true, true
-	}
-	leftStart64 := (int64(left.Data().Offset()) + lbeg) * int64(width)
-	rightStart64 := (int64(right.Data().Offset()) + rbeg) * int64(width)
-	leftEnd64 := leftStart64 + int64(n)*int64(width)
-	rightEnd64 := rightStart64 + int64(n)*int64(width)
-	leftBuffer, rightBuffer := left.Data().Buffers()[1], right.Data().Buffers()[1]
-	// Missing or truncated value buffers are malformed input. Keep the old
-	// behavior, including all-null ranges that never touch the values.
-	if leftBuffer == nil || rightBuffer == nil ||
-		leftStart64 < 0 || rightStart64 < 0 || leftEnd64 < leftStart64 || rightEnd64 < rightStart64 ||
-		leftEnd64 > int64(leftBuffer.Len()) || rightEnd64 > int64(rightBuffer.Len()) {
-		return true, SliceEqual(left, lbeg, lend, right, rbeg, rend)
-	}
-	leftBuf := leftBuffer.Bytes()
-	rightBuf := rightBuffer.Bytes()
-	leftValues := leftBuf[int(leftStart64):int(leftEnd64)]
-	rightValues := rightBuf[int(rightStart64):int(rightEnd64)]
-	if allValid {
-		return true, bytes.Equal(leftValues, rightValues)
-	}
-	runs := bitutils.NewSetBitRunReader(left.NullBitmapBytes(),
-		int64(left.Data().Offset())+lbeg, int64(n))
-	for {
-		run := runs.NextRun()
-		if run.Length == 0 {
-			return true, true
-		}
-		start := int(run.Pos) * width
-		end := start + int(run.Length)*width
-		if !bytes.Equal(leftValues[start:end], rightValues[start:end]) {
-			return true, false
-		}
-	}
-}
-
-func unionFloatRangeEqual[T ~float32 | ~float64](left, right arrow.TypedArray[T], lbeg, lend, rbeg, rend int64) bool {
-	equal, allValid, ok := unionSliceValidityState(left, right, lbeg, lend, rbeg, rend)
-	if !ok {
-		return SliceEqual(left, lbeg, lend, right, rbeg, rend)
-	}
-	if !equal {
-		return false
-	}
-	n := int(lend - lbeg)
-	leftOff := int(lbeg)
-	rightOff := int(rbeg)
-	for i := 0; i < n; i++ {
-		if !allValid && left.IsNull(leftOff+i) {
-			continue
-		}
-		if left.Value(leftOff+i) != right.Value(rightOff+i) {
-			return false
-		}
-	}
-	return true
-}
-
-func unionFloatRangeApproxEqual[T ~float32 | ~float64](left, right arrow.TypedArray[T], lbeg, lend, rbeg, rend int64, opt equalOption) bool {
-	equal, allValid, ok := unionSliceValidityState(left, right, lbeg, lend, rbeg, rend)
-	if !ok {
-		return sliceApproxEqual(left, lbeg, lend, right, rbeg, rend, opt)
-	}
-	if !equal {
-		return false
-	}
-	n := int(lend - lbeg)
-	leftOff := int(lbeg)
-	rightOff := int(rbeg)
-	for i := 0; i < n; i++ {
-		if !allValid && left.IsNull(leftOff+i) {
-			continue
-		}
-		if !opt.f64(float64(left.Value(leftOff+i)), float64(right.Value(rightOff+i))) {
-			return false
-		}
-	}
-	return true
-}
-
-func unionFloat16RangeEqual(left, right *Float16, lbeg, lend, rbeg, rend int64) bool {
-	equal, allValid, ok := unionSliceValidityState(left, right, lbeg, lend, rbeg, rend)
-	if !ok {
-		return SliceEqual(left, lbeg, lend, right, rbeg, rend)
-	}
-	if !equal {
-		return false
-	}
-	n := int(lend - lbeg)
-	leftOff := int(lbeg)
-	rightOff := int(rbeg)
-	for i := 0; i < n; i++ {
-		if !allValid && left.IsNull(leftOff+i) {
-			continue
-		}
-		if left.Value(leftOff+i) != right.Value(rightOff+i) {
-			return false
-		}
-	}
-	return true
-}
-
-func unionFloat16RangeApproxEqual(left, right *Float16, lbeg, lend, rbeg, rend int64, opt equalOption) bool {
-	equal, allValid, ok := unionSliceValidityState(left, right, lbeg, lend, rbeg, rend)
-	if !ok {
-		return sliceApproxEqual(left, lbeg, lend, right, rbeg, rend, opt)
-	}
-	if !equal {
-		return false
-	}
-	n := int(lend - lbeg)
-	leftOff := int(lbeg)
-	rightOff := int(rbeg)
-	for i := 0; i < n; i++ {
-		if !allValid && left.IsNull(leftOff+i) {
-			continue
-		}
-		if !opt.f16(left.Value(leftOff+i), right.Value(rightOff+i)) {
-			return false
-		}
-	}
-	return true
-}
-
-func unionViewRangeEqual(left, right ViewLike, lbeg, lend, rbeg, rend int64) bool {
-	equal, allValid, ok := unionSliceValidityState(left, right, lbeg, lend, rbeg, rend)
-	if !ok {
-		return SliceEqual(left, lbeg, lend, right, rbeg, rend)
-	}
-	if !equal {
-		return false
-	}
-	n := int(lend - lbeg)
-	leftOff := int(lbeg)
-	rightOff := int(rbeg)
-	leftBufs := left.Data().Buffers()[2:]
-	rightBufs := right.Data().Buffers()[2:]
-	for i := 0; i < n; i++ {
-		if !allValid && left.IsNull(leftOff+i) {
-			continue
-		}
-		if !left.ValueHeader(leftOff+i).Equals(leftBufs, right.ValueHeader(rightOff+i), rightBufs) {
-			return false
-		}
-	}
-	return true
-}
-
-func unionStringRunApproxEqual[T binaryOffset](
-	leftOffsets, rightOffsets []T, leftValues, rightValues string,
-	leftOff, rightOff, length int,
-) bool {
-	if length == 0 {
-		return true
-	}
-	leftStart, leftEnd := leftOffsets[leftOff], leftOffsets[leftOff+length]
-	rightStart, rightEnd := rightOffsets[rightOff], rightOffsets[rightOff+length]
-	if leftValues[leftStart:leftEnd] == rightValues[rightStart:rightEnd] &&
-		(length == 1 || leftStart == rightStart &&
-			bytes.Equal(arrow.GetBytes(leftOffsets[leftOff:leftOff+length+1]),
-				arrow.GetBytes(rightOffsets[rightOff:rightOff+length+1]))) {
-		return true
-	}
-	for i := 0; i < length; i++ {
-		li, ri := leftOff+i, rightOff+i
-		lv := leftValues[leftOffsets[li]:leftOffsets[li+1]]
-		rv := rightValues[rightOffsets[ri]:rightOffsets[ri+1]]
-		if lv != rv && stripNulls(lv) != stripNulls(rv) {
-			return false
-		}
-	}
-	return true
-}
-
-func unionOffsetsStringRangeApproxEqual[T binaryOffset](
-	left, right arrow.Array, lbeg, lend, rbeg, rend int64,
-	leftOffsets, rightOffsets []T, leftValues, rightValues string, opt equalOption,
-) bool {
-	equal, allValid, ok := unionSliceValidityState(left, right, lbeg, lend, rbeg, rend)
-	if !ok {
-		return sliceApproxEqual(left, lbeg, lend, right, rbeg, rend, opt)
-	}
-	if !equal {
-		return false
-	}
-	n := int(lend - lbeg)
-	if n == 0 {
-		return true
-	}
-	leftOff := left.Data().Offset() + int(lbeg)
-	rightOff := right.Data().Offset() + int(rbeg)
-	if allValid {
-		return unionStringRunApproxEqual(leftOffsets, rightOffsets, leftValues, rightValues,
-			leftOff, rightOff, n)
-	}
-	runs := bitutils.NewSetBitRunReader(left.NullBitmapBytes(), int64(leftOff), int64(n))
-	for {
-		run := runs.NextRun()
-		if run.Length == 0 {
-			return true
-		}
-		if !unionStringRunApproxEqual(leftOffsets, rightOffsets, leftValues, rightValues,
-			leftOff+int(run.Pos), rightOff+int(run.Pos), int(run.Length)) {
-			return false
-		}
-	}
-}
-
-func unionViewStringRangeApproxEqual(left, right arrow.Array, lbeg, lend, rbeg, rend int64, opt equalOption) bool {
-	equal, allValid, ok := unionSliceValidityState(left, right, lbeg, lend, rbeg, rend)
-	if !ok {
-		return sliceApproxEqual(left, lbeg, lend, right, rbeg, rend, opt)
-	}
-	if !equal {
-		return false
-	}
-	n := int(lend - lbeg)
-	leftOff := int(lbeg)
-	rightOff := int(rbeg)
-	for i := 0; i < n; i++ {
-		if !allValid && left.IsNull(leftOff+i) {
-			continue
-		}
-		if stripNulls(left.ValueStr(leftOff+i)) != stripNulls(right.ValueStr(rightOff+i)) {
-			return false
-		}
-	}
-	return true
-}
-
-// unionChildEqualRange compares two child subranges. Flat types are compared
-// directly without allocating slices; other types fall back to SliceEqual.
-func unionChildEqualRange(left, right arrow.Array, lbeg, lend, rbeg, rend int64) bool {
-	if lbeg == 0 && lend == int64(left.Len()) && rbeg == 0 && rend == int64(right.Len()) &&
-		canEqualDirectly(left, right) {
-		return Equal(left, right)
-	}
-	if lbeg < 0 || rbeg < 0 || lend < lbeg || rend < rbeg ||
-		lend > int64(left.Len()) || rend > int64(right.Len()) ||
-		lend-lbeg != rend-rbeg {
-		return SliceEqual(left, lbeg, lend, right, rbeg, rend)
-	}
-	switch l := left.(type) {
-	case *Null:
-		if _, ok := right.(*Null); ok {
-			return true
-		}
-	case *Boolean:
-		if r, ok := right.(*Boolean); ok {
-			return unionBooleanEqualRange(l, r, lbeg, lend, rbeg, rend)
-		}
-	case *Float16:
-		if r, ok := right.(*Float16); ok {
-			return unionFloat16RangeEqual(l, r, lbeg, lend, rbeg, rend)
-		}
-	case *Float32:
-		if r, ok := right.(*Float32); ok {
-			return unionFloatRangeEqual[float32](l, r, lbeg, lend, rbeg, rend)
-		}
-	case *Float64:
-		if r, ok := right.(*Float64); ok {
-			return unionFloatRangeEqual[float64](l, r, lbeg, lend, rbeg, rend)
-		}
-	case *String:
-		if r, ok := right.(*String); ok {
-			return unionVariableWidthRangeEqual(l, r, lbeg, lend, rbeg, rend,
-				l.offsets, r.offsets, l.values, r.values, equalStrings)
-		}
-	case *LargeString:
-		if r, ok := right.(*LargeString); ok {
-			return unionVariableWidthRangeEqual(l, r, lbeg, lend, rbeg, rend,
-				l.offsets, r.offsets, l.values, r.values, equalStrings)
-		}
-	case *Binary:
-		if r, ok := right.(*Binary); ok {
-			return unionVariableWidthRangeEqual(l, r, lbeg, lend, rbeg, rend,
-				l.valueOffsets, r.valueOffsets, l.valueBytes, r.valueBytes, bytes.Equal)
-		}
-	case *LargeBinary:
-		if r, ok := right.(*LargeBinary); ok {
-			return unionVariableWidthRangeEqual(l, r, lbeg, lend, rbeg, rend,
-				l.valueOffsets, r.valueOffsets, l.valueBytes, r.valueBytes, bytes.Equal)
-		}
-	case *StringView:
-		if r, ok := right.(*StringView); ok {
-			return unionViewRangeEqual(l, r, lbeg, lend, rbeg, rend)
-		}
-	case *BinaryView:
-		if r, ok := right.(*BinaryView); ok {
-			return unionViewRangeEqual(l, r, lbeg, lend, rbeg, rend)
-		}
-	}
-	if handled, equal := unionFixedWidthEqualRange(left, right, lbeg, lend, rbeg, rend); handled {
-		return equal
-	}
-	return SliceEqual(left, lbeg, lend, right, rbeg, rend)
-}
-
-// unionApproxEqualsExact reports whether approximate equality for left's type
-// is identical to exact equality.
-func unionApproxEqualsExact(left arrow.Array) bool {
-	switch left.DataType().ID() {
-	case arrow.NULL, arrow.BOOL, arrow.BINARY, arrow.LARGE_BINARY, arrow.BINARY_VIEW,
-		arrow.FIXED_SIZE_BINARY, arrow.INT8, arrow.INT16, arrow.INT32, arrow.INT64,
-		arrow.UINT8, arrow.UINT16, arrow.UINT32, arrow.UINT64,
-		arrow.DATE32, arrow.DATE64, arrow.TIME32, arrow.TIME64,
-		arrow.TIMESTAMP, arrow.DURATION,
-		arrow.INTERVAL_MONTHS, arrow.INTERVAL_DAY_TIME, arrow.INTERVAL_MONTH_DAY_NANO,
-		arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256:
-		return true
-	}
-	return false
-}
-
-// unionChildApproxEqualRange is the approximate-equality counterpart of
-// unionChildEqualRange.
-func unionChildApproxEqualRange(left, right arrow.Array, lbeg, lend, rbeg, rend int64, opt equalOption) bool {
-	if lbeg == 0 && lend == int64(left.Len()) && rbeg == 0 && rend == int64(right.Len()) &&
-		canEqualDirectly(left, right) {
-		return arrayApproxEqual(left, right, opt)
-	}
-	if lbeg < 0 || rbeg < 0 || lend < lbeg || rend < rbeg ||
-		lend > int64(left.Len()) || rend > int64(right.Len()) ||
-		lend-lbeg != rend-rbeg {
-		return sliceApproxEqual(left, lbeg, lend, right, rbeg, rend, opt)
-	}
-	switch l := left.(type) {
-	case *Float16:
-		if r, ok := right.(*Float16); ok {
-			return unionFloat16RangeApproxEqual(l, r, lbeg, lend, rbeg, rend, opt)
-		}
-	case *Float32:
-		if r, ok := right.(*Float32); ok {
-			return unionFloatRangeApproxEqual[float32](l, r, lbeg, lend, rbeg, rend, opt)
-		}
-	case *Float64:
-		if r, ok := right.(*Float64); ok {
-			return unionFloatRangeApproxEqual[float64](l, r, lbeg, lend, rbeg, rend, opt)
-		}
-	case *String:
-		if r, ok := right.(*String); ok {
-			return unionOffsetsStringRangeApproxEqual(l, r, lbeg, lend, rbeg, rend,
-				l.offsets, r.offsets, l.values, r.values, opt)
-		}
-	case *LargeString:
-		if r, ok := right.(*LargeString); ok {
-			return unionOffsetsStringRangeApproxEqual(l, r, lbeg, lend, rbeg, rend,
-				l.offsets, r.offsets, l.values, r.values, opt)
-		}
-	case *StringView:
-		if r, ok := right.(*StringView); ok {
-			return unionViewStringRangeApproxEqual(l, r, lbeg, lend, rbeg, rend, opt)
-		}
-	}
-	if unionApproxEqualsExact(left) {
-		return unionChildEqualRange(left, right, lbeg, lend, rbeg, rend)
-	}
-	return sliceApproxEqual(left, lbeg, lend, right, rbeg, rend, opt)
-}
-
-func unionChildConsistent(a arrow.Array) bool {
-	if a.DataType().ID() == arrow.NULL {
-		return a.NullN() == a.Len()
-	}
-	bitmap := a.NullBitmapBytes()
-	if len(bitmap) == 0 {
-		return a.NullN() == 0
-	}
-	if a.Len() > 0 && int64(len(bitmap)) < bitutil.BytesForBits(int64(a.Data().Offset())+int64(a.Len())) {
-		return false
-	}
-	if a.NullN() == 0 {
-		return bitutil.BitmapAllSet(bitmap, a.Data().Offset(), a.Len())
-	}
-	return true
-}
-
-func unionChildrenMatch(l, r *union) bool {
-	if len(l.children) != len(r.children) {
-		return false
-	}
-	for i := range l.children {
-		lc, rc := l.children[i], r.children[i]
-		if !arrow.TypeEqual(lc.DataType(), rc.DataType()) ||
-			!unionChildConsistent(lc) || !unionChildConsistent(rc) {
-			return false
-		}
-	}
-	return true
-}
-
-// sparseUnionLegacyCompare preserves the original slice-per-run comparison
-// for malformed child arrays whose validity state is inconsistent.
-func sparseUnionLegacyCompare(l, r *SparseUnion, approx bool, opt equalOption) bool {
-	childIDs := l.unionType.ChildIDs()
-	leftCodes, rightCodes := l.RawTypeCodes(), r.RawTypeCodes()
-	for i := 0; i < l.data.length; {
-		typeID := leftCodes[i]
-		if typeID != rightCodes[i] {
-			return false
-		}
-		end := i + 1
-		for end < l.data.length && leftCodes[end] == typeID && rightCodes[end] == typeID {
-			end++
-		}
-		childNum := childIDs[typeID]
-		var eq bool
-		if approx {
-			eq = sliceApproxEqual(l.children[childNum], int64(i), int64(end),
-				r.children[childNum], int64(i), int64(end), opt)
-		} else {
-			eq = SliceEqual(l.children[childNum], int64(i), int64(end),
-				r.children[childNum], int64(i), int64(end))
-		}
-		if !eq {
-			return false
-		}
-		i = end
-	}
-	return true
-}
-
-func denseUnionLegacyCompare(l, r *DenseUnion, approx bool, opt equalOption) bool {
-	childIDs := l.unionType.ChildIDs()
-	leftCodes, rightCodes := l.RawTypeCodes(), r.RawTypeCodes()
-	leftOffsets, rightOffsets := l.RawValueOffsets(), r.RawValueOffsets()
-	for i := 0; i < l.data.length; {
-		typeID := leftCodes[i]
-		if typeID != rightCodes[i] {
-			return false
-		}
-		end := i + 1
-		for end < l.data.length &&
-			leftCodes[end] == typeID && rightCodes[end] == typeID &&
-			int64(leftOffsets[end]) == int64(leftOffsets[end-1])+1 &&
-			int64(rightOffsets[end]) == int64(rightOffsets[end-1])+1 {
-			end++
-		}
-		childNum := childIDs[typeID]
-		leftStart, leftEnd := int64(leftOffsets[i]), int64(leftOffsets[end-1])+1
-		rightStart, rightEnd := int64(rightOffsets[i]), int64(rightOffsets[end-1])+1
-		var eq bool
-		if approx {
-			eq = sliceApproxEqual(l.children[childNum], leftStart, leftEnd,
-				r.children[childNum], rightStart, rightEnd, opt)
-		} else {
-			eq = SliceEqual(l.children[childNum], leftStart, leftEnd,
-				r.children[childNum], rightStart, rightEnd)
-		}
-		if !eq {
-			return false
-		}
-		i = end
-	}
-	return true
-}
-
-func sparseUnionCompare(l, r *SparseUnion, approx bool, opt equalOption) bool {
-	length := l.data.length
-	if length == 0 {
-		return true
-	}
-	if !unionChildrenMatch(&l.union, &r.union) {
-		return sparseUnionLegacyCompare(l, r, approx, opt)
-	}
-	childIDs := l.unionType.ChildIDs()
-	rawLeftCodes, rawRightCodes := l.RawTypeCodes(), r.RawTypeCodes()
-	if len(rawLeftCodes) < length || len(rawRightCodes) < length {
-		return sparseUnionLegacyCompare(l, r, approx, opt)
-	}
-	leftCodes := rawLeftCodes[:length]
-	rightCodes := rawRightCodes[:length]
-	if !bytes.Equal(arrow.GetBytes(leftCodes), arrow.GetBytes(rightCodes)) {
-		return false
-	}
-
-	const fragmentedCheckRuns = 64
-	for i, runs := 0, 0; i < length; {
-		typeID := leftCodes[i]
-		end := runEndForTypeCode(leftCodes, typeID, i, length)
-		childNum := childIDs[typeID]
-		var eq bool
-		if approx {
-			eq = unionChildApproxEqualRange(l.children[childNum], r.children[childNum],
-				int64(i), int64(end), int64(i), int64(end), opt)
-		} else {
-			eq = unionChildEqualRange(l.children[childNum], r.children[childNum],
-				int64(i), int64(end), int64(i), int64(end))
-		}
-		if !eq {
-			return false
-		}
-		i = end
-		runs++
-		if runs == fragmentedCheckRuns && i < runs*4 {
-			if equal, handled := sparseUnionChildrenEqual(l, r, approx, opt); handled {
-				return equal
-			}
-		}
-	}
-	return true
-}
-
 func arraySparseUnionEqual(l, r *SparseUnion) bool {
-	return sparseUnionCompare(l, r, false, equalOption{})
+	return sparseUnionCompare(l, r, nil)
 }
 
 func arraySparseUnionApproxEqual(l, r *SparseUnion, opt equalOption) bool {
-	return sparseUnionCompare(l, r, true, opt)
+	return sparseUnionCompare(l, r, &opt)
 }
 
-func runEndForTypeCode(codes []arrow.UnionTypeCode, typeID arrow.UnionTypeCode, start, length int) int {
-	end := start + 1
-	if end >= length || codes[end] != typeID {
-		return end
+func unionRangeEqual(l, r arrow.Array, i, j, n int64, opt *equalOption) bool {
+	if opt != nil {
+		return sliceApproxEqual(l, i, i+n, r, j, j+n, *opt)
 	}
-	return runEndForTypeCodeWord(codes, typeID, end, length)
+	return SliceEqual(l, i, i+n, r, j, j+n)
 }
 
-func runEndForTypeCodeWord(codes []arrow.UnionTypeCode, typeID arrow.UnionTypeCode, start, length int) int {
-	end := start + 1
-	raw := arrow.GetBytes(codes)
-	word := uint64(byte(typeID)) * 0x0101010101010101
-	for end+8 <= length {
-		diff := binary.LittleEndian.Uint64(raw[end:]) ^ word
-		if diff != 0 {
-			return end + bits.TrailingZeros64(diff)/8
-		}
-		end += 8
+// Compare short runs in place. Long runs and unsupported types use the
+// regular slice kernels, which can compare contiguous buffers in bulk.
+func sparseUnionCompare(l, r *SparseUnion, opt *equalOption) bool {
+	childIDs := l.unionType.ChildIDs()
+	leftCodes, rightCodes := l.RawTypeCodes(), r.RawTypeCodes()
+	type comparator struct {
+		initialized bool
+		equal       func(int, int) bool
 	}
-	for end < length && codes[end] == typeID {
-		end++
+	var local [8]comparator
+	cache := local[:]
+	if len(l.children) > len(cache) {
+		cache = make([]comparator, len(l.children))
 	}
-	return end
-}
-
-// sparseUnionChildrenEqual compares each child of a sparse union directly over
-// its active positions. Fragmented type codes would otherwise compare each
-// single-element run separately. handled is false if a child type is not
-// supported, leaving the caller to continue comparing runs.
-func sparseUnionChildrenEqual(l, r *SparseUnion, approx bool, opt equalOption) (equal, handled bool) {
-	leftCodes := l.RawTypeCodes()[:l.data.length]
-	typeCodes := l.unionType.TypeCodes()
-	for childIdx, leftChild := range l.children {
-		rightChild := r.children[childIdx]
-		if !arrow.TypeEqual(leftChild.DataType(), rightChild.DataType()) {
-			return false, false
-		}
-		code := typeCodes[childIdx]
-		leftBits, rightBits := leftChild.NullBitmapBytes(), rightChild.NullBitmapBytes()
-		leftOff, rightOff := leftChild.Data().Offset(), rightChild.Data().Offset()
-		id := leftChild.DataType().ID()
-		switch {
-		case id == arrow.NULL:
-			continue
-		case approx && id == arrow.FLOAT16:
-			equal, handled = sparseUnionFloat16ApproxEqual(leftCodes, code, leftChild, rightChild,
-				leftBits, rightBits, leftOff, rightOff, opt)
-		case approx && id == arrow.FLOAT32:
-			equal, handled = sparseUnionFloatApproxEqual[float32](leftCodes, code, leftChild, rightChild,
-				leftBits, rightBits, leftOff, rightOff, opt)
-		case approx && id == arrow.FLOAT64:
-			equal, handled = sparseUnionFloatApproxEqual[float64](leftCodes, code, leftChild, rightChild,
-				leftBits, rightBits, leftOff, rightOff, opt)
-		case approx && (id == arrow.STRING || id == arrow.LARGE_STRING || id == arrow.STRING_VIEW):
-			equal, handled = sparseUnionStringApproxEqual(leftCodes, code, leftChild, rightChild,
-				leftBits, rightBits, leftOff, rightOff)
-		default:
-			equal, handled = sparseUnionScalarEqual(leftCodes, code, leftChild, rightChild,
-				leftBits, rightBits, leftOff, rightOff)
-		}
-		if !handled {
-			return false, false
-		}
-		if !equal {
-			return false, true
-		}
-	}
-	return true, true
-}
-
-// sparseUnionActiveEqual compares positions with the given type code, skipping
-// positions where both children are null and rejecting mismatched nulls.
-func sparseUnionActiveEqual(codes []arrow.UnionTypeCode, code arrow.UnionTypeCode,
-	leftBits, rightBits []byte, leftOff, rightOff int, equal func(int) bool) bool {
-	for i, c := range codes {
-		if c != code {
-			continue
-		}
-		if len(leftBits) != 0 || len(rightBits) != 0 {
-			lNull := len(leftBits) != 0 && bitutil.BitIsNotSet(leftBits, leftOff+i)
-			rNull := len(rightBits) != 0 && bitutil.BitIsNotSet(rightBits, rightOff+i)
-			if lNull || rNull {
-				if lNull != rNull {
-					return false
-				}
-				continue
-			}
-		}
-		if !equal(i) {
+	for i := 0; i < l.data.length; {
+		code := leftCodes[i]
+		if code != rightCodes[i] {
 			return false
 		}
+		end := sparseUnionRunEnd(leftCodes, rightCodes, code, i, l.data.length)
+		id := childIDs[code]
+		left, right := l.children[id], r.children[id]
+		// Amortize slice construction on longer runs.
+		if end-i <= 64 {
+			c := &cache[id]
+			if !c.initialized {
+				c.initialized = true
+				if canEqualDirectly(left, right) && arrow.TypeEqual(left.DataType(), right.DataType()) {
+					c.equal = newDiffValueEqual(left, right)
+					// Float16 stores raw bits. Identical NaN bits are not necessarily
+					// approximately equal, so defer to the float16 comparison.
+					if opt != nil && left.DataType().ID() == arrow.FLOAT16 {
+						c.equal = nil
+					}
+				}
+			}
+			if c.equal != nil {
+				for ; i < end; i++ {
+					ln, rn := left.IsNull(i), right.IsNull(i)
+					if ln != rn {
+						return false
+					}
+					if ln || c.equal(i, i) {
+						continue
+					}
+					// Let the regular kernel handle tolerance and trailing NULs.
+					if opt == nil {
+						return false
+					}
+					break
+				}
+			}
+		}
+		if i < end && !unionRangeEqual(left, right, int64(i), int64(i), int64(end-i), opt) {
+			return false
+		}
+		i = end
 	}
 	return true
 }
 
-func sparseUnionScalarEqual(codes []arrow.UnionTypeCode, code arrow.UnionTypeCode,
-	left, right arrow.Array, leftBits, rightBits []byte, leftOff, rightOff int) (bool, bool) {
-	valueEqual := newDiffValueEqual(left, right)
-	if valueEqual == nil {
-		return false, false
+func sparseUnionRunEnd(leftCodes, rightCodes []arrow.UnionTypeCode, typeID arrow.UnionTypeCode, start, length int) int {
+	end := start + 1
+	for end < length && leftCodes[end] == typeID && rightCodes[end] == typeID {
+		end++
 	}
-	return sparseUnionActiveEqual(codes, code, leftBits, rightBits, leftOff, rightOff,
-		func(i int) bool { return valueEqual(i, i) }), true
-}
-
-func sparseUnionFloatApproxEqual[T interface {
-	~float32 | ~float64
-	arrow.ValueType
-}](codes []arrow.UnionTypeCode, code arrow.UnionTypeCode,
-	left, right arrow.Array, leftBits, rightBits []byte, leftOff, rightOff int, opt equalOption) (bool, bool) {
-	lt, ok := left.(arrow.TypedArray[T])
-	if !ok {
-		return false, false
-	}
-	rt, ok := right.(arrow.TypedArray[T])
-	if !ok {
-		return false, false
-	}
-	return sparseUnionActiveEqual(codes, code, leftBits, rightBits, leftOff, rightOff,
-		func(i int) bool { return opt.f64(float64(lt.Value(i)), float64(rt.Value(i))) }), true
-}
-
-func sparseUnionFloat16ApproxEqual(codes []arrow.UnionTypeCode, code arrow.UnionTypeCode,
-	left, right arrow.Array, leftBits, rightBits []byte, leftOff, rightOff int, opt equalOption) (bool, bool) {
-	lt, ok := left.(*Float16)
-	if !ok {
-		return false, false
-	}
-	rt, ok := right.(*Float16)
-	if !ok {
-		return false, false
-	}
-	return sparseUnionActiveEqual(codes, code, leftBits, rightBits, leftOff, rightOff,
-		func(i int) bool { return opt.f16(lt.Value(i), rt.Value(i)) }), true
-}
-
-func sparseUnionStringApproxEqual(codes []arrow.UnionTypeCode, code arrow.UnionTypeCode,
-	left, right arrow.Array, leftBits, rightBits []byte, leftOff, rightOff int) (bool, bool) {
-	lt, ok := left.(arrow.TypedArray[string])
-	if !ok {
-		return false, false
-	}
-	rt, ok := right.(arrow.TypedArray[string])
-	if !ok {
-		return false, false
-	}
-	return sparseUnionActiveEqual(codes, code, leftBits, rightBits, leftOff, rightOff,
-		func(i int) bool {
-			lv, rv := lt.Value(i), rt.Value(i)
-			return lv == rv || stripNulls(lv) == stripNulls(rv)
-		}), true
+	return end
 }
 
 // DenseUnion represents an array where each logical value is taken from
@@ -1481,100 +746,64 @@ func (a *DenseUnion) String() string {
 	return b.String()
 }
 
-func denseUnionCompare(l, r *DenseUnion, approx bool, opt equalOption) bool {
-	length := l.data.length
-	if length == 0 {
-		return true
-	}
-	if !unionChildrenMatch(&l.union, &r.union) {
-		return denseUnionLegacyCompare(l, r, approx, opt)
-	}
+func arrayDenseUnionEqual(l, r *DenseUnion) bool {
+	return denseUnionCompare(l, r, nil)
+}
+
+func arrayDenseUnionApproxEqual(l, r *DenseUnion, opt equalOption) bool {
+	return denseUnionCompare(l, r, &opt)
+}
+
+// Consecutive values of a dense child can be separated by arbitrary runs
+// of other children. Keep one pending range per child and flush it only
+// when either side has a gap or we reach the end of the union.
+func denseUnionCompare(l, r *DenseUnion, opt *equalOption) bool {
 	childIDs := l.unionType.ChildIDs()
-	rawLeftCodes, rawRightCodes := l.RawTypeCodes(), r.RawTypeCodes()
-	rawLeftOffsets, rawRightOffsets := l.RawValueOffsets(), r.RawValueOffsets()
-	if len(rawLeftCodes) < length || len(rawRightCodes) < length ||
-		len(rawLeftOffsets) < length || len(rawRightOffsets) < length {
-		return denseUnionLegacyCompare(l, r, approx, opt)
+	leftCodes, rightCodes := l.RawTypeCodes(), r.RawTypeCodes()
+	leftOffsets, rightOffsets := l.RawValueOffsets(), r.RawValueOffsets()
+	type span struct{ left, right, n int64 }
+	var local [8]span
+	pending := local[:]
+	if len(l.children) > len(pending) {
+		pending = make([]span, len(l.children))
 	}
-	leftCodes := rawLeftCodes[:length]
-	rightCodes := rawRightCodes[:length]
-	if !bytes.Equal(arrow.GetBytes(leftCodes), arrow.GetBytes(rightCodes)) {
-		return false
+	pending = pending[:len(l.children)]
+	equal := func(id int, s span) bool {
+		return s.n == 0 || unionRangeEqual(l.children[id], r.children[id], s.left, s.right, s.n, opt)
 	}
-	leftOffsets := rawLeftOffsets[:length]
-	rightOffsets := rawRightOffsets[:length]
-
-	numChildren := len(l.children)
-	var pendingBuf [8]unionPendingRange
-	var pending []unionPendingRange
-	if numChildren <= len(pendingBuf) {
-		pending = pendingBuf[:numChildren]
-	} else {
-		pending = make([]unionPendingRange, numChildren)
-	}
-
-	for i := 0; i < length; {
-		typeID := leftCodes[i]
-		end := denseUnionRunEnd(leftCodes, leftOffsets, rightOffsets, typeID, i, length)
-		childNum := childIDs[typeID]
-		leftStart, leftEnd := int64(leftOffsets[i]), int64(leftOffsets[end-1])+1
-		rightStart, rightEnd := int64(rightOffsets[i]), int64(rightOffsets[end-1])+1
-		if leftStart < 0 || rightStart < 0 ||
-			leftEnd < leftStart || rightEnd < rightStart ||
-			leftEnd > int64(l.children[childNum].Len()) ||
-			rightEnd > int64(r.children[childNum].Len()) {
-			return denseUnionLegacyCompare(l, r, approx, opt)
+	for i := 0; i < l.data.length; {
+		code := leftCodes[i]
+		if code != rightCodes[i] {
+			return false
 		}
-		p := &pending[childNum]
-		if p.active && p.leftEnd == leftStart && p.rightEnd == rightStart {
-			p.leftEnd, p.rightEnd = leftEnd, rightEnd
-		} else {
-			if p.active && !unionCompareRange(l.children[childNum], r.children[childNum],
-				p.leftStart, p.leftEnd, p.rightStart, p.rightEnd, approx, opt) {
+		end := denseUnionRunEnd(leftCodes, rightCodes, leftOffsets, rightOffsets, code, i, l.data.length)
+		id := childIDs[code]
+		s := &pending[id]
+		a, b := int64(leftOffsets[i]), int64(rightOffsets[i])
+		if s.left+s.n != a || s.right+s.n != b {
+			if !equal(id, *s) {
 				return false
 			}
-			*p = unionPendingRange{
-				leftStart: leftStart, leftEnd: leftEnd,
-				rightStart: rightStart, rightEnd: rightEnd,
-				active: true,
-			}
+			*s = span{left: a, right: b}
 		}
+		s.n += int64(end - i)
 		i = end
 	}
-	for childNum, p := range pending[:numChildren] {
-		if p.active && !unionCompareRange(l.children[childNum], r.children[childNum],
-			p.leftStart, p.leftEnd, p.rightStart, p.rightEnd, approx, opt) {
+	for id, s := range pending {
+		if !equal(id, s) {
 			return false
 		}
 	}
 	return true
 }
 
-func unionCompareRange(left, right arrow.Array, lbeg, lend, rbeg, rend int64, approx bool, opt equalOption) bool {
-	if approx {
-		return unionChildApproxEqualRange(left, right, lbeg, lend, rbeg, rend, opt)
-	}
-	return unionChildEqualRange(left, right, lbeg, lend, rbeg, rend)
-}
-
-func arrayDenseUnionEqual(l, r *DenseUnion) bool {
-	return denseUnionCompare(l, r, false, equalOption{})
-}
-
-func arrayDenseUnionApproxEqual(l, r *DenseUnion, opt equalOption) bool {
-	return denseUnionCompare(l, r, true, opt)
-}
-
-func denseUnionRunEnd(leftCodes []arrow.UnionTypeCode, leftOffsets, rightOffsets []int32, typeID arrow.UnionTypeCode, start, length int) int {
-	end := runEndForTypeCode(leftCodes, typeID, start, length)
-	expectedLeft := int64(leftOffsets[start]) + 1
-	expectedRight := int64(rightOffsets[start]) + 1
-	for i := start + 1; i < end; i++ {
-		if int64(leftOffsets[i]) != expectedLeft || int64(rightOffsets[i]) != expectedRight {
-			return i
-		}
-		expectedLeft++
-		expectedRight++
+func denseUnionRunEnd(leftCodes, rightCodes []arrow.UnionTypeCode, leftOffsets, rightOffsets []int32, typeID arrow.UnionTypeCode, start, length int) int {
+	end := start + 1
+	for end < length &&
+		leftCodes[end] == typeID && rightCodes[end] == typeID &&
+		int64(leftOffsets[end]) == int64(leftOffsets[end-1])+1 &&
+		int64(rightOffsets[end]) == int64(rightOffsets[end-1])+1 {
+		end++
 	}
 	return end
 }
