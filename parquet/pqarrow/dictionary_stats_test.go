@@ -18,6 +18,7 @@ package pqarrow_test
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -390,6 +391,47 @@ func TestWriteDictionaryBatchesSlicedDictionary(t *testing.T) {
 			stats := readColumnStats(t, buf.Bytes())
 			require.Len(t, stats, 1)
 			require.Equal(t, dc.want, stats[0])
+		})
+	}
+}
+
+func TestWriteDictionaryBatchesNarrowIndexLimit(t *testing.T) {
+	for _, tc := range []struct {
+		indexType arrow.DataType
+		size      int
+	}{
+		{arrow.PrimitiveTypes.Int8, 128},
+		{arrow.PrimitiveTypes.Int16, 32768},
+	} {
+		t.Run(tc.indexType.Name(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			b := array.NewStringBuilder(mem)
+			defer b.Release()
+			for i := 0; i < tc.size; i++ {
+				b.Append(fmt.Sprintf("%05d", i))
+			}
+			dict := b.NewArray()
+			defer dict.Release()
+			// Keep the bitmap within the fast path's one-byte-per-row bound.
+			indices := make([]int32, tc.size/8)
+			indices[0] = int32(tc.size - 1)
+			batches := makeDictBatches(t, mem, tc.indexType, dict, []dictBatchCase{
+				{indices: []int32{0}}, {indices: indices},
+			})
+			defer batches[0].Release()
+			defer batches[1].Release()
+			var buf bytes.Buffer
+			props := parquet.NewWriterProperties(parquet.WithDictionaryDefault(true), parquet.WithStats(true))
+			fw, err := pqarrow.NewFileWriter(batches[0].Schema(), &buf, props, pqarrow.DefaultWriterProps())
+			require.NoError(t, err)
+			for _, rec := range batches {
+				require.NoError(t, fw.WriteBuffered(rec))
+			}
+			require.NoError(t, fw.Close())
+			stats := readColumnStats(t, buf.Bytes())
+			require.Len(t, stats, 1)
+			require.Equal(t, [2][]byte{[]byte("00000"), []byte(fmt.Sprintf("%05d", tc.size-1))}, stats[0])
 		})
 	}
 }

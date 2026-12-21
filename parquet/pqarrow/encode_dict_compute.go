@@ -74,16 +74,28 @@ func convertDictionaryToDense(mem memory.Allocator, arr arrow.Array) (arrow.Arra
 	return compute.CastArray(ctx, arr, compute.SafeCastOptions(dt))
 }
 
-// For non-null int32 indices, compare each referenced value once without
+// For non-null signed indices up to 32 bits, compare each referenced value once without
 // materializing a second dictionary. Leave nullable batches to UniqueArray
 // since its null entry affects when the whole dictionary is used.
 func updateByteArrayDictStats(stats *metadata.ByteArrayStatistics, indices, dict arrow.Array) bool {
-	idx, ok := indices.(*array.Int32)
-	if !ok || stats.Descr().SortOrder() != schema.SortUNSIGNED || idx.NullN() != 0 || dict.NullN() != 0 {
+	if stats.Descr().SortOrder() != schema.SortUNSIGNED || indices.NullN() != 0 || dict.NullN() != 0 {
 		return false
 	}
+	switch idx := indices.(type) {
+	case *array.Int8:
+		return updateByteArrayStatsForIndices(stats, idx.Int8Values(), dict)
+	case *array.Int16:
+		return updateByteArrayStatsForIndices(stats, idx.Int16Values(), dict)
+	case *array.Int32:
+		return updateByteArrayStatsForIndices(stats, idx.Int32Values(), dict)
+	default:
+		return false
+	}
+}
+
+func updateByteArrayStatsForIndices[T int8 | int16 | int32](stats *metadata.ByteArrayStatistics, indices []T, dict arrow.Array) bool {
 	// Bound the bitmap to roughly one byte per input row.
-	if idx.Len() == 0 || dict.Len() == 0 || (dict.Len()-1)/8 >= idx.Len() {
+	if len(indices) == 0 || dict.Len() == 0 || (dict.Len()-1)/8 >= len(indices) {
 		return false
 	}
 	var values []byte
@@ -101,8 +113,10 @@ func updateByteArrayDictStats(stats *metadata.ByteArrayStatistics, indices, dict
 	}
 	seen := make([]uint64, (dict.Len()-1)/64+1)
 	var lo, hi []byte
-	for i, v := range idx.Int32Values() {
-		if v < 0 || int(v) >= dict.Len() {
+	for i, index := range indices {
+		// Widen before computing v+1 at the largest representable index.
+		v := int(index)
+		if v < 0 || v >= dict.Len() {
 			return false
 		}
 		word, mask := v>>6, uint64(1)<<(v&63)
