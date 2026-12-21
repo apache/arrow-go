@@ -2648,7 +2648,7 @@ LBB0_684:
     WORD $0x0e063c8e // umov    w14, v4.h[1]
     WORD $0x0e0e3c90 // umov    w16, v4.h[3]
     WORD $0x0e023c51 // umov    w17, v2.h[0]
-    WORD $0x0e063c52 // umov    w18, v2.h[1]
+    WORD $0x0e063c45 // umov    w5, v2.h[1]
     WORD $0x0e0a3c40 // umov    w0, v2.h[2]
     WORD $0x1e2701a4 // fmov    s4, w13
     WORD $0x0e0e3c4d // umov    w13, v2.h[3]
@@ -2671,7 +2671,7 @@ LBB0_684:
     WORD $0x0e0e3c6d // umov    w13, v3.h[3]
     WORD $0x4e0c1dc4 // mov    v4.s[1], w14
     WORD $0x4e0c1e02 // mov    v2.s[1], w16
-    WORD $0x4e0c1e45 // mov    v5.s[1], w18
+    WORD $0x4e0c1ca5 // mov    v5.s[1], w5
     WORD $0x4e0c1e27 // mov    v7.s[1], w17
     WORD $0x4e0c1df0 // mov    v16.s[1], w15
     WORD $0x4e0c1da1 // mov    v1.s[1], w13
@@ -2734,7 +2734,7 @@ LBB0_689:
     WORD $0x0e063c6e // umov    w14, v3.h[1]
     WORD $0x0e0e3c70 // umov    w16, v3.h[3]
     WORD $0x0e023c31 // umov    w17, v1.h[0]
-    WORD $0x0e063c32 // umov    w18, v1.h[1]
+    WORD $0x0e063c25 // umov    w5, v1.h[1]
     WORD $0x0e0a3c20 // umov    w0, v1.h[2]
     WORD $0x1e2701a3 // fmov    s3, w13
     WORD $0x0e0e3c2d // umov    w13, v1.h[3]
@@ -2757,7 +2757,7 @@ LBB0_689:
     WORD $0x0e0e3c4d // umov    w13, v2.h[3]
     WORD $0x4e0c1dc3 // mov    v3.s[1], w14
     WORD $0x4e0c1e01 // mov    v1.s[1], w16
-    WORD $0x4e0c1e44 // mov    v4.s[1], w18
+    WORD $0x4e0c1ca4 // mov    v4.s[1], w5
     WORD $0x4e0c1e26 // mov    v6.s[1], w17
     WORD $0x4e0c1de7 // mov    v7.s[1], w15
     WORD $0x4e0c1da0 // mov    v0.s[1], w13
