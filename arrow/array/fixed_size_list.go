@@ -145,27 +145,7 @@ func (a *FixedSizeList) ValueAsAny(i int) any {
 }
 
 func (a *FixedSizeList) MarshalJSON() ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-
-	buf.WriteByte('[')
-	for i := 0; i < a.Len(); i++ {
-		if i != 0 {
-			buf.WriteByte(',')
-		}
-		if a.IsNull(i) {
-			enc.Encode(nil)
-			continue
-		}
-
-		slice := a.newListValue(i)
-		if err := enc.Encode(slice); err != nil {
-			return nil, err
-		}
-		slice.Release()
-	}
-	buf.WriteByte(']')
-	return buf.Bytes(), nil
+	return appendJSONArray(nil, a)
 }
 
 type FixedSizeListBuilder struct {
