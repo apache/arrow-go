@@ -1380,23 +1380,37 @@ func NewSchemaManifest(sc *schema.Schema, meta metadata.KeyValueMetadata, props 
 	return ctx.manifest, nil
 }
 
+// Schema builds an Arrow schema from the manifest's fields and metadata.
+// It returns nil if sm is nil or contains an uninitialized field entry.
+// Callers must treat the returned schema's nested DataTypes and field metadata
+// as read-only while the manifest is in use.
+func (sm *SchemaManifest) Schema() *arrow.Schema {
+	if sm == nil {
+		return nil
+	}
+
+	fields := make([]arrow.Field, len(sm.Fields))
+	for idx, field := range sm.Fields {
+		if field.Field == nil || field.Field.Type == nil {
+			return nil
+		}
+		fields[idx] = *field.Field
+	}
+
+	if sm.OriginSchema != nil {
+		meta := sm.OriginSchema.Metadata()
+		return arrow.NewSchema(fields, &meta)
+	}
+	return arrow.NewSchema(fields, sm.SchemaMeta)
+}
+
 // FromParquet generates an arrow Schema from a provided Parquet Schema
 func FromParquet(sc *schema.Schema, props *ArrowReadProperties, kv metadata.KeyValueMetadata) (*arrow.Schema, error) {
 	manifest, err := NewSchemaManifest(sc, kv, props)
 	if err != nil {
 		return nil, err
 	}
-
-	fields := make([]arrow.Field, len(manifest.Fields))
-	for idx, field := range manifest.Fields {
-		fields[idx] = *field.Field
-	}
-
-	if manifest.OriginSchema != nil {
-		meta := manifest.OriginSchema.Metadata()
-		return arrow.NewSchema(fields, &meta), nil
-	}
-	return arrow.NewSchema(fields, manifest.SchemaMeta), nil
+	return manifest.Schema(), nil
 }
 
 func makeSchemaFields(n int) []SchemaField {
