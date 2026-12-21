@@ -63,20 +63,29 @@ func TestBuilderPrimitiveEncoding(t *testing.T) {
 }
 
 func TestBuilderPrimitiveEncodingBoundaries(t *testing.T) {
-	ints := []int64{
-		math.MinInt64, math.MinInt64 + 1, math.MinInt32 - 1, math.MinInt32,
-		math.MinInt16 - 1, math.MinInt16, -129, math.MinInt8, -1, 0, 1,
-		math.MaxInt8, math.MaxInt8 + 1, math.MaxInt16, math.MaxInt16 + 1,
-		math.MaxInt32, math.MaxInt32 + 1, math.MaxInt64 - 1, math.MaxInt64,
+	tests := []struct {
+		v   int64
+		typ variant.Type
+	}{
+		{math.MinInt64, variant.Int64}, {math.MinInt64 + 1, variant.Int64},
+		{math.MinInt32 - 1, variant.Int64}, {math.MinInt32, variant.Int32},
+		{math.MinInt16 - 1, variant.Int32}, {math.MinInt16, variant.Int16},
+		{-129, variant.Int16}, {math.MinInt8, variant.Int8},
+		{-1, variant.Int8}, {0, variant.Int8}, {1, variant.Int8},
+		{math.MaxInt8, variant.Int8}, {math.MaxInt8 + 1, variant.Int16},
+		{math.MaxInt16, variant.Int16}, {math.MaxInt16 + 1, variant.Int32},
+		{math.MaxInt32, variant.Int32}, {math.MaxInt32 + 1, variant.Int64},
+		{math.MaxInt64 - 1, variant.Int64}, {math.MaxInt64, variant.Int64},
 	}
-	for _, v := range ints {
+	for _, tc := range tests {
 		var b variant.Builder
-		require.NoError(t, b.AppendInt(v))
+		require.NoError(t, b.AppendInt(tc.v))
 		value, err := b.Build()
 		require.NoError(t, err)
 		roundtrip, err := variant.NewWithMetadata(value.Metadata(), value.Bytes())
 		require.NoError(t, err)
-		assert.Equal(t, strconv.FormatInt(v, 10), roundtrip.String())
+		assert.Equal(t, tc.typ, roundtrip.Type(), "value %d", tc.v)
+		assert.Equal(t, strconv.FormatInt(tc.v, 10), roundtrip.String())
 	}
 }
 
