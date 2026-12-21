@@ -30,7 +30,7 @@ const (
 )
 
 var (
-	MaxDecimal128 = New(542101086242752217, 687399551400673280-1)
+	MaxDecimal128 = GetMaxValue(MaxPrecision)
 )
 
 // Num is an alias of [decimal.Decimal128].
