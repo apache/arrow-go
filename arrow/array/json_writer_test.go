@@ -498,3 +498,51 @@ func TestJSONWriterStructConcurrent(t *testing.T) {
 	wg.Wait()
 	arr.Release()
 }
+
+func TestJSONWriterSlicedCapacity(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	hidden := strings.Repeat("x", 1<<20)
+	sb := array.NewStringBuilder(mem)
+	sb.AppendValues([]string{hidden, "a", "b", hidden}, nil)
+	strs := sb.NewArray()
+	sb.Release()
+	defer strs.Release()
+
+	bb := array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary)
+	bb.AppendValues([][]byte{[]byte(hidden), []byte("a"), []byte("bc"), []byte(hidden)}, nil)
+	bins := bb.NewArray()
+	bb.Release()
+	defer bins.Release()
+	for _, tc := range []struct {
+		arr  arrow.Array
+		want string
+	}{{strs, `["a","b"]`}, {bins, `["YQ==","YmM="]`}} {
+		sub := array.NewSlice(tc.arr, 1, 3)
+		defer sub.Release()
+		out, err := sub.MarshalJSON()
+		require.NoError(t, err)
+		require.Equal(t, tc.want, string(out))
+		require.Less(t, cap(out), 1024)
+	}
+}
+
+func TestJSONWriterEscapedCapacity(t *testing.T) {
+	b := array.NewStringBuilder(memory.DefaultAllocator)
+	for i := 0; i < 4096; i++ {
+		b.Append("field<value-with-a-reasonably-long-tail")
+	}
+	arr := b.NewArray()
+	b.Release()
+	defer arr.Release()
+	var out []byte
+	allocs := testing.AllocsPerRun(5, func() {
+		var err error
+		out, err = arr.MarshalJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	require.NotEmpty(t, out)
+	require.Less(t, allocs, 4.0)
+}

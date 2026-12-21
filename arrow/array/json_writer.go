@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"math"
 	"math/bits"
 	"slices"
 	"strconv"
@@ -294,6 +295,68 @@ func jsonLongOffsets[T int32 | int64](offsets []T, offset, n int) bool {
 	return int64(offsets[offset+n])-int64(offsets[offset]) > int64(n)*jsonLongLen
 }
 
+// jsonArrayCapacity estimates the top-level output size. Count only visible
+// values: a slice can share a very large backing buffer with its parent.
+func jsonArrayCapacity(arr arrow.Array) int {
+	const maxSize = math.MaxInt
+	n := arr.Len()
+	if n == 0 || n > (maxSize-1)/5 {
+		return 0
+	}
+	// Start with brackets, commas and a null token per row. Replace each
+	// non-null token with a quoted value, accounting for base64 padding.
+	size := 1 + 5*n
+	switch a := arr.(type) {
+	case *String, *LargeString, *StringView:
+		values := a.(arrow.TypedArray[string])
+		// Estimate escaping from a bounded sample using the encoder itself.
+		// An underestimate is safe because append grows the slice.
+		var scratch [6*jsonLongLen + 2]byte
+		var sampled, extra, padding int
+		for i := 0; i < n; i++ {
+			if a.IsNull(i) {
+				continue
+			}
+			s := values.Value(i)
+			if len(s) > maxSize-size {
+				return 0
+			}
+			size += len(s) - 2
+			if sampled < 16 && len(s) <= jsonLongLen {
+				extra += len(appendJSONString(scratch[:0], s)) - len(s) - 2
+				sampled++
+				padding = (extra + sampled - 1) / sampled
+			}
+			if padding > 0 {
+				// Each input byte expands to at most six bytes.
+				add := min(padding, 5*min(len(s), jsonLongLen))
+				if add > maxSize-size {
+					return 0
+				}
+				size += add
+			}
+		}
+	case *Binary, *LargeBinary, *BinaryView, *FixedSizeBinary:
+		values := a.(arrow.TypedArray[[]byte])
+		for i := 0; i < n; i++ {
+			if a.IsNull(i) {
+				continue
+			}
+			v := values.Value(i)
+			if v == nil {
+				continue
+			}
+			if len(v) > (maxSize-size)/4*3 {
+				return 0
+			}
+			size += base64.StdEncoding.EncodedLen(len(v)) - 2
+		}
+	default:
+		return 0
+	}
+	return size
+}
+
 func appendJSONArray(dst []byte, arr arrow.Array) ([]byte, error) {
 	if s, ok := arr.(*Struct); ok {
 		if jsonLong(s) {
@@ -344,6 +407,9 @@ func appendJSONRange(dst []byte, arr arrow.Array, start, end int64) ([]byte, err
 	if a, ok := jsonScalar(arr); ok {
 		if jsonLong(arr) {
 			return appendJSONEncoded(dst, arr, start, end)
+		}
+		if dst == nil && start == 0 && end == int64(arr.Len()) {
+			dst = make([]byte, 0, jsonArrayCapacity(arr))
 		}
 		dst = append(dst, '[')
 		for i := start; i < end; i++ {
