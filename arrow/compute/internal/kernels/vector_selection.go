@@ -1266,11 +1266,10 @@ func ChunkedPrimitiveTake(ctx *exec.KernelCtx, batch []*arrow.Chunked, out *exec
 	}
 
 	bitWidth := values.DataType().(arrow.FixedWidthDataType).BitWidth()
-	allocValidity := values.NullN() != 0 || indices.NullN() != 0
 	outData := make([]*exec.ExecResult, len(indices.Chunks()))
 	for i, chunk := range indices.Chunks() {
 		outData[i] = &exec.ExecResult{Type: out.Type}
-		preallocateData(ctx, int64(chunk.Len()), bitWidth, allocValidity, outData[i])
+		preallocateData(ctx, int64(chunk.Len()), bitWidth, values.NullN() != 0 || chunk.NullN() != 0, outData[i])
 	}
 
 	switch bitWidth {
@@ -2413,7 +2412,8 @@ func ChunkedTakeSupported(dt arrow.DataType) bool {
 	if dt.ID() == arrow.INTERVAL_MONTH_DAY_NANO {
 		return false
 	}
-	return arrow.IsPrimitive(dt.ID()) || arrow.IsBaseBinary(dt.ID())
+	return arrow.IsPrimitive(dt.ID()) || arrow.IsBaseBinary(dt.ID()) ||
+		dt.ID() == arrow.DECIMAL32 || dt.ID() == arrow.DECIMAL64
 }
 
 func GetVectorSelectionKernels() (filterkernels, takeKernels []SelectionKernelData) {
@@ -2424,6 +2424,8 @@ func GetVectorSelectionKernels() (filterkernels, takeKernels []SelectionKernelDa
 		{In: exec.NewIDInput(arrow.INTERVAL_MONTH_DAY_NANO), Exec: FilterExec(FSBImpl)},
 		{In: exec.NewMatchedInput(exec.Primitive()), Exec: PrimitiveFilter},
 		{In: exec.NewExactInput(arrow.Null), Exec: NullFilter},
+		{In: exec.NewIDInput(arrow.DECIMAL32), Exec: PrimitiveFilter},
+		{In: exec.NewIDInput(arrow.DECIMAL64), Exec: PrimitiveFilter},
 		{In: exec.NewIDInput(arrow.DECIMAL128), Exec: FilterExec(FSBImpl)},
 		{In: exec.NewIDInput(arrow.DECIMAL256), Exec: FilterExec(FSBImpl)},
 		{In: exec.NewIDInput(arrow.FIXED_SIZE_BINARY), Exec: FilterExec(FSBImpl)},
@@ -2435,6 +2437,8 @@ func GetVectorSelectionKernels() (filterkernels, takeKernels []SelectionKernelDa
 		{In: exec.NewExactInput(arrow.Null), Exec: NullTake},
 		{In: exec.NewIDInput(arrow.INTERVAL_MONTH_DAY_NANO), Exec: TakeExec(FSBImpl)},
 		{In: exec.NewMatchedInput(exec.Primitive()), Exec: PrimitiveTake, Chunked: ChunkedPrimitiveTake},
+		{In: exec.NewIDInput(arrow.DECIMAL32), Exec: PrimitiveTake, Chunked: ChunkedPrimitiveTake},
+		{In: exec.NewIDInput(arrow.DECIMAL64), Exec: PrimitiveTake, Chunked: ChunkedPrimitiveTake},
 		{In: exec.NewIDInput(arrow.DECIMAL128), Exec: TakeExec(FSBImpl)},
 		{In: exec.NewIDInput(arrow.DECIMAL256), Exec: TakeExec(FSBImpl)},
 		{In: exec.NewIDInput(arrow.FIXED_SIZE_BINARY), Exec: TakeExec(FSBImpl)},

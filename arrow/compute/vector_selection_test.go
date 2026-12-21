@@ -1329,6 +1329,137 @@ func (tk *TakeKernelTestFSB) TestFixedSizeBinary() {
 	tk.ErrorIs(err, arrow.ErrIndex)
 }
 
+type TakeKernelTestDecimal struct {
+	TakeKernelTestTyped
+}
+
+func (tk *TakeKernelTestDecimal) TestTakeDecimal() {
+	tk.Run(tk.dt.String(), func() {
+		tk.assertTake(`["-12.30", "0.00", "45.67"]`, `[2, 0, 2]`, `["45.67", "-12.30", "45.67"]`)
+		tk.assertTake(`[null, "0.00", "45.67"]`, `[0, 1, 0]`, `[null, "0.00", null]`)
+		tk.assertTake(`["-12.30", "0.00", "45.67"]`, `[null, 1, 0]`, `[null, "0.00", "-12.30"]`)
+
+		tk.assertNoValidityBitmapUnknownNullCountJSON(tk.dt, `["-12.30", "0.00", "45.67"]`, `[0, 1, 0]`)
+
+		_, err := tk.takeJSON(tk.dt, `["-12.30", "0.00", "45.67"]`, arrow.PrimitiveTypes.Int8, `[0, 9, 0]`)
+		tk.ErrorIs(err, arrow.ErrIndex)
+	})
+}
+
+func assertChunkedTakeJSON(t *testing.T, mem memory.Allocator, dt arrow.DataType, valChunks, idxChunks, expChunks []string) {
+	t.Helper()
+
+	buildChunks := func(typ arrow.DataType, jsonChunks []string) []arrow.Array {
+		arrs := make([]arrow.Array, len(jsonChunks))
+		for i, raw := range jsonChunks {
+			arr, _, err := array.FromJSON(mem, typ, strings.NewReader(raw))
+			require.NoError(t, err)
+			arrs[i] = arr
+		}
+		return arrs
+	}
+
+	valArrs := buildChunks(dt, valChunks)
+	defer func() {
+		for _, a := range valArrs {
+			a.Release()
+		}
+	}()
+	vals := arrow.NewChunked(dt, valArrs)
+	defer vals.Release()
+	valsDatum := compute.NewDatum(vals)
+	defer valsDatum.Release()
+
+	idxArrs := buildChunks(arrow.PrimitiveTypes.Int32, idxChunks)
+	defer func() {
+		for _, a := range idxArrs {
+			a.Release()
+		}
+	}()
+	var idxDatum compute.Datum
+	if len(idxArrs) == 1 {
+		idxDatum = compute.NewDatum(idxArrs[0])
+	} else {
+		idxs := arrow.NewChunked(arrow.PrimitiveTypes.Int32, idxArrs)
+		defer idxs.Release()
+		idxDatum = compute.NewDatum(idxs)
+	}
+	defer idxDatum.Release()
+
+	out, err := compute.Take(context.Background(), *compute.DefaultTakeOptions(), valsDatum, idxDatum)
+	require.NoError(t, err)
+	defer out.Release()
+
+	got := out.(*compute.ChunkedDatum).Value
+	require.Len(t, got.Chunks(), len(expChunks))
+
+	expArrs := buildChunks(dt, expChunks)
+	defer func() {
+		for _, a := range expArrs {
+			a.Release()
+		}
+	}()
+	for i, exp := range expArrs {
+		require.NoError(t, array.ValidateFull(got.Chunk(i)))
+		assert.Truef(t, array.Equal(exp, got.Chunk(i)), "chunk %d: expected %s, got %s", i, exp, got.Chunk(i))
+	}
+}
+
+func TestChunkedTake(t *testing.T) {
+	cases := []struct {
+		name      string
+		dt        arrow.DataType
+		valChunks []string
+		idxChunks []string
+		expChunks []string
+	}{
+		{
+			name:      "decimal32/unchunked_indices",
+			dt:        &arrow.Decimal32Type{Precision: 7, Scale: 2},
+			valChunks: []string{`["-12.30", "0.00"]`, `["45.67", null]`},
+			idxChunks: []string{`[2, null, 0, 3, 2]`},
+			expChunks: []string{`["45.67", null, "-12.30", null, "45.67"]`},
+		},
+		{
+			name:      "decimal64/unchunked_indices",
+			dt:        &arrow.Decimal64Type{Precision: 15, Scale: 2},
+			valChunks: []string{`["-12.30", "0.00"]`, `["45.67", null]`},
+			idxChunks: []string{`[2, null, 0, 3, 2]`},
+			expChunks: []string{`["45.67", null, "-12.30", null, "45.67"]`},
+		},
+		{
+			name:      "decimal32/mixed_null_index_chunks",
+			dt:        &arrow.Decimal32Type{Precision: 7, Scale: 2},
+			valChunks: []string{`["-12.30", "0.00"]`, `["45.67"]`},
+			idxChunks: []string{`[0]`, `[null, 2]`},
+			expChunks: []string{`["-12.30"]`, `[null, "45.67"]`},
+		},
+		{
+			name:      "decimal64/mixed_null_index_chunks",
+			dt:        &arrow.Decimal64Type{Precision: 15, Scale: 2},
+			valChunks: []string{`["-12.30", "0.00"]`, `["45.67"]`},
+			idxChunks: []string{`[0]`, `[null, 2]`},
+			expChunks: []string{`["-12.30"]`, `[null, "45.67"]`},
+		},
+		{
+			name:      "int64/mixed_null_index_chunks",
+			dt:        arrow.PrimitiveTypes.Int64,
+			valChunks: []string{`[1, 2]`, `[3]`},
+			idxChunks: []string{`[0]`, `[null, 2]`},
+			expChunks: []string{`[1]`, `[null, 3]`},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			assertChunkedTakeJSON(t, mem, tc.dt, tc.valChunks, tc.idxChunks, tc.expChunks)
+		})
+	}
+}
+
 type TakeKernelTestString struct {
 	TakeKernelTestTyped
 }
@@ -2301,6 +2432,12 @@ func TestTakeKernels(t *testing.T) {
 		suite.Run(t, &TakeKernelTestNumeric{TakeKernelTestTyped: TakeKernelTestTyped{dt: dt}})
 	}
 	suite.Run(t, new(TakeKernelTestFSB))
+	for _, dt := range []arrow.DataType{
+		&arrow.Decimal32Type{Precision: 7, Scale: 2},
+		&arrow.Decimal64Type{Precision: 15, Scale: 2},
+	} {
+		suite.Run(t, &TakeKernelTestDecimal{TakeKernelTestTyped: TakeKernelTestTyped{dt: dt}})
+	}
 	for _, dt := range baseBinaryTypes {
 		suite.Run(t, &TakeKernelTestString{TakeKernelTestTyped: TakeKernelTestTyped{dt: dt}})
 	}
@@ -2320,7 +2457,14 @@ func TestFilterKernels(t *testing.T) {
 	for _, dt := range numericTypes {
 		suite.Run(t, &FilterKernelNumeric{dt: dt})
 	}
-	for _, dt := range []arrow.DataType{&arrow.Decimal128Type{Precision: 3, Scale: 2}, &arrow.Decimal256Type{Precision: 3, Scale: 2}} {
+	for _, dt := range []arrow.DataType{
+		&arrow.Decimal32Type{Precision: 3, Scale: 2},
+		&arrow.Decimal32Type{Precision: 9, Scale: 2},
+		&arrow.Decimal64Type{Precision: 3, Scale: 2},
+		&arrow.Decimal64Type{Precision: 18, Scale: 2},
+		&arrow.Decimal128Type{Precision: 3, Scale: 2},
+		&arrow.Decimal256Type{Precision: 3, Scale: 2},
+	} {
 		suite.Run(t, &FilterKernelWithDecimal{dt: dt})
 	}
 	for _, dt := range baseBinaryTypes {
