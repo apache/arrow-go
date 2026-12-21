@@ -1343,35 +1343,121 @@ func (tk *TakeKernelTestDecimal) TestTakeDecimal() {
 
 		_, err := tk.takeJSON(tk.dt, `["-12.30", "0.00", "45.67"]`, arrow.PrimitiveTypes.Int8, `[0, 9, 0]`)
 		tk.ErrorIs(err, arrow.ErrIndex)
-
-		// Chunked input values
-		vals, _, err := array.FromJSON(tk.mem, tk.dt, strings.NewReader(`["-12.30", "0.00", "45.67", null]`))
-		tk.Require().NoError(err)
-		defer vals.Release()
-		c1 := array.NewSlice(vals, 0, 2)
-		defer c1.Release()
-		c2 := array.NewSlice(vals, 2, 4)
-		defer c2.Release()
-		chunked := arrow.NewChunked(tk.dt, []arrow.Array{c1, c2})
-		defer chunked.Release()
-		indices, _, err := array.FromJSON(tk.mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[2, null, 0, 3, 2]`))
-		tk.Require().NoError(err)
-		defer indices.Release()
-		exp, _, err := array.FromJSON(tk.mem, tk.dt, strings.NewReader(`["45.67", null, "-12.30", null, "45.67"]`))
-		tk.Require().NoError(err)
-		defer exp.Release()
-
-		chunkedDatum := compute.NewDatum(chunked)
-		defer chunkedDatum.Release()
-		indicesDatum := compute.NewDatum(indices)
-		defer indicesDatum.Release()
-		chunkedOut, err := compute.Take(context.Background(), *compute.DefaultTakeOptions(), chunkedDatum, indicesDatum)
-		tk.Require().NoError(err)
-		defer chunkedOut.Release()
-		gotChunked := chunkedOut.(*compute.ChunkedDatum).Value
-		tk.Require().Equal(1, len(gotChunked.Chunks()))
-		tk.Truef(array.Equal(exp, gotChunked.Chunk(0)), "expected %s, got %s", exp, gotChunked.Chunk(0))
 	})
+}
+
+func assertChunkedTakeJSON(t *testing.T, mem memory.Allocator, dt arrow.DataType, valChunks, idxChunks, expChunks []string) {
+	t.Helper()
+
+	buildChunks := func(typ arrow.DataType, jsonChunks []string) []arrow.Array {
+		arrs := make([]arrow.Array, len(jsonChunks))
+		for i, raw := range jsonChunks {
+			arr, _, err := array.FromJSON(mem, typ, strings.NewReader(raw))
+			require.NoError(t, err)
+			arrs[i] = arr
+		}
+		return arrs
+	}
+
+	valArrs := buildChunks(dt, valChunks)
+	defer func() {
+		for _, a := range valArrs {
+			a.Release()
+		}
+	}()
+	vals := arrow.NewChunked(dt, valArrs)
+	defer vals.Release()
+	valsDatum := compute.NewDatum(vals)
+	defer valsDatum.Release()
+
+	idxArrs := buildChunks(arrow.PrimitiveTypes.Int32, idxChunks)
+	defer func() {
+		for _, a := range idxArrs {
+			a.Release()
+		}
+	}()
+	var idxDatum compute.Datum
+	if len(idxArrs) == 1 {
+		idxDatum = compute.NewDatum(idxArrs[0])
+	} else {
+		idxs := arrow.NewChunked(arrow.PrimitiveTypes.Int32, idxArrs)
+		defer idxs.Release()
+		idxDatum = compute.NewDatum(idxs)
+	}
+	defer idxDatum.Release()
+
+	out, err := compute.Take(context.Background(), *compute.DefaultTakeOptions(), valsDatum, idxDatum)
+	require.NoError(t, err)
+	defer out.Release()
+
+	got := out.(*compute.ChunkedDatum).Value
+	require.Len(t, got.Chunks(), len(expChunks))
+
+	expArrs := buildChunks(dt, expChunks)
+	defer func() {
+		for _, a := range expArrs {
+			a.Release()
+		}
+	}()
+	for i, exp := range expArrs {
+		require.NoError(t, array.ValidateFull(got.Chunk(i)))
+		assert.Truef(t, array.Equal(exp, got.Chunk(i)), "chunk %d: expected %s, got %s", i, exp, got.Chunk(i))
+	}
+}
+
+func TestChunkedTake(t *testing.T) {
+	cases := []struct {
+		name      string
+		dt        arrow.DataType
+		valChunks []string
+		idxChunks []string
+		expChunks []string
+	}{
+		{
+			name:      "decimal32/unchunked_indices",
+			dt:        &arrow.Decimal32Type{Precision: 7, Scale: 2},
+			valChunks: []string{`["-12.30", "0.00"]`, `["45.67", null]`},
+			idxChunks: []string{`[2, null, 0, 3, 2]`},
+			expChunks: []string{`["45.67", null, "-12.30", null, "45.67"]`},
+		},
+		{
+			name:      "decimal64/unchunked_indices",
+			dt:        &arrow.Decimal64Type{Precision: 15, Scale: 2},
+			valChunks: []string{`["-12.30", "0.00"]`, `["45.67", null]`},
+			idxChunks: []string{`[2, null, 0, 3, 2]`},
+			expChunks: []string{`["45.67", null, "-12.30", null, "45.67"]`},
+		},
+		{
+			name:      "decimal32/mixed_null_index_chunks",
+			dt:        &arrow.Decimal32Type{Precision: 7, Scale: 2},
+			valChunks: []string{`["-12.30", "0.00"]`, `["45.67"]`},
+			idxChunks: []string{`[0]`, `[null, 2]`},
+			expChunks: []string{`["-12.30"]`, `[null, "45.67"]`},
+		},
+		{
+			name:      "decimal64/mixed_null_index_chunks",
+			dt:        &arrow.Decimal64Type{Precision: 15, Scale: 2},
+			valChunks: []string{`["-12.30", "0.00"]`, `["45.67"]`},
+			idxChunks: []string{`[0]`, `[null, 2]`},
+			expChunks: []string{`["-12.30"]`, `[null, "45.67"]`},
+		},
+		{
+			name:      "int64/mixed_null_index_chunks",
+			dt:        arrow.PrimitiveTypes.Int64,
+			valChunks: []string{`[1, 2]`, `[3]`},
+			idxChunks: []string{`[0]`, `[null, 2]`},
+			expChunks: []string{`[1]`, `[null, 3]`},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			assertChunkedTakeJSON(t, mem, tc.dt, tc.valChunks, tc.idxChunks, tc.expChunks)
+		})
+	}
 }
 
 type TakeKernelTestString struct {

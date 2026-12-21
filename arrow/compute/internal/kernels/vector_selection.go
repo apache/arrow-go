@@ -1265,11 +1265,10 @@ func ChunkedPrimitiveTake(ctx *exec.KernelCtx, batch []*arrow.Chunked, out *exec
 	}
 
 	bitWidth := values.DataType().(arrow.FixedWidthDataType).BitWidth()
-	allocValidity := values.NullN() != 0 || indices.NullN() != 0
 	outData := make([]*exec.ExecResult, len(indices.Chunks()))
 	for i, chunk := range indices.Chunks() {
 		outData[i] = &exec.ExecResult{Type: out.Type}
-		preallocateData(ctx, int64(chunk.Len()), bitWidth, allocValidity, outData[i])
+		preallocateData(ctx, int64(chunk.Len()), bitWidth, values.NullN() != 0 || chunk.NullN() != 0, outData[i])
 	}
 
 	switch bitWidth {
