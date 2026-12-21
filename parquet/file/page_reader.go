@@ -909,6 +909,12 @@ func extractStats(dataHeader dataheader) (pageStats metadata.EncodedStatistics) 
 		if stats.IsSetDistinctCount() {
 			pageStats.SetDistinctCount(stats.GetDistinctCount())
 		}
+		if pageStats.HasMin && stats.IsSetIsMinValueExact() {
+			pageStats.SetIsMinValueExact(stats.GetIsMinValueExact())
+		}
+		if pageStats.HasMax && stats.IsSetIsMaxValueExact() {
+			pageStats.SetIsMaxValueExact(stats.GetIsMaxValueExact())
+		}
 	}
 	return
 }

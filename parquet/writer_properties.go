@@ -90,6 +90,8 @@ type ColumnProperties struct {
 	StatsEnabled               bool
 	PageIndexEnabled           bool
 	MaxStatsSize               int64
+	StatsTruncateLength        int64
+	ColumnIndexTruncateLength  int64
 	CompressionLevel           int
 	BloomFilterEnabled         bool
 	BloomFilterFPP             float64
@@ -185,6 +187,9 @@ type writerPropConfig struct {
 	dictSizeFallback           map[string]Encoding
 	statsEnabled               map[string]bool
 	indexEnabled               map[string]bool
+	maxStatsSize               map[string]int64
+	statsTruncateLength        map[string]int64
+	colIndexTruncateLength     map[string]int64
 	bloomFilterNDVs            map[string]int64
 	bloomFilterFPPs            map[string]float64
 	bloomFilterEnabled         map[string]bool
@@ -440,11 +445,80 @@ func WithCompressionPath(path ColumnPath, codec compress.Compression) WriterProp
 	return WithCompressionFor(path.String(), codec)
 }
 
+func validateNonNegative(kind string, val int64) {
+	if val < 0 {
+		panic(fmt.Sprintf("parquet: %s must be non-negative, got %d", kind, val))
+	}
+}
+
 // WithMaxStatsSize sets a maximum size for the statistics before we decide not to include them.
 func WithMaxStatsSize(maxStatsSize int64) WriterProperty {
 	return func(cfg *writerPropConfig) {
+		validateNonNegative("max stats size", maxStatsSize)
 		cfg.wr.defColumnProps.MaxStatsSize = maxStatsSize
 	}
+}
+
+// WithMaxStatsSizeFor sets the maximum statistics size for the given column path.
+func WithMaxStatsSizeFor(path string, maxStatsSize int64) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		validateNonNegative("max stats size", maxStatsSize)
+		cfg.maxStatsSize[path] = maxStatsSize
+	}
+}
+
+// WithMaxStatsSizePath is like WithMaxStatsSizeFor, but takes a ColumnPath.
+func WithMaxStatsSizePath(path ColumnPath, maxStatsSize int64) WriterProperty {
+	return WithMaxStatsSizeFor(path.String(), maxStatsSize)
+}
+
+// WithStatsTruncateLength sets the default maximum byte length for truncated
+// BYTE_ARRAY min/max statistics written to column chunk metadata and data page
+// headers. A value of 0 disables truncation (default).
+func WithStatsTruncateLength(maxLen int64) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		validateNonNegative("stats truncate length", maxLen)
+		cfg.wr.defColumnProps.StatsTruncateLength = maxLen
+	}
+}
+
+// WithStatsTruncateLengthFor sets the statistics truncation byte length for the
+// given column path. A value of 0 disables truncation.
+func WithStatsTruncateLengthFor(path string, maxLen int64) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		validateNonNegative("stats truncate length", maxLen)
+		cfg.statsTruncateLength[path] = maxLen
+	}
+}
+
+// WithStatsTruncateLengthPath is like WithStatsTruncateLengthFor, but takes a ColumnPath.
+func WithStatsTruncateLengthPath(path ColumnPath, maxLen int64) WriterProperty {
+	return WithStatsTruncateLengthFor(path.String(), maxLen)
+}
+
+// WithColumnIndexTruncateLength sets the default maximum byte length for
+// truncated BYTE_ARRAY min/max values written to column indexes. A value of 0
+// disables truncation (default).
+func WithColumnIndexTruncateLength(maxLen int64) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		validateNonNegative("column index truncate length", maxLen)
+		cfg.wr.defColumnProps.ColumnIndexTruncateLength = maxLen
+	}
+}
+
+// WithColumnIndexTruncateLengthFor sets the column index truncation byte length
+// for the given column path. A value of 0 disables truncation.
+func WithColumnIndexTruncateLengthFor(path string, maxLen int64) WriterProperty {
+	return func(cfg *writerPropConfig) {
+		validateNonNegative("column index truncate length", maxLen)
+		cfg.colIndexTruncateLength[path] = maxLen
+	}
+}
+
+// WithColumnIndexTruncateLengthPath is like WithColumnIndexTruncateLengthFor,
+// but takes a ColumnPath.
+func WithColumnIndexTruncateLengthPath(path ColumnPath, maxLen int64) WriterProperty {
+	return WithColumnIndexTruncateLengthFor(path.String(), maxLen)
 }
 
 // ColumnChunkBounds holds a column chunk's min and max in Parquet statistics
@@ -795,6 +869,9 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 		dictSizeFallback:           make(map[string]Encoding),
 		statsEnabled:               make(map[string]bool),
 		indexEnabled:               make(map[string]bool),
+		maxStatsSize:               make(map[string]int64),
+		statsTruncateLength:        make(map[string]int64),
+		colIndexTruncateLength:     make(map[string]int64),
 		bloomFilterNDVs:            make(map[string]int64),
 		bloomFilterFPPs:            make(map[string]float64),
 		bloomFilterEnabled:         make(map[string]bool),
@@ -843,6 +920,18 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 
 	for key, value := range cfg.indexEnabled {
 		get(key).PageIndexEnabled = value
+	}
+
+	for key, value := range cfg.maxStatsSize {
+		get(key).MaxStatsSize = value
+	}
+
+	for key, value := range cfg.statsTruncateLength {
+		get(key).StatsTruncateLength = value
+	}
+
+	for key, value := range cfg.colIndexTruncateLength {
+		get(key).ColumnIndexTruncateLength = value
 	}
 
 	for key, value := range cfg.bloomFilterEnabled {
@@ -1128,6 +1217,47 @@ func (w *WriterProperties) MaxStatsSizeFor(path string) int64 {
 // MaxStatsSizePath is the same as MaxStatsSizeFor but takes a ColumnPath
 func (w *WriterProperties) MaxStatsSizePath(path ColumnPath) int64 {
 	return w.MaxStatsSizeFor(path.String())
+}
+
+// StatsTruncateLength returns the default byte length limit for truncated
+// BYTE_ARRAY statistics (0 means disabled).
+func (w *WriterProperties) StatsTruncateLength() int64 {
+	return w.defColumnProps.StatsTruncateLength
+}
+
+// StatsTruncateLengthFor returns the statistics truncation byte length for the
+// given column path (0 means disabled).
+func (w *WriterProperties) StatsTruncateLengthFor(path string) int64 {
+	if p, ok := w.columnProps[path]; ok {
+		return p.StatsTruncateLength
+	}
+	return w.defColumnProps.StatsTruncateLength
+}
+
+// StatsTruncateLengthPath is the same as StatsTruncateLengthFor but takes a ColumnPath.
+func (w *WriterProperties) StatsTruncateLengthPath(path ColumnPath) int64 {
+	return w.StatsTruncateLengthFor(path.String())
+}
+
+// ColumnIndexTruncateLength returns the default byte length limit for truncated
+// BYTE_ARRAY column index bounds (0 means disabled).
+func (w *WriterProperties) ColumnIndexTruncateLength() int64 {
+	return w.defColumnProps.ColumnIndexTruncateLength
+}
+
+// ColumnIndexTruncateLengthFor returns the column index truncation byte length
+// for the given column path (0 means disabled).
+func (w *WriterProperties) ColumnIndexTruncateLengthFor(path string) int64 {
+	if p, ok := w.columnProps[path]; ok {
+		return p.ColumnIndexTruncateLength
+	}
+	return w.defColumnProps.ColumnIndexTruncateLength
+}
+
+// ColumnIndexTruncateLengthPath is the same as ColumnIndexTruncateLengthFor but
+// takes a ColumnPath.
+func (w *WriterProperties) ColumnIndexTruncateLengthPath(path ColumnPath) int64 {
+	return w.ColumnIndexTruncateLengthFor(path.String())
 }
 
 // ColumnChunkBoundsObserver returns the callback configured by

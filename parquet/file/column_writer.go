@@ -482,13 +482,10 @@ func (w *columnWriter) buildDataPageV1(defLevelsRLESize, repLevelsRLESize, uncom
 		uncompressedBytes = w.uncompressedData.Bytes()
 	}
 
-	pageStats, err := w.getPageStatistics()
+	pageStats, err := w.finalizePageStatistics()
 	if err != nil {
 		return err
 	}
-	pageStats.ApplyStatSizeLimits(int(w.props.MaxStatsSizeFor(w.descr.Path())))
-	pageStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
-	w.resetPageStatistics()
 
 	var data []byte
 	if w.pager.HasCompressor() {
@@ -563,13 +560,10 @@ func (w *columnWriter) buildDataPageV2(defLevelsRLESize, repLevelsRLESize, uncom
 		}
 	}
 
-	pageStats, err := w.getPageStatistics()
+	pageStats, err := w.finalizePageStatistics()
 	if err != nil {
 		return err
 	}
-	pageStats.ApplyStatSizeLimits(int(w.props.MaxStatsSizeFor(w.descr.Path())))
-	pageStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
-	w.resetPageStatistics()
 
 	numValues := int32(w.numBufferedValues)
 	numRows := int32(w.numBufferedRows)
@@ -825,6 +819,40 @@ func (w *columnWriter) maybeCalculateValidityBits(defLevels []int16, batchSize i
 	return
 }
 
+func (w *columnWriter) hasColumnIndex() bool {
+	if p, ok := w.pager.(pageIndexState); ok {
+		return p.hasColumnIndexBuilder()
+	}
+	return w.props.PageIndexEnabledFor(w.descr.Path())
+}
+
+func clampInt64ToInt(n int64) int {
+	if n <= 0 {
+		return 0
+	}
+	if n > int64(math.MaxInt) {
+		return math.MaxInt
+	}
+	return int(n)
+}
+
+func (w *columnWriter) finalizePageStatistics() (metadata.EncodedStatistics, error) {
+	pageStats, err := w.getPageStatistics()
+	if err != nil {
+		return pageStats, err
+	}
+	path := w.descr.Path()
+	truncateLen := w.props.StatsTruncateLengthFor(path)
+	if w.hasColumnIndex() {
+		truncateLen = w.props.ColumnIndexTruncateLengthFor(path)
+	}
+	pageStats.Truncate(w.descr, clampInt64ToInt(truncateLen))
+	pageStats.ApplyStatSizeLimits(clampInt64ToInt(w.props.MaxStatsSizeFor(path)))
+	pageStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
+	w.resetPageStatistics()
+	return pageStats, nil
+}
+
 func (w *columnWriter) getPageStatistics() (enc metadata.EncodedStatistics, err error) {
 	if w.pageStatistics != nil {
 		enc, err = w.pageStatistics.Encode()
@@ -905,7 +933,9 @@ func (w *columnWriter) Close() (err error) {
 				Max:      chunkStats.Max,
 			})
 		}
-		chunkStats.ApplyStatSizeLimits(int(w.props.MaxStatsSizeFor(w.descr.Path())))
+		path := w.descr.Path()
+		chunkStats.Truncate(w.descr, clampInt64ToInt(w.props.StatsTruncateLengthFor(path)))
+		chunkStats.ApplyStatSizeLimits(clampInt64ToInt(w.props.MaxStatsSizeFor(path)))
 		chunkStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
 
 		if w.rowsWritten > 0 && chunkStats.IsSet() {

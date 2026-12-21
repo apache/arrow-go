@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -52,15 +53,19 @@ type StatProvider interface {
 // EncodedStatistics are raw statistics with encoded values that will be written
 // to the parquet file, or was read from the parquet file.
 type EncodedStatistics struct {
-	HasMax           bool
-	Max              []byte
-	HasMin           bool
-	Min              []byte
-	Signed           bool
-	HasNullCount     bool
-	NullCount        int64
-	HasDistinctCount bool
-	DistinctCount    int64
+	HasMax             bool
+	Max                []byte
+	HasMin             bool
+	Min                []byte
+	Signed             bool
+	HasNullCount       bool
+	NullCount          int64
+	HasDistinctCount   bool
+	DistinctCount      int64
+	HasIsMinValueExact bool
+	IsMinValueExact    bool
+	HasIsMaxValueExact bool
+	IsMaxValueExact    bool
 
 	AllNullValue bool
 }
@@ -83,10 +88,14 @@ func (e *EncodedStatistics) ApplyStatSizeLimits(length int) {
 	if len(e.Max) > length {
 		e.HasMax = false
 		e.Max = nil
+		e.HasIsMaxValueExact = false
+		e.IsMaxValueExact = false
 	}
 	if len(e.Min) > length {
 		e.HasMin = false
 		e.Min = nil
+		e.HasIsMinValueExact = false
+		e.IsMinValueExact = false
 	}
 }
 
@@ -123,6 +132,148 @@ func (e *EncodedStatistics) SetDistinctCount(val int64) *EncodedStatistics {
 	return e
 }
 
+// SetIsMinValueExact sets IsMinValueExact to exact and marks HasIsMinValueExact true.
+func (e *EncodedStatistics) SetIsMinValueExact(exact bool) *EncodedStatistics {
+	e.IsMinValueExact = exact
+	e.HasIsMinValueExact = true
+	return e
+}
+
+// SetIsMaxValueExact sets IsMaxValueExact to exact and marks HasIsMaxValueExact true.
+func (e *EncodedStatistics) SetIsMaxValueExact(exact bool) *EncodedStatistics {
+	e.IsMaxValueExact = exact
+	e.HasIsMaxValueExact = true
+	return e
+}
+
+// Truncate shortens Min and Max values that exceed maxBytes for eligible
+// unsigned-order BYTE_ARRAY columns: STRING/ENUM columns are truncated on valid
+// UTF-8 rune boundaries, and untyped BYTE_ARRAY columns are truncated as raw
+// bytes. Structured logical types whose validity would be broken by prefix
+// truncation (such as JSON and BSON) and all other physical/sort types are left
+// unchanged. When a bound is truncated, its corresponding IsMinValueExact or
+// IsMaxValueExact flag is set to false. Bounds that cannot be shortened within
+// maxBytes (such as all-0xFF raw binary max or invalid UTF-8) are left unchanged.
+func (e *EncodedStatistics) Truncate(descr *schema.Column, maxBytes int) {
+	if maxBytes <= 0 {
+		return
+	}
+	mode := byteArrayTruncateMode(descr)
+	if mode == truncateNone {
+		return
+	}
+
+	if e.HasMin && len(e.Min) > maxBytes {
+		if mode == truncateUTF8 {
+			if trunc, ok := truncateMinUTF8(e.Min, maxBytes); ok {
+				e.Min = trunc
+				e.SetIsMinValueExact(false)
+			}
+		} else {
+			e.Min = bytes.Clone(e.Min[:maxBytes])
+			e.SetIsMinValueExact(false)
+		}
+	}
+	if e.HasMax && len(e.Max) > maxBytes {
+		var (
+			trunc []byte
+			ok    bool
+		)
+		if mode == truncateUTF8 {
+			trunc, ok = truncateMaxUTF8(e.Max, maxBytes)
+		} else {
+			trunc, ok = truncateMaxBinary(e.Max, maxBytes)
+		}
+		if ok {
+			e.Max = trunc
+			e.SetIsMaxValueExact(false)
+		}
+	}
+}
+
+type truncateMode uint8
+
+const (
+	truncateNone truncateMode = iota
+	truncateBinary
+	truncateUTF8
+)
+
+func byteArrayTruncateMode(descr *schema.Column) truncateMode {
+	if descr == nil || descr.PhysicalType() != parquet.Types.ByteArray || descr.SortOrder() != schema.SortUNSIGNED {
+		return truncateNone
+	}
+	switch descr.LogicalType().(type) {
+	case schema.StringLogicalType, *schema.StringLogicalType,
+		schema.EnumLogicalType, *schema.EnumLogicalType:
+		return truncateUTF8
+	case nil, schema.NoLogicalType, *schema.NoLogicalType:
+		switch descr.ConvertedType() {
+		case schema.ConvertedTypes.UTF8, schema.ConvertedTypes.Enum:
+			return truncateUTF8
+		case schema.ConvertedTypes.None, schema.ConvertedTypes.NA:
+			return truncateBinary
+		}
+	}
+	return truncateNone
+}
+
+func truncateMaxBinary(b []byte, maxBytes int) ([]byte, bool) {
+	for i := maxBytes - 1; i >= 0; i-- {
+		if b[i] < 0xFF {
+			out := bytes.Clone(b[:i+1])
+			out[i]++
+			return out, true
+		}
+	}
+	return b, false
+}
+
+func utf8PrefixCut(b []byte, maxBytes int) (int, bool) {
+	if !utf8.Valid(b) {
+		return 0, false
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(b[cut]) {
+		cut--
+	}
+	return cut, cut > 0
+}
+
+func truncateMinUTF8(b []byte, maxBytes int) ([]byte, bool) {
+	cut, ok := utf8PrefixCut(b, maxBytes)
+	if !ok {
+		return b, false
+	}
+	return bytes.Clone(b[:cut]), true
+}
+
+func truncateMaxUTF8(b []byte, maxBytes int) ([]byte, bool) {
+	cut, ok := utf8PrefixCut(b, maxBytes)
+	if !ok {
+		return b, false
+	}
+	for pos := cut; pos > 0; {
+		r, size := utf8.DecodeLastRune(b[:pos])
+		off := pos - size
+		next := r + 1
+		if next >= 0xD800 && next <= 0xDFFF {
+			next = 0xE000
+		}
+		if next <= utf8.MaxRune {
+			nextLen := utf8.RuneLen(next)
+			if off+nextLen <= maxBytes {
+				out := make([]byte, off+nextLen)
+				copy(out, b[:off])
+				utf8.EncodeRune(out[off:], next)
+				return out, true
+			}
+		}
+		pos = off
+	}
+	return b, false
+}
+
 func (e *EncodedStatistics) ToThrift() (stats *format.Statistics) {
 	stats = format.NewStatistics()
 	if e.HasMin {
@@ -131,12 +282,20 @@ func (e *EncodedStatistics) ToThrift() (stats *format.Statistics) {
 		if e.Signed {
 			stats.Min = e.Min
 		}
+		if e.HasIsMinValueExact {
+			v := e.IsMinValueExact
+			stats.IsMinValueExact = &v
+		}
 	}
 	if e.HasMax {
 		stats.MaxValue = e.Max
 		// if sort order is SIGNED then old max value must be set to
 		if e.Signed {
 			stats.Max = e.Max
+		}
+		if e.HasIsMaxValueExact {
+			v := e.IsMaxValueExact
+			stats.IsMaxValueExact = &v
 		}
 	}
 	if e.HasNullCount {
@@ -237,10 +396,64 @@ func (s *statistics) NumValues() int64       { return s.nvalues }
 func (s *statistics) Reset() {
 	s.stats.NullCount = 0
 	s.stats.DistinctCount = 0
+	s.stats.HasIsMinValueExact = false
+	s.stats.IsMinValueExact = false
+	s.stats.HasIsMaxValueExact = false
+	s.stats.IsMaxValueExact = false
 	s.nvalues = 0
 	s.hasMinMax = false
 	s.hasDistinctCount = false
 	s.hasNullCount = false
+}
+
+type exactStatProvider interface {
+	IsSetIsMinValueExact() bool
+	GetIsMinValueExact() bool
+	IsSetIsMaxValueExact() bool
+	GetIsMaxValueExact() bool
+}
+
+func (s *statistics) setExactness(encoded StatProvider) {
+	ep, ok := encoded.(exactStatProvider)
+	if !ok {
+		return
+	}
+	if encoded.IsSetMin() && ep.IsSetIsMinValueExact() {
+		s.stats.SetIsMinValueExact(ep.GetIsMinValueExact())
+	}
+	if encoded.IsSetMax() && ep.IsSetIsMaxValueExact() {
+		s.stats.SetIsMaxValueExact(ep.GetIsMaxValueExact())
+	}
+}
+
+// mergeExactness reconciles min/max exactness flags when merging rhs into s.
+// minCmp < 0 means rhs.min < s.min (rhs replaces s.min); maxCmp > 0 means
+// rhs.max > s.max (rhs replaces s.max); 0 means equal bounds.
+func (s *statistics) mergeExactness(rhs *statistics, minCmp, maxCmp int) {
+	mergeExactFlag(&s.stats.HasIsMinValueExact, &s.stats.IsMinValueExact,
+		rhs.stats.HasIsMinValueExact, rhs.stats.IsMinValueExact, minCmp)
+	mergeExactFlag(&s.stats.HasIsMaxValueExact, &s.stats.IsMaxValueExact,
+		rhs.stats.HasIsMaxValueExact, rhs.stats.IsMaxValueExact, -maxCmp)
+}
+
+func mergeExactFlag(dstHas, dstExact *bool, srcHas, srcExact bool, cmp int) {
+	switch {
+	case cmp < 0:
+		*dstHas = srcHas
+		*dstExact = srcExact
+	case cmp == 0:
+		switch {
+		case (*dstHas && *dstExact) || (srcHas && srcExact):
+			*dstHas = true
+			*dstExact = true
+		case (*dstHas && !*dstExact) || (srcHas && !srcExact):
+			*dstHas = true
+			*dstExact = false
+		default:
+			*dstHas = false
+			*dstExact = false
+		}
+	}
 }
 
 // base merge function for base non-typed stat object so we don't have to

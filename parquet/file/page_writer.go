@@ -147,6 +147,14 @@ func newPageWriter(sink utils.WriterTell, codec compress.Compression, compressio
 	return createSerializedPageWriter(sink, codec, compressionLevel, metadata, rowGroupOrdinal, columnChunkOrdinal, mem, metaEncryptor, dataEncryptor, zstd)
 }
 
+type pageIndexState interface {
+	hasColumnIndexBuilder() bool
+}
+
+func (pw *serializedPageWriter) hasColumnIndexBuilder() bool {
+	return pw.columnIndexBuilder != nil
+}
+
 func (pw *serializedPageWriter) SetIndexBuilders(colIdxBldr metadata.ColumnIndexBuilder, offsetIdxBldr *metadata.OffsetIndexBuilder) {
 	pw.columnIndexBuilder = colIdxBldr
 	pw.offsetIndexBuilder = offsetIdxBldr
@@ -499,6 +507,10 @@ func newBufferedPageWriter(sink utils.WriterTell, codec compress.Compression, co
 	}
 	wr.pager = pager.(*serializedPageWriter)
 	return wr, nil
+}
+
+func (bw *bufferedPageWriter) hasColumnIndexBuilder() bool {
+	return bw.pager.hasColumnIndexBuilder()
 }
 
 func (bw *bufferedPageWriter) SetIndexBuilders(colIdxBldr metadata.ColumnIndexBuilder, offsetIdxBldr *metadata.OffsetIndexBuilder) {
