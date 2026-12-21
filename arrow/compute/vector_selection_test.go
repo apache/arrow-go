@@ -2459,7 +2459,9 @@ func TestFilterKernels(t *testing.T) {
 	}
 	for _, dt := range []arrow.DataType{
 		&arrow.Decimal32Type{Precision: 3, Scale: 2},
+		&arrow.Decimal32Type{Precision: 9, Scale: 2},
 		&arrow.Decimal64Type{Precision: 3, Scale: 2},
+		&arrow.Decimal64Type{Precision: 18, Scale: 2},
 		&arrow.Decimal128Type{Precision: 3, Scale: 2},
 		&arrow.Decimal256Type{Precision: 3, Scale: 2},
 	} {
