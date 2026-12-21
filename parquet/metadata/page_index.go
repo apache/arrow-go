@@ -599,6 +599,13 @@ type cachedReadRange struct {
 
 // PageIndexReader is a read-only object for retrieving the Column and Offset indexes
 // for a particular parquet file.
+//
+// For unencrypted files, PageIndexReader caches parsed ColumnIndex and OffsetIndex
+// values by default across RowGroup calls, bounded by the file's page indexes.
+// Callers must not mutate returned ColumnIndex or OffsetIndex values or slices
+// returned by their accessors. When Cache is nil, cached entries are released per
+// row group with WillNotNeed or once the reader and its RowGroupPageIndexReader
+// instances are discarded; file.Reader.Close does not clear them.
 type PageIndexReader struct {
 	Input        parquet.ReaderAtSeeker
 	FileMetadata *FileMetaData
@@ -606,9 +613,7 @@ type PageIndexReader struct {
 	Decryptor    encryption.FileDecryptor
 	// Cache optionally stores parsed unencrypted page indexes for reuse across
 	// Reader opens of the same immutable Parquet file. Callers must use a fresh
-	// cache if the underlying file contents change. When nil, parsed unencrypted
-	// page indexes are cached locally on this PageIndexReader until evicted with
-	// WillNotNeed or the reader is discarded.
+	// cache if the underlying file contents change.
 	Cache *PageIndexCache
 
 	mu sync.RWMutex
