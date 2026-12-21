@@ -778,3 +778,75 @@ func TestTimestampWithOffsetBuilderUnmarshalJSONObject(t *testing.T) {
 		})
 	}
 }
+
+func TestTimestampWithOffsetValueOffsets(t *testing.T) {
+	offsets := []int{0, 1, -1, 30, -30, 60, -300, 330, 345, -480, 840, -720, 1440, -1440, 1441, -1441, 32767, -32768}
+	units := []arrow.TimeUnit{arrow.Second, arrow.Millisecond, arrow.Microsecond, arrow.Nanosecond}
+	base := time.Date(2025, 3, 15, 12, 34, 56, 123456789, time.UTC)
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	for _, unit := range units {
+		t.Run(unit.String(), func(t *testing.T) {
+			b, err := extensions.NewTimestampWithOffsetBuilder(mem, unit, arrow.PrimitiveTypes.Int16)
+			require.NoError(t, err)
+			defer b.Release()
+
+			var rawOffsets []int
+			for _, off := range offsets {
+				loc := time.FixedZone("source", off*60)
+				b.Append(base.In(loc))
+				rawOffsets = append(rawOffsets, off)
+				// A second row with the same offset exercises cached zones too.
+				b.Append(base.In(loc))
+				rawOffsets = append(rawOffsets, off)
+			}
+			arr := b.NewArray().(*extensions.TimestampWithOffsetArray)
+			defer arr.Release()
+			require.NoError(t, array.ValidateFull(arr))
+
+			stamps := arr.Storage().(*array.Struct).Field(0).(*array.Timestamp)
+			values := arr.Values()
+			require.Len(t, values, len(rawOffsets))
+			for i, off := range rawOffsets {
+				sign := "+"
+				abs := off
+				if abs < 0 {
+					sign, abs = "-", -abs
+				}
+				loc := time.FixedZone(fmt.Sprintf("UTC%s%02d:%02d", sign, abs/60, abs%60), off*60)
+				want := stamps.Value(i).ToTime(unit).In(loc)
+				got := arr.Value(i)
+				require.Equal(t, want.String(), got.String(), i)
+				require.True(t, want.Equal(got), i)
+				require.Equal(t, want, values[i], i)
+				require.Equal(t, want.String(), arr.ValueStr(i), i)
+			}
+		})
+	}
+}
+
+func TestTimestampWithOffsetValueReusesCachedZoneInRange(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	// +05:30 is a half-hour offset inside the cached range (±24 h) and avoids
+	// whole-hour zone caching, so repeated reads can share a location only if
+	// the array reuses the cached zone itself.
+	loc := time.FixedZone("UTC+05:30", 330*60)
+	base := time.Date(2025, 3, 15, 12, 34, 56, 0, time.UTC)
+
+	b, err := extensions.NewTimestampWithOffsetBuilder(mem, testTimeUnit, arrow.PrimitiveTypes.Int16)
+	require.NoError(t, err)
+	defer b.Release()
+	b.Append(base.In(loc))
+	b.Append(base.In(loc))
+
+	arr := b.NewArray().(*extensions.TimestampWithOffsetArray)
+	defer arr.Release()
+
+	first, second := arr.Value(0), arr.Value(1)
+	_, offset := first.Zone()
+	require.Equal(t, 330*60, offset)
+	require.Same(t, first.Location(), second.Location())
+}
