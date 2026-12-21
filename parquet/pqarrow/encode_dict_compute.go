@@ -19,6 +19,7 @@
 package pqarrow
 
 import (
+	"bytes"
 	"context"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -29,6 +30,7 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/file"
 	"github.com/apache/arrow-go/v18/parquet/internal/debug"
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
+	"github.com/apache/arrow-go/v18/parquet/metadata"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 )
 
@@ -70,6 +72,68 @@ func convertDictionaryToDense(mem memory.Allocator, arr arrow.Array) (arrow.Arra
 	dt := arr.DataType().(*arrow.DictionaryType).ValueType
 	ctx := compute.WithAllocator(context.Background(), mem)
 	return compute.CastArray(ctx, arr, compute.SafeCastOptions(dt))
+}
+
+// For non-null signed indices up to 32 bits, compare each referenced value once without
+// materializing a second dictionary. Leave nullable batches to UniqueArray
+// since its null entry affects when the whole dictionary is used.
+func updateByteArrayDictStats(stats *metadata.ByteArrayStatistics, indices, dict arrow.Array) bool {
+	if stats.Descr().SortOrder() != schema.SortUNSIGNED || indices.NullN() != 0 || dict.NullN() != 0 {
+		return false
+	}
+	switch idx := indices.(type) {
+	case *array.Int8:
+		return updateByteArrayStatsForIndices(stats, idx.Int8Values(), dict)
+	case *array.Int16:
+		return updateByteArrayStatsForIndices(stats, idx.Int16Values(), dict)
+	case *array.Int32:
+		return updateByteArrayStatsForIndices(stats, idx.Int32Values(), dict)
+	default:
+		return false
+	}
+}
+
+func updateByteArrayStatsForIndices[T int8 | int16 | int32](stats *metadata.ByteArrayStatistics, indices []T, dict arrow.Array) bool {
+	// Bound the bitmap to roughly one byte per input row.
+	if len(indices) == 0 || dict.Len() == 0 || (dict.Len()-1)/8 >= len(indices) {
+		return false
+	}
+	var values []byte
+	var offsets []int32
+	switch d := dict.(type) {
+	case *array.String:
+		values, offsets = d.ValueBytes(), d.ValueOffsets()
+	case *array.Binary:
+		values, offsets = d.ValueBytes(), d.ValueOffsets()
+	default:
+		return false
+	}
+	if values == nil {
+		return false
+	}
+	seen := make([]uint64, (dict.Len()-1)/64+1)
+	var lo, hi []byte
+	for i, index := range indices {
+		// Widen before computing v+1 at the largest representable index.
+		v := int(index)
+		if v < 0 || v >= dict.Len() {
+			return false
+		}
+		word, mask := v>>6, uint64(1)<<(v&63)
+		if seen[word]&mask != 0 {
+			continue
+		}
+		seen[word] |= mask
+		value := values[offsets[v]-offsets[0] : offsets[v+1]-offsets[0]]
+		if i == 0 || bytes.Compare(value, lo) < 0 {
+			lo = value
+		}
+		if i == 0 || bytes.Compare(value, hi) > 0 {
+			hi = value
+		}
+	}
+	stats.SetMinMax(lo, hi)
+	return true
 }
 
 func writeDictionaryArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr arrow.Array, defLevels, repLevels []int16, maybeParentNulls bool) (err error) {
@@ -125,9 +189,12 @@ func writeDictionaryArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, lea
 		var referencedDict arrow.Array
 
 		ctx := compute.WithAllocator(context.Background(), ctx.props.mem)
+		var handled bool
 		// if dictionary is the same dictionary we already have, just use that
 		if preserved != nil && preserved == normalized {
 			referencedDict = preserved
+		} else if byteStats, ok := pageStats.(*metadata.ByteArrayStatistics); ok && updateByteArrayDictStats(byteStats, indices, normalized) {
+			handled = true
 		} else {
 			referencedIndices, err := compute.UniqueArray(ctx, indices)
 			if err != nil {
@@ -152,6 +219,9 @@ func writeDictionaryArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, lea
 
 		pageStats.IncNulls(nullCount)
 		pageStats.IncNumValues(int64(nonNullCount))
+		if handled {
+			return nil
+		}
 		return pageStats.UpdateFromArrow(referencedDict, false)
 	}
 

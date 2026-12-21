@@ -26,6 +26,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
+	"github.com/apache/arrow-go/v18/arrow/internal"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/arrow/scalar"
@@ -146,7 +147,7 @@ func (opts *DictionaryEncodeOptions) FromStructScalar(sc *scalar.Struct) error {
 
 type dictionaryEncodeAction struct {
 	nullEncoding NullEncodingBehavior
-	indices      *bufferBuilder[int32]
+	indices      *internal.BufferBuilder[int32]
 	validity     validityBuilder
 	length       int
 	nulls        int
@@ -154,7 +155,7 @@ type dictionaryEncodeAction struct {
 }
 
 func (a *dictionaryEncodeAction) Reset() error {
-	a.indices.reset()
+	a.indices.Truncate(0)
 	a.validity.reset()
 	a.length = 0
 	a.nulls = 0
@@ -163,7 +164,7 @@ func (a *dictionaryEncodeAction) Reset() error {
 }
 
 func (a *dictionaryEncodeAction) Reserve(n int) error {
-	a.indices.reserve(n)
+	a.indices.Reserve(n)
 	a.validity.Reserve(int64(n))
 	return nil
 }
@@ -179,7 +180,7 @@ func (a *dictionaryEncodeAction) appendIndex(idx int, valid bool) {
 		return
 	}
 
-	a.indices.unsafeAppend(int32(idx))
+	a.indices.UnsafeAppend(int32(idx))
 	a.validity.UnsafeAppend(valid)
 	a.length++
 	if !valid {
@@ -195,9 +196,9 @@ func (a *dictionaryEncodeAction) Flush(out *exec.ExecResult) error {
 	out.Len = int64(a.length)
 	out.Nulls = int64(a.nulls)
 	if a.length != 0 {
-		out.Buffers[1].WrapBuffer(a.indices.finish())
+		out.Buffers[1].WrapBuffer(a.indices.Finish())
 	} else {
-		a.indices.finish().Release()
+		a.indices.Finish().Release()
 	}
 
 	validity := a.validity.Finish()
@@ -947,7 +948,7 @@ func initDictionaryEncode(_ arrow.DataType, options any, mem memory.Allocator) (
 
 	return &dictionaryEncodeAction{
 		nullEncoding: opts.NullEncoding,
-		indices:      newBufferBuilder[int32](mem),
+		indices:      internal.NewBufferBuilder[int32](mem),
 		validity:     validityBuilder{mem: mem},
 	}, nil
 }

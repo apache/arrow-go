@@ -923,3 +923,167 @@ func TestCustomCodecV2NormalizesIntoDataPageBuffer(t *testing.T) {
 	require.True(t, spr.Next())
 	require.Equal(t, pg.body, spr.Page().Data())
 }
+
+type trackingBufferedReader struct {
+	parquet.BufferedReader
+	released int
+}
+
+func (t *trackingBufferedReader) Release() { t.released++ }
+
+func TestPageReaderStreamOwnershipAndSeekAfterClose(t *testing.T) {
+	// Owned stream is released once on Close, Close is idempotent, and SeekToPageWithRow fails.
+	owned := &trackingBufferedReader{BufferedReader: utils.NewByteReader(nil)}
+	p := &serializedPageReader{r: owned, ownsStream: true, nrows: 2}
+	require.NoError(t, p.Close())
+	require.Equal(t, 1, owned.released)
+	require.Nil(t, p.r)
+	require.NoError(t, p.Close())
+	require.Equal(t, 1, owned.released)
+	require.ErrorIs(t, p.SeekToPageWithRow(0), errPageReaderClosed)
+
+	// Caller-provided stream passed to NewPageReader is NOT released on Close.
+	caller := &trackingBufferedReader{BufferedReader: utils.NewByteReader(nil)}
+	pr, err := NewPageReader(caller, 2, compress.Codecs.Uncompressed, memory.DefaultAllocator, nil)
+	require.NoError(t, err)
+	require.NoError(t, pr.Close())
+	require.Zero(t, caller.released)
+
+	// Reset releases an owned stream and leaves a caller-provided replacement unowned.
+	owned2 := &trackingBufferedReader{BufferedReader: utils.NewByteReader(nil)}
+	p2 := &serializedPageReader{r: owned2, ownsStream: true, nrows: 2}
+	caller2 := &trackingBufferedReader{BufferedReader: utils.NewByteReader(nil)}
+	p2.Reset(caller2, 2, compress.Codecs.Uncompressed, nil)
+	require.Equal(t, 1, owned2.released)
+	require.NoError(t, p2.Close())
+	require.Zero(t, caller2.released)
+}
+
+func TestBufferedStreamConcurrentDictionaryZstdLookups(t *testing.T) {
+	const numRows = 2000
+	expected := make([]int32, numRows)
+	for i := range expected {
+		expected[i] = int32((i % 17) * 100)
+	}
+	raw := writeInt32Column(t, parquet.Repetitions.Required, expected, nil, nil,
+		parquet.WithCompression(compress.Codecs.Zstd),
+		parquet.WithDictionaryDefault(true),
+		parquet.WithDataPageSize(512),
+		parquet.WithPageIndexEnabled(true),
+	)
+
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			props := parquet.NewReaderProperties(memory.DefaultAllocator)
+			props.BufferedStreamEnabled = true
+			rdr, err := NewParquetReader(bytes.NewReader(raw), WithReadProps(props))
+			if err != nil {
+				t.Errorf("worker %d NewParquetReader: %v", id, err)
+				return
+			}
+			defer rdr.Close()
+
+			col, err := rdr.RowGroup(0).Column(0)
+			if err != nil {
+				t.Errorf("worker %d Column(0): %v", id, err)
+				return
+			}
+			defer col.Close()
+
+			ic := col.(*Int32ColumnChunkReader)
+			vals := make([]int32, 1)
+			for step := range 25 {
+				row := int64((id*97 + step*73) % numRows)
+				if err := ic.SeekToRow(row); err != nil {
+					t.Errorf("worker %d SeekToRow(%d): %v", id, row, err)
+					return
+				}
+				if _, read, err := ic.ReadBatch(1, vals, nil, nil); err != nil || read != 1 || vals[0] != expected[row] {
+					t.Errorf("worker %d row %d: got (%d, %d, %v), want (1, %d, nil)", id, row, read, vals[0], err, expected[row])
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+func TestBufferedStreamWithPageStreamingPartialReadCloseAndReset(t *testing.T) {
+	origThreshold := streamingThreshold
+	streamingThreshold = 64
+	t.Cleanup(func() { streamingThreshold = origThreshold })
+
+	sc := schema.NewSchema(schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
+		schema.NewByteArrayNode("val", parquet.Repetitions.Required, -1),
+	}, -1)))
+
+	var buf bytes.Buffer
+	w := NewParquetWriter(&buf, sc.Root(),
+		WithWriterProps(parquet.NewWriterProperties(
+			parquet.WithCompression(compress.Codecs.Zstd),
+			parquet.WithDictionaryDefault(false),
+		)),
+	)
+	rgw := w.AppendRowGroup()
+	cw, err := rgw.NextColumn()
+	require.NoError(t, err)
+	vals := make([]parquet.ByteArray, 64)
+	for i := range vals {
+		vals[i] = parquet.ByteArray(bytes.Repeat([]byte{byte('a' + i%26)}, 32))
+	}
+	_, err = cw.(*ByteArrayColumnChunkWriter).WriteBatch(vals, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, cw.Close())
+	require.NoError(t, rgw.Close())
+	require.NoError(t, w.Close())
+
+	props := parquet.NewReaderProperties(memory.DefaultAllocator)
+	props.BufferedStreamEnabled = true
+	props.PageStreamingEnabled = true
+
+	rdr, err := NewParquetReader(bytes.NewReader(buf.Bytes()), WithReadProps(props))
+	require.NoError(t, err)
+	defer rdr.Close()
+
+	// Partial read then Close: curPage.Release() must drain p.r before releaseStream().
+	pr, err := rdr.RowGroup(0).GetColumnPageReader(0)
+	require.NoError(t, err)
+	require.True(t, pr.Next())
+	require.NoError(t, pr.Close())
+
+	// Partial read then Reset: curPage.Release() must drain p.r before releaseStream().
+	pr2, err := rdr.RowGroup(0).GetColumnPageReader(0)
+	require.NoError(t, err)
+	require.True(t, pr2.Next())
+	pr2.Reset(utils.NewByteReader(nil), 0, compress.Codecs.Uncompressed, nil)
+	require.NoError(t, pr2.Close())
+}
+
+func TestBufferedStreamEncryptedRead(t *testing.T) {
+	const key = "0123456789012345"
+	expected := []int32{10, 20, 30, 40}
+	raw := writeInt32Column(t, parquet.Repetitions.Required, expected, nil, nil,
+		parquet.WithEncryptionProperties(parquet.NewFileEncryptionProperties(key)),
+	)
+
+	props := parquet.NewReaderProperties(memory.DefaultAllocator)
+	props.BufferedStreamEnabled = true
+	props.FileDecryptProps = parquet.NewFileDecryptionProperties(parquet.WithFooterKey(key))
+
+	rdr, err := NewParquetReader(bytes.NewReader(raw), WithReadProps(props))
+	require.NoError(t, err)
+	defer rdr.Close()
+
+	col, err := rdr.RowGroup(0).Column(0)
+	require.NoError(t, err)
+	defer col.Close()
+
+	got := make([]int32, len(expected))
+	_, read, err := col.(*Int32ColumnChunkReader).ReadBatch(int64(len(expected)), got, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, len(expected), read)
+	require.Equal(t, expected, got)
+}

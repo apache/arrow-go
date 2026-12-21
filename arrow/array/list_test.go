@@ -1089,3 +1089,127 @@ func TestListViewApproxEqualStringTrimsNulls(t *testing.T) {
 		})
 	}
 }
+
+// listBufferAllocCounter counts allocator-backed buffers, not Go heap objects.
+type listBufferAllocCounter struct {
+	memory.Allocator
+	allocations int
+}
+
+func (a *listBufferAllocCounter) Allocate(n int) []byte {
+	a.allocations++
+	return a.Allocator.Allocate(n)
+}
+
+func TestListBuildersReserveOnlyPhysicalBuffers(t *testing.T) {
+	for _, tc := range []struct {
+		dt      arrow.DataType
+		buffers int
+	}{
+		{arrow.ListOf(arrow.Null), 2}, {arrow.LargeListOf(arrow.Null), 2},
+		{arrow.ListViewOf(arrow.Null), 3}, {arrow.LargeListViewOf(arrow.Null), 3},
+	} {
+		t.Run(tc.dt.Name(), func(t *testing.T) {
+			checked := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer checked.AssertSize(t, 0)
+			mem := &listBufferAllocCounter{Allocator: checked}
+			b := array.NewBuilder(mem, tc.dt)
+			defer b.Release()
+
+			// Reserve only the parent validity buffer and its dimensions. The
+			// offset and size buffers contain no nulls of their own.
+			b.Reserve(64)
+			require.Equal(t, tc.buffers, mem.allocations)
+			b.AppendEmptyValues(64)
+			first := b.NewArray()
+			defer first.Release()
+			b.AppendNull()
+			second := b.NewArray()
+			defer second.Release()
+			require.Equal(t, 64, first.Len())
+			require.Zero(t, first.NullN())
+			require.True(t, second.IsNull(0))
+		})
+	}
+}
+
+// listSpareCapacityAllocator models a pool that returns a requested-length
+// slice of a larger block. On a move it copies only the owned bytes.
+type listSpareCapacityAllocator struct {
+	*memory.GoAllocator
+}
+
+func (a *listSpareCapacityAllocator) Allocate(size int) []byte {
+	return a.GoAllocator.Allocate(size + 1024)[:size]
+}
+
+func (a *listSpareCapacityAllocator) Reallocate(size int, old []byte) []byte {
+	buf := a.Allocate(size)
+	copy(buf, old)
+	return buf
+}
+
+func TestListBuildersWithSpareAllocatorCapacity(t *testing.T) {
+	for _, dt := range []arrow.DataType{
+		arrow.ListOf(arrow.Null), arrow.LargeListOf(arrow.Null),
+		arrow.ListViewOf(arrow.Null), arrow.LargeListViewOf(arrow.Null),
+	} {
+		t.Run(dt.Name(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(&listSpareCapacityAllocator{memory.NewGoAllocator()})
+			defer mem.AssertSize(t, 0)
+			b := array.NewBuilder(mem, dt).(array.VarLenListLikeBuilder)
+			defer b.Release()
+
+			const rows = 96
+			for range rows {
+				b.AppendWithSize(true, 1)
+				b.ValueBuilder().AppendNull()
+			}
+			arr := b.NewArray().(array.ListLike)
+			defer arr.Release()
+
+			require.NoError(t, arr.(interface{ ValidateFull() error }).ValidateFull())
+			require.Equal(t, rows, arr.Len())
+			for i := range arr.Len() {
+				start, end := arr.ValueOffsets(i)
+				require.Equal(t, int64(i), start)
+				require.Equal(t, int64(i+1), end)
+			}
+		})
+	}
+}
+
+func TestListBuildersResizeShrinksDimensionBuffers(t *testing.T) {
+	for _, dt := range []arrow.DataType{
+		arrow.ListOf(arrow.Null), arrow.LargeListOf(arrow.Null),
+		arrow.ListViewOf(arrow.Null), arrow.LargeListViewOf(arrow.Null),
+	} {
+		t.Run(dt.Name(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+			b := array.NewBuilder(mem, dt)
+			defer b.Release()
+
+			b.Reserve(4096)
+			b.AppendEmptyValue()
+			b.AppendNull()
+			b.AppendEmptyValues(64)
+			before := mem.CurrentAlloc()
+
+			b.Resize(64)
+			// Only the parent bitmap and dimension buffers are allocated;
+			// trimming the bitmap alone cannot drop usage below this bound.
+			require.Less(t, mem.CurrentAlloc(), before/4)
+			require.Equal(t, 64, b.Len())
+			require.Equal(t, 1, b.NullN())
+
+			b.AppendEmptyValue()
+			arr := b.NewArray().(array.ListLike)
+			defer arr.Release()
+			require.NoError(t, arr.(interface{ ValidateFull() error }).ValidateFull())
+			require.Equal(t, 65, arr.Len())
+			require.True(t, arr.IsNull(1))
+			require.True(t, arr.IsValid(64))
+		})
+	}
+}

@@ -169,15 +169,7 @@ func (a *String) ValueAsAny(i int) any {
 }
 
 func (a *String) MarshalJSON() ([]byte, error) {
-	vals := make([]interface{}, a.Len())
-	for i := 0; i < a.Len(); i++ {
-		if a.IsValid(i) {
-			vals[i] = a.Value(i)
-		} else {
-			vals[i] = nil
-		}
-	}
-	return json.Marshal(vals)
+	return appendJSONArray(nil, a)
 }
 
 // Validate performs a basic, O(1) consistency check on the array data.
@@ -395,11 +387,7 @@ func (a *LargeString) ValueAsAny(i int) any {
 }
 
 func (a *LargeString) MarshalJSON() ([]byte, error) {
-	vals := make([]interface{}, a.Len())
-	for i := 0; i < a.Len(); i++ {
-		vals[i] = a.GetOneForMarshal(i)
-	}
-	return json.Marshal(vals)
+	return appendJSONArray(nil, a)
 }
 
 // Validate performs a basic, O(1) consistency check on the array data.
@@ -597,11 +585,7 @@ func (a *StringView) ValueAsAny(i int) any {
 }
 
 func (a *StringView) MarshalJSON() ([]byte, error) {
-	vals := make([]interface{}, a.Len())
-	for i := 0; i < a.Len(); i++ {
-		vals[i] = a.GetOneForMarshal(i)
-	}
-	return json.Marshal(vals)
+	return appendJSONArray(nil, a)
 }
 
 func arrayEqualStringView(left, right *StringView) bool {

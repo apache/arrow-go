@@ -54,6 +54,7 @@ type Reader struct {
 	props             *parquet.ReaderProperties
 	metadata          *metadata.FileMetaData
 	fileDecryptor     encryption.FileDecryptor
+	pageIndexCache    *metadata.PageIndexCache
 	pageIndexReader   *metadata.PageIndexReader
 	bloomFilterReader *metadata.BloomFilterReader
 	sourceSize        int64
@@ -79,6 +80,20 @@ func WithReadProps(props *parquet.ReaderProperties) ReadOption {
 func WithMetadata(m *metadata.FileMetaData) ReadOption {
 	return func(r *Reader) {
 		r.metadata = m
+	}
+}
+
+// WithPageIndexCache attaches a PageIndexCache to reuse parsed unencrypted
+// ColumnIndex and OffsetIndex values across Reader opens of the same immutable
+// Parquet file. Callers must use a fresh cache if the underlying file contents
+// change.
+//
+// The cache is safe for concurrent use across readers of the same file.
+// Encrypted page indexes bypass the cache. Callers must not mutate returned
+// ColumnIndex or OffsetIndex values.
+func WithPageIndexCache(cache *metadata.PageIndexCache) ReadOption {
+	return func(r *Reader) {
+		r.pageIndexCache = cache
 	}
 }
 
@@ -161,6 +176,7 @@ func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, er
 		Props:        f.props,
 		FileMetadata: f.metadata,
 		Decryptor:    f.fileDecryptor,
+		Cache:        f.pageIndexCache,
 	}
 
 	return f, nil

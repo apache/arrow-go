@@ -130,9 +130,16 @@ func (r *ReaderProperties) GetMaxUncompressedPageSize() int64 {
 //
 // If BufferedStreamEnabled is true, it creates an io.SectionReader, otherwise it will read the entire section
 // into a buffer in memory and return a bytes.NewReader for that buffer.
+// When BufferedStreamEnabled is true and the stream is unencrypted, the returned BufferedReader may implement
+// Release() to return its pooled buffer once the caller is done; NewPageReader and Reset do not take ownership of caller-supplied streams.
 func (r *ReaderProperties) GetStream(source io.ReaderAt, start, nbytes int64) (BufferedReader, error) {
 	if r.BufferedStreamEnabled {
-		return utils.NewBufferedReader(io.NewSectionReader(source, start, nbytes), int(min(r.BufferSize, nbytes))), nil
+		sr := io.NewSectionReader(source, start, nbytes)
+		bufSz := int(min(r.BufferSize, nbytes))
+		if r.FileDecryptProps == nil {
+			return utils.GetBufferedReader(sr, bufSz), nil
+		}
+		return utils.NewBufferedReader(sr, bufSz), nil
 	}
 
 	data := make([]byte, nbytes)

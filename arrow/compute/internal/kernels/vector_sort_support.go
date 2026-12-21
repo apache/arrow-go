@@ -117,21 +117,21 @@ func compareBoolOrdered(order SortOrder, vi, vj bool) int {
 	return c
 }
 
-func compareFloatNaNs(order SortOrder, viNaN, vjNaN bool) (int, bool) {
+func compareFloatNaNs(nullPlacement NullPlacement, viNaN, vjNaN bool) (int, bool) {
 	if viNaN && vjNaN {
 		return 0, true
 	}
 	if viNaN {
-		if order == Ascending {
-			return 1, true
-		}
-		return -1, true
-	}
-	if vjNaN {
-		if order == Ascending {
+		if nullPlacement == NullsAtStart {
 			return -1, true
 		}
 		return 1, true
+	}
+	if vjNaN {
+		if nullPlacement == NullsAtStart {
+			return 1, true
+		}
+		return -1, true
 	}
 	return 0, false
 }

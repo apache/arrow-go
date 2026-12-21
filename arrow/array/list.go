@@ -20,10 +20,12 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
+	"github.com/apache/arrow-go/v18/arrow/internal"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/json"
@@ -121,20 +123,7 @@ func (a *List) Validate() error     { return validateListArray(a, false) }
 func (a *List) ValidateFull() error { return validateListArray(a, true) }
 
 func (a *List) MarshalJSON() ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-
-	buf.WriteByte('[')
-	for i := 0; i < a.Len(); i++ {
-		if i != 0 {
-			buf.WriteByte(',')
-		}
-		if err := enc.Encode(a.GetOneForMarshal(i)); err != nil {
-			return nil, err
-		}
-	}
-	buf.WriteByte(']')
-	return buf.Bytes(), nil
+	return appendJSONArray(nil, a)
 }
 
 func arrayEqualList(left, right *List) bool {
@@ -246,20 +235,7 @@ func (a *LargeList) Validate() error     { return validateLargeListArray(a, fals
 func (a *LargeList) ValidateFull() error { return validateLargeListArray(a, true) }
 
 func (a *LargeList) MarshalJSON() ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-
-	buf.WriteByte('[')
-	for i := 0; i < a.Len(); i++ {
-		if i != 0 {
-			buf.WriteByte(',')
-		}
-		if err := enc.Encode(a.GetOneForMarshal(i)); err != nil {
-			return nil, err
-		}
-	}
-	buf.WriteByte(']')
-	return buf.Bytes(), nil
+	return appendJSONArray(nil, a)
 }
 
 func arrayEqualLargeList(left, right *LargeList) bool {
@@ -289,15 +265,14 @@ func (a *LargeList) Release() {
 	a.values.Release()
 }
 
-type baseListBuilder struct {
+type baseListBuilder[T int32 | int64] struct {
 	builder
 
 	values  Builder // value builder for the list's elements.
-	offsets Builder
+	offsets *internal.BufferBuilder[T]
 
 	// actual list type
-	dt              arrow.DataType
-	appendOffsetVal func(int)
+	dt arrow.DataType
 }
 
 type ListLikeBuilder interface {
@@ -312,18 +287,18 @@ type VarLenListLikeBuilder interface {
 }
 
 type ListBuilder struct {
-	baseListBuilder
+	baseListBuilder[int32]
 }
 
 type LargeListBuilder struct {
-	baseListBuilder
+	baseListBuilder[int64]
 }
 
-func checkListOffsetInt32(o int) int32 {
-	if o < 0 || o > math.MaxInt32 {
+func checkedListOffset[T int32 | int64](o int) T {
+	if o < 0 || int(T(o)) != o {
 		panic("arrow/array: list offset overflow")
 	}
-	return int32(o)
+	return T(o)
 }
 
 func checkListViewDimensionsInt32(offset, size int) {
@@ -341,14 +316,12 @@ func checkListViewDimensionsInt32(offset, size int) {
 // NewListBuilder returns a builder, using the provided memory allocator.
 // The created list builder will create a list whose elements will be of type etype.
 func NewListBuilder(mem memory.Allocator, etype arrow.DataType) *ListBuilder {
-	offsetBldr := NewInt32Builder(mem)
 	lb := &ListBuilder{
-		baseListBuilder{
-			builder:         builder{mem: mem},
-			values:          NewBuilder(mem, etype),
-			offsets:         offsetBldr,
-			dt:              arrow.ListOf(etype),
-			appendOffsetVal: func(o int) { offsetBldr.Append(checkListOffsetInt32(o)) },
+		baseListBuilder[int32]{
+			builder: builder{mem: mem},
+			values:  NewBuilder(mem, etype),
+			offsets: internal.NewBufferBuilder[int32](mem),
+			dt:      arrow.ListOf(etype),
 		},
 	}
 	lb.refCount.Add(1)
@@ -358,21 +331,19 @@ func NewListBuilder(mem memory.Allocator, etype arrow.DataType) *ListBuilder {
 // NewListBuilderWithField takes a field to use for the child rather than just
 // a datatype to allow for more customization.
 func NewListBuilderWithField(mem memory.Allocator, field arrow.Field) *ListBuilder {
-	offsetBldr := NewInt32Builder(mem)
 	lb := &ListBuilder{
-		baseListBuilder{
-			builder:         builder{mem: mem},
-			values:          NewBuilder(mem, field.Type),
-			offsets:         offsetBldr,
-			dt:              arrow.ListOfField(field),
-			appendOffsetVal: func(o int) { offsetBldr.Append(checkListOffsetInt32(o)) },
+		baseListBuilder[int32]{
+			builder: builder{mem: mem},
+			values:  NewBuilder(mem, field.Type),
+			offsets: internal.NewBufferBuilder[int32](mem),
+			dt:      arrow.ListOfField(field),
 		},
 	}
 	lb.refCount.Add(1)
 	return lb
 }
 
-func (b *baseListBuilder) Type() arrow.DataType {
+func (b *baseListBuilder[T]) Type() arrow.DataType {
 	switch dt := b.dt.(type) {
 	case *arrow.ListType:
 		f := dt.ElemField()
@@ -389,14 +360,12 @@ func (b *baseListBuilder) Type() arrow.DataType {
 // NewLargeListBuilder returns a builder, using the provided memory allocator.
 // The created list builder will create a list whose elements will be of type etype.
 func NewLargeListBuilder(mem memory.Allocator, etype arrow.DataType) *LargeListBuilder {
-	offsetBldr := NewInt64Builder(mem)
 	llb := &LargeListBuilder{
-		baseListBuilder{
-			builder:         builder{mem: mem},
-			values:          NewBuilder(mem, etype),
-			offsets:         offsetBldr,
-			dt:              arrow.LargeListOf(etype),
-			appendOffsetVal: func(o int) { offsetBldr.Append(int64(o)) },
+		baseListBuilder[int64]{
+			builder: builder{mem: mem},
+			values:  NewBuilder(mem, etype),
+			offsets: internal.NewBufferBuilder[int64](mem),
+			dt:      arrow.LargeListOf(etype),
 		},
 	}
 	llb.refCount.Add(1)
@@ -406,14 +375,12 @@ func NewLargeListBuilder(mem memory.Allocator, etype arrow.DataType) *LargeListB
 // NewLargeListBuilderWithField takes a field rather than just an element type
 // to allow for more customization of the final type of the LargeList Array
 func NewLargeListBuilderWithField(mem memory.Allocator, field arrow.Field) *LargeListBuilder {
-	offsetBldr := NewInt64Builder(mem)
 	llb := &LargeListBuilder{
-		baseListBuilder{
-			builder:         builder{mem: mem},
-			values:          NewBuilder(mem, field.Type),
-			offsets:         offsetBldr,
-			dt:              arrow.LargeListOfField(field),
-			appendOffsetVal: func(o int) { offsetBldr.Append(int64(o)) },
+		baseListBuilder[int64]{
+			builder: builder{mem: mem},
+			values:  NewBuilder(mem, field.Type),
+			offsets: internal.NewBufferBuilder[int64](mem),
+			dt:      arrow.LargeListOfField(field),
 		},
 	}
 	llb.refCount.Add(1)
@@ -422,7 +389,7 @@ func NewLargeListBuilderWithField(mem memory.Allocator, field arrow.Field) *Larg
 
 // Release decreases the reference count by 1.
 // When the reference count goes to zero, the memory is freed.
-func (b *baseListBuilder) Release() {
+func (b *baseListBuilder[T]) Release() {
 	debug.Assert(b.refCount.Load() > 0, "too many releases")
 
 	if b.refCount.Add(-1) == 0 {
@@ -435,85 +402,65 @@ func (b *baseListBuilder) Release() {
 	}
 }
 
-func (b *baseListBuilder) appendNextOffset() {
-	b.appendOffsetVal(b.values.Len())
+func (b *baseListBuilder[T]) appendNextOffset() {
+	b.offsets.UnsafeAppend(checkedListOffset[T](b.values.Len()))
 }
 
-func unsafeAppendRepeatedInt(builder Builder, value, n int) {
-	switch builder := builder.(type) {
-	case *Int32Builder:
-		val := checkListOffsetInt32(value)
-		end := builder.length + n
-		for i := builder.length; i < end; i++ {
-			builder.rawData[i] = val
-		}
-		builder.unsafeAppendBoolsToBitmap(nil, n)
-	case *Int64Builder:
-		end := builder.length + n
-		for i := builder.length; i < end; i++ {
-			builder.rawData[i] = int64(value)
-		}
-		builder.unsafeAppendBoolsToBitmap(nil, n)
-	default:
-		panic(fmt.Sprintf("arrow/array: unsupported list dimension builder %T", builder))
-	}
-}
-
-func (b *baseListBuilder) Append(v bool) {
+func (b *baseListBuilder[T]) Append(v bool) {
 	b.Reserve(1)
 	b.appendNextOffset()
 	b.unsafeAppendBoolToBitmap(v)
 }
 
-func (b *baseListBuilder) AppendWithSize(v bool, _ int) {
+func (b *baseListBuilder[T]) AppendWithSize(v bool, _ int) {
 	b.Append(v)
 }
 
-func (b *baseListBuilder) AppendNull() {
+func (b *baseListBuilder[T]) AppendNull() {
 	b.Reserve(1)
 	b.appendNextOffset()
 	b.unsafeAppendBoolToBitmap(false)
 }
 
-func (b *baseListBuilder) AppendNulls(n int) {
+func (b *baseListBuilder[T]) AppendNulls(n int) {
 	if n <= 0 {
 		return
 	}
 
 	b.Reserve(n)
-	unsafeAppendRepeatedInt(b.offsets, b.values.Len(), n)
+	b.offsets.UnsafeAppendRepeated(checkedListOffset[T](b.values.Len()), n)
 	bitutil.SetBitsTo(b.nullBitmap.Bytes(), int64(b.length), int64(n), false)
 	b.length += n
 	b.nulls += n
 }
 
-func (b *baseListBuilder) AppendEmptyValue() {
+func (b *baseListBuilder[T]) AppendEmptyValue() {
 	b.Append(true)
 }
 
-func (b *baseListBuilder) AppendEmptyValues(n int) {
+func (b *baseListBuilder[T]) AppendEmptyValues(n int) {
 	if n <= 0 {
 		return
 	}
 
 	b.Reserve(n)
-	unsafeAppendRepeatedInt(b.offsets, b.values.Len(), n)
+	b.offsets.UnsafeAppendRepeated(checkedListOffset[T](b.values.Len()), n)
 	b.unsafeAppendBoolsToBitmap(nil, n)
 }
 
 func (b *ListBuilder) AppendValues(offsets []int32, valid []bool) {
 	b.Reserve(len(valid))
-	b.offsets.(*Int32Builder).AppendValues(offsets, nil)
+	b.offsets.AppendSlice(offsets)
 	b.unsafeAppendBoolsToBitmap(valid, len(valid))
 }
 
 func (b *LargeListBuilder) AppendValues(offsets []int64, valid []bool) {
 	b.Reserve(len(valid))
-	b.offsets.(*Int64Builder).AppendValues(offsets, nil)
+	b.offsets.AppendSlice(offsets)
 	b.unsafeAppendBoolsToBitmap(valid, len(valid))
 }
 
-func (b *baseListBuilder) unsafeAppendBoolToBitmap(isValid bool) {
+func (b *baseListBuilder[T]) unsafeAppendBoolToBitmap(isValid bool) {
 	if isValid {
 		bitutil.SetBit(b.nullBitmap.Bytes(), b.length)
 	} else {
@@ -522,33 +469,36 @@ func (b *baseListBuilder) unsafeAppendBoolToBitmap(isValid bool) {
 	b.length++
 }
 
-func (b *baseListBuilder) init(capacity int) {
+func (b *baseListBuilder[T]) init(capacity int) {
 	b.builder.init(capacity)
-	b.offsets.init(capacity + 1)
+	b.offsets.Reserve(capacity + 1)
 }
 
 // Reserve ensures there is enough space for appending n elements
 // by checking the capacity and calling Resize if necessary.
-func (b *baseListBuilder) Reserve(n int) {
+func (b *baseListBuilder[T]) Reserve(n int) {
 	b.reserve(n, b.resizeHelper)
-	b.offsets.Reserve(n)
+	b.offsets.Reserve(max(n, b.capacity-b.offsets.Len()))
 }
 
 // Resize adjusts the space allocated by b to n elements. If n is greater than b.Cap(),
 // additional memory will be allocated. If n is smaller, the allocated memory may reduced.
-func (b *baseListBuilder) Resize(n int) {
+func (b *baseListBuilder[T]) Resize(n int) {
+	if n < b.length {
+		b.truncate(n)
+	}
 	b.resizeHelper(n)
-	b.offsets.Resize(n)
+	b.offsets.Resize(b.capacity + 1) // Include the terminal offset.
 }
 
-func (b *baseListBuilder) truncate(n int) {
+func (b *baseListBuilder[T]) truncate(n int) {
 	b.builder.truncate(n)
 	if b.offsets != nil {
-		b.offsets.truncate(n)
+		b.offsets.Truncate(n)
 	}
 }
 
-func (b *baseListBuilder) resizeHelper(n int) {
+func (b *baseListBuilder[T]) resizeHelper(n int) {
 	if n < minBuilderCapacity {
 		n = minBuilderCapacity
 	}
@@ -560,7 +510,7 @@ func (b *baseListBuilder) resizeHelper(n int) {
 	}
 }
 
-func (b *baseListBuilder) ValueBuilder() Builder {
+func (b *baseListBuilder[T]) ValueBuilder() Builder {
 	return b.values
 }
 
@@ -594,19 +544,16 @@ func (b *LargeListBuilder) NewLargeListArray() (a *LargeList) {
 	return
 }
 
-func (b *baseListBuilder) newData() (data *Data) {
+func (b *baseListBuilder[T]) newData() (data *Data) {
 	if b.offsets.Len() != b.length+1 {
+		b.offsets.Reserve(1)
 		b.appendNextOffset()
 	}
 	values := b.values.NewArray()
 	defer values.Release()
 
-	var offsets *memory.Buffer
-	if b.offsets != nil {
-		arr := b.offsets.NewArray()
-		defer arr.Release()
-		offsets = arr.Data().Buffers()[1]
-	}
+	offsets := b.offsets.Finish()
+	defer offsets.Release()
 
 	data = NewData(
 		b.Type(), b.length,
@@ -623,7 +570,7 @@ func (b *baseListBuilder) newData() (data *Data) {
 	return
 }
 
-func (b *baseListBuilder) AppendValueFromString(s string) error {
+func (b *baseListBuilder[T]) AppendValueFromString(s string) error {
 	if s == NullValueStr {
 		b.AppendNull()
 		return nil
@@ -632,7 +579,7 @@ func (b *baseListBuilder) AppendValueFromString(s string) error {
 	return b.UnmarshalOne(json.NewDecoder(strings.NewReader(s)))
 }
 
-func (b *baseListBuilder) UnmarshalOne(dec *json.Decoder) error {
+func (b *baseListBuilder[T]) UnmarshalOne(dec *json.Decoder) error {
 	t, err := dec.Token()
 	if err != nil {
 		return err
@@ -651,6 +598,7 @@ func (b *baseListBuilder) UnmarshalOne(dec *json.Decoder) error {
 		b.AppendNull()
 	default:
 		return &json.UnmarshalTypeError{
+			Type:   reflect.TypeFor[[]any](),
 			Value:  fmt.Sprint(t),
 			Struct: b.dt.String(),
 		}
@@ -659,7 +607,7 @@ func (b *baseListBuilder) UnmarshalOne(dec *json.Decoder) error {
 	return nil
 }
 
-func (b *baseListBuilder) Unmarshal(dec *json.Decoder) error {
+func (b *baseListBuilder[T]) Unmarshal(dec *json.Decoder) error {
 	for dec.More() {
 		if err := b.UnmarshalOne(dec); err != nil {
 			return err
@@ -668,7 +616,7 @@ func (b *baseListBuilder) Unmarshal(dec *json.Decoder) error {
 	return nil
 }
 
-func (b *baseListBuilder) UnmarshalJSON(data []byte) error {
+func (b *baseListBuilder[T]) UnmarshalJSON(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	t, err := dec.Token()
@@ -767,20 +715,7 @@ func (a *ListView) ValueAsAny(i int) any {
 }
 
 func (a *ListView) MarshalJSON() ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-
-	buf.WriteByte('[')
-	for i := 0; i < a.Len(); i++ {
-		if i != 0 {
-			buf.WriteByte(',')
-		}
-		if err := enc.Encode(a.GetOneForMarshal(i)); err != nil {
-			return nil, err
-		}
-	}
-	buf.WriteByte(']')
-	return buf.Bytes(), nil
+	return appendJSONArray(nil, a)
 }
 
 func arrayEqualListView(left, right *ListView) bool {
@@ -907,20 +842,7 @@ func (a *LargeListView) ValueAsAny(i int) any {
 }
 
 func (a *LargeListView) MarshalJSON() ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-
-	buf.WriteByte('[')
-	for i := 0; i < a.Len(); i++ {
-		if i != 0 {
-			buf.WriteByte(',')
-		}
-		if err := enc.Encode(a.GetOneForMarshal(i)); err != nil {
-			return nil, err
-		}
-	}
-	buf.WriteByte(']')
-	return buf.Bytes(), nil
+	return appendJSONArray(nil, a)
 }
 
 func arrayEqualLargeListView(left, right *LargeListView) bool {
@@ -1092,44 +1014,38 @@ func (a *LargeListView) ValidateFull() error {
 	return a.validate(true)
 }
 
-type baseListViewBuilder struct {
+type baseListViewBuilder[T int32 | int64] struct {
 	builder
 
 	values  Builder // value builder for the list-view's elements.
-	offsets Builder
-	sizes   Builder
+	offsets *internal.BufferBuilder[T]
+	sizes   *internal.BufferBuilder[T]
 
 	// actual list-view type
 	dt              arrow.DataType
 	checkDimensions func(offset, size int)
-	appendOffsetVal func(int)
-	appendSizeVal   func(int)
 }
 
 type ListViewBuilder struct {
-	baseListViewBuilder
+	baseListViewBuilder[int32]
 }
 
 type LargeListViewBuilder struct {
-	baseListViewBuilder
+	baseListViewBuilder[int64]
 }
 
 // NewListViewBuilder returns a builder, using the provided memory allocator.
 // The created list-view builder will create a list whose elements will be
 // of type etype.
 func NewListViewBuilder(mem memory.Allocator, etype arrow.DataType) *ListViewBuilder {
-	offsetBldr := NewInt32Builder(mem)
-	sizeBldr := NewInt32Builder(mem)
 	lvb := &ListViewBuilder{
-		baseListViewBuilder{
+		baseListViewBuilder[int32]{
 			builder:         builder{mem: mem},
 			values:          NewBuilder(mem, etype),
-			offsets:         offsetBldr,
-			sizes:           sizeBldr,
+			offsets:         internal.NewBufferBuilder[int32](mem),
+			sizes:           internal.NewBufferBuilder[int32](mem),
 			dt:              arrow.ListViewOf(etype),
 			checkDimensions: checkListViewDimensionsInt32,
-			appendOffsetVal: func(o int) { offsetBldr.Append(int32(o)) },
-			appendSizeVal:   func(s int) { sizeBldr.Append(int32(s)) },
 		},
 	}
 	lvb.refCount.Add(1)
@@ -1139,25 +1055,21 @@ func NewListViewBuilder(mem memory.Allocator, etype arrow.DataType) *ListViewBui
 // NewListViewBuilderWithField takes a field to use for the child rather than just
 // a datatype to allow for more customization.
 func NewListViewBuilderWithField(mem memory.Allocator, field arrow.Field) *ListViewBuilder {
-	offsetBldr := NewInt32Builder(mem)
-	sizeBldr := NewInt32Builder(mem)
 	lvb := &ListViewBuilder{
-		baseListViewBuilder{
+		baseListViewBuilder[int32]{
 			builder:         builder{mem: mem},
 			values:          NewBuilder(mem, field.Type),
-			offsets:         offsetBldr,
-			sizes:           sizeBldr,
+			offsets:         internal.NewBufferBuilder[int32](mem),
+			sizes:           internal.NewBufferBuilder[int32](mem),
 			dt:              arrow.ListViewOfField(field),
 			checkDimensions: checkListViewDimensionsInt32,
-			appendOffsetVal: func(o int) { offsetBldr.Append(int32(o)) },
-			appendSizeVal:   func(s int) { sizeBldr.Append(int32(s)) },
 		},
 	}
 	lvb.refCount.Add(1)
 	return lvb
 }
 
-func (b *baseListViewBuilder) Type() arrow.DataType {
+func (b *baseListViewBuilder[T]) Type() arrow.DataType {
 	switch dt := b.dt.(type) {
 	case *arrow.ListViewType:
 		f := dt.ElemField()
@@ -1174,17 +1086,13 @@ func (b *baseListViewBuilder) Type() arrow.DataType {
 // NewLargeListViewBuilder returns a builder, using the provided memory allocator.
 // The created list-view builder will create a list whose elements will be of type etype.
 func NewLargeListViewBuilder(mem memory.Allocator, etype arrow.DataType) *LargeListViewBuilder {
-	offsetBldr := NewInt64Builder(mem)
-	sizeBldr := NewInt64Builder(mem)
 	llvb := &LargeListViewBuilder{
-		baseListViewBuilder{
-			builder:         builder{mem: mem},
-			values:          NewBuilder(mem, etype),
-			offsets:         offsetBldr,
-			sizes:           sizeBldr,
-			dt:              arrow.LargeListViewOf(etype),
-			appendOffsetVal: func(o int) { offsetBldr.Append(int64(o)) },
-			appendSizeVal:   func(s int) { sizeBldr.Append(int64(s)) },
+		baseListViewBuilder[int64]{
+			builder: builder{mem: mem},
+			values:  NewBuilder(mem, etype),
+			offsets: internal.NewBufferBuilder[int64](mem),
+			sizes:   internal.NewBufferBuilder[int64](mem),
+			dt:      arrow.LargeListViewOf(etype),
 		},
 	}
 	llvb.refCount.Add(1)
@@ -1194,17 +1102,13 @@ func NewLargeListViewBuilder(mem memory.Allocator, etype arrow.DataType) *LargeL
 // NewLargeListViewBuilderWithField takes a field rather than just an element type
 // to allow for more customization of the final type of the LargeListView Array
 func NewLargeListViewBuilderWithField(mem memory.Allocator, field arrow.Field) *LargeListViewBuilder {
-	offsetBldr := NewInt64Builder(mem)
-	sizeBldr := NewInt64Builder(mem)
 	llvb := &LargeListViewBuilder{
-		baseListViewBuilder{
-			builder:         builder{mem: mem},
-			values:          NewBuilder(mem, field.Type),
-			offsets:         offsetBldr,
-			sizes:           sizeBldr,
-			dt:              arrow.LargeListViewOfField(field),
-			appendOffsetVal: func(o int) { offsetBldr.Append(int64(o)) },
-			appendSizeVal:   func(o int) { sizeBldr.Append(int64(o)) },
+		baseListViewBuilder[int64]{
+			builder: builder{mem: mem},
+			values:  NewBuilder(mem, field.Type),
+			offsets: internal.NewBufferBuilder[int64](mem),
+			sizes:   internal.NewBufferBuilder[int64](mem),
+			dt:      arrow.LargeListViewOfField(field),
 		},
 	}
 
@@ -1214,7 +1118,7 @@ func NewLargeListViewBuilderWithField(mem memory.Allocator, field arrow.Field) *
 
 // Release decreases the reference count by 1.
 // When the reference count goes to zero, the memory is freed.
-func (b *baseListViewBuilder) Release() {
+func (b *baseListViewBuilder[T]) Release() {
 	debug.Assert(b.refCount.Load() > 0, "too many releases")
 
 	if b.refCount.Add(-1) == 0 {
@@ -1228,21 +1132,21 @@ func (b *baseListViewBuilder) Release() {
 	}
 }
 
-func (b *baseListViewBuilder) AppendDimensions(offset int, listSize int) {
+func (b *baseListViewBuilder[T]) AppendDimensions(offset int, listSize int) {
 	if b.checkDimensions != nil {
 		b.checkDimensions(offset, listSize)
 	}
 	b.Reserve(1)
 	b.unsafeAppendBoolToBitmap(true)
-	b.appendOffsetVal(offset)
-	b.appendSizeVal(listSize)
+	b.offsets.UnsafeAppend(T(offset))
+	b.sizes.UnsafeAppend(T(listSize))
 }
 
-func (b *baseListViewBuilder) Append(v bool) {
+func (b *baseListViewBuilder[T]) Append(v bool) {
 	debug.Assert(false, "baseListViewBuilder.Append should never be called -- use AppendWithSize instead")
 }
 
-func (b *baseListViewBuilder) AppendWithSize(v bool, listSize int) {
+func (b *baseListViewBuilder[T]) AppendWithSize(v bool, listSize int) {
 	debug.Assert(v || listSize == 0, "invalid list-view should have size 0")
 	offset := b.values.Len()
 	if b.checkDimensions != nil {
@@ -1250,15 +1154,15 @@ func (b *baseListViewBuilder) AppendWithSize(v bool, listSize int) {
 	}
 	b.Reserve(1)
 	b.unsafeAppendBoolToBitmap(v)
-	b.appendOffsetVal(offset)
-	b.appendSizeVal(listSize)
+	b.offsets.UnsafeAppend(T(offset))
+	b.sizes.UnsafeAppend(T(listSize))
 }
 
-func (b *baseListViewBuilder) AppendNull() {
+func (b *baseListViewBuilder[T]) AppendNull() {
 	b.AppendWithSize(false, 0)
 }
 
-func (b *baseListViewBuilder) AppendNulls(n int) {
+func (b *baseListViewBuilder[T]) AppendNulls(n int) {
 	if n <= 0 {
 		return
 	}
@@ -1273,11 +1177,11 @@ func (b *baseListViewBuilder) AppendNulls(n int) {
 	b.unsafeAppendEmptyDimensions(n)
 }
 
-func (b *baseListViewBuilder) AppendEmptyValue() {
+func (b *baseListViewBuilder[T]) AppendEmptyValue() {
 	b.AppendWithSize(true, 0)
 }
 
-func (b *baseListViewBuilder) AppendEmptyValues(n int) {
+func (b *baseListViewBuilder[T]) AppendEmptyValues(n int) {
 	if n <= 0 {
 		return
 	}
@@ -1290,26 +1194,26 @@ func (b *baseListViewBuilder) AppendEmptyValues(n int) {
 	b.unsafeAppendEmptyDimensions(n)
 }
 
-func (b *baseListViewBuilder) unsafeAppendEmptyDimensions(n int) {
-	unsafeAppendRepeatedInt(b.offsets, b.values.Len(), n)
-	unsafeAppendRepeatedInt(b.sizes, 0, n)
+func (b *baseListViewBuilder[T]) unsafeAppendEmptyDimensions(n int) {
+	b.offsets.UnsafeAppendRepeated(checkedListOffset[T](b.values.Len()), n)
+	b.sizes.UnsafeAppendRepeated(0, n)
 }
 
 func (b *ListViewBuilder) AppendValuesWithSizes(offsets []int32, sizes []int32, valid []bool) {
 	b.Reserve(len(valid))
-	b.offsets.(*Int32Builder).AppendValues(offsets, nil)
-	b.sizes.(*Int32Builder).AppendValues(sizes, nil)
+	b.offsets.AppendSlice(offsets)
+	b.sizes.AppendSlice(sizes)
 	b.unsafeAppendBoolsToBitmap(valid, len(valid))
 }
 
 func (b *LargeListViewBuilder) AppendValuesWithSizes(offsets []int64, sizes []int64, valid []bool) {
 	b.Reserve(len(valid))
-	b.offsets.(*Int64Builder).AppendValues(offsets, nil)
-	b.sizes.(*Int64Builder).AppendValues(sizes, nil)
+	b.offsets.AppendSlice(offsets)
+	b.sizes.AppendSlice(sizes)
 	b.unsafeAppendBoolsToBitmap(valid, len(valid))
 }
 
-func (b *baseListViewBuilder) unsafeAppendBoolToBitmap(isValid bool) {
+func (b *baseListViewBuilder[T]) unsafeAppendBoolToBitmap(isValid bool) {
 	if isValid {
 		bitutil.SetBit(b.nullBitmap.Bytes(), b.length)
 	} else {
@@ -1318,35 +1222,38 @@ func (b *baseListViewBuilder) unsafeAppendBoolToBitmap(isValid bool) {
 	b.length++
 }
 
-func (b *baseListViewBuilder) init(capacity int) {
+func (b *baseListViewBuilder[T]) init(capacity int) {
 	b.builder.init(capacity)
-	b.offsets.init(capacity)
-	b.sizes.init(capacity)
+	b.offsets.Reserve(capacity)
+	b.sizes.Reserve(capacity)
 }
 
 // Reserve ensures there is enough space for appending n elements
 // by checking the capacity and calling Resize if necessary.
-func (b *baseListViewBuilder) Reserve(n int) {
+func (b *baseListViewBuilder[T]) Reserve(n int) {
 	b.reserve(n, b.resizeHelper)
-	b.offsets.Reserve(n)
-	b.sizes.Reserve(n)
+	b.offsets.Reserve(max(n, b.capacity-b.offsets.Len()))
+	b.sizes.Reserve(max(n, b.capacity-b.sizes.Len()))
 }
 
 // Resize adjusts the space allocated by b to n elements. If n is greater than b.Cap(),
 // additional memory will be allocated. If n is smaller, the allocated memory may reduced.
-func (b *baseListViewBuilder) Resize(n int) {
+func (b *baseListViewBuilder[T]) Resize(n int) {
+	if n < b.length {
+		b.truncate(n)
+	}
 	b.resizeHelper(n)
-	b.offsets.Resize(n)
-	b.sizes.Resize(n)
+	b.offsets.Resize(b.capacity)
+	b.sizes.Resize(b.capacity)
 }
 
-func (b *baseListViewBuilder) truncate(n int) {
+func (b *baseListViewBuilder[T]) truncate(n int) {
 	b.builder.truncate(n)
-	b.offsets.truncate(n)
-	b.sizes.truncate(n)
+	b.offsets.Truncate(n)
+	b.sizes.Truncate(n)
 }
 
-func (b *baseListViewBuilder) resizeHelper(n int) {
+func (b *baseListViewBuilder[T]) resizeHelper(n int) {
 	if n < minBuilderCapacity {
 		n = minBuilderCapacity
 	}
@@ -1358,7 +1265,7 @@ func (b *baseListViewBuilder) resizeHelper(n int) {
 	}
 }
 
-func (b *baseListViewBuilder) ValueBuilder() Builder {
+func (b *baseListViewBuilder[T]) ValueBuilder() Builder {
 	return b.values
 }
 
@@ -1392,23 +1299,15 @@ func (b *LargeListViewBuilder) NewLargeListViewArray() (a *LargeListView) {
 	return
 }
 
-func (b *baseListViewBuilder) newData() (data *Data) {
+func (b *baseListViewBuilder[T]) newData() (data *Data) {
 	values := b.values.NewArray()
 	defer values.Release()
 
-	var offsets *memory.Buffer
-	if b.offsets != nil {
-		arr := b.offsets.NewArray()
-		defer arr.Release()
-		offsets = arr.Data().Buffers()[1]
-	}
+	offsets := b.offsets.Finish()
+	defer offsets.Release()
 
-	var sizes *memory.Buffer
-	if b.sizes != nil {
-		arr := b.sizes.NewArray()
-		defer arr.Release()
-		sizes = arr.Data().Buffers()[1]
-	}
+	sizes := b.sizes.Finish()
+	defer sizes.Release()
 
 	data = NewData(
 		b.Type(), b.length,
@@ -1426,7 +1325,7 @@ func (b *baseListViewBuilder) newData() (data *Data) {
 	return
 }
 
-func (b *baseListViewBuilder) AppendValueFromString(s string) error {
+func (b *baseListViewBuilder[T]) AppendValueFromString(s string) error {
 	if s == NullValueStr {
 		b.AppendNull()
 		return nil
@@ -1435,7 +1334,7 @@ func (b *baseListViewBuilder) AppendValueFromString(s string) error {
 	return b.UnmarshalOne(json.NewDecoder(strings.NewReader(s)))
 }
 
-func (b *baseListViewBuilder) UnmarshalOne(dec *json.Decoder) error {
+func (b *baseListViewBuilder[T]) UnmarshalOne(dec *json.Decoder) error {
 	t, err := dec.Token()
 	if err != nil {
 		return err
@@ -1461,17 +1360,13 @@ func (b *baseListViewBuilder) UnmarshalOne(dec *json.Decoder) error {
 			return fmt.Errorf("%w: list-view size overflow", arrow.ErrInvalid)
 		}
 		// replace the last size with the actual size
-		switch b.sizes.(type) {
-		case *Int32Builder:
-			b.sizes.(*Int32Builder).rawData[b.sizes.Len()-1] = int32(size)
-		case *Int64Builder:
-			b.sizes.(*Int64Builder).rawData[b.sizes.Len()-1] = int64(size)
-		}
+		b.sizes.Values()[b.sizes.Len()-1] = T(size)
 		return nil
 	case nil:
 		b.AppendNull()
 	default:
 		return &json.UnmarshalTypeError{
+			Type:   reflect.TypeFor[[]any](),
 			Value:  fmt.Sprint(t),
 			Struct: b.dt.String(),
 		}
@@ -1480,7 +1375,7 @@ func (b *baseListViewBuilder) UnmarshalOne(dec *json.Decoder) error {
 	return nil
 }
 
-func (b *baseListViewBuilder) Unmarshal(dec *json.Decoder) error {
+func (b *baseListViewBuilder[T]) Unmarshal(dec *json.Decoder) error {
 	for dec.More() {
 		if err := b.UnmarshalOne(dec); err != nil {
 			return err
@@ -1489,7 +1384,7 @@ func (b *baseListViewBuilder) Unmarshal(dec *json.Decoder) error {
 	return nil
 }
 
-func (b *baseListViewBuilder) UnmarshalJSON(data []byte) error {
+func (b *baseListViewBuilder[T]) UnmarshalJSON(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	t, err := dec.Token()

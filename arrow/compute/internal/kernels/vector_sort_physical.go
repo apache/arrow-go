@@ -448,7 +448,7 @@ func (c *physicalSortFloat16Column) compareRowsForKey(i, j uint64, key SortKey) 
 	vj := sortFloat64(b.Value(lj))
 	viNaN := math.IsNaN(vi)
 	vjNaN := math.IsNaN(vj)
-	if cmpVal, ok := compareFloatNaNs(key.Order, viNaN, vjNaN); ok {
+	if cmpVal, ok := compareFloatNaNs(key.NullPlacement, viNaN, vjNaN); ok {
 		return cmpVal
 	}
 	return compareOrdered(key.Order, vi, vj)
@@ -486,7 +486,7 @@ func (c *physicalSortFloat32Column) compareRowsForKey(i, j uint64, key SortKey) 
 	vj := sortFloat64(b.Value(lj))
 	viNaN := math.IsNaN(vi)
 	vjNaN := math.IsNaN(vj)
-	if cmpVal, ok := compareFloatNaNs(key.Order, viNaN, vjNaN); ok {
+	if cmpVal, ok := compareFloatNaNs(key.NullPlacement, viNaN, vjNaN); ok {
 		return cmpVal
 	}
 	return compareOrdered(key.Order, vi, vj)
@@ -524,7 +524,7 @@ func (c *physicalSortFloat64Column) compareRowsForKey(i, j uint64, key SortKey) 
 	vj := sortFloat64(b.Value(lj))
 	viNaN := math.IsNaN(vi)
 	vjNaN := math.IsNaN(vj)
-	if cmpVal, ok := compareFloatNaNs(key.Order, viNaN, vjNaN); ok {
+	if cmpVal, ok := compareFloatNaNs(key.NullPlacement, viNaN, vjNaN); ok {
 		return cmpVal
 	}
 	return compareOrdered(key.Order, vi, vj)

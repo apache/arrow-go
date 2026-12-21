@@ -17,6 +17,7 @@
 package array_test
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"strings"
@@ -28,6 +29,38 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func ExampleNewStructArray() {
+	idBuilder := array.NewInt32Builder(memory.DefaultAllocator)
+	idBuilder.AppendValues([]int32{1, 2}, nil)
+	ids := idBuilder.NewInt32Array()
+	idBuilder.Release()
+
+	nameBuilder := array.NewStringBuilder(memory.DefaultAllocator)
+	nameBuilder.Append("Ada")
+	nameBuilder.AppendNull()
+	names := nameBuilder.NewStringArray()
+	nameBuilder.Release()
+
+	// NewStructArray retains the data of the equal-length columns, so we
+	// can release our references without copying the values.
+	people, err := array.NewStructArray([]arrow.Array{ids, names}, []string{"id", "name"})
+	ids.Release()
+	names.Release()
+	if err != nil {
+		panic(err)
+	}
+	defer people.Release()
+
+	fmt.Println(people.Field(0))
+	fmt.Println(people.Field(1))
+	fmt.Println(people.IsValid(1)) // Only the name is null.
+
+	// Output:
+	// [1 2]
+	// ["Ada" (null)]
+	// true
+}
 
 func TestStructArray(t *testing.T) {
 	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())

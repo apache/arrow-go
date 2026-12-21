@@ -613,6 +613,22 @@ func (b *BitReader) GetBatchLevels(bits uint, out []int16, maxLevel int16) (int,
 		return 0, 0, errors.New("must be 16 bits or less per read")
 	}
 
+	if bits > 0 && len(out) > 0 && len(out) <= 64 && b.bitoffset+bits*uint(len(out)) <= b.validBits {
+		word := b.buffer >> b.bitoffset
+		mask := uint64(1)<<bits - 1
+		var maxCount int64
+		for k := range out {
+			level := int16(word & mask)
+			out[k] = level
+			if level == maxLevel {
+				maxCount++
+			}
+			word >>= bits
+		}
+		b.bitoffset += bits * uint(len(out))
+		return len(out), maxCount, nil
+	}
+
 	var maxCount int64
 	length := len(out)
 	i := 0

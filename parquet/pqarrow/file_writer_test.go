@@ -63,6 +63,59 @@ func TestFileWriterRejectsInvalidDictionarySizeFallback(t *testing.T) {
 	}
 }
 
+func TestFileWriterRejectsColumnRangeOutOfBounds(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	left := arrow.Field{Name: "left", Type: arrow.PrimitiveTypes.Int32}
+	right := arrow.Field{Name: "right", Type: arrow.PrimitiveTypes.Int32}
+	sc := arrow.NewSchema([]arrow.Field{left, right}, nil)
+	record, _, err := array.RecordFromJSON(mem, sc, strings.NewReader(`[{"left":1,"right":2}]`))
+	require.NoError(t, err)
+	defer record.Release()
+
+	for _, tc := range []struct {
+		name  string
+		write func(*pqarrow.FileWriter, arrow.Array) error
+	}{
+		{"WriteColumnData", (*pqarrow.FileWriter).WriteColumnData},
+		{"WriteColumnChunked", func(writer *pqarrow.FileWriter, arr arrow.Array) error {
+			chunked := arrow.NewChunked(arr.DataType(), []arrow.Array{arr})
+			defer chunked.Release()
+			return writer.WriteColumnChunked(chunked, 0, int64(arr.Len()))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nested, _, err := array.FromJSON(mem, arrow.StructOf(left, right), strings.NewReader(`[{"left":1,"right":2}]`))
+			require.NoError(t, err)
+			defer nested.Release()
+
+			var out bytes.Buffer
+			writer, err := pqarrow.NewFileWriter(sc, &out, nil,
+				pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem)))
+			require.NoError(t, err)
+			defer writer.Close()
+			require.NoError(t, writer.NewRowGroupChecked())
+			require.NoError(t, writer.WriteColumnData(record.Column(0)))
+
+			require.NotPanics(t, func() { err = tc.write(writer, nested) })
+			require.ErrorIs(t, err, arrow.ErrInvalid)
+			require.ErrorContains(t, err, "with 1 remaining")
+
+			require.NoError(t, writer.WriteColumnData(record.Column(1)))
+			require.NoError(t, writer.Close())
+			table, err := pqarrow.ReadTable(context.Background(), bytes.NewReader(out.Bytes()),
+				nil, pqarrow.ArrowReadProperties{}, mem)
+			require.NoError(t, err)
+			defer table.Release()
+			require.EqualValues(t, 1, table.NumRows())
+			for i := range int(record.NumCols()) {
+				require.True(t, array.Equal(record.Column(i), table.Column(i).Data().Chunk(0)))
+			}
+		})
+	}
+}
+
 func TestFileWriterRowGroupNumRows(t *testing.T) {
 	schema := arrow.NewSchema([]arrow.Field{
 		{Name: "one", Nullable: true, Type: arrow.PrimitiveTypes.Float64},

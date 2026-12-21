@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -296,20 +297,7 @@ func (a *Struct) ValueAsAny(i int) any {
 }
 
 func (a *Struct) MarshalJSON() ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-
-	buf.WriteByte('[')
-	for i := 0; i < a.Len(); i++ {
-		if i != 0 {
-			buf.WriteByte(',')
-		}
-		if err := enc.Encode(a.GetOneForMarshal(i)); err != nil {
-			return nil, err
-		}
-	}
-	buf.WriteByte(']')
-	return buf.Bytes(), nil
+	return appendJSONArray(nil, a)
 }
 
 func arrayEqualStruct(left, right *Struct) bool {
@@ -634,6 +622,8 @@ func (b *StructBuilder) UnmarshalOne(dec *json.Decoder) error {
 		b.AppendNull()
 	default:
 		return &json.UnmarshalTypeError{
+			Type:   reflect.TypeFor[map[string]any](),
+			Value:  fmt.Sprint(t),
 			Offset: dec.InputOffset(),
 			Struct: fmt.Sprint(b.dtype),
 		}

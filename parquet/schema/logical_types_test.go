@@ -422,6 +422,9 @@ func TestDecimalLogicalTypeApplicability(t *testing.T) {
 }
 
 func TestLogicalTypeRepresentation(t *testing.T) {
+	finiteVector, err := schema.NewFiniteVectorLogicalType(3)
+	assert.NoError(t, err)
+
 	tests := []struct {
 		name     string
 		logical  schema.LogicalType
@@ -432,6 +435,7 @@ func TestLogicalTypeRepresentation(t *testing.T) {
 		{"string", schema.StringLogicalType{}, "String", `{"Type": "String"}`},
 		{"map", schema.MapLogicalType{}, "Map", `{"Type": "Map"}`},
 		{"list", schema.NewListLogicalType(), "List", `{"Type": "List"}`},
+		{"finite vector", finiteVector, "FiniteVector(num_elements=3)", `{"Type": "FiniteVector", "numElements": 3}`},
 		{"enum", schema.EnumLogicalType{}, "Enum", `{"Type": "Enum"}`},
 		{"decimal 10 4", schema.NewDecimalLogicalType(10 /* precision */, 4 /* scale */), "Decimal(precision=10, scale=4)", `{"Type": "Decimal", "precision": 10, "scale": 4}`},
 		{"decimal 10 0", schema.NewDecimalLogicalType(10 /* precision */, 0 /* scale */), "Decimal(precision=10, scale=0)", `{"Type": "Decimal", "precision": 10, "scale": 0}`},

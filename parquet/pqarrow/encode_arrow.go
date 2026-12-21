@@ -30,6 +30,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/endian"
+	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
 	"github.com/apache/arrow-go/v18/internal/utils"
@@ -119,6 +120,32 @@ func targetDecimalPrecision(cw file.ColumnChunkWriter) (int32, bool) {
 		return 0, false
 	}
 	return logical.Precision(), true
+}
+
+func decimal64FitsInt32(val decimal.Decimal64) bool {
+	return val >= math.MinInt32 && val <= math.MaxInt32
+}
+
+func decimal32FitsTargetPrecision(val decimal.Decimal32, precision int32) bool {
+	if precision <= 0 || precision > int32(decimal.MaxPrecision[decimal.Decimal32]()) {
+		return false
+	}
+	// Abs overflows for the minimum two's-complement value.
+	if val.Sign() < 0 && val.Negate() == val {
+		return false
+	}
+	return val.FitsInPrecision(precision)
+}
+
+func decimal64FitsTargetPrecision(val decimal.Decimal64, precision int32) bool {
+	if precision <= 0 || precision > int32(decimal.MaxPrecision[decimal.Decimal64]()) {
+		return false
+	}
+	// Abs overflows for the minimum two's-complement value.
+	if val.Sign() < 0 && val.Negate() == val {
+		return false
+	}
+	return val.FitsInPrecision(precision)
 }
 
 func decimal128FitsTargetPrecision(val decimal.Decimal128, precision int32) bool {
@@ -234,7 +261,14 @@ func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *Sch
 	if err != nil {
 		return arrowColumnWriter{}, err
 	}
+	remaining := manifest.descr.NumColumns() - leafColIdx
+	if leafCount > remaining {
+		return arrowColumnWriter{}, fmt.Errorf("%w: array needs %d Parquet columns starting at index %d, with %d remaining",
+			arrow.ErrInvalid, leafCount, leafColIdx, remaining)
+	}
 	isNullable = nullableRoot(manifest, schemaField)
+
+	vectorLeaves := finiteVectorLeaves(manifest.descr, leafColIdx, leafCount)
 
 	builders := make([]*multipathLevelBuilder, 0)
 	releaseBuilders := func() {
@@ -252,7 +286,7 @@ func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *Sch
 		arrToWrite := array.NewSlice(chunk, chunkOffset, chunkOffset+chunkWriteSize)
 
 		if arrToWrite.Len() > 0 {
-			bldr, err := newMultipathLevelBuilder(arrToWrite, isNullable)
+			bldr, err := newMultipathLevelBuilder(arrToWrite, isNullable, vectorLeaves)
 			arrToWrite.Release()
 			if err != nil {
 				releaseBuilders()
@@ -279,10 +313,11 @@ func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *Sch
 }
 
 type leafWriteJob struct {
-	builders []*multipathLevelBuilder
-	leafIdx  int
-	cw       file.ColumnChunkWriter
-	chunker  *cdc.Chunker
+	builders         []*multipathLevelBuilder
+	leafIdx          int
+	cw               file.ColumnChunkWriter
+	chunker          *cdc.Chunker
+	vectorsValidated bool
 }
 
 func (job leafWriteJob) execute(props *ArrowWriterProperties) error {
@@ -311,7 +346,7 @@ func (job leafWriteJob) writeChunk(arrCtx *arrowWriteContext, bldr *multipathLev
 	}
 	defer values.Release()
 
-	return writeArrowToColumn(arrCtx, job.cw, job.chunker, values, res.defLevels, res.repLevels, res.leafIsNullable)
+	return writeArrowToColumn(arrCtx, job.cw, job.chunker, values, res.defLevels, res.repLevels, res.leafIsNullable, job.vectorsValidated)
 }
 
 func (acw *arrowColumnWriter) Release() {
@@ -321,7 +356,7 @@ func (acw *arrowColumnWriter) Release() {
 	acw.builders = nil
 }
 
-func (acw *arrowColumnWriter) leafJob(leafIdx int) (leafWriteJob, error) {
+func (acw *arrowColumnWriter) leafJob(leafIdx int, vectorsValidated bool) (leafWriteJob, error) {
 	var (
 		cw  file.ColumnChunkWriter
 		err error
@@ -342,17 +377,18 @@ func (acw *arrowColumnWriter) leafJob(leafIdx int) (leafWriteJob, error) {
 	}
 
 	return leafWriteJob{
-		builders: acw.builders,
-		leafIdx:  leafIdx,
-		cw:       cw,
-		chunker:  chunker,
+		builders:         acw.builders,
+		leafIdx:          leafIdx,
+		cw:               cw,
+		chunker:          chunker,
+		vectorsValidated: vectorsValidated,
 	}, nil
 }
 
-func (acw *arrowColumnWriter) Write(props *ArrowWriterProperties) error {
+func (acw *arrowColumnWriter) Write(props *ArrowWriterProperties, vectorsValidated bool) error {
 	defer acw.Release()
 	for leafIdx := 0; leafIdx < acw.leafCount; leafIdx++ {
-		job, err := acw.leafJob(leafIdx)
+		job, err := acw.leafJob(leafIdx, vectorsValidated)
 		if err != nil {
 			return err
 		}
@@ -394,13 +430,18 @@ func WriteArrowToColumn(ctx context.Context, cw file.ColumnChunkWriter, leafArr 
 	if _, ok := cw.Properties().ContentDefinedChunking(); ok {
 		return fmt.Errorf("%w: pqarrow: content-defined chunking is only supported by FileWriter", arrow.ErrNotImplemented)
 	}
-	return writeArrowToColumn(arrowCtxFromContext(ctx), cw, nil, leafArr, defLevels, repLevels, leafFieldNullable)
+	return writeArrowToColumn(arrowCtxFromContext(ctx), cw, nil, leafArr, defLevels, repLevels, leafFieldNullable, false)
 }
 
 // writeArrowToColumn is WriteArrowToColumn with optional content-defined
 // chunking: when chunker is non-nil the data is split at chunk boundaries and a
 // data page is closed between consecutive chunks.
-func writeArrowToColumn(arrCtx *arrowWriteContext, cw file.ColumnChunkWriter, chunker *cdc.Chunker, leafArr arrow.Array, defLevels, repLevels []int16, leafFieldNullable bool) error {
+func writeArrowToColumn(arrCtx *arrowWriteContext, cw file.ColumnChunkWriter, chunker *cdc.Chunker, leafArr arrow.Array, defLevels, repLevels []int16, leafFieldNullable, vectorsValidated bool) error {
+	if !vectorsValidated && isFiniteVectorLeaf(cw.Descr().SchemaNode()) {
+		if err := validateFiniteVectorValues(cw.Descr(), leafArr); err != nil {
+			return err
+		}
+	}
 	// Leaf nulls are canonical when there is only a single null element after a list
 	// and it is at the leaf.
 	colLevelInfo := cw.LevelInfo()
@@ -470,6 +511,102 @@ func writeArrowToColumn(arrCtx *arrowWriteContext, cw file.ColumnChunkWriter, ch
 	return nil
 }
 
+func finiteVectorLeaves(descr *schema.Schema, firstLeaf, leafCount int) []bool {
+	var leaves []bool
+	for leaf := range leafCount {
+		if isFiniteVectorLeaf(descr.Column(firstLeaf + leaf).SchemaNode()) {
+			if leaves == nil {
+				leaves = make([]bool, leafCount)
+			}
+			leaves[leaf] = true
+		}
+	}
+	return leaves
+}
+
+func isFiniteVectorLeaf(node schema.Node) bool {
+	list := node.Parent()
+	if list == nil || list.Parent() == nil {
+		return false
+	}
+	_, ok := list.Parent().LogicalType().(schema.FiniteVectorLogicalType)
+	return ok
+}
+
+func validateFiniteVectorRanges(col *schema.Column, result *multipathLevelResult) error {
+	for _, rng := range result.postListVisitedElems {
+		values := array.NewSlice(result.leafArr, rng.start, rng.end)
+		err := validateFiniteVectorValues(col, values)
+		values.Release()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateFiniteVectorValues(col *schema.Column, values arrow.Array) error {
+	if err := checkFiniteVectorValues(values, col.LogicalType()); err != nil {
+		return fmt.Errorf("FINITE_VECTOR column %q: %w", col.Path(), err)
+	}
+	return nil
+}
+
+func checkFiniteVectorValues(values arrow.Array, logical schema.LogicalType) error {
+	for values.DataType().ID() == arrow.EXTENSION {
+		values = values.(array.ExtensionArray).Storage()
+	}
+	if values.DataType().ID() == arrow.DICTIONARY {
+		return fmt.Errorf("%w: dictionary arrays are not supported for FINITE_VECTOR elements", arrow.ErrInvalid)
+	}
+	if values.NullN() > 0 {
+		return fmt.Errorf("%w: contains a null element", arrow.ErrInvalid)
+	}
+	finite := true
+	switch typed := values.(type) {
+	case *array.FixedSizeBinary:
+		// A custom extension can use binary storage with a FLOAT16 annotation.
+		if _, ok := logical.(schema.Float16LogicalType); !ok {
+			break
+		}
+		if typed.DataType().(*arrow.FixedSizeBinaryType).ByteWidth != arrow.Float16SizeBytes {
+			return fmt.Errorf("%w: FLOAT16 elements must be two bytes wide", arrow.ErrInvalid)
+		}
+		for i := range typed.Len() {
+			value := float16.FromBits(binary.LittleEndian.Uint16(typed.Value(i)))
+			if value.IsNaN() || value.IsInf() {
+				finite = false
+				break
+			}
+		}
+	case *array.Float16:
+		for _, value := range typed.Values() {
+			if value.IsNaN() || value.IsInf() {
+				finite = false
+				break
+			}
+		}
+	case *array.Float32:
+		finite = allFinite(typed.Values())
+	case *array.Float64:
+		finite = allFinite(typed.Values())
+	}
+	if !finite {
+		return fmt.Errorf("%w: contains a non-finite element", arrow.ErrInvalid)
+	}
+	return nil
+}
+
+func allFinite[T float32 | float64](values []T) bool {
+	for _, value := range values {
+		f := float64(value)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return false
+		}
+	}
+	return true
+}
+
 type binaryarr interface {
 	ValueOffsets() []int32
 }
@@ -522,6 +659,24 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 				data = arrow.Int32Traits.CastFromBytes(leafArr.Data().Buffers()[1].Bytes())
 				data = data[leafArr.Data().Offset() : leafArr.Data().Offset()+leafArr.Len()]
 			}
+		case arrow.DECIMAL32:
+			arr := leafArr.(*array.Decimal32)
+			precision, hasPrecision := targetDecimalPrecision(cw)
+			if hasPrecision {
+				if err := validatePresentDecimalValues(arr, defLevels, cw.LevelInfo(), func(idx int) error {
+					val := arr.Value(idx)
+					if !decimal32FitsTargetPrecision(val, precision) {
+						return fmt.Errorf("%w: Decimal32 value at index %d does not fit Parquet DECIMAL precision %d", arrow.ErrInvalid, idx, precision)
+					}
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
+			if leafArr.Data().Buffers()[1] != nil {
+				data = arrow.Int32Traits.CastFromBytes(leafArr.Data().Buffers()[1].Bytes())
+				data = data[leafArr.Data().Offset() : leafArr.Data().Offset()+leafArr.Len()]
+			}
 		case arrow.TIME32:
 			if leafArr.DataType().(*arrow.Time32Type).Unit != arrow.Second {
 				if leafArr.Data().Buffers()[1] != nil {
@@ -565,6 +720,24 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			case arrow.DATE64:
 				for idx, val := range leafArr.(*array.Date64).Date64Values() {
 					data[idx] = int32(val / 86400000) // coerce date64 values
+				}
+			case arrow.DECIMAL64:
+				arr := leafArr.(*array.Decimal64)
+				precision, hasPrecision := targetDecimalPrecision(cw)
+				if err := validatePresentDecimalValues(arr, defLevels, cw.LevelInfo(), func(idx int) error {
+					val := arr.Value(idx)
+					if !decimal64FitsInt32(val) {
+						return fmt.Errorf("%w: Decimal64 value at index %d does not fit in Parquet INT32", arrow.ErrInvalid, idx)
+					}
+					if hasPrecision && !decimal64FitsTargetPrecision(val, precision) {
+						return fmt.Errorf("%w: Decimal64 value at index %d does not fit Parquet DECIMAL precision %d", arrow.ErrInvalid, idx, precision)
+					}
+					return nil
+				}); err != nil {
+					return err
+				}
+				for idx, val := range arr.Values() {
+					data[idx] = int32(val)
 				}
 			case arrow.DECIMAL128:
 				arr := leafArr.(*array.Decimal128)
@@ -667,6 +840,43 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 		case arrow.INT64:
 			data = leafArr.(*array.Int64).Int64Values()
 		case arrow.UINT64, arrow.TIME64, arrow.DATE64:
+			if leafArr.Data().Buffers()[1] != nil {
+				data = arrow.Int64Traits.CastFromBytes(leafArr.Data().Buffers()[1].Bytes())
+				data = data[leafArr.Data().Offset() : leafArr.Data().Offset()+leafArr.Len()]
+			}
+		case arrow.DECIMAL32:
+			ctx.dataBuffer.ResizeNoShrink(arrow.Int64Traits.BytesRequired(leafArr.Len()))
+			data = arrow.Int64Traits.CastFromBytes(ctx.dataBuffer.Bytes())
+			arr := leafArr.(*array.Decimal32)
+			precision, hasPrecision := targetDecimalPrecision(cw)
+			if hasPrecision {
+				if err := validatePresentDecimalValues(arr, defLevels, cw.LevelInfo(), func(idx int) error {
+					val := arr.Value(idx)
+					if !decimal32FitsTargetPrecision(val, precision) {
+						return fmt.Errorf("%w: Decimal32 value at index %d does not fit Parquet DECIMAL precision %d", arrow.ErrInvalid, idx, precision)
+					}
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
+			for idx, val := range arr.Values() {
+				data[idx] = int64(val)
+			}
+		case arrow.DECIMAL64:
+			arr := leafArr.(*array.Decimal64)
+			precision, hasPrecision := targetDecimalPrecision(cw)
+			if hasPrecision {
+				if err := validatePresentDecimalValues(arr, defLevels, cw.LevelInfo(), func(idx int) error {
+					val := arr.Value(idx)
+					if !decimal64FitsTargetPrecision(val, precision) {
+						return fmt.Errorf("%w: Decimal64 value at index %d does not fit Parquet DECIMAL precision %d", arrow.ErrInvalid, idx, precision)
+					}
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
 			if leafArr.Data().Buffers()[1] != nil {
 				data = arrow.Int64Traits.CastFromBytes(leafArr.Data().Buffers()[1].Bytes())
 				data = data[leafArr.Data().Offset() : leafArr.Data().Offset()+leafArr.Len()]
@@ -839,6 +1049,22 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 				}
 				valueBuf = bufBytes[start:end]
 			}
+		case *arrow.Decimal32Type:
+			if typeLen < int(DecimalSize(dt.Precision)) || typeLen > arrow.Decimal32SizeBytes {
+				return fmt.Errorf("%w: invalid FixedLenByteArray length %d for %s", arrow.ErrInvalid, typeLen, dt)
+			}
+			if hasValues {
+				arr := leafArr.(*array.Decimal32)
+				valueBuf = encodeDecimalToBuffer(ctx.dataBuffer, arr, arr.Values(), typeLen, encodeDecimal32Run)
+			}
+		case *arrow.Decimal64Type:
+			if typeLen < int(DecimalSize(dt.Precision)) || typeLen > arrow.Decimal64SizeBytes {
+				return fmt.Errorf("%w: invalid FixedLenByteArray length %d for %s", arrow.ErrInvalid, typeLen, dt)
+			}
+			if hasValues {
+				arr := leafArr.(*array.Decimal64)
+				valueBuf = encodeDecimalToBuffer(ctx.dataBuffer, arr, arr.Values(), typeLen, encodeDecimal64Run)
+			}
 		case *arrow.Decimal128Type:
 			if typeLen < int(DecimalSize(dt.Precision)) || typeLen > arrow.Decimal128SizeBytes {
 				return fmt.Errorf("%w: invalid FixedLenByteArray length %d for %s", arrow.ErrInvalid, typeLen, dt)
@@ -920,6 +1146,42 @@ func encodeDecimalToBuffer[T any](buf *memory.Buffer, arr arrow.Array, vals []T,
 		})
 	}
 	return dst
+}
+
+func encodeDecimal32Run(dst []byte, vals []decimal.Decimal32, start, end, typeLen int) {
+	switch typeLen {
+	case arrow.Decimal32SizeBytes:
+		for i := start; i < end; i++ {
+			off := i * arrow.Decimal32SizeBytes
+			binary.BigEndian.PutUint32(dst[off:off+arrow.Decimal32SizeBytes], uint32(vals[i]))
+		}
+	default:
+		offset := arrow.Decimal32SizeBytes - typeLen
+		var tmp [arrow.Decimal32SizeBytes]byte
+		for i := start; i < end; i++ {
+			binary.BigEndian.PutUint32(tmp[:], uint32(vals[i]))
+			off := i * typeLen
+			copy(dst[off:off+typeLen], tmp[offset:])
+		}
+	}
+}
+
+func encodeDecimal64Run(dst []byte, vals []decimal.Decimal64, start, end, typeLen int) {
+	switch typeLen {
+	case arrow.Decimal64SizeBytes:
+		for i := start; i < end; i++ {
+			off := i * arrow.Decimal64SizeBytes
+			binary.BigEndian.PutUint64(dst[off:off+arrow.Decimal64SizeBytes], uint64(vals[i]))
+		}
+	default:
+		offset := arrow.Decimal64SizeBytes - typeLen
+		var tmp [arrow.Decimal64SizeBytes]byte
+		for i := start; i < end; i++ {
+			binary.BigEndian.PutUint64(tmp[:], uint64(vals[i]))
+			off := i * typeLen
+			copy(dst[off:off+typeLen], tmp[offset:])
+		}
+	}
 }
 
 func encodeDecimal128Run(dst []byte, vals []decimal.Decimal128, start, end, typeLen int) {

@@ -117,13 +117,18 @@
 //	TIME32                  Int32                     Time(millis)
 //	TIME64                  Int64                     Time(micros/nanos)
 //	LIST                    Group (LIST)              -
-//	FIXED_SIZE_LIST         Group (LIST)              -
+//	FIXED_SIZE_LIST         Group (LIST)              FINITE_VECTOR (opt-in)
 //	STRUCT                  Group                     -
 //	MAP                     Group (MAP)               -
 //	DICTIONARY              (converted to value type) -
 //	EXTENSION               (depends on storage)      (may be custom)
 //
 // * FLBA means FixedLenByteArray
+//
+// Fixed-size lists are written as LIST by default. With
+// pqarrow.WithFiniteVectorLogicalType, eligible fixed-size lists are written
+// as FINITE_VECTOR. On read, the annotation provides the list length even
+// without a stored Arrow schema.
 //
 // Unsupported Arrow Types (will return arrow.ErrNotImplemented):
 //

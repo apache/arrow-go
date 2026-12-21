@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -505,7 +506,11 @@ func (lr *listReader) buildArray(lenBound int64) (*arrow.Chunked, error) {
 	}
 
 	validityIO := file.ValidityBitmapInputOutput{ReadUpperBound: lenBound}
-	if lr.field.Nullable {
+	// The list's repeated group contributes one definition level. Any
+	// additional levels since the repeated ancestor can make a fixed-size
+	// list slot absent, even when the list is required.
+	if lr.field.Nullable || (lr.field.Type.ID() == arrow.FIXED_SIZE_LIST &&
+		lr.info.DefLevel > lr.info.RepeatedAncestorDefLevel+1) {
 		validityBuffer = memory.NewResizableBuffer(lr.rctx.mem)
 		validityBuffer.Resize(int(bitutil.BytesForBits(lenBound)))
 		defer validityBuffer.Release()
@@ -612,7 +617,7 @@ func (lr *listReader) buildFixedSizeListArray(length int, offsets []int32, valid
 	runCount := 0
 	previousValid := false
 	for idx := 0; idx < length; idx++ {
-		valid := !lr.field.Nullable || bitutil.BitIsSet(validity, idx)
+		valid := bitutil.BitIsSet(validity, idx)
 		if valid {
 			if size := offsets[idx+1] - offsets[idx]; size != int32(listSize) {
 				return nil, fmt.Errorf("expected all lists to be of size=%d, but index %d had size=%d", listSize, idx, size)
@@ -628,6 +633,7 @@ func (lr *listReader) buildFixedSizeListArray(length int, offsets []int32, valid
 		previousValid = valid
 	}
 
+	elemField := listType.ElemField()
 	var child arrow.Array
 	var err error
 	// For a small number of runs, concatenating slices avoids materializing
@@ -637,10 +643,10 @@ func (lr *listReader) buildFixedSizeListArray(length int, offsets []int32, valid
 		pieces := make([]arrow.Array, 0, runCount)
 		defer func() { releaseArrays(pieces) }()
 		for i := 0; i < length; {
-			valid := !lr.field.Nullable || bitutil.BitIsSet(validity, i)
+			valid := bitutil.BitIsSet(validity, i)
 			end := i + 1
 			for end < length {
-				nextValid := !lr.field.Nullable || bitutil.BitIsSet(validity, end)
+				nextValid := bitutil.BitIsSet(validity, end)
 				if nextValid != valid {
 					break
 				}
@@ -648,8 +654,10 @@ func (lr *listReader) buildFixedSizeListArray(length int, offsets []int32, valid
 			}
 			if valid {
 				pieces = append(pieces, array.NewSlice(item, int64(offsets[i]), int64(offsets[end])))
+			} else if elemField.Nullable {
+				pieces = append(pieces, array.MakeArrayOfNull(lr.rctx.mem, elemField.Type, (end-i)*listSize))
 			} else {
-				pieces = append(pieces, array.MakeArrayOfNull(lr.rctx.mem, listType.Elem(), (end-i)*listSize))
+				pieces = append(pieces, makeValidListPadding(lr.rctx.mem, item, (end-i)*listSize))
 			}
 			i = end
 		}
@@ -664,40 +672,56 @@ func (lr *listReader) buildFixedSizeListArray(length int, offsets []int32, valid
 		indicesBuffer.Resize(arrow.Int32Traits.BytesRequired(childLength))
 		indices := arrow.Int32Traits.CastFromBytes(indicesBuffer.Bytes())
 
-		indicesValidity := memory.NewResizableBuffer(lr.rctx.mem)
-		defer indicesValidity.Release()
-		indicesValidity.Resize(int(bitutil.BytesForBits(int64(childLength))))
-		clear(indicesValidity.Bytes())
+		var indicesValidity *memory.Buffer
+		indexNullCount := 0
+		if elemField.Nullable {
+			indicesValidity = memory.NewResizableBuffer(lr.rctx.mem)
+			defer indicesValidity.Release()
+			indicesValidity.Resize(int(bitutil.BytesForBits(int64(childLength))))
+			clear(indicesValidity.Bytes())
+			indexNullCount = int(nullCount) * listSize
+		}
 
 		for i := 0; i < length; {
-			valid := !lr.field.Nullable || bitutil.BitIsSet(validity, i)
+			valid := bitutil.BitIsSet(validity, i)
 			end := i + 1
 			for end < length {
-				nextValid := !lr.field.Nullable || bitutil.BitIsSet(validity, end)
+				nextValid := bitutil.BitIsSet(validity, end)
 				if nextValid != valid {
 					break
 				}
 				end++
 			}
+			childStart := i * listSize
+			runChildLength := (end - i) * listSize
 			if valid {
-				childStart := i * listSize
-				runChildLength := (end - i) * listSize
-				bitutil.SetBitsTo(indicesValidity.Bytes(), int64(childStart), int64(runChildLength), true)
-				for idx := 0; idx < runChildLength; idx++ {
+				if indicesValidity != nil {
+					bitutil.SetBitsTo(indicesValidity.Bytes(), int64(childStart), int64(runChildLength), true)
+				}
+				for idx := range runChildLength {
 					indices[childStart+idx] = offsets[i] + int32(idx)
+				}
+			} else if !elemField.Nullable {
+				// Each missing element selects the single padding value after item.
+				for idx := range runChildLength {
+					indices[childStart+idx] = int32(item.Len())
 				}
 			}
 			i = end
 		}
 
 		indicesData := array.NewData(arrow.PrimitiveTypes.Int32, childLength,
-			[]*memory.Buffer{indicesValidity, indicesBuffer}, nil, int(nullCount)*listSize, 0)
+			[]*memory.Buffer{indicesValidity, indicesBuffer}, nil, indexNullCount, 0)
 		defer indicesData.Release()
 		indicesArr := array.NewInt32Data(indicesData)
 		defer indicesArr.Release()
 
 		ctx := compute.WithAllocator(context.Background(), lr.rctx.mem)
-		child, err = compute.TakeArrayOpts(ctx, item, indicesArr, compute.TakeOptions{BoundsCheck: false})
+		if elemField.Nullable {
+			child, err = compute.TakeArrayOpts(ctx, item, indicesArr, compute.TakeOptions{BoundsCheck: false})
+		} else {
+			child, err = takeWithListPadding(ctx, lr.rctx.mem, item, indicesArr)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -705,14 +729,63 @@ func (lr *listReader) buildFixedSizeListArray(length int, offsets []int32, valid
 	defer child.Release()
 
 	buffers := []*memory.Buffer{nil}
-	if nullCount > 0 {
+	// The temporary bitmap guides padding, but a null ancestor owns the
+	// null marker for a required list.
+	listNullCount := 0
+	if lr.field.Nullable {
 		buffers[0] = validityBuffer
+		listNullCount = int(nullCount)
 	}
-	data := array.NewData(lr.field.Type, length, buffers, []arrow.ArrayData{child.Data()}, int(nullCount), 0)
+	data := array.NewData(lr.field.Type, length, buffers, []arrow.ArrayData{child.Data()}, listNullCount, 0)
 	defer data.Release()
 	out := array.MakeFromData(data)
 	defer out.Release()
 	return arrow.NewChunked(lr.field.Type, []arrow.Array{out}), nil
+}
+
+func makeValidListPadding(mem memory.Allocator, item arrow.Array, length int) arrow.Array {
+	// Reuse dictionary entry zero when available. Adding an entry can
+	// exceed the capacity of the existing dictionary index type.
+	if dict, ok := item.Data().Dictionary().(*array.Data); ok && dict != nil && dict.Len() > 0 {
+		indices := memory.NewResizableBuffer(mem)
+		defer indices.Release()
+		indices.Resize(length * item.DataType().Layout().Buffers[1].ByteWidth)
+		clear(indices.Bytes())
+		data := array.NewDataWithDictionary(item.DataType(), length, []*memory.Buffer{nil, indices}, 0, 0, dict)
+		defer data.Release()
+		return array.MakeFromData(data)
+	}
+
+	builder := array.NewBuilder(mem, item.DataType())
+	defer builder.Release()
+	builder.AppendEmptyValues(length)
+	return builder.NewArray()
+}
+
+// Take selects padding from a separate chunk, so types with chunked Take
+// support can reuse the original child buffers.
+func takeWithListPadding(ctx context.Context, mem memory.Allocator, item, indices arrow.Array) (arrow.Array, error) {
+	padding := makeValidListPadding(mem, item, 1)
+	defer padding.Release()
+	values := arrow.NewChunked(item.DataType(), []arrow.Array{item, padding})
+	defer values.Release()
+
+	result, err := compute.Take(ctx, compute.TakeOptions{BoundsCheck: false},
+		&compute.ChunkedDatum{Value: values}, &compute.ArrayDatum{Value: indices.Data()})
+	if err != nil {
+		return nil, err
+	}
+	defer result.Release()
+	if result, ok := result.(*compute.ArrayDatum); ok {
+		return result.MakeArray(), nil
+	}
+
+	data, err := chunksToSingle(result.(*compute.ChunkedDatum).Value, mem)
+	if err != nil {
+		return nil, err
+	}
+	defer data.Release()
+	return array.MakeFromData(data), nil
 }
 
 func newFixedSizeListReader(rctx *readerCtx, field *arrow.Field, info file.LevelInfo, childRdr *ColumnReader, props ArrowReadProperties) *ColumnReader {
@@ -789,14 +862,17 @@ func transferColumnData(rdr file.RecordReader, valueType arrow.DataType, descr *
 		data = transferDate64(rdr, valueType)
 	case arrow.FIXED_SIZE_BINARY, arrow.BINARY, arrow.STRING, arrow.LARGE_BINARY, arrow.LARGE_STRING:
 		return transferBinary(rdr, valueType, mem)
-	case arrow.DECIMAL, arrow.DECIMAL256:
+	case arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL, arrow.DECIMAL256:
 		switch descr.PhysicalType() {
 		case parquet.Types.Int32, parquet.Types.Int64:
-			data = transferDecimalInteger(rdr, valueType)
+			data, err = transferDecimalInteger(rdr, valueType)
+			if err != nil {
+				return nil, err
+			}
 		case parquet.Types.ByteArray, parquet.Types.FixedLenByteArray:
 			return transferDecimalBytes(rdr.(file.BinaryRecordReader), valueType)
 		default:
-			return nil, errors.New("physical type for decimal128/decimal256 must be int32, int64, bytearray or fixed len byte array")
+			return nil, errors.New("physical type for decimal must be int32, int64, bytearray or fixed len byte array")
 		}
 	case arrow.TIMESTAMP:
 		tstype := valueType.(*arrow.TimestampType)
@@ -1038,48 +1114,79 @@ func transferInt96(rdr file.RecordReader, dt arrow.DataType) (arrow.ArrayData, e
 	}, nil, int(rdr.NullCount()), 0), nil
 }
 
-// convert physical integer storage of a decimal logical type to a decimal128 typed array
-func transferDecimalIntegerValues[In parquetInteger](values []In, dt arrow.Type) []byte {
+// convert physical integer storage of a decimal logical type to a decimal typed array
+func transferDecimalIntegerValues[In parquetInteger](values []In, dt arrow.Type, nullmap []byte) ([]byte, error) {
 	switch dt {
+	case arrow.DECIMAL32:
+		data := make([]byte, arrow.Decimal32Traits.BytesRequired(len(values)))
+		out := arrow.Decimal32Traits.CastFromBytes(data)
+		for i, value := range values {
+			v := int64(value)
+			if (nullmap == nil || bitutil.BitIsSet(nullmap, i)) && (v < math.MinInt32 || v > math.MaxInt32) {
+				return nil, fmt.Errorf("%w: parquet decimal INT64 value %d overflows Decimal32", arrow.ErrInvalid, v)
+			}
+			out[i] = decimal.Decimal32(v)
+		}
+		return data, nil
+	case arrow.DECIMAL64:
+		data := make([]byte, arrow.Decimal64Traits.BytesRequired(len(values)))
+		out := arrow.Decimal64Traits.CastFromBytes(data)
+		for i, value := range values {
+			out[i] = decimal.Decimal64(value)
+		}
+		return data, nil
 	case arrow.DECIMAL128:
 		data := make([]byte, arrow.Decimal128Traits.BytesRequired(len(values)))
 		out := arrow.Decimal128Traits.CastFromBytes(data)
 		for i, value := range values {
 			out[i] = decimal.Decimal128FromI64(int64(value))
 		}
-		return data
+		return data, nil
 	case arrow.DECIMAL256:
 		data := make([]byte, arrow.Decimal256Traits.BytesRequired(len(values)))
 		out := arrow.Decimal256Traits.CastFromBytes(data)
 		for i, value := range values {
 			out[i] = decimal.Decimal256FromI64(int64(value))
 		}
-		return data
+		return data, nil
 	}
-	return nil
+	return nil, nil
 }
 
-func transferDecimalInteger(rdr file.RecordReader, dt arrow.DataType) arrow.ArrayData {
+func transferDecimalInteger(rdr file.RecordReader, dt arrow.DataType) (arrow.ArrayData, error) {
 	length := rdr.ValuesWritten()
 
-	var data []byte
+	var (
+		nullmap   *memory.Buffer
+		nullBytes []byte
+	)
+	if rdr.NullCount() > 0 {
+		nullmap = rdr.ReleaseValidBits()
+		if nullmap != nil {
+			defer nullmap.Release()
+			nullBytes = nullmap.Bytes()
+		}
+	}
+
+	var (
+		data []byte
+		err  error
+	)
 	switch rdr.Type() {
 	case parquet.Types.Int32:
 		values := arrow.Int32Traits.CastFromBytes(rdr.Values())[:length]
-		data = transferDecimalIntegerValues(values, dt.ID())
+		data, err = transferDecimalIntegerValues(values, dt.ID(), nullBytes)
 	case parquet.Types.Int64:
 		values := arrow.Int64Traits.CastFromBytes(rdr.Values())[:length]
-		data = transferDecimalIntegerValues(values, dt.ID())
+		data, err = transferDecimalIntegerValues(values, dt.ID(), nullBytes)
+	}
+	if err != nil {
+		return nil, err
 	}
 
-	var nullmap *memory.Buffer
-	if rdr.NullCount() > 0 {
-		nullmap = rdr.ReleaseValidBits()
-		defer nullmap.Release()
-	}
 	return array.NewData(dt, length, []*memory.Buffer{
 		nullmap, memory.NewBufferBytes(data),
-	}, nil, int(rdr.NullCount()), 0)
+	}, nil, int(rdr.NullCount()), 0), nil
 }
 
 // signExtendBigEndian decodes 1..8 big-endian two's-complement bytes into a sign-extended int64.
@@ -1151,11 +1258,19 @@ func decimalByteLenErr(dt arrow.DataType, n int) error {
 	if n <= 0 {
 		return fmt.Errorf("invalid BYTEARRAY length for type: %s", dt)
 	}
-	if dt.ID() == arrow.DECIMAL256 {
+	switch dt.ID() {
+	case arrow.DECIMAL32:
+		return fmt.Errorf("%w: length of byte array for bigEndianToDecimal32 was %d but must be between 1 and 4",
+			arrow.ErrInvalid, n)
+	case arrow.DECIMAL64:
+		return fmt.Errorf("%w: length of byte array for bigEndianToDecimal64 was %d but must be between 1 and 8",
+			arrow.ErrInvalid, n)
+	case arrow.DECIMAL256:
 		return fmt.Errorf("%w: length of byte array for bigEndianToDecimal256 was %d but must be between 1 and 32",
 			arrow.ErrInvalid, n)
+	default:
+		return fmt.Errorf("length of byte array passed to bigEndianToDecimal128 was %d but must be between 1 and 16", n)
 	}
-	return fmt.Errorf("length of byte array passed to bigEndianToDecimal128 was %d but must be between 1 and 16", n)
 }
 
 func transferDecimalNullBitmap(in arrow.Array, length, nullCount int) *memory.Buffer {
@@ -1169,6 +1284,48 @@ func transferDecimalNullBitmap(in arrow.Array, length, nullCount int) *memory.Bu
 	shifted := make([]byte, bitutil.BytesForBits(int64(length)))
 	bitutil.CopyBitmap(nullBuf.Bytes(), in.Data().Offset(), length, shifted, 0)
 	return memory.NewBufferBytes(shifted)
+}
+
+func decodeFixedSizeBinaryDecimal32(in *array.FixedSizeBinary, dt arrow.DataType, out []decimal.Decimal32) error {
+	byteWidth := in.DataType().(*arrow.FixedSizeBinaryType).ByteWidth
+	if byteWidth <= 0 || byteWidth > arrow.Decimal32SizeBytes {
+		return decimalByteLenErr(dt, byteWidth)
+	}
+
+	start := in.Data().Offset() * byteWidth
+	raw := in.Data().Buffers()[1].Bytes()[start : start+len(out)*byteWidth]
+	if byteWidth == arrow.Decimal32SizeBytes {
+		for i := range out {
+			off := i * arrow.Decimal32SizeBytes
+			out[i] = decimal.Decimal32(int32(binary.BigEndian.Uint32(raw[off : off+arrow.Decimal32SizeBytes])))
+		}
+		return nil
+	}
+	for i, off := 0, 0; i < len(out); i, off = i+1, off+byteWidth {
+		out[i] = decimal.Decimal32(signExtendBigEndian(raw[off : off+byteWidth]))
+	}
+	return nil
+}
+
+func decodeFixedSizeBinaryDecimal64(in *array.FixedSizeBinary, dt arrow.DataType, out []decimal.Decimal64) error {
+	byteWidth := in.DataType().(*arrow.FixedSizeBinaryType).ByteWidth
+	if byteWidth <= 0 || byteWidth > arrow.Decimal64SizeBytes {
+		return decimalByteLenErr(dt, byteWidth)
+	}
+
+	start := in.Data().Offset() * byteWidth
+	raw := in.Data().Buffers()[1].Bytes()[start : start+len(out)*byteWidth]
+	if byteWidth == arrow.Decimal64SizeBytes {
+		for i := range out {
+			off := i * arrow.Decimal64SizeBytes
+			out[i] = decimal.Decimal64(int64(binary.BigEndian.Uint64(raw[off : off+arrow.Decimal64SizeBytes])))
+		}
+		return nil
+	}
+	for i, off := 0, 0; i < len(out); i, off = i+1, off+byteWidth {
+		out[i] = decimal.Decimal64(signExtendBigEndian(raw[off : off+byteWidth]))
+	}
+	return nil
 }
 
 func decodeFixedSizeBinaryDecimal128(in *array.FixedSizeBinary, dt arrow.DataType, out []decimal.Decimal128) error {
@@ -1227,6 +1384,38 @@ func decodeFixedSizeBinaryDecimal256(in *array.FixedSizeBinary, dt arrow.DataTyp
 	return nil
 }
 
+func decodeBinaryDecimal32[O ~int32 | ~int64](offsets []O, raw, validBits []byte, bitOffset, nullCount int, dt arrow.DataType, out []decimal.Decimal32) error {
+	base := offsets[0]
+	hasNulls := nullCount > 0 && len(validBits) > 0
+	for i := range out {
+		if hasNulls && !bitutil.BitIsSet(validBits, bitOffset+i) {
+			continue
+		}
+		rec := raw[offsets[i]-base : offsets[i+1]-base]
+		if len(rec) <= 0 || len(rec) > arrow.Decimal32SizeBytes {
+			return decimalByteLenErr(dt, len(rec))
+		}
+		out[i] = decimal.Decimal32(signExtendBigEndian(rec))
+	}
+	return nil
+}
+
+func decodeBinaryDecimal64[O ~int32 | ~int64](offsets []O, raw, validBits []byte, bitOffset, nullCount int, dt arrow.DataType, out []decimal.Decimal64) error {
+	base := offsets[0]
+	hasNulls := nullCount > 0 && len(validBits) > 0
+	for i := range out {
+		if hasNulls && !bitutil.BitIsSet(validBits, bitOffset+i) {
+			continue
+		}
+		rec := raw[offsets[i]-base : offsets[i+1]-base]
+		if len(rec) <= 0 || len(rec) > arrow.Decimal64SizeBytes {
+			return decimalByteLenErr(dt, len(rec))
+		}
+		out[i] = decimal.Decimal64(signExtendBigEndian(rec))
+	}
+	return nil
+}
+
 func decodeBinaryDecimal128[O ~int32 | ~int64](offsets []O, raw, validBits []byte, bitOffset, nullCount int, dt arrow.DataType, out []decimal.Decimal128) error {
 	base := offsets[0]
 	hasNulls := nullCount > 0 && len(validBits) > 0
@@ -1270,6 +1459,40 @@ func convertDecimalBytesChunk(chunk arrow.Array, dt arrow.DataType) (arrow.Array
 	nullCount := chunk.NullN()
 	var data []byte
 	switch dt.ID() {
+	case arrow.DECIMAL32:
+		data = make([]byte, arrow.Decimal32Traits.BytesRequired(length))
+		if length > 0 && nullCount < length {
+			out := arrow.Decimal32Traits.CastFromBytes(data)
+			var err error
+			switch in := chunk.(type) {
+			case *array.FixedSizeBinary:
+				err = decodeFixedSizeBinaryDecimal32(in, dt, out)
+			case *array.Binary:
+				err = decodeBinaryDecimal32(in.ValueOffsets(), in.ValueBytes(), in.NullBitmapBytes(), in.Data().Offset(), nullCount, dt, out)
+			case *array.LargeBinary:
+				err = decodeBinaryDecimal32(in.ValueOffsets(), in.ValueBytes(), in.NullBitmapBytes(), in.Data().Offset(), nullCount, dt, out)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+	case arrow.DECIMAL64:
+		data = make([]byte, arrow.Decimal64Traits.BytesRequired(length))
+		if length > 0 && nullCount < length {
+			out := arrow.Decimal64Traits.CastFromBytes(data)
+			var err error
+			switch in := chunk.(type) {
+			case *array.FixedSizeBinary:
+				err = decodeFixedSizeBinaryDecimal64(in, dt, out)
+			case *array.Binary:
+				err = decodeBinaryDecimal64(in.ValueOffsets(), in.ValueBytes(), in.NullBitmapBytes(), in.Data().Offset(), nullCount, dt, out)
+			case *array.LargeBinary:
+				err = decodeBinaryDecimal64(in.ValueOffsets(), in.ValueBytes(), in.NullBitmapBytes(), in.Data().Offset(), nullCount, dt, out)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
 	case arrow.DECIMAL128:
 		data = make([]byte, arrow.Decimal128Traits.BytesRequired(length))
 		if length > 0 && nullCount < length {
@@ -1316,12 +1539,14 @@ func convertDecimalBytesChunk(chunk arrow.Array, dt arrow.DataType) (arrow.Array
 	return array.MakeFromData(ret), nil
 }
 
-// convert physical byte storage, instead of integers, to decimal128 or decimal256
+// convert physical byte storage, instead of integers, to decimal32, decimal64, decimal128 or decimal256
 func transferDecimalBytes(rdr file.BinaryRecordReader, dt arrow.DataType) (*arrow.Chunked, error) {
 	chunks := rdr.GetBuilderChunks()
 	defer releaseArrays(chunks)
 
-	if dt.ID() != arrow.DECIMAL128 && dt.ID() != arrow.DECIMAL256 {
+	switch dt.ID() {
+	case arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256:
+	default:
 		return nil, arrow.ErrNotImplemented
 	}
 	for idx, chunk := range chunks {

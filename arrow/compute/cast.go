@@ -808,6 +808,10 @@ func getNumericCasts() []*castFunction {
 	out = append(out, getFn("cast_float", arrow.FLOAT32, kernels.GetCastToFloating[float32](arrow.PrimitiveTypes.Float32)))
 	out = append(out, getFn("cast_double", arrow.FLOAT64, kernels.GetCastToFloating[float64](arrow.PrimitiveTypes.Float64)))
 
+	// cast to decimal32
+	out = append(out, getFn("cast_decimal32", arrow.DECIMAL32, kernels.GetCastToDecimal32()))
+	// cast to decimal64
+	out = append(out, getFn("cast_decimal64", arrow.DECIMAL64, kernels.GetCastToDecimal64()))
 	// cast to decimal128
 	out = append(out, getFn("cast_decimal", arrow.DECIMAL128, kernels.GetCastToDecimal128()))
 	// cast to decimal256

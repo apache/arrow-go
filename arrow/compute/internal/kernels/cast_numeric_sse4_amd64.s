@@ -11,18 +11,18 @@ DATA LCDATA1<>+0x030(SB)/8, $0x8000000080000000
 DATA LCDATA1<>+0x038(SB)/8, $0x8000000080000000
 DATA LCDATA1<>+0x040(SB)/8, $0x0000000000000800
 DATA LCDATA1<>+0x048(SB)/8, $0x0000000000000000
-DATA LCDATA1<>+0x050(SB)/8, $0x4330000000000000
-DATA LCDATA1<>+0x058(SB)/8, $0x4330000000000000
-DATA LCDATA1<>+0x060(SB)/8, $0x4530000000000000
-DATA LCDATA1<>+0x068(SB)/8, $0x4530000000000000
-DATA LCDATA1<>+0x070(SB)/8, $0x4530000000100000
-DATA LCDATA1<>+0x078(SB)/8, $0x4530000000100000
-DATA LCDATA1<>+0x080(SB)/8, $0x4530000043300000
-DATA LCDATA1<>+0x088(SB)/8, $0x0000000000000000
-DATA LCDATA1<>+0x090(SB)/8, $0x4330000000000000
-DATA LCDATA1<>+0x098(SB)/8, $0x4530000000000000
-DATA LCDATA1<>+0x0a0(SB)/8, $0x0000000000000001
-DATA LCDATA1<>+0x0a8(SB)/8, $0x0000000000000001
+DATA LCDATA1<>+0x050(SB)/8, $0x0000000000000001
+DATA LCDATA1<>+0x058(SB)/8, $0x0000000000000001
+DATA LCDATA1<>+0x060(SB)/8, $0x4330000000000000
+DATA LCDATA1<>+0x068(SB)/8, $0x4330000000000000
+DATA LCDATA1<>+0x070(SB)/8, $0x4530000000000000
+DATA LCDATA1<>+0x078(SB)/8, $0x4530000000000000
+DATA LCDATA1<>+0x080(SB)/8, $0x4530000000100000
+DATA LCDATA1<>+0x088(SB)/8, $0x4530000000100000
+DATA LCDATA1<>+0x090(SB)/8, $0x4530000043300000
+DATA LCDATA1<>+0x098(SB)/8, $0x0000000000000000
+DATA LCDATA1<>+0x0a0(SB)/8, $0x4330000000000000
+DATA LCDATA1<>+0x0a8(SB)/8, $0x4530000000000000
 DATA LCDATA1<>+0x0b0(SB)/8, $0x0d0c090805040100
 DATA LCDATA1<>+0x0b8(SB)/8, $0x0f0e0d0c0d0c0908
 DATA LCDATA1<>+0x0c0(SB)/8, $0x000000000c080400
@@ -48,60 +48,61 @@ TEXT ·_cast_type_numeric_sse4(SB), $8-40
 	LEAQ LCDATA1<>(SB), BP
 
 	WORD $0xff83; BYTE $0x06 // cmp    edi, 6
-	JG   LBB0_13
+	JG   LBB0_12
 	WORD $0xff83; BYTE $0x03 // cmp    edi, 3
-	JLE  LBB0_25
+	JLE  LBB0_24
 	WORD $0xff83; BYTE $0x04 // cmp    edi, 4
-	JE   LBB0_45
+	JE   LBB0_42
 	WORD $0xff83; BYTE $0x05 // cmp    edi, 5
-	JE   LBB0_53
+	JE   LBB0_49
 	WORD $0xff83; BYTE $0x06 // cmp    edi, 6
-	JNE  LBB0_1526
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JG   LBB0_93
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JLE  LBB0_163
-	WORD $0xfe83; BYTE $0x04 // cmp    esi, 4
-	JE   LBB0_263
-	WORD $0xfe83; BYTE $0x05 // cmp    esi, 5
-	JE   LBB0_266
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JNE  LBB0_1526
+	JNE  LBB0_992
+	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
+	JG   LBB0_99
+	WORD $0x468d; BYTE $0xfe // lea    eax, [rsi - 2]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_167
+	WORD $0x468d; BYTE $0xfc // lea    eax, [rsi - 4]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_170
+	WORD $0xc683; BYTE $0xfa // add    esi, -6
+	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
+	JAE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_12
+	JB   LBB0_11
 	LONG $0x8a048d4a         // lea    rax, [rdx + 4*r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_761
+	JBE  LBB0_525
 	LONG $0x89048d4a         // lea    rax, [rcx + 4*r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_761
+	JBE  LBB0_525
 
-LBB0_12:
+LBB0_11:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1104:
+LBB0_671:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
 	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1106
+	JE   LBB0_673
 
-LBB0_1105:
+LBB0_672:
 	WORD $0x048b; BYTE $0xb2 // mov    eax, dword [rdx + 4*rsi]
 	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
 	LONG $0x01c68348         // add    rsi, 1
 	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1105
+	JNE  LBB0_672
 
-LBB0_1106:
+LBB0_673:
 	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1107:
+LBB0_674:
 	WORD $0x048b; BYTE $0xb2 // mov    eax, dword [rdx + 4*rsi]
 	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
 	LONG $0x04b2448b         // mov    eax, dword [rdx + 4*rsi + 4]
@@ -112,89 +113,90 @@ LBB0_1107:
 	LONG $0x0cb14489         // mov    dword [rcx + 4*rsi + 12], eax
 	LONG $0x04c68348         // add    rsi, 4
 	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1107
-	JMP  LBB0_1526
+	JNE  LBB0_674
+	JMP  LBB0_992
 
-LBB0_13:
+LBB0_12:
 	WORD $0xff83; BYTE $0x08 // cmp    edi, 8
-	JLE  LBB0_35
+	JLE  LBB0_33
 	WORD $0xff83; BYTE $0x09 // cmp    edi, 9
-	JE   LBB0_61
+	JE   LBB0_56
 	WORD $0xff83; BYTE $0x0b // cmp    edi, 11
-	JE   LBB0_69
+	JE   LBB0_63
 	WORD $0xff83; BYTE $0x0c // cmp    edi, 12
-	JNE  LBB0_1526
+	JNE  LBB0_992
 	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JG   LBB0_100
+	JG   LBB0_85
 	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JLE  LBB0_168
+	JLE  LBB0_147
 	WORD $0xfe83; BYTE $0x04 // cmp    esi, 4
-	JE   LBB0_269
+	JE   LBB0_239
 	WORD $0xfe83; BYTE $0x05 // cmp    esi, 5
-	JE   LBB0_272
+	JE   LBB0_242
 	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JNE  LBB0_1526
+	JNE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
 	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
 	WORD $0x8941; BYTE $0xf0 // mov    r8d, esi
 	LONG $0x03e08341         // and    r8d, 3
 	LONG $0x03ff8348         // cmp    rdi, 3
-	JAE  LBB0_446
+	JAE  LBB0_391
 	WORD $0xff31             // xor    edi, edi
-	JMP  LBB0_448
+	JMP  LBB0_393
 
-LBB0_25:
+LBB0_24:
 	WORD $0xff83; BYTE $0x02 // cmp    edi, 2
-	JE   LBB0_77
+	JE   LBB0_71
 	WORD $0xff83; BYTE $0x03 // cmp    edi, 3
-	JNE  LBB0_1526
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JG   LBB0_107
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JLE  LBB0_173
-	WORD $0xfe83; BYTE $0x04 // cmp    esi, 4
-	JE   LBB0_275
-	WORD $0xfe83; BYTE $0x05 // cmp    esi, 5
-	JE   LBB0_278
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JNE  LBB0_1526
+	JNE  LBB0_992
+	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
+	JG   LBB0_105
+	WORD $0x468d; BYTE $0xfe // lea    eax, [rsi - 2]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_173
+	WORD $0x468d; BYTE $0xfc // lea    eax, [rsi - 4]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_176
+	WORD $0xc683; BYTE $0xfa // add    esi, -6
+	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
+	JAE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_34
+	JB   LBB0_32
 	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_763
+	JBE  LBB0_527
 	LONG $0x89048d4a         // lea    rax, [rcx + 4*r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_763
+	JBE  LBB0_527
 
-LBB0_34:
+LBB0_32:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1482:
+LBB0_864:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xc8 // mov    rax, r9
 	LONG $0x03e08348         // and    rax, 3
-	JE   LBB0_1484
+	JE   LBB0_866
 
-LBB0_1483:
+LBB0_865:
 	LONG $0x323cbe0f         // movsx    edi, byte [rdx + rsi]
 	WORD $0x3c89; BYTE $0xb1 // mov    dword [rcx + 4*rsi], edi
 	LONG $0x01c68348         // add    rsi, 1
 	LONG $0xffc08348         // add    rax, -1
-	JNE  LBB0_1483
+	JNE  LBB0_865
 
-LBB0_1484:
+LBB0_866:
 	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1485:
+LBB0_867:
 	LONG $0x3204be0f             // movsx    eax, byte [rdx + rsi]
 	WORD $0x0489; BYTE $0xb1     // mov    dword [rcx + 4*rsi], eax
 	LONG $0x3244be0f; BYTE $0x01 // movsx    eax, byte [rdx + rsi + 1]
@@ -205,154 +207,159 @@ LBB0_1485:
 	LONG $0x0cb14489             // mov    dword [rcx + 4*rsi + 12], eax
 	LONG $0x04c68348             // add    rsi, 4
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1485
-	JMP  LBB0_1526
+	JNE  LBB0_867
+	JMP  LBB0_992
 
-LBB0_35:
+LBB0_33:
 	WORD $0xff83; BYTE $0x07 // cmp    edi, 7
-	JE   LBB0_85
+	JE   LBB0_78
 	WORD $0xff83; BYTE $0x08 // cmp    edi, 8
-	JNE  LBB0_1526
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JG   LBB0_114
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JLE  LBB0_178
-	WORD $0xfe83; BYTE $0x04 // cmp    esi, 4
-	JE   LBB0_281
-	WORD $0xfe83; BYTE $0x05 // cmp    esi, 5
-	JE   LBB0_284
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JNE  LBB0_1526
+	JNE  LBB0_992
+	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
+	JG   LBB0_111
+	WORD $0x468d; BYTE $0xfe // lea    eax, [rsi - 2]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_179
+	WORD $0x468d; BYTE $0xfc // lea    eax, [rsi - 4]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_182
+	WORD $0xc683; BYTE $0xfa // add    esi, -6
+	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
+	JAE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_454
+	JAE  LBB0_305
 	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_948
+	JMP  LBB0_617
 
-LBB0_45:
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JG   LBB0_121
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JLE  LBB0_183
-	WORD $0xfe83; BYTE $0x04 // cmp    esi, 4
-	JE   LBB0_287
-	WORD $0xfe83; BYTE $0x05 // cmp    esi, 5
-	JE   LBB0_290
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JNE  LBB0_1526
+LBB0_42:
+	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
+	JG   LBB0_117
+	WORD $0x468d; BYTE $0xfe // lea    eax, [rsi - 2]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_185
+	WORD $0x468d; BYTE $0xfc // lea    eax, [rsi - 4]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_188
+	WORD $0xc683; BYTE $0xfa // add    esi, -6
+	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
+	JAE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_457
+	JAE  LBB0_308
 	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_953
+	JMP  LBB0_622
 
-LBB0_53:
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JG   LBB0_128
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JLE  LBB0_188
-	WORD $0xfe83; BYTE $0x04 // cmp    esi, 4
-	JE   LBB0_293
-	WORD $0xfe83; BYTE $0x05 // cmp    esi, 5
-	JE   LBB0_296
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JNE  LBB0_1526
+LBB0_49:
+	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
+	JG   LBB0_123
+	WORD $0x468d; BYTE $0xfe // lea    eax, [rsi - 2]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_191
+	WORD $0x468d; BYTE $0xfc // lea    eax, [rsi - 4]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_194
+	WORD $0xc683; BYTE $0xfa // add    esi, -6
+	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
+	JAE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_460
+	JAE  LBB0_311
 	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_958
+	JMP  LBB0_627
 
-LBB0_61:
+LBB0_56:
+	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
+	JG   LBB0_129
+	WORD $0x468d; BYTE $0xfe // lea    eax, [rsi - 2]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_197
+	WORD $0x468d; BYTE $0xfc // lea    eax, [rsi - 4]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_200
+	WORD $0xc683; BYTE $0xfa // add    esi, -6
+	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
+	JAE  LBB0_992
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JAE  LBB0_314
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_632
+
+LBB0_63:
 	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
+	JG   LBB0_92
+	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
+	JLE  LBB0_152
+	WORD $0xfe83; BYTE $0x04 // cmp    esi, 4
+	JE   LBB0_245
+	WORD $0xfe83; BYTE $0x05 // cmp    esi, 5
+	JE   LBB0_248
+	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
+	JNE  LBB0_992
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x08f88341         // cmp    r8d, 8
+	JAE  LBB0_396
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_795
+
+LBB0_71:
+	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
 	JG   LBB0_135
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JLE  LBB0_193
-	WORD $0xfe83; BYTE $0x04 // cmp    esi, 4
-	JE   LBB0_299
-	WORD $0xfe83; BYTE $0x05 // cmp    esi, 5
-	JE   LBB0_302
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JNE  LBB0_1526
+	WORD $0x468d; BYTE $0xfe // lea    eax, [rsi - 2]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_203
+	WORD $0x468d; BYTE $0xfc // lea    eax, [rsi - 4]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_206
+	WORD $0xc683; BYTE $0xfa // add    esi, -6
+	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
+	JAE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_463
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_963
-
-LBB0_69:
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JG   LBB0_142
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JLE  LBB0_198
-	WORD $0xfe83; BYTE $0x04 // cmp    esi, 4
-	JE   LBB0_305
-	WORD $0xfe83; BYTE $0x05 // cmp    esi, 5
-	JE   LBB0_308
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_466
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_968
-
-LBB0_77:
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JG   LBB0_149
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JLE  LBB0_203
-	WORD $0xfe83; BYTE $0x04 // cmp    esi, 4
-	JE   LBB0_311
-	WORD $0xfe83; BYTE $0x05 // cmp    esi, 5
-	JE   LBB0_314
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_84
+	JB   LBB0_77
 	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_766
+	JBE  LBB0_530
 	LONG $0x89048d4a         // lea    rax, [rcx + 4*r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_766
+	JBE  LBB0_530
 
-LBB0_84:
+LBB0_77:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1490:
+LBB0_872:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xc8 // mov    rax, r9
 	LONG $0x03e08348         // and    rax, 3
-	JE   LBB0_1492
+	JE   LBB0_874
 
-LBB0_1491:
+LBB0_873:
 	LONG $0x323cb60f         // movzx    edi, byte [rdx + rsi]
 	WORD $0x3c89; BYTE $0xb1 // mov    dword [rcx + 4*rsi], edi
 	LONG $0x01c68348         // add    rsi, 1
 	LONG $0xffc08348         // add    rax, -1
-	JNE  LBB0_1491
+	JNE  LBB0_873
 
-LBB0_1492:
+LBB0_874:
 	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1493:
+LBB0_875:
 	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
 	WORD $0x0489; BYTE $0xb1     // mov    dword [rcx + 4*rsi], eax
 	LONG $0x3244b60f; BYTE $0x01 // movzx    eax, byte [rdx + rsi + 1]
@@ -363,55 +370,56 @@ LBB0_1493:
 	LONG $0x0cb14489             // mov    dword [rcx + 4*rsi + 12], eax
 	LONG $0x04c68348             // add    rsi, 4
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1493
-	JMP  LBB0_1526
+	JNE  LBB0_875
+	JMP  LBB0_992
 
-LBB0_85:
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JG   LBB0_156
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JLE  LBB0_208
-	WORD $0xfe83; BYTE $0x04 // cmp    esi, 4
-	JE   LBB0_317
-	WORD $0xfe83; BYTE $0x05 // cmp    esi, 5
-	JE   LBB0_320
-	WORD $0xfe83; BYTE $0x06 // cmp    esi, 6
-	JNE  LBB0_1526
+LBB0_78:
+	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
+	JG   LBB0_141
+	WORD $0x468d; BYTE $0xfe // lea    eax, [rsi - 2]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_209
+	WORD $0x468d; BYTE $0xfc // lea    eax, [rsi - 4]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_212
+	WORD $0xc683; BYTE $0xfa // add    esi, -6
+	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
+	JAE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_92
+	JB   LBB0_84
 	LONG $0x8a048d4a         // lea    rax, [rdx + 4*r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_769
+	JBE  LBB0_533
 	LONG $0x89048d4a         // lea    rax, [rcx + 4*r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_769
+	JBE  LBB0_533
 
-LBB0_92:
+LBB0_84:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1114:
+LBB0_681:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
 	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1116
+	JE   LBB0_683
 
-LBB0_1115:
+LBB0_682:
 	WORD $0x048b; BYTE $0xb2 // mov    eax, dword [rdx + 4*rsi]
 	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
 	LONG $0x01c68348         // add    rsi, 1
 	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1115
+	JNE  LBB0_682
 
-LBB0_1116:
+LBB0_683:
 	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1117:
+LBB0_684:
 	WORD $0x048b; BYTE $0xb2 // mov    eax, dword [rdx + 4*rsi]
 	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
 	LONG $0x04b2448b         // mov    eax, dword [rdx + 4*rsi + 4]
@@ -422,74 +430,54 @@ LBB0_1117:
 	LONG $0x0cb14489         // mov    dword [rcx + 4*rsi + 12], eax
 	LONG $0x04c68348         // add    rsi, 4
 	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1117
-	JMP  LBB0_1526
+	JNE  LBB0_684
+	JMP  LBB0_992
 
-LBB0_93:
+LBB0_85:
 	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JLE  LBB0_213
+	JLE  LBB0_157
 	WORD $0xfe83; BYTE $0x09 // cmp    esi, 9
-	JE   LBB0_323
+	JE   LBB0_251
 	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
-	JE   LBB0_326
+	JE   LBB0_254
 	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
-	JNE  LBB0_1526
+	JNE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
-	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
-	WORD $0x8941; BYTE $0xf0 // mov    r8d, esi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x03ff8348         // cmp    rdi, 3
-	JAE  LBB0_475
-	WORD $0xff31             // xor    edi, edi
-	JMP  LBB0_477
-
-LBB0_100:
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JLE  LBB0_218
-	WORD $0xfe83; BYTE $0x09 // cmp    esi, 9
-	JE   LBB0_329
-	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
-	JE   LBB0_332
-	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_106
+	JB   LBB0_91
 	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_771
+	JBE  LBB0_643
 	LONG $0xc9048d4a         // lea    rax, [rcx + 8*r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_771
+	JBE  LBB0_643
 
-LBB0_106:
+LBB0_91:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1124:
+LBB0_930:
 	WORD $0x8944; BYTE $0xcf // mov    edi, r9d
 	WORD $0xf729             // sub    edi, esi
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	LONG $0x07e78348         // and    rdi, 7
-	JE   LBB0_1126
+	JE   LBB0_932
 
-LBB0_1125:
+LBB0_931:
 	LONG $0xf2048b48 // mov    rax, qword [rdx + 8*rsi]
 	LONG $0xf1048948 // mov    qword [rcx + 8*rsi], rax
 	LONG $0x01c68348 // add    rsi, 1
 	LONG $0xffc78348 // add    rdi, -1
-	JNE  LBB0_1125
+	JNE  LBB0_931
 
-LBB0_1126:
+LBB0_932:
 	LONG $0x07f88349 // cmp    r8, 7
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1127:
+LBB0_933:
 	LONG $0xf2048b48             // mov    rax, qword [rdx + 8*rsi]
 	LONG $0xf1048948             // mov    qword [rcx + 8*rsi], rax
 	LONG $0xf2448b48; BYTE $0x08 // mov    rax, qword [rdx + 8*rsi + 8]
@@ -508,256 +496,215 @@ LBB0_1127:
 	LONG $0xf1448948; BYTE $0x38 // mov    qword [rcx + 8*rsi + 56], rax
 	LONG $0x08c68348             // add    rsi, 8
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1127
-	JMP  LBB0_1526
+	JNE  LBB0_933
+	JMP  LBB0_992
 
-LBB0_107:
+LBB0_92:
 	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JLE  LBB0_223
+	JLE  LBB0_162
 	WORD $0xfe83; BYTE $0x09 // cmp    esi, 9
-	JE   LBB0_335
+	JE   LBB0_257
 	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
-	JE   LBB0_338
+	JE   LBB0_260
 	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
-	JNE  LBB0_1526
+	JNE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
-	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
-	WORD $0x8941; BYTE $0xf0 // mov    r8d, esi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x03ff8348         // cmp    rdi, 3
-	JAE  LBB0_483
-	WORD $0xff31             // xor    edi, edi
-	JMP  LBB0_485
-
-LBB0_114:
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JLE  LBB0_228
-	WORD $0xfe83; BYTE $0x09 // cmp    esi, 9
-	JE   LBB0_341
-	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
-	JE   LBB0_344
-	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_488
+	JAE  LBB0_402
 	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_973
+	JMP  LBB0_800
 
-LBB0_121:
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JLE  LBB0_233
-	WORD $0xfe83; BYTE $0x09 // cmp    esi, 9
-	JE   LBB0_347
+LBB0_99:
+	WORD $0x468d; BYTE $0xf8 // lea    eax, [rsi - 8]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_215
 	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
-	JE   LBB0_350
+	JE   LBB0_263
 	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
-	JNE  LBB0_1526
+	JNE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
 	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
 	WORD $0x8941; BYTE $0xf0 // mov    r8d, esi
 	LONG $0x03e08341         // and    r8d, 3
 	LONG $0x03ff8348         // cmp    rdi, 3
-	JAE  LBB0_491
+	JAE  LBB0_405
 	WORD $0xff31             // xor    edi, edi
-	JMP  LBB0_493
+	JMP  LBB0_407
 
-LBB0_128:
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JLE  LBB0_238
-	WORD $0xfe83; BYTE $0x09 // cmp    esi, 9
-	JE   LBB0_353
+LBB0_105:
+	WORD $0x468d; BYTE $0xf8 // lea    eax, [rsi - 8]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_218
 	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
-	JE   LBB0_356
+	JE   LBB0_266
 	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
-	JNE  LBB0_1526
+	JNE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
 	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
 	WORD $0x8941; BYTE $0xf0 // mov    r8d, esi
 	LONG $0x03e08341         // and    r8d, 3
 	LONG $0x03ff8348         // cmp    rdi, 3
-	JAE  LBB0_496
+	JAE  LBB0_410
 	WORD $0xff31             // xor    edi, edi
-	JMP  LBB0_498
+	JMP  LBB0_412
+
+LBB0_111:
+	WORD $0x468d; BYTE $0xf8 // lea    eax, [rsi - 8]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_221
+	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
+	JE   LBB0_269
+	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
+	JNE  LBB0_992
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JAE  LBB0_415
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_805
+
+LBB0_117:
+	WORD $0x468d; BYTE $0xf8 // lea    eax, [rsi - 8]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_224
+	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
+	JE   LBB0_272
+	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
+	JNE  LBB0_992
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
+	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
+	WORD $0x8941; BYTE $0xf0 // mov    r8d, esi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x03ff8348         // cmp    rdi, 3
+	JAE  LBB0_418
+	WORD $0xff31             // xor    edi, edi
+	JMP  LBB0_420
+
+LBB0_123:
+	WORD $0x468d; BYTE $0xf8 // lea    eax, [rsi - 8]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_227
+	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
+	JE   LBB0_275
+	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
+	JNE  LBB0_992
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
+	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
+	WORD $0x8941; BYTE $0xf0 // mov    r8d, esi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x03ff8348         // cmp    rdi, 3
+	JAE  LBB0_423
+	WORD $0xff31             // xor    edi, edi
+	JMP  LBB0_425
+
+LBB0_129:
+	WORD $0x468d; BYTE $0xf8 // lea    eax, [rsi - 8]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_230
+	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
+	JE   LBB0_278
+	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
+	JNE  LBB0_992
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
+	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
+	WORD $0xf089             // mov    eax, esi
+	WORD $0xe083; BYTE $0x03 // and    eax, 3
+	LONG $0x03ff8348         // cmp    rdi, 3
+	JAE  LBB0_428
+	WORD $0xff31             // xor    edi, edi
+	JMP  LBB0_430
 
 LBB0_135:
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JLE  LBB0_243
-	WORD $0xfe83; BYTE $0x09 // cmp    esi, 9
-	JE   LBB0_359
+	WORD $0x468d; BYTE $0xf8 // lea    eax, [rsi - 8]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_233
 	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
-	JE   LBB0_362
+	JE   LBB0_281
 	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
-	JNE  LBB0_1526
+	JNE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
-	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
-	WORD $0xf089             // mov    eax, esi
-	WORD $0xe083; BYTE $0x03 // and    eax, 3
-	LONG $0x03ff8348         // cmp    rdi, 3
-	JAE  LBB0_501
-	WORD $0xff31             // xor    edi, edi
-	JMP  LBB0_503
-
-LBB0_142:
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JLE  LBB0_248
-	WORD $0xfe83; BYTE $0x09 // cmp    esi, 9
-	JE   LBB0_365
-	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
-	JE   LBB0_368
-	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_506
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_979
-
-LBB0_149:
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JLE  LBB0_253
-	WORD $0xfe83; BYTE $0x09 // cmp    esi, 9
-	JE   LBB0_371
-	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
-	JE   LBB0_374
-	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
 	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
 	WORD $0x8941; BYTE $0xf0 // mov    r8d, esi
 	LONG $0x03e08341         // and    r8d, 3
 	LONG $0x03ff8348         // cmp    rdi, 3
-	JAE  LBB0_509
+	JAE  LBB0_433
 	WORD $0xff31             // xor    edi, edi
-	JMP  LBB0_511
+	JMP  LBB0_435
 
-LBB0_156:
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JLE  LBB0_258
-	WORD $0xfe83; BYTE $0x09 // cmp    esi, 9
-	JE   LBB0_377
+LBB0_141:
+	WORD $0x468d; BYTE $0xf8 // lea    eax, [rsi - 8]
+	WORD $0xf883; BYTE $0x02 // cmp    eax, 2
+	JB   LBB0_236
 	WORD $0xfe83; BYTE $0x0b // cmp    esi, 11
-	JE   LBB0_380
+	JE   LBB0_284
 	WORD $0xfe83; BYTE $0x0c // cmp    esi, 12
-	JNE  LBB0_1526
+	JNE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
 	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
 	WORD $0xf089             // mov    eax, esi
 	WORD $0xe083; BYTE $0x03 // and    eax, 3
 	LONG $0x03ff8348         // cmp    rdi, 3
-	JAE  LBB0_514
+	JAE  LBB0_438
 	WORD $0xff31             // xor    edi, edi
-	JMP  LBB0_516
+	JMP  LBB0_440
 
-LBB0_163:
+LBB0_147:
 	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
-	JE   LBB0_383
+	JE   LBB0_287
 	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JNE  LBB0_1526
+	JNE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_167
-	LONG $0x8a048d4a         // lea    rax, [rdx + 4*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_773
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_773
-
-LBB0_167:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1498:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1500
-
-LBB0_1499:
-	LONG $0xb204b60f         // movzx    eax, byte [rdx + 4*rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1499
-
-LBB0_1500:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1501:
-	LONG $0xb204b60f             // movzx    eax, byte [rdx + 4*rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0xb244b60f; BYTE $0x04 // movzx    eax, byte [rdx + 4*rsi + 4]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0xb244b60f; BYTE $0x08 // movzx    eax, byte [rdx + 4*rsi + 8]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0xb244b60f; BYTE $0x0c // movzx    eax, byte [rdx + 4*rsi + 12]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1501
-	JMP  LBB0_1526
-
-LBB0_168:
-	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
-	JE   LBB0_386
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_172
+	JB   LBB0_151
 	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_776
+	JBE  LBB0_645
 	LONG $0x09048d4a         // lea    rax, [rcx + r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_776
+	JBE  LBB0_645
 
-LBB0_172:
+LBB0_151:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1506:
+LBB0_948:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
 	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1508
+	JE   LBB0_950
 
-LBB0_1507:
+LBB0_949:
 	LONG $0x042c0ff2; BYTE $0xf2 // cvttsd2si    eax, qword [rdx + 8*rsi]
 	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
 	LONG $0x01c68348             // add    rsi, 1
 	LONG $0xffc78348             // add    rdi, -1
-	JNE  LBB0_1507
+	JNE  LBB0_949
 
-LBB0_1508:
+LBB0_950:
 	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1509:
+LBB0_951:
 	LONG $0x042c0ff2; BYTE $0xf2   // cvttsd2si    eax, qword [rdx + 8*rsi]
 	WORD $0x0488; BYTE $0x31       // mov    byte [rcx + rsi], al
 	LONG $0x442c0ff2; WORD $0x08f2 // cvttsd2si    eax, qword [rdx + 8*rsi + 8]
@@ -768,314 +715,49 @@ LBB0_1509:
 	LONG $0x03314488               // mov    byte [rcx + rsi + 3], al
 	LONG $0x04c68348               // add    rsi, 4
 	WORD $0x3949; BYTE $0xf1       // cmp    r9, rsi
-	JNE  LBB0_1509
-	JMP  LBB0_1526
+	JNE  LBB0_951
+	JMP  LBB0_992
 
-LBB0_173:
+LBB0_152:
 	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
-	JE   LBB0_389
+	JE   LBB0_290
 	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JNE  LBB0_1526
+	JNE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x20f88341         // cmp    r8d, 32
-	JB   LBB0_177
-	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_779
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_779
-
-LBB0_177:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1134:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1136
-
-LBB0_1135:
-	LONG $0x3204b60f         // movzx    eax, byte [rdx + rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1135
-
-LBB0_1136:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1137:
-	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0x3244b60f; BYTE $0x01 // movzx    eax, byte [rdx + rsi + 1]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0x3244b60f; BYTE $0x02 // movzx    eax, byte [rdx + rsi + 2]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0x3244b60f; BYTE $0x03 // movzx    eax, byte [rdx + rsi + 3]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1137
-	JMP  LBB0_1526
-
-LBB0_178:
-	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
-	JE   LBB0_392
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_182
-	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_781
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_781
-
-LBB0_182:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1322:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1324
-
-LBB0_1323:
-	LONG $0xf204b60f         // movzx    eax, byte [rdx + 8*rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1323
-
-LBB0_1324:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1325:
-	LONG $0xf204b60f             // movzx    eax, byte [rdx + 8*rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0xf244b60f; BYTE $0x08 // movzx    eax, byte [rdx + 8*rsi + 8]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0xf244b60f; BYTE $0x10 // movzx    eax, byte [rdx + 8*rsi + 16]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0xf244b60f; BYTE $0x18 // movzx    eax, byte [rdx + 8*rsi + 24]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1325
-	JMP  LBB0_1526
-
-LBB0_183:
-	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
-	JE   LBB0_395
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x10f88341         // cmp    r8d, 16
-	JB   LBB0_187
-	LONG $0x4a048d4a         // lea    rax, [rdx + 2*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_784
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_784
-
-LBB0_187:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1330:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1332
-
-LBB0_1331:
-	LONG $0x7204b60f         // movzx    eax, byte [rdx + 2*rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1331
-
-LBB0_1332:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1333:
-	LONG $0x7204b60f             // movzx    eax, byte [rdx + 2*rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0x7244b60f; BYTE $0x02 // movzx    eax, byte [rdx + 2*rsi + 2]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0x7244b60f; BYTE $0x04 // movzx    eax, byte [rdx + 2*rsi + 4]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0x7244b60f; BYTE $0x06 // movzx    eax, byte [rdx + 2*rsi + 6]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1333
-	JMP  LBB0_1526
-
-LBB0_188:
-	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
-	JE   LBB0_398
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x10f88341         // cmp    r8d, 16
-	JB   LBB0_192
-	LONG $0x4a048d4a         // lea    rax, [rdx + 2*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_787
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_787
-
-LBB0_192:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1514:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1516
-
-LBB0_1515:
-	LONG $0x7204b60f         // movzx    eax, byte [rdx + 2*rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1515
-
-LBB0_1516:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1517:
-	LONG $0x7204b60f             // movzx    eax, byte [rdx + 2*rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0x7244b60f; BYTE $0x02 // movzx    eax, byte [rdx + 2*rsi + 2]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0x7244b60f; BYTE $0x04 // movzx    eax, byte [rdx + 2*rsi + 4]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0x7244b60f; BYTE $0x06 // movzx    eax, byte [rdx + 2*rsi + 6]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1517
-	JMP  LBB0_1526
-
-LBB0_193:
-	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
-	JE   LBB0_401
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_197
-	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_790
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_790
-
-LBB0_197:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1338:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1340
-
-LBB0_1339:
-	LONG $0xf204b60f         // movzx    eax, byte [rdx + 8*rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1339
-
-LBB0_1340:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1341:
-	LONG $0xf204b60f             // movzx    eax, byte [rdx + 8*rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0xf244b60f; BYTE $0x08 // movzx    eax, byte [rdx + 8*rsi + 8]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0xf244b60f; BYTE $0x10 // movzx    eax, byte [rdx + 8*rsi + 16]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0xf244b60f; BYTE $0x18 // movzx    eax, byte [rdx + 8*rsi + 24]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1341
-	JMP  LBB0_1526
-
-LBB0_198:
-	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
-	JE   LBB0_404
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_202
+	JB   LBB0_156
 	LONG $0x8a048d4a         // lea    rax, [rdx + 4*r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_793
+	JBE  LBB0_648
 	LONG $0x09048d4a         // lea    rax, [rcx + r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_793
+	JBE  LBB0_648
 
-LBB0_202:
+LBB0_156:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1522:
+LBB0_956:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
 	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1524
+	JE   LBB0_958
 
-LBB0_1523:
+LBB0_957:
 	LONG $0x042c0ff3; BYTE $0xb2 // cvttss2si    eax, dword [rdx + 4*rsi]
 	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
 	LONG $0x01c68348             // add    rsi, 1
 	LONG $0xffc78348             // add    rdi, -1
-	JNE  LBB0_1523
+	JNE  LBB0_957
 
-LBB0_1524:
+LBB0_958:
 	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1525:
+LBB0_959:
 	LONG $0x042c0ff3; BYTE $0xb2   // cvttss2si    eax, dword [rdx + 4*rsi]
 	WORD $0x0488; BYTE $0x31       // mov    byte [rcx + rsi], al
 	LONG $0x442c0ff3; WORD $0x04b2 // cvttss2si    eax, dword [rdx + 4*rsi + 4]
@@ -1086,102 +768,78 @@ LBB0_1525:
 	LONG $0x03314488               // mov    byte [rcx + rsi + 3], al
 	LONG $0x04c68348               // add    rsi, 4
 	WORD $0x3949; BYTE $0xf1       // cmp    r9, rsi
-	JNE  LBB0_1525
-	JMP  LBB0_1526
+	JNE  LBB0_959
+	JMP  LBB0_992
 
-LBB0_203:
-	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
-	JE   LBB0_407
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JNE  LBB0_1526
+LBB0_157:
+	WORD $0xfe83; BYTE $0x07               // cmp    esi, 7
+	JE   LBB0_293
+	WORD $0xfe83; BYTE $0x08               // cmp    esi, 8
+	JNE  LBB0_992
+	WORD $0x8545; BYTE $0xc0               // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1               // mov    r9d, r8d
+	LONG $0xff418d49                       // lea    rax, [r9 - 1]
+	WORD $0x8945; BYTE $0xc8               // mov    r8d, r9d
+	LONG $0x03e08341                       // and    r8d, 3
+	QUAD $0x000000000000ba49; WORD $0x8000 // mov    r10, -9223372036854775808
+	LONG $0x03f88348                       // cmp    rax, 3
+	JAE  LBB0_449
+	WORD $0xc031                           // xor    eax, eax
+	JMP  LBB0_451
+
+LBB0_162:
+	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
+	JE   LBB0_296
+	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
+	JNE  LBB0_992
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x20f88341         // cmp    r8d, 32
-	JB   LBB0_207
-	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_796
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_796
+	LONG $0xff418d49         // lea    rax, [r9 - 1]
+	WORD $0x8945; BYTE $0xc8 // mov    r8d, r9d
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x03f88348         // cmp    rax, 3
+	JAE  LBB0_454
+	WORD $0xff31             // xor    edi, edi
+	JMP  LBB0_456
 
-LBB0_207:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1144:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1146
-
-LBB0_1145:
-	LONG $0x3204b60f         // movzx    eax, byte [rdx + rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1145
-
-LBB0_1146:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1147:
-	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0x3244b60f; BYTE $0x01 // movzx    eax, byte [rdx + rsi + 1]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0x3244b60f; BYTE $0x02 // movzx    eax, byte [rdx + rsi + 2]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0x3244b60f; BYTE $0x03 // movzx    eax, byte [rdx + rsi + 3]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1147
-	JMP  LBB0_1526
-
-LBB0_208:
-	WORD $0xfe83; BYTE $0x02 // cmp    esi, 2
-	JE   LBB0_410
-	WORD $0xfe83; BYTE $0x03 // cmp    esi, 3
-	JNE  LBB0_1526
+LBB0_167:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_212
+	JB   LBB0_169
 	LONG $0x8a048d4a         // lea    rax, [rdx + 4*r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_798
+	JBE  LBB0_535
 	LONG $0x09048d4a         // lea    rax, [rcx + r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_798
+	JBE  LBB0_535
 
-LBB0_212:
+LBB0_169:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1346:
+LBB0_880:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
 	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1348
+	JE   LBB0_882
 
-LBB0_1347:
+LBB0_881:
 	LONG $0xb204b60f         // movzx    eax, byte [rdx + 4*rsi]
 	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
 	LONG $0x01c68348         // add    rsi, 1
 	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1347
+	JNE  LBB0_881
 
-LBB0_1348:
+LBB0_882:
 	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1349:
+LBB0_883:
 	LONG $0xb204b60f             // movzx    eax, byte [rdx + 4*rsi]
 	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
 	LONG $0xb244b60f; BYTE $0x04 // movzx    eax, byte [rdx + 4*rsi + 4]
@@ -1192,79 +850,629 @@ LBB0_1349:
 	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
 	LONG $0x04c68348             // add    rsi, 4
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1349
-	JMP  LBB0_1526
+	JNE  LBB0_883
+	JMP  LBB0_992
 
-LBB0_213:
-	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
-	JE   LBB0_413
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JNE  LBB0_1526
+LBB0_170:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_549
+	LONG $0x08f88341         // cmp    r8d, 8
+	JAE  LBB0_326
 	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_807
+	JMP  LBB0_637
 
-LBB0_218:
-	WORD $0xfe83; BYTE $0x07               // cmp    esi, 7
-	JE   LBB0_416
-	WORD $0xfe83; BYTE $0x08               // cmp    esi, 8
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0               // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1               // mov    r9d, r8d
-	LONG $0xff418d49                       // lea    rax, [r9 - 1]
-	WORD $0x8945; BYTE $0xc8               // mov    r8d, r9d
-	LONG $0x03e08341                       // and    r8d, 3
-	QUAD $0x000000000000ba49; WORD $0x8000 // mov    r10, -9223372036854775808
-	LONG $0x03f88348                       // cmp    rax, 3
-	JAE  LBB0_551
-	WORD $0xc031                           // xor    eax, eax
-	JMP  LBB0_553
-
-LBB0_223:
-	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
-	JE   LBB0_419
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JNE  LBB0_1526
+LBB0_173:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_227
+	LONG $0x20f88341         // cmp    r8d, 32
+	JB   LBB0_175
 	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_808
-	LONG $0xc9048d4a         // lea    rax, [rcx + 8*r9]
+	JBE  LBB0_538
+	LONG $0x09048d4a         // lea    rax, [rcx + r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_808
+	JBE  LBB0_538
 
-LBB0_227:
+LBB0_175:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1154:
+LBB0_691:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
 	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1156
+	JE   LBB0_693
 
-LBB0_1155:
+LBB0_692:
+	LONG $0x3204b60f         // movzx    eax, byte [rdx + rsi]
+	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
+	LONG $0x01c68348         // add    rsi, 1
+	LONG $0xffc78348         // add    rdi, -1
+	JNE  LBB0_692
+
+LBB0_693:
+	LONG $0x03f88349 // cmp    r8, 3
+	JB   LBB0_992
+
+LBB0_694:
+	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
+	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
+	LONG $0x3244b60f; BYTE $0x01 // movzx    eax, byte [rdx + rsi + 1]
+	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
+	LONG $0x3244b60f; BYTE $0x02 // movzx    eax, byte [rdx + rsi + 2]
+	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
+	LONG $0x3244b60f; BYTE $0x03 // movzx    eax, byte [rdx + rsi + 3]
+	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
+	LONG $0x04c68348             // add    rsi, 4
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_694
+	JMP  LBB0_992
+
+LBB0_176:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x10f88341         // cmp    r8d, 16
+	JB   LBB0_178
+	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
+	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
+	JBE  LBB0_540
+	LONG $0x49048d4a         // lea    rax, [rcx + 2*r9]
+	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
+	JBE  LBB0_540
+
+LBB0_178:
+	WORD $0xf631 // xor    esi, esi
+
+LBB0_779:
+	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
+	WORD $0xf749; BYTE $0xd0 // not    r8
+	WORD $0x014d; BYTE $0xc8 // add    r8, r9
+	WORD $0x894c; BYTE $0xc8 // mov    rax, r9
+	LONG $0x03e08348         // and    rax, 3
+	JE   LBB0_781
+
+LBB0_780:
+	LONG $0x323cbe0f // movsx    edi, byte [rdx + rsi]
+	LONG $0x713c8966 // mov    word [rcx + 2*rsi], di
+	LONG $0x01c68348 // add    rsi, 1
+	LONG $0xffc08348 // add    rax, -1
+	JNE  LBB0_780
+
+LBB0_781:
+	LONG $0x03f88349 // cmp    r8, 3
+	JB   LBB0_992
+
+LBB0_782:
+	LONG $0x3204be0f             // movsx    eax, byte [rdx + rsi]
+	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
+	LONG $0x3244be0f; BYTE $0x01 // movsx    eax, byte [rdx + rsi + 1]
+	LONG $0x71448966; BYTE $0x02 // mov    word [rcx + 2*rsi + 2], ax
+	LONG $0x3244be0f; BYTE $0x02 // movsx    eax, byte [rdx + rsi + 2]
+	LONG $0x71448966; BYTE $0x04 // mov    word [rcx + 2*rsi + 4], ax
+	LONG $0x3244be0f; BYTE $0x03 // movsx    eax, byte [rdx + rsi + 3]
+	LONG $0x71448966; BYTE $0x06 // mov    word [rcx + 2*rsi + 6], ax
+	LONG $0x04c68348             // add    rsi, 4
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_782
+	JMP  LBB0_992
+
+LBB0_179:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JB   LBB0_181
+	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
+	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
+	JBE  LBB0_543
+	LONG $0x09048d4a         // lea    rax, [rcx + r9]
+	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
+	JBE  LBB0_543
+
+LBB0_181:
+	WORD $0xf631 // xor    esi, esi
+
+LBB0_888:
+	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
+	WORD $0xf749; BYTE $0xd0 // not    r8
+	WORD $0x014d; BYTE $0xc8 // add    r8, r9
+	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
+	LONG $0x03e78348         // and    rdi, 3
+	JE   LBB0_890
+
+LBB0_889:
+	LONG $0xf204b60f         // movzx    eax, byte [rdx + 8*rsi]
+	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
+	LONG $0x01c68348         // add    rsi, 1
+	LONG $0xffc78348         // add    rdi, -1
+	JNE  LBB0_889
+
+LBB0_890:
+	LONG $0x03f88349 // cmp    r8, 3
+	JB   LBB0_992
+
+LBB0_891:
+	LONG $0xf204b60f             // movzx    eax, byte [rdx + 8*rsi]
+	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
+	LONG $0xf244b60f; BYTE $0x08 // movzx    eax, byte [rdx + 8*rsi + 8]
+	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
+	LONG $0xf244b60f; BYTE $0x10 // movzx    eax, byte [rdx + 8*rsi + 16]
+	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
+	LONG $0xf244b60f; BYTE $0x18 // movzx    eax, byte [rdx + 8*rsi + 24]
+	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
+	LONG $0x04c68348             // add    rsi, 4
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_891
+	JMP  LBB0_992
+
+LBB0_182:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JAE  LBB0_338
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_607
+
+LBB0_185:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x10f88341         // cmp    r8d, 16
+	JB   LBB0_187
+	LONG $0x4a048d4a         // lea    rax, [rdx + 2*r9]
+	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
+	JBE  LBB0_546
+	LONG $0x09048d4a         // lea    rax, [rcx + r9]
+	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
+	JBE  LBB0_546
+
+LBB0_187:
+	WORD $0xf631 // xor    esi, esi
+
+LBB0_896:
+	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
+	WORD $0xf749; BYTE $0xd0 // not    r8
+	WORD $0x014d; BYTE $0xc8 // add    r8, r9
+	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
+	LONG $0x03e78348         // and    rdi, 3
+	JE   LBB0_898
+
+LBB0_897:
+	LONG $0x7204b60f         // movzx    eax, byte [rdx + 2*rsi]
+	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
+	LONG $0x01c68348         // add    rsi, 1
+	LONG $0xffc78348         // add    rdi, -1
+	JNE  LBB0_897
+
+LBB0_898:
+	LONG $0x03f88349 // cmp    r8, 3
+	JB   LBB0_992
+
+LBB0_899:
+	LONG $0x7204b60f             // movzx    eax, byte [rdx + 2*rsi]
+	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
+	LONG $0x7244b60f; BYTE $0x02 // movzx    eax, byte [rdx + 2*rsi + 2]
+	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
+	LONG $0x7244b60f; BYTE $0x04 // movzx    eax, byte [rdx + 2*rsi + 4]
+	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
+	LONG $0x7244b60f; BYTE $0x06 // movzx    eax, byte [rdx + 2*rsi + 6]
+	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
+	LONG $0x04c68348             // add    rsi, 4
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_899
+	JMP  LBB0_992
+
+LBB0_188:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x10f88341         // cmp    r8d, 16
+	JB   LBB0_190
+	LONG $0x4a048d4a         // lea    rax, [rdx + 2*r9]
+	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
+	JBE  LBB0_549
+	LONG $0x49048d4a         // lea    rax, [rcx + 2*r9]
+	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
+	JBE  LBB0_549
+
+LBB0_190:
+	WORD $0xf631 // xor    esi, esi
+
+LBB0_701:
+	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
+	WORD $0xf749; BYTE $0xd0 // not    r8
+	WORD $0x014d; BYTE $0xc8 // add    r8, r9
+	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
+	LONG $0x03e78348         // and    rdi, 3
+	JE   LBB0_703
+
+LBB0_702:
+	LONG $0x7204b70f // movzx    eax, word [rdx + 2*rsi]
+	LONG $0x71048966 // mov    word [rcx + 2*rsi], ax
+	LONG $0x01c68348 // add    rsi, 1
+	LONG $0xffc78348 // add    rdi, -1
+	JNE  LBB0_702
+
+LBB0_703:
+	LONG $0x03f88349 // cmp    r8, 3
+	JB   LBB0_992
+
+LBB0_704:
+	LONG $0x7204b70f             // movzx    eax, word [rdx + 2*rsi]
+	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
+	LONG $0x7244b70f; BYTE $0x02 // movzx    eax, word [rdx + 2*rsi + 2]
+	LONG $0x71448966; BYTE $0x02 // mov    word [rcx + 2*rsi + 2], ax
+	LONG $0x7244b70f; BYTE $0x04 // movzx    eax, word [rdx + 2*rsi + 4]
+	LONG $0x71448966; BYTE $0x04 // mov    word [rcx + 2*rsi + 4], ax
+	LONG $0x7244b70f; BYTE $0x06 // movzx    eax, word [rdx + 2*rsi + 6]
+	LONG $0x71448966; BYTE $0x06 // mov    word [rcx + 2*rsi + 6], ax
+	LONG $0x04c68348             // add    rsi, 4
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_704
+	JMP  LBB0_992
+
+LBB0_191:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x10f88341         // cmp    r8d, 16
+	JB   LBB0_193
+	LONG $0x4a048d4a         // lea    rax, [rdx + 2*r9]
+	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
+	JBE  LBB0_551
+	LONG $0x09048d4a         // lea    rax, [rcx + r9]
+	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
+	JBE  LBB0_551
+
+LBB0_193:
+	WORD $0xf631 // xor    esi, esi
+
+LBB0_904:
+	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
+	WORD $0xf749; BYTE $0xd0 // not    r8
+	WORD $0x014d; BYTE $0xc8 // add    r8, r9
+	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
+	LONG $0x03e78348         // and    rdi, 3
+	JE   LBB0_906
+
+LBB0_905:
+	LONG $0x7204b60f         // movzx    eax, byte [rdx + 2*rsi]
+	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
+	LONG $0x01c68348         // add    rsi, 1
+	LONG $0xffc78348         // add    rdi, -1
+	JNE  LBB0_905
+
+LBB0_906:
+	LONG $0x03f88349 // cmp    r8, 3
+	JB   LBB0_992
+
+LBB0_907:
+	LONG $0x7204b60f             // movzx    eax, byte [rdx + 2*rsi]
+	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
+	LONG $0x7244b60f; BYTE $0x02 // movzx    eax, byte [rdx + 2*rsi + 2]
+	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
+	LONG $0x7244b60f; BYTE $0x04 // movzx    eax, byte [rdx + 2*rsi + 4]
+	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
+	LONG $0x7244b60f; BYTE $0x06 // movzx    eax, byte [rdx + 2*rsi + 6]
+	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
+	LONG $0x04c68348             // add    rsi, 4
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_907
+	JMP  LBB0_992
+
+LBB0_194:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x10f88341         // cmp    r8d, 16
+	JB   LBB0_196
+	LONG $0x4a048d4a         // lea    rax, [rdx + 2*r9]
+	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
+	JBE  LBB0_554
+	LONG $0x49048d4a         // lea    rax, [rcx + 2*r9]
+	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
+	JBE  LBB0_554
+
+LBB0_196:
+	WORD $0xf631 // xor    esi, esi
+
+LBB0_711:
+	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
+	WORD $0xf749; BYTE $0xd0 // not    r8
+	WORD $0x014d; BYTE $0xc8 // add    r8, r9
+	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
+	LONG $0x03e78348         // and    rdi, 3
+	JE   LBB0_713
+
+LBB0_712:
+	LONG $0x7204b70f // movzx    eax, word [rdx + 2*rsi]
+	LONG $0x71048966 // mov    word [rcx + 2*rsi], ax
+	LONG $0x01c68348 // add    rsi, 1
+	LONG $0xffc78348 // add    rdi, -1
+	JNE  LBB0_712
+
+LBB0_713:
+	LONG $0x03f88349 // cmp    r8, 3
+	JB   LBB0_992
+
+LBB0_714:
+	LONG $0x7204b70f             // movzx    eax, word [rdx + 2*rsi]
+	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
+	LONG $0x7244b70f; BYTE $0x02 // movzx    eax, word [rdx + 2*rsi + 2]
+	LONG $0x71448966; BYTE $0x02 // mov    word [rcx + 2*rsi + 2], ax
+	LONG $0x7244b70f; BYTE $0x04 // movzx    eax, word [rdx + 2*rsi + 4]
+	LONG $0x71448966; BYTE $0x04 // mov    word [rcx + 2*rsi + 4], ax
+	LONG $0x7244b70f; BYTE $0x06 // movzx    eax, word [rdx + 2*rsi + 6]
+	LONG $0x71448966; BYTE $0x06 // mov    word [rcx + 2*rsi + 6], ax
+	LONG $0x04c68348             // add    rsi, 4
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_714
+	JMP  LBB0_992
+
+LBB0_197:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JB   LBB0_199
+	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
+	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
+	JBE  LBB0_556
+	LONG $0x09048d4a         // lea    rax, [rcx + r9]
+	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
+	JBE  LBB0_556
+
+LBB0_199:
+	WORD $0xf631 // xor    esi, esi
+
+LBB0_912:
+	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
+	WORD $0xf749; BYTE $0xd0 // not    r8
+	WORD $0x014d; BYTE $0xc8 // add    r8, r9
+	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
+	LONG $0x03e78348         // and    rdi, 3
+	JE   LBB0_914
+
+LBB0_913:
+	LONG $0xf204b60f         // movzx    eax, byte [rdx + 8*rsi]
+	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
+	LONG $0x01c68348         // add    rsi, 1
+	LONG $0xffc78348         // add    rdi, -1
+	JNE  LBB0_913
+
+LBB0_914:
+	LONG $0x03f88349 // cmp    r8, 3
+	JB   LBB0_992
+
+LBB0_915:
+	LONG $0xf204b60f             // movzx    eax, byte [rdx + 8*rsi]
+	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
+	LONG $0xf244b60f; BYTE $0x08 // movzx    eax, byte [rdx + 8*rsi + 8]
+	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
+	LONG $0xf244b60f; BYTE $0x10 // movzx    eax, byte [rdx + 8*rsi + 16]
+	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
+	LONG $0xf244b60f; BYTE $0x18 // movzx    eax, byte [rdx + 8*rsi + 24]
+	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
+	LONG $0x04c68348             // add    rsi, 4
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_915
+	JMP  LBB0_992
+
+LBB0_200:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JAE  LBB0_356
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_642
+
+LBB0_203:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x20f88341         // cmp    r8d, 32
+	JB   LBB0_205
+	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
+	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
+	JBE  LBB0_559
+	LONG $0x09048d4a         // lea    rax, [rcx + r9]
+	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
+	JBE  LBB0_559
+
+LBB0_205:
+	WORD $0xf631 // xor    esi, esi
+
+LBB0_721:
+	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
+	WORD $0xf749; BYTE $0xd0 // not    r8
+	WORD $0x014d; BYTE $0xc8 // add    r8, r9
+	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
+	LONG $0x03e78348         // and    rdi, 3
+	JE   LBB0_723
+
+LBB0_722:
+	LONG $0x3204b60f         // movzx    eax, byte [rdx + rsi]
+	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
+	LONG $0x01c68348         // add    rsi, 1
+	LONG $0xffc78348         // add    rdi, -1
+	JNE  LBB0_722
+
+LBB0_723:
+	LONG $0x03f88349 // cmp    r8, 3
+	JB   LBB0_992
+
+LBB0_724:
+	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
+	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
+	LONG $0x3244b60f; BYTE $0x01 // movzx    eax, byte [rdx + rsi + 1]
+	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
+	LONG $0x3244b60f; BYTE $0x02 // movzx    eax, byte [rdx + rsi + 2]
+	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
+	LONG $0x3244b60f; BYTE $0x03 // movzx    eax, byte [rdx + rsi + 3]
+	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
+	LONG $0x04c68348             // add    rsi, 4
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_724
+	JMP  LBB0_992
+
+LBB0_206:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x10f88341         // cmp    r8d, 16
+	JB   LBB0_208
+	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
+	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
+	JBE  LBB0_561
+	LONG $0x49048d4a         // lea    rax, [rcx + 2*r9]
+	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
+	JBE  LBB0_561
+
+LBB0_208:
+	WORD $0xf631 // xor    esi, esi
+
+LBB0_787:
+	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
+	WORD $0xf749; BYTE $0xd0 // not    r8
+	WORD $0x014d; BYTE $0xc8 // add    r8, r9
+	WORD $0x894c; BYTE $0xc8 // mov    rax, r9
+	LONG $0x03e08348         // and    rax, 3
+	JE   LBB0_789
+
+LBB0_788:
+	LONG $0x323cb60f // movzx    edi, byte [rdx + rsi]
+	LONG $0x713c8966 // mov    word [rcx + 2*rsi], di
+	LONG $0x01c68348 // add    rsi, 1
+	LONG $0xffc08348 // add    rax, -1
+	JNE  LBB0_788
+
+LBB0_789:
+	LONG $0x03f88349 // cmp    r8, 3
+	JB   LBB0_992
+
+LBB0_790:
+	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
+	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
+	LONG $0x3244b60f; BYTE $0x01 // movzx    eax, byte [rdx + rsi + 1]
+	LONG $0x71448966; BYTE $0x02 // mov    word [rcx + 2*rsi + 2], ax
+	LONG $0x3244b60f; BYTE $0x02 // movzx    eax, byte [rdx + rsi + 2]
+	LONG $0x71448966; BYTE $0x04 // mov    word [rcx + 2*rsi + 4], ax
+	LONG $0x3244b60f; BYTE $0x03 // movzx    eax, byte [rdx + rsi + 3]
+	LONG $0x71448966; BYTE $0x06 // mov    word [rcx + 2*rsi + 6], ax
+	LONG $0x04c68348             // add    rsi, 4
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_790
+	JMP  LBB0_992
+
+LBB0_209:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x08f88341         // cmp    r8d, 8
+	JB   LBB0_211
+	LONG $0x8a048d4a         // lea    rax, [rdx + 4*r9]
+	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
+	JBE  LBB0_564
+	LONG $0x09048d4a         // lea    rax, [rcx + r9]
+	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
+	JBE  LBB0_564
+
+LBB0_211:
+	WORD $0xf631 // xor    esi, esi
+
+LBB0_920:
+	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
+	WORD $0xf749; BYTE $0xd0 // not    r8
+	WORD $0x014d; BYTE $0xc8 // add    r8, r9
+	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
+	LONG $0x03e78348         // and    rdi, 3
+	JE   LBB0_922
+
+LBB0_921:
+	LONG $0xb204b60f         // movzx    eax, byte [rdx + 4*rsi]
+	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
+	LONG $0x01c68348         // add    rsi, 1
+	LONG $0xffc78348         // add    rdi, -1
+	JNE  LBB0_921
+
+LBB0_922:
+	LONG $0x03f88349 // cmp    r8, 3
+	JB   LBB0_992
+
+LBB0_923:
+	LONG $0xb204b60f             // movzx    eax, byte [rdx + 4*rsi]
+	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
+	LONG $0xb244b60f; BYTE $0x04 // movzx    eax, byte [rdx + 4*rsi + 4]
+	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
+	LONG $0xb244b60f; BYTE $0x08 // movzx    eax, byte [rdx + 4*rsi + 8]
+	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
+	LONG $0xb244b60f; BYTE $0x0c // movzx    eax, byte [rdx + 4*rsi + 12]
+	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
+	LONG $0x04c68348             // add    rsi, 4
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_923
+	JMP  LBB0_992
+
+LBB0_212:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x08f88341         // cmp    r8d, 8
+	JAE  LBB0_368
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_612
+
+LBB0_215:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JAE  LBB0_371
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_573
+
+LBB0_218:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JB   LBB0_220
+	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
+	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
+	JBE  LBB0_574
+	LONG $0xc9048d4a         // lea    rax, [rcx + 8*r9]
+	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
+	JBE  LBB0_574
+
+LBB0_220:
+	WORD $0xf631 // xor    esi, esi
+
+LBB0_731:
+	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
+	WORD $0xf749; BYTE $0xd0 // not    r8
+	WORD $0x014d; BYTE $0xc8 // add    r8, r9
+	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
+	LONG $0x03e78348         // and    rdi, 3
+	JE   LBB0_733
+
+LBB0_732:
 	LONG $0x04be0f48; BYTE $0x32 // movsx    rax, byte [rdx + rsi]
 	LONG $0xf1048948             // mov    qword [rcx + 8*rsi], rax
 	LONG $0x01c68348             // add    rsi, 1
 	LONG $0xffc78348             // add    rdi, -1
-	JNE  LBB0_1155
+	JNE  LBB0_732
 
-LBB0_1156:
+LBB0_733:
 	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1157:
+LBB0_734:
 	LONG $0x04be0f48; BYTE $0x32   // movsx    rax, byte [rdx + rsi]
 	LONG $0xf1048948               // mov    qword [rcx + 8*rsi], rax
 	LONG $0x44be0f48; WORD $0x0132 // movsx    rax, byte [rdx + rsi + 1]
@@ -1275,49 +1483,112 @@ LBB0_1157:
 	LONG $0xf1448948; BYTE $0x18   // mov    qword [rcx + 8*rsi + 24], rax
 	LONG $0x04c68348               // add    rsi, 4
 	WORD $0x3949; BYTE $0xf1       // cmp    r9, rsi
-	JNE  LBB0_1157
-	JMP  LBB0_1526
+	JNE  LBB0_734
+	JMP  LBB0_992
 
-LBB0_228:
-	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
-	JE   LBB0_422
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JNE  LBB0_1526
+LBB0_221:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JB   LBB0_223
+	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
+	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
+	JBE  LBB0_576
+	LONG $0xc9048d4a         // lea    rax, [rcx + 8*r9]
+	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
+	JBE  LBB0_576
+
+LBB0_223:
+	WORD $0xf631 // xor    esi, esi
+
+LBB0_741:
+	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
+	WORD $0xf749; BYTE $0xd0 // not    r8
+	WORD $0x014d; BYTE $0xc8 // add    r8, r9
+	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
+	LONG $0x03e78348         // and    rdi, 3
+	JE   LBB0_743
+
+LBB0_742:
+	LONG $0xf2048b48 // mov    rax, qword [rdx + 8*rsi]
+	LONG $0xf1048948 // mov    qword [rcx + 8*rsi], rax
+	LONG $0x01c68348 // add    rsi, 1
+	LONG $0xffc78348 // add    rdi, -1
+	JNE  LBB0_742
+
+LBB0_743:
+	LONG $0x03f88349 // cmp    r8, 3
+	JB   LBB0_992
+
+LBB0_744:
+	LONG $0xf2048b48             // mov    rax, qword [rdx + 8*rsi]
+	LONG $0xf1048948             // mov    qword [rcx + 8*rsi], rax
+	LONG $0xf2448b48; BYTE $0x08 // mov    rax, qword [rdx + 8*rsi + 8]
+	LONG $0xf1448948; BYTE $0x08 // mov    qword [rcx + 8*rsi + 8], rax
+	LONG $0xf2448b48; BYTE $0x10 // mov    rax, qword [rdx + 8*rsi + 16]
+	LONG $0xf1448948; BYTE $0x10 // mov    qword [rcx + 8*rsi + 16], rax
+	LONG $0xf2448b48; BYTE $0x18 // mov    rax, qword [rdx + 8*rsi + 24]
+	LONG $0xf1448948; BYTE $0x18 // mov    qword [rcx + 8*rsi + 24], rax
+	LONG $0x04c68348             // add    rsi, 4
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_744
+	JMP  LBB0_992
+
+LBB0_224:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JAE  LBB0_379
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_584
+
+LBB0_227:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JAE  LBB0_381
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_591
+
+LBB0_230:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x04f88341         // cmp    r8d, 4
 	JB   LBB0_232
 	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_810
+	JBE  LBB0_592
 	LONG $0xc9048d4a         // lea    rax, [rcx + 8*r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_810
+	JBE  LBB0_592
 
 LBB0_232:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1164:
+LBB0_751:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
 	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1166
+	JE   LBB0_753
 
-LBB0_1165:
+LBB0_752:
 	LONG $0xf2048b48 // mov    rax, qword [rdx + 8*rsi]
 	LONG $0xf1048948 // mov    qword [rcx + 8*rsi], rax
 	LONG $0x01c68348 // add    rsi, 1
 	LONG $0xffc78348 // add    rdi, -1
-	JNE  LBB0_1165
+	JNE  LBB0_752
 
-LBB0_1166:
+LBB0_753:
 	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1167:
+LBB0_754:
 	LONG $0xf2048b48             // mov    rax, qword [rdx + 8*rsi]
 	LONG $0xf1048948             // mov    qword [rcx + 8*rsi], rax
 	LONG $0xf2448b48; BYTE $0x08 // mov    rax, qword [rdx + 8*rsi + 8]
@@ -1328,144 +1599,45 @@ LBB0_1167:
 	LONG $0xf1448948; BYTE $0x18 // mov    qword [rcx + 8*rsi + 24], rax
 	LONG $0x04c68348             // add    rsi, 4
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1167
-	JMP  LBB0_1526
+	JNE  LBB0_754
+	JMP  LBB0_992
 
 LBB0_233:
-	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
-	JE   LBB0_425
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JNE  LBB0_1526
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_562
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_818
-
-LBB0_238:
-	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
-	JE   LBB0_428
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_564
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_825
-
-LBB0_243:
-	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
-	JE   LBB0_431
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_247
-	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_826
-	LONG $0xc9048d4a         // lea    rax, [rcx + 8*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_826
-
-LBB0_247:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1174:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1176
-
-LBB0_1175:
-	LONG $0xf2048b48 // mov    rax, qword [rdx + 8*rsi]
-	LONG $0xf1048948 // mov    qword [rcx + 8*rsi], rax
-	LONG $0x01c68348 // add    rsi, 1
-	LONG $0xffc78348 // add    rdi, -1
-	JNE  LBB0_1175
-
-LBB0_1176:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1177:
-	LONG $0xf2048b48             // mov    rax, qword [rdx + 8*rsi]
-	LONG $0xf1048948             // mov    qword [rcx + 8*rsi], rax
-	LONG $0xf2448b48; BYTE $0x08 // mov    rax, qword [rdx + 8*rsi + 8]
-	LONG $0xf1448948; BYTE $0x08 // mov    qword [rcx + 8*rsi + 8], rax
-	LONG $0xf2448b48; BYTE $0x10 // mov    rax, qword [rdx + 8*rsi + 16]
-	LONG $0xf1448948; BYTE $0x10 // mov    qword [rcx + 8*rsi + 16], rax
-	LONG $0xf2448b48; BYTE $0x18 // mov    rax, qword [rdx + 8*rsi + 24]
-	LONG $0xf1448948; BYTE $0x18 // mov    qword [rcx + 8*rsi + 24], rax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1177
-	JMP  LBB0_1526
-
-LBB0_248:
-	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
-	JE   LBB0_434
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0xff418d49         // lea    rax, [r9 - 1]
-	WORD $0x8945; BYTE $0xc8 // mov    r8d, r9d
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x03f88348         // cmp    rax, 3
-	JAE  LBB0_569
-	WORD $0xff31             // xor    edi, edi
-	JMP  LBB0_571
-
-LBB0_253:
-	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
-	JE   LBB0_437
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JNE  LBB0_1526
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_257
+	JB   LBB0_235
 	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_828
+	JBE  LBB0_594
 	LONG $0xc9048d4a         // lea    rax, [rcx + 8*r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_828
+	JBE  LBB0_594
 
-LBB0_257:
+LBB0_235:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1184:
+LBB0_761:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
 	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1186
+	JE   LBB0_763
 
-LBB0_1185:
+LBB0_762:
 	LONG $0x3204b60f // movzx    eax, byte [rdx + rsi]
 	LONG $0xf1048948 // mov    qword [rcx + 8*rsi], rax
 	LONG $0x01c68348 // add    rsi, 1
 	LONG $0xffc78348 // add    rdi, -1
-	JNE  LBB0_1185
+	JNE  LBB0_762
 
-LBB0_1186:
+LBB0_763:
 	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1187:
+LBB0_764:
 	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
 	LONG $0xf1048948             // mov    qword [rcx + 8*rsi], rax
 	LONG $0x3244b60f; BYTE $0x01 // movzx    eax, byte [rdx + rsi + 1]
@@ -1476,872 +1648,123 @@ LBB0_1187:
 	LONG $0xf1448948; BYTE $0x18 // mov    qword [rcx + 8*rsi + 24], rax
 	LONG $0x04c68348             // add    rsi, 4
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1187
-	JMP  LBB0_1526
+	JNE  LBB0_764
+	JMP  LBB0_992
 
-LBB0_258:
-	WORD $0xfe83; BYTE $0x07 // cmp    esi, 7
-	JE   LBB0_440
-	WORD $0xfe83; BYTE $0x08 // cmp    esi, 8
-	JNE  LBB0_1526
+LBB0_236:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_577
+	JAE  LBB0_389
 	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_836
+	JMP  LBB0_602
 
-LBB0_263:
+LBB0_239:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JAE  LBB0_459
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_811
+
+LBB0_242:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JAE  LBB0_462
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_816
+
+LBB0_245:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_579
+	JAE  LBB0_465
 	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_984
+	JMP  LBB0_821
 
-LBB0_266:
+LBB0_248:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_582
+	JAE  LBB0_468
 	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_989
+	JMP  LBB0_826
 
-LBB0_269:
+LBB0_251:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_585
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_994
-
-LBB0_272:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_588
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_999
-
-LBB0_275:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x10f88341         // cmp    r8d, 16
-	JB   LBB0_277
-	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_837
-	LONG $0x49048d4a         // lea    rax, [rcx + 2*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_837
-
-LBB0_277:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1354:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xc8 // mov    rax, r9
-	LONG $0x03e08348         // and    rax, 3
-	JE   LBB0_1356
-
-LBB0_1355:
-	LONG $0x323cbe0f // movsx    edi, byte [rdx + rsi]
-	LONG $0x713c8966 // mov    word [rcx + 2*rsi], di
-	LONG $0x01c68348 // add    rsi, 1
-	LONG $0xffc08348 // add    rax, -1
-	JNE  LBB0_1355
-
-LBB0_1356:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1357:
-	LONG $0x3204be0f             // movsx    eax, byte [rdx + rsi]
-	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
-	LONG $0x3244be0f; BYTE $0x01 // movsx    eax, byte [rdx + rsi + 1]
-	LONG $0x71448966; BYTE $0x02 // mov    word [rcx + 2*rsi + 2], ax
-	LONG $0x3244be0f; BYTE $0x02 // movsx    eax, byte [rdx + rsi + 2]
-	LONG $0x71448966; BYTE $0x04 // mov    word [rcx + 2*rsi + 4], ax
-	LONG $0x3244be0f; BYTE $0x03 // movsx    eax, byte [rdx + rsi + 3]
-	LONG $0x71448966; BYTE $0x06 // mov    word [rcx + 2*rsi + 6], ax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1357
-	JMP  LBB0_1526
-
-LBB0_278:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x10f88341         // cmp    r8d, 16
-	JB   LBB0_280
-	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_840
-	LONG $0x49048d4a         // lea    rax, [rcx + 2*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_840
-
-LBB0_280:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1362:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xc8 // mov    rax, r9
-	LONG $0x03e08348         // and    rax, 3
-	JE   LBB0_1364
-
-LBB0_1363:
-	LONG $0x323cbe0f // movsx    edi, byte [rdx + rsi]
-	LONG $0x713c8966 // mov    word [rcx + 2*rsi], di
-	LONG $0x01c68348 // add    rsi, 1
-	LONG $0xffc08348 // add    rax, -1
-	JNE  LBB0_1363
-
-LBB0_1364:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1365:
-	LONG $0x3204be0f             // movsx    eax, byte [rdx + rsi]
-	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
-	LONG $0x3244be0f; BYTE $0x01 // movsx    eax, byte [rdx + rsi + 1]
-	LONG $0x71448966; BYTE $0x02 // mov    word [rcx + 2*rsi + 2], ax
-	LONG $0x3244be0f; BYTE $0x02 // movsx    eax, byte [rdx + rsi + 2]
-	LONG $0x71448966; BYTE $0x04 // mov    word [rcx + 2*rsi + 4], ax
-	LONG $0x3244be0f; BYTE $0x03 // movsx    eax, byte [rdx + rsi + 3]
-	LONG $0x71448966; BYTE $0x06 // mov    word [rcx + 2*rsi + 6], ax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1365
-	JMP  LBB0_1526
-
-LBB0_281:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_597
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1004
-
-LBB0_284:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_600
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1009
-
-LBB0_287:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x10f88341         // cmp    r8d, 16
-	JB   LBB0_289
-	LONG $0x4a048d4a         // lea    rax, [rdx + 2*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_843
-	LONG $0x49048d4a         // lea    rax, [rcx + 2*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_843
-
-LBB0_289:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1194:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1196
-
-LBB0_1195:
-	LONG $0x7204b70f // movzx    eax, word [rdx + 2*rsi]
-	LONG $0x71048966 // mov    word [rcx + 2*rsi], ax
-	LONG $0x01c68348 // add    rsi, 1
-	LONG $0xffc78348 // add    rdi, -1
-	JNE  LBB0_1195
-
-LBB0_1196:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1197:
-	LONG $0x7204b70f             // movzx    eax, word [rdx + 2*rsi]
-	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
-	LONG $0x7244b70f; BYTE $0x02 // movzx    eax, word [rdx + 2*rsi + 2]
-	LONG $0x71448966; BYTE $0x02 // mov    word [rcx + 2*rsi + 2], ax
-	LONG $0x7244b70f; BYTE $0x04 // movzx    eax, word [rdx + 2*rsi + 4]
-	LONG $0x71448966; BYTE $0x04 // mov    word [rcx + 2*rsi + 4], ax
-	LONG $0x7244b70f; BYTE $0x06 // movzx    eax, word [rdx + 2*rsi + 6]
-	LONG $0x71448966; BYTE $0x06 // mov    word [rcx + 2*rsi + 6], ax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1197
-	JMP  LBB0_1526
-
-LBB0_290:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x10f88341         // cmp    r8d, 16
-	JB   LBB0_292
-	LONG $0x4a048d4a         // lea    rax, [rdx + 2*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_845
-	LONG $0x49048d4a         // lea    rax, [rcx + 2*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_845
-
-LBB0_292:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1204:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1206
-
-LBB0_1205:
-	LONG $0x7204b70f // movzx    eax, word [rdx + 2*rsi]
-	LONG $0x71048966 // mov    word [rcx + 2*rsi], ax
-	LONG $0x01c68348 // add    rsi, 1
-	LONG $0xffc78348 // add    rdi, -1
-	JNE  LBB0_1205
-
-LBB0_1206:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1207:
-	LONG $0x7204b70f             // movzx    eax, word [rdx + 2*rsi]
-	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
-	LONG $0x7244b70f; BYTE $0x02 // movzx    eax, word [rdx + 2*rsi + 2]
-	LONG $0x71448966; BYTE $0x02 // mov    word [rcx + 2*rsi + 2], ax
-	LONG $0x7244b70f; BYTE $0x04 // movzx    eax, word [rdx + 2*rsi + 4]
-	LONG $0x71448966; BYTE $0x04 // mov    word [rcx + 2*rsi + 4], ax
-	LONG $0x7244b70f; BYTE $0x06 // movzx    eax, word [rdx + 2*rsi + 6]
-	LONG $0x71448966; BYTE $0x06 // mov    word [rcx + 2*rsi + 6], ax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1207
-	JMP  LBB0_1526
-
-LBB0_293:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x10f88341         // cmp    r8d, 16
-	JB   LBB0_295
-	LONG $0x4a048d4a         // lea    rax, [rdx + 2*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_847
-	LONG $0x49048d4a         // lea    rax, [rcx + 2*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_847
-
-LBB0_295:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1214:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1216
-
-LBB0_1215:
-	LONG $0x7204b70f // movzx    eax, word [rdx + 2*rsi]
-	LONG $0x71048966 // mov    word [rcx + 2*rsi], ax
-	LONG $0x01c68348 // add    rsi, 1
-	LONG $0xffc78348 // add    rdi, -1
-	JNE  LBB0_1215
-
-LBB0_1216:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1217:
-	LONG $0x7204b70f             // movzx    eax, word [rdx + 2*rsi]
-	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
-	LONG $0x7244b70f; BYTE $0x02 // movzx    eax, word [rdx + 2*rsi + 2]
-	LONG $0x71448966; BYTE $0x02 // mov    word [rcx + 2*rsi + 2], ax
-	LONG $0x7244b70f; BYTE $0x04 // movzx    eax, word [rdx + 2*rsi + 4]
-	LONG $0x71448966; BYTE $0x04 // mov    word [rcx + 2*rsi + 4], ax
-	LONG $0x7244b70f; BYTE $0x06 // movzx    eax, word [rdx + 2*rsi + 6]
-	LONG $0x71448966; BYTE $0x06 // mov    word [rcx + 2*rsi + 6], ax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1217
-	JMP  LBB0_1526
-
-LBB0_296:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x10f88341         // cmp    r8d, 16
-	JB   LBB0_298
-	LONG $0x4a048d4a         // lea    rax, [rdx + 2*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_849
-	LONG $0x49048d4a         // lea    rax, [rcx + 2*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_849
-
-LBB0_298:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1224:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1226
-
-LBB0_1225:
-	LONG $0x7204b70f // movzx    eax, word [rdx + 2*rsi]
-	LONG $0x71048966 // mov    word [rcx + 2*rsi], ax
-	LONG $0x01c68348 // add    rsi, 1
-	LONG $0xffc78348 // add    rdi, -1
-	JNE  LBB0_1225
-
-LBB0_1226:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1227:
-	LONG $0x7204b70f             // movzx    eax, word [rdx + 2*rsi]
-	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
-	LONG $0x7244b70f; BYTE $0x02 // movzx    eax, word [rdx + 2*rsi + 2]
-	LONG $0x71448966; BYTE $0x02 // mov    word [rcx + 2*rsi + 2], ax
-	LONG $0x7244b70f; BYTE $0x04 // movzx    eax, word [rdx + 2*rsi + 4]
-	LONG $0x71448966; BYTE $0x04 // mov    word [rcx + 2*rsi + 4], ax
-	LONG $0x7244b70f; BYTE $0x06 // movzx    eax, word [rdx + 2*rsi + 6]
-	LONG $0x71448966; BYTE $0x06 // mov    word [rcx + 2*rsi + 6], ax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1227
-	JMP  LBB0_1526
-
-LBB0_299:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_615
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1014
-
-LBB0_302:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_618
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1019
-
-LBB0_305:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_621
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1024
-
-LBB0_308:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_624
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1029
-
-LBB0_311:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x10f88341         // cmp    r8d, 16
-	JB   LBB0_313
-	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_851
-	LONG $0x49048d4a         // lea    rax, [rcx + 2*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_851
-
-LBB0_313:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1370:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xc8 // mov    rax, r9
-	LONG $0x03e08348         // and    rax, 3
-	JE   LBB0_1372
-
-LBB0_1371:
-	LONG $0x323cb60f // movzx    edi, byte [rdx + rsi]
-	LONG $0x713c8966 // mov    word [rcx + 2*rsi], di
-	LONG $0x01c68348 // add    rsi, 1
-	LONG $0xffc08348 // add    rax, -1
-	JNE  LBB0_1371
-
-LBB0_1372:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1373:
-	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
-	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
-	LONG $0x3244b60f; BYTE $0x01 // movzx    eax, byte [rdx + rsi + 1]
-	LONG $0x71448966; BYTE $0x02 // mov    word [rcx + 2*rsi + 2], ax
-	LONG $0x3244b60f; BYTE $0x02 // movzx    eax, byte [rdx + rsi + 2]
-	LONG $0x71448966; BYTE $0x04 // mov    word [rcx + 2*rsi + 4], ax
-	LONG $0x3244b60f; BYTE $0x03 // movzx    eax, byte [rdx + rsi + 3]
-	LONG $0x71448966; BYTE $0x06 // mov    word [rcx + 2*rsi + 6], ax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1373
-	JMP  LBB0_1526
-
-LBB0_314:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x10f88341         // cmp    r8d, 16
-	JB   LBB0_316
-	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_854
-	LONG $0x49048d4a         // lea    rax, [rcx + 2*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_854
-
-LBB0_316:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1378:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xc8 // mov    rax, r9
-	LONG $0x03e08348         // and    rax, 3
-	JE   LBB0_1380
-
-LBB0_1379:
-	LONG $0x323cb60f // movzx    edi, byte [rdx + rsi]
-	LONG $0x713c8966 // mov    word [rcx + 2*rsi], di
-	LONG $0x01c68348 // add    rsi, 1
-	LONG $0xffc08348 // add    rax, -1
-	JNE  LBB0_1379
-
-LBB0_1380:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1381:
-	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
-	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
-	LONG $0x3244b60f; BYTE $0x01 // movzx    eax, byte [rdx + rsi + 1]
-	LONG $0x71448966; BYTE $0x02 // mov    word [rcx + 2*rsi + 2], ax
-	LONG $0x3244b60f; BYTE $0x02 // movzx    eax, byte [rdx + rsi + 2]
-	LONG $0x71448966; BYTE $0x04 // mov    word [rcx + 2*rsi + 4], ax
-	LONG $0x3244b60f; BYTE $0x03 // movzx    eax, byte [rdx + rsi + 3]
-	LONG $0x71448966; BYTE $0x06 // mov    word [rcx + 2*rsi + 6], ax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1381
-	JMP  LBB0_1526
-
-LBB0_317:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_633
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1034
-
-LBB0_320:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_636
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1039
-
-LBB0_323:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_639
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_863
-
-LBB0_326:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_641
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1044
-
-LBB0_329:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
 	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
 	WORD $0x8941; BYTE $0xf0 // mov    r8d, esi
 	LONG $0x03e08341         // and    r8d, 3
 	LONG $0x03ff8348         // cmp    rdi, 3
-	JAE  LBB0_644
+	JAE  LBB0_471
 	WORD $0xff31             // xor    edi, edi
-	JMP  LBB0_646
+	JMP  LBB0_473
 
-LBB0_332:
+LBB0_254:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_649
+	JAE  LBB0_476
 	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1049
+	JMP  LBB0_831
 
-LBB0_335:
+LBB0_257:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_337
-	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_864
-	LONG $0xc9048d4a         // lea    rax, [rcx + 8*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_864
-
-LBB0_337:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1234:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1236
-
-LBB0_1235:
-	LONG $0x04be0f48; BYTE $0x32 // movsx    rax, byte [rdx + rsi]
-	LONG $0xf1048948             // mov    qword [rcx + 8*rsi], rax
-	LONG $0x01c68348             // add    rsi, 1
-	LONG $0xffc78348             // add    rdi, -1
-	JNE  LBB0_1235
-
-LBB0_1236:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1237:
-	LONG $0x04be0f48; BYTE $0x32   // movsx    rax, byte [rdx + rsi]
-	LONG $0xf1048948               // mov    qword [rcx + 8*rsi], rax
-	LONG $0x44be0f48; WORD $0x0132 // movsx    rax, byte [rdx + rsi + 1]
-	LONG $0xf1448948; BYTE $0x08   // mov    qword [rcx + 8*rsi + 8], rax
-	LONG $0x44be0f48; WORD $0x0232 // movsx    rax, byte [rdx + rsi + 2]
-	LONG $0xf1448948; BYTE $0x10   // mov    qword [rcx + 8*rsi + 16], rax
-	LONG $0x44be0f48; WORD $0x0332 // movsx    rax, byte [rdx + rsi + 3]
-	LONG $0xf1448948; BYTE $0x18   // mov    qword [rcx + 8*rsi + 24], rax
-	LONG $0x04c68348               // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1       // cmp    r9, rsi
-	JNE  LBB0_1237
-	JMP  LBB0_1526
-
-LBB0_338:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_340
-	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_866
-	LONG $0x89048d4a         // lea    rax, [rcx + 4*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_866
-
-LBB0_340:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1386:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1388
-
-LBB0_1387:
-	LONG $0x3204be0f             // movsx    eax, byte [rdx + rsi]
-	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
-	LONG $0xc02a0ff3             // cvtsi2ss    xmm0, eax
-	LONG $0x04110ff3; BYTE $0xb1 // movss    dword [rcx + 4*rsi], xmm0
-	LONG $0x01c68348             // add    rsi, 1
-	LONG $0xffc78348             // add    rdi, -1
-	JNE  LBB0_1387
-
-LBB0_1388:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1389:
-	LONG $0x3204be0f               // movsx    eax, byte [rdx + rsi]
-	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
-	LONG $0xc02a0ff3               // cvtsi2ss    xmm0, eax
-	LONG $0x04110ff3; BYTE $0xb1   // movss    dword [rcx + 4*rsi], xmm0
-	LONG $0x3244be0f; BYTE $0x01   // movsx    eax, byte [rdx + rsi + 1]
-	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
-	LONG $0xc02a0ff3               // cvtsi2ss    xmm0, eax
-	LONG $0x44110ff3; WORD $0x04b1 // movss    dword [rcx + 4*rsi + 4], xmm0
-	LONG $0x3244be0f; BYTE $0x02   // movsx    eax, byte [rdx + rsi + 2]
-	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
-	LONG $0xc02a0ff3               // cvtsi2ss    xmm0, eax
-	LONG $0x44110ff3; WORD $0x08b1 // movss    dword [rcx + 4*rsi + 8], xmm0
-	LONG $0x3244be0f; BYTE $0x03   // movsx    eax, byte [rdx + rsi + 3]
-	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
-	LONG $0xc02a0ff3               // cvtsi2ss    xmm0, eax
-	LONG $0x44110ff3; WORD $0x0cb1 // movss    dword [rcx + 4*rsi + 12], xmm0
-	LONG $0x04c68348               // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1       // cmp    r9, rsi
-	JNE  LBB0_1389
-	JMP  LBB0_1526
-
-LBB0_341:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_343
-	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_869
-	LONG $0xc9048d4a         // lea    rax, [rcx + 8*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_869
-
-LBB0_343:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1244:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1246
-
-LBB0_1245:
-	LONG $0xf2048b48 // mov    rax, qword [rdx + 8*rsi]
-	LONG $0xf1048948 // mov    qword [rcx + 8*rsi], rax
-	LONG $0x01c68348 // add    rsi, 1
-	LONG $0xffc78348 // add    rdi, -1
-	JNE  LBB0_1245
-
-LBB0_1246:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1247:
-	LONG $0xf2048b48             // mov    rax, qword [rdx + 8*rsi]
-	LONG $0xf1048948             // mov    qword [rcx + 8*rsi], rax
-	LONG $0xf2448b48; BYTE $0x08 // mov    rax, qword [rdx + 8*rsi + 8]
-	LONG $0xf1448948; BYTE $0x08 // mov    qword [rcx + 8*rsi + 8], rax
-	LONG $0xf2448b48; BYTE $0x10 // mov    rax, qword [rdx + 8*rsi + 16]
-	LONG $0xf1448948; BYTE $0x10 // mov    qword [rcx + 8*rsi + 16], rax
-	LONG $0xf2448b48; BYTE $0x18 // mov    rax, qword [rdx + 8*rsi + 24]
-	LONG $0xf1448948; BYTE $0x18 // mov    qword [rcx + 8*rsi + 24], rax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1247
-	JMP  LBB0_1526
-
-LBB0_344:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_661
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1056
-
-LBB0_347:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_664
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_877
-
-LBB0_350:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_666
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1062
-
-LBB0_353:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_669
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_884
-
-LBB0_356:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_671
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1067
-
-LBB0_359:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_361
-	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_885
-	LONG $0xc9048d4a         // lea    rax, [rcx + 8*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_885
-
-LBB0_361:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1254:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1256
-
-LBB0_1255:
-	LONG $0xf2048b48 // mov    rax, qword [rdx + 8*rsi]
-	LONG $0xf1048948 // mov    qword [rcx + 8*rsi], rax
-	LONG $0x01c68348 // add    rsi, 1
-	LONG $0xffc78348 // add    rdi, -1
-	JNE  LBB0_1255
-
-LBB0_1256:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1257:
-	LONG $0xf2048b48             // mov    rax, qword [rdx + 8*rsi]
-	LONG $0xf1048948             // mov    qword [rcx + 8*rsi], rax
-	LONG $0xf2448b48; BYTE $0x08 // mov    rax, qword [rdx + 8*rsi + 8]
-	LONG $0xf1448948; BYTE $0x08 // mov    qword [rcx + 8*rsi + 8], rax
-	LONG $0xf2448b48; BYTE $0x10 // mov    rax, qword [rdx + 8*rsi + 16]
-	LONG $0xf1448948; BYTE $0x10 // mov    qword [rcx + 8*rsi + 16], rax
-	LONG $0xf2448b48; BYTE $0x18 // mov    rax, qword [rdx + 8*rsi + 24]
-	LONG $0xf1448948; BYTE $0x18 // mov    qword [rcx + 8*rsi + 24], rax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1257
-	JMP  LBB0_1526
-
-LBB0_362:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
-	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
-	WORD $0xf089             // mov    eax, esi
-	WORD $0xe083; BYTE $0x03 // and    eax, 3
-	LONG $0x03ff8348         // cmp    rdi, 3
-	JAE  LBB0_677
-	WORD $0xff31             // xor    edi, edi
-	JMP  LBB0_679
-
-LBB0_365:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
 	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
 	WORD $0x8941; BYTE $0xf0 // mov    r8d, esi
 	LONG $0x03e08341         // and    r8d, 3
 	LONG $0x03ff8348         // cmp    rdi, 3
-	JAE  LBB0_682
+	JAE  LBB0_479
 	WORD $0xff31             // xor    edi, edi
-	JMP  LBB0_684
+	JMP  LBB0_481
 
-LBB0_368:
+LBB0_260:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_370
+	JB   LBB0_262
 	LONG $0x8a048d4a         // lea    rax, [rdx + 4*r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_887
+	JBE  LBB0_651
 	LONG $0x89048d4a         // lea    rax, [rcx + 4*r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_887
+	JBE  LBB0_651
 
-LBB0_370:
+LBB0_262:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1264:
+LBB0_940:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
 	LONG $0x07e78348         // and    rdi, 7
-	JE   LBB0_1266
+	JE   LBB0_942
 
-LBB0_1265:
+LBB0_941:
 	WORD $0x048b; BYTE $0xb2 // mov    eax, dword [rdx + 4*rsi]
 	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
 	LONG $0x01c68348         // add    rsi, 1
 	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1265
+	JNE  LBB0_941
 
-LBB0_1266:
+LBB0_942:
 	LONG $0x07f88349 // cmp    r8, 7
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1267:
+LBB0_943:
 	WORD $0x048b; BYTE $0xb2 // mov    eax, dword [rdx + 4*rsi]
 	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
 	LONG $0x04b2448b         // mov    eax, dword [rdx + 4*rsi + 4]
@@ -2360,96 +1783,154 @@ LBB0_1267:
 	LONG $0x1cb14489         // mov    dword [rcx + 4*rsi + 28], eax
 	LONG $0x08c68348         // add    rsi, 8
 	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1267
-	JMP  LBB0_1526
+	JNE  LBB0_943
+	JMP  LBB0_992
 
-LBB0_371:
+LBB0_263:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_373
-	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_889
-	LONG $0xc9048d4a         // lea    rax, [rcx + 8*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_889
-
-LBB0_373:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1274:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1276
-
-LBB0_1275:
-	LONG $0x3204b60f // movzx    eax, byte [rdx + rsi]
-	LONG $0xf1048948 // mov    qword [rcx + 8*rsi], rax
-	LONG $0x01c68348 // add    rsi, 1
-	LONG $0xffc78348 // add    rdi, -1
-	JNE  LBB0_1275
-
-LBB0_1276:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1277:
-	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
-	LONG $0xf1048948             // mov    qword [rcx + 8*rsi], rax
-	LONG $0x3244b60f; BYTE $0x01 // movzx    eax, byte [rdx + rsi + 1]
-	LONG $0xf1448948; BYTE $0x08 // mov    qword [rcx + 8*rsi + 8], rax
-	LONG $0x3244b60f; BYTE $0x02 // movzx    eax, byte [rdx + rsi + 2]
-	LONG $0xf1448948; BYTE $0x10 // mov    qword [rcx + 8*rsi + 16], rax
-	LONG $0x3244b60f; BYTE $0x03 // movzx    eax, byte [rdx + rsi + 3]
-	LONG $0xf1448948; BYTE $0x18 // mov    qword [rcx + 8*rsi + 24], rax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1277
-	JMP  LBB0_1526
-
-LBB0_374:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_376
+	JAE  LBB0_487
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_836
+
+LBB0_266:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x08f88341         // cmp    r8d, 8
+	JB   LBB0_268
 	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_891
+	JBE  LBB0_653
 	LONG $0x89048d4a         // lea    rax, [rcx + 4*r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_891
+	JBE  LBB0_653
 
-LBB0_376:
+LBB0_268:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1394:
+LBB0_964:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
 	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1396
+	JE   LBB0_966
 
-LBB0_1395:
+LBB0_965:
+	LONG $0x3204be0f             // movsx    eax, byte [rdx + rsi]
+	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
+	LONG $0xc02a0ff3             // cvtsi2ss    xmm0, eax
+	LONG $0x04110ff3; BYTE $0xb1 // movss    dword [rcx + 4*rsi], xmm0
+	LONG $0x01c68348             // add    rsi, 1
+	LONG $0xffc78348             // add    rdi, -1
+	JNE  LBB0_965
+
+LBB0_966:
+	LONG $0x03f88349 // cmp    r8, 3
+	JB   LBB0_992
+
+LBB0_967:
+	LONG $0x3204be0f               // movsx    eax, byte [rdx + rsi]
+	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
+	LONG $0xc02a0ff3               // cvtsi2ss    xmm0, eax
+	LONG $0x04110ff3; BYTE $0xb1   // movss    dword [rcx + 4*rsi], xmm0
+	LONG $0x3244be0f; BYTE $0x01   // movsx    eax, byte [rdx + rsi + 1]
+	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
+	LONG $0xc02a0ff3               // cvtsi2ss    xmm0, eax
+	LONG $0x44110ff3; WORD $0x04b1 // movss    dword [rcx + 4*rsi + 4], xmm0
+	LONG $0x3244be0f; BYTE $0x02   // movsx    eax, byte [rdx + rsi + 2]
+	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
+	LONG $0xc02a0ff3               // cvtsi2ss    xmm0, eax
+	LONG $0x44110ff3; WORD $0x08b1 // movss    dword [rcx + 4*rsi + 8], xmm0
+	LONG $0x3244be0f; BYTE $0x03   // movsx    eax, byte [rdx + rsi + 3]
+	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
+	LONG $0xc02a0ff3               // cvtsi2ss    xmm0, eax
+	LONG $0x44110ff3; WORD $0x0cb1 // movss    dword [rcx + 4*rsi + 12], xmm0
+	LONG $0x04c68348               // add    rsi, 4
+	WORD $0x3949; BYTE $0xf1       // cmp    r9, rsi
+	JNE  LBB0_967
+	JMP  LBB0_992
+
+LBB0_269:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x04f88341         // cmp    r8d, 4
+	JAE  LBB0_493
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_843
+
+LBB0_272:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x08f88341         // cmp    r8d, 8
+	JAE  LBB0_496
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_849
+
+LBB0_275:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x08f88341         // cmp    r8d, 8
+	JAE  LBB0_499
+	WORD $0xf631             // xor    esi, esi
+	JMP  LBB0_854
+
+LBB0_278:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8944; BYTE $0xc6 // mov    esi, r8d
+	LONG $0xff7e8d48         // lea    rdi, [rsi - 1]
+	WORD $0xf089             // mov    eax, esi
+	WORD $0xe083; BYTE $0x03 // and    eax, 3
+	LONG $0x03ff8348         // cmp    rdi, 3
+	JAE  LBB0_502
+	WORD $0xff31             // xor    edi, edi
+	JMP  LBB0_504
+
+LBB0_281:
+	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
+	JLE  LBB0_992
+	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
+	LONG $0x08f88341         // cmp    r8d, 8
+	JB   LBB0_283
+	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
+	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
+	JBE  LBB0_656
+	LONG $0x89048d4a         // lea    rax, [rcx + 4*r9]
+	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
+	JBE  LBB0_656
+
+LBB0_283:
+	WORD $0xf631 // xor    esi, esi
+
+LBB0_972:
+	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
+	WORD $0xf749; BYTE $0xd0 // not    r8
+	WORD $0x014d; BYTE $0xc8 // add    r8, r9
+	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
+	LONG $0x03e78348         // and    rdi, 3
+	JE   LBB0_974
+
+LBB0_973:
 	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
 	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
 	LONG $0xc02a0ff3             // cvtsi2ss    xmm0, eax
 	LONG $0x04110ff3; BYTE $0xb1 // movss    dword [rcx + 4*rsi], xmm0
 	LONG $0x01c68348             // add    rsi, 1
 	LONG $0xffc78348             // add    rdi, -1
-	JNE  LBB0_1395
+	JNE  LBB0_973
 
-LBB0_1396:
+LBB0_974:
 	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1397:
+LBB0_975:
 	LONG $0x3204b60f               // movzx    eax, byte [rdx + rsi]
 	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
 	LONG $0xc02a0ff3               // cvtsi2ss    xmm0, eax
@@ -2468,112 +1949,54 @@ LBB0_1397:
 	LONG $0x44110ff3; WORD $0x0cb1 // movss    dword [rcx + 4*rsi + 12], xmm0
 	LONG $0x04c68348               // add    rsi, 4
 	WORD $0x3949; BYTE $0xf1       // cmp    r9, rsi
-	JNE  LBB0_1397
-	JMP  LBB0_1526
+	JNE  LBB0_975
+	JMP  LBB0_992
 
-LBB0_377:
+LBB0_284:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_696
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_900
-
-LBB0_380:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_698
+	JAE  LBB0_510
 	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1072
+	JMP  LBB0_859
 
-LBB0_383:
+LBB0_287:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_385
-	LONG $0x8a048d4a         // lea    rax, [rdx + 4*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_901
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_901
-
-LBB0_385:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1402:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1404
-
-LBB0_1403:
-	LONG $0xb204b60f         // movzx    eax, byte [rdx + 4*rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1403
-
-LBB0_1404:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1405:
-	LONG $0xb204b60f             // movzx    eax, byte [rdx + 4*rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0xb244b60f; BYTE $0x04 // movzx    eax, byte [rdx + 4*rsi + 4]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0xb244b60f; BYTE $0x08 // movzx    eax, byte [rdx + 4*rsi + 8]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0xb244b60f; BYTE $0x0c // movzx    eax, byte [rdx + 4*rsi + 12]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1405
-	JMP  LBB0_1526
-
-LBB0_386:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_388
+	JB   LBB0_289
 	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_904
+	JBE  LBB0_659
 	LONG $0x09048d4a         // lea    rax, [rcx + r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_904
+	JBE  LBB0_659
 
-LBB0_388:
+LBB0_289:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1410:
+LBB0_980:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
 	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1412
+	JE   LBB0_982
 
-LBB0_1411:
+LBB0_981:
 	LONG $0x042c0ff2; BYTE $0xf2 // cvttsd2si    eax, qword [rdx + 8*rsi]
 	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
 	LONG $0x01c68348             // add    rsi, 1
 	LONG $0xffc78348             // add    rdi, -1
-	JNE  LBB0_1411
+	JNE  LBB0_981
 
-LBB0_1412:
+LBB0_982:
 	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1413:
+LBB0_983:
 	LONG $0x042c0ff2; BYTE $0xf2   // cvttsd2si    eax, qword [rdx + 8*rsi]
 	WORD $0x0488; BYTE $0x31       // mov    byte [rcx + rsi], al
 	LONG $0x442c0ff2; WORD $0x08f2 // cvttsd2si    eax, qword [rdx + 8*rsi + 8]
@@ -2584,290 +2007,45 @@ LBB0_1413:
 	LONG $0x03314488               // mov    byte [rcx + rsi + 3], al
 	LONG $0x04c68348               // add    rsi, 4
 	WORD $0x3949; BYTE $0xf1       // cmp    r9, rsi
-	JNE  LBB0_1413
-	JMP  LBB0_1526
+	JNE  LBB0_983
+	JMP  LBB0_992
 
-LBB0_389:
+LBB0_290:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x20f88341         // cmp    r8d, 32
-	JB   LBB0_391
-	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_907
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_907
-
-LBB0_391:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1284:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1286
-
-LBB0_1285:
-	LONG $0x3204b60f         // movzx    eax, byte [rdx + rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1285
-
-LBB0_1286:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1287:
-	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0x3244b60f; BYTE $0x01 // movzx    eax, byte [rdx + rsi + 1]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0x3244b60f; BYTE $0x02 // movzx    eax, byte [rdx + rsi + 2]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0x3244b60f; BYTE $0x03 // movzx    eax, byte [rdx + rsi + 3]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1287
-	JMP  LBB0_1526
-
-LBB0_392:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_394
-	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_909
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_909
-
-LBB0_394:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1418:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1420
-
-LBB0_1419:
-	LONG $0xf204b60f         // movzx    eax, byte [rdx + 8*rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1419
-
-LBB0_1420:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1421:
-	LONG $0xf204b60f             // movzx    eax, byte [rdx + 8*rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0xf244b60f; BYTE $0x08 // movzx    eax, byte [rdx + 8*rsi + 8]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0xf244b60f; BYTE $0x10 // movzx    eax, byte [rdx + 8*rsi + 16]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0xf244b60f; BYTE $0x18 // movzx    eax, byte [rdx + 8*rsi + 24]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1421
-	JMP  LBB0_1526
-
-LBB0_395:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x10f88341         // cmp    r8d, 16
-	JB   LBB0_397
-	LONG $0x4a048d4a         // lea    rax, [rdx + 2*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_912
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_912
-
-LBB0_397:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1426:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1428
-
-LBB0_1427:
-	LONG $0x7204b60f         // movzx    eax, byte [rdx + 2*rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1427
-
-LBB0_1428:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1429:
-	LONG $0x7204b60f             // movzx    eax, byte [rdx + 2*rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0x7244b60f; BYTE $0x02 // movzx    eax, byte [rdx + 2*rsi + 2]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0x7244b60f; BYTE $0x04 // movzx    eax, byte [rdx + 2*rsi + 4]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0x7244b60f; BYTE $0x06 // movzx    eax, byte [rdx + 2*rsi + 6]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1429
-	JMP  LBB0_1526
-
-LBB0_398:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x10f88341         // cmp    r8d, 16
-	JB   LBB0_400
-	LONG $0x4a048d4a         // lea    rax, [rdx + 2*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_915
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_915
-
-LBB0_400:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1434:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1436
-
-LBB0_1435:
-	LONG $0x7204b60f         // movzx    eax, byte [rdx + 2*rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1435
-
-LBB0_1436:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1437:
-	LONG $0x7204b60f             // movzx    eax, byte [rdx + 2*rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0x7244b60f; BYTE $0x02 // movzx    eax, byte [rdx + 2*rsi + 2]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0x7244b60f; BYTE $0x04 // movzx    eax, byte [rdx + 2*rsi + 4]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0x7244b60f; BYTE $0x06 // movzx    eax, byte [rdx + 2*rsi + 6]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1437
-	JMP  LBB0_1526
-
-LBB0_401:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JB   LBB0_403
-	LONG $0xca048d4a         // lea    rax, [rdx + 8*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_918
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_918
-
-LBB0_403:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1442:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1444
-
-LBB0_1443:
-	LONG $0xf204b60f         // movzx    eax, byte [rdx + 8*rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1443
-
-LBB0_1444:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1445:
-	LONG $0xf204b60f             // movzx    eax, byte [rdx + 8*rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0xf244b60f; BYTE $0x08 // movzx    eax, byte [rdx + 8*rsi + 8]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0xf244b60f; BYTE $0x10 // movzx    eax, byte [rdx + 8*rsi + 16]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0xf244b60f; BYTE $0x18 // movzx    eax, byte [rdx + 8*rsi + 24]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1445
-	JMP  LBB0_1526
-
-LBB0_404:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_406
+	JB   LBB0_292
 	LONG $0x8a048d4a         // lea    rax, [rdx + 4*r9]
 	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_921
+	JBE  LBB0_662
 	LONG $0x09048d4a         // lea    rax, [rcx + r9]
 	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_921
+	JBE  LBB0_662
 
-LBB0_406:
+LBB0_292:
 	WORD $0xf631 // xor    esi, esi
 
-LBB0_1450:
+LBB0_988:
 	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
 	WORD $0xf749; BYTE $0xd0 // not    r8
 	WORD $0x014d; BYTE $0xc8 // add    r8, r9
 	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
 	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1452
+	JE   LBB0_990
 
-LBB0_1451:
+LBB0_989:
 	LONG $0x042c0ff3; BYTE $0xb2 // cvttss2si    eax, dword [rdx + 4*rsi]
 	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
 	LONG $0x01c68348             // add    rsi, 1
 	LONG $0xffc78348             // add    rdi, -1
-	JNE  LBB0_1451
+	JNE  LBB0_989
 
-LBB0_1452:
+LBB0_990:
 	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
+	JB   LBB0_992
 
-LBB0_1453:
+LBB0_991:
 	LONG $0x042c0ff3; BYTE $0xb2   // cvttss2si    eax, dword [rdx + 4*rsi]
 	WORD $0x0488; BYTE $0x31       // mov    byte [rcx + rsi], al
 	LONG $0x442c0ff3; WORD $0x04b2 // cvttss2si    eax, dword [rdx + 4*rsi + 4]
@@ -2878,390 +2056,28 @@ LBB0_1453:
 	LONG $0x03314488               // mov    byte [rcx + rsi + 3], al
 	LONG $0x04c68348               // add    rsi, 4
 	WORD $0x3949; BYTE $0xf1       // cmp    r9, rsi
-	JNE  LBB0_1453
-	JMP  LBB0_1526
+	JNE  LBB0_991
+	JMP  LBB0_992
 
-LBB0_407:
+LBB0_293:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x20f88341         // cmp    r8d, 32
-	JB   LBB0_409
-	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_924
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_924
-
-LBB0_409:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1294:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1296
-
-LBB0_1295:
-	LONG $0x3204b60f         // movzx    eax, byte [rdx + rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1295
-
-LBB0_1296:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1297:
-	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0x3244b60f; BYTE $0x01 // movzx    eax, byte [rdx + rsi + 1]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0x3244b60f; BYTE $0x02 // movzx    eax, byte [rdx + rsi + 2]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0x3244b60f; BYTE $0x03 // movzx    eax, byte [rdx + rsi + 3]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1297
-	JMP  LBB0_1526
-
-LBB0_410:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_412
-	LONG $0x8a048d4a         // lea    rax, [rdx + 4*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_926
-	LONG $0x09048d4a         // lea    rax, [rcx + r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_926
-
-LBB0_412:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1458:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1460
-
-LBB0_1459:
-	LONG $0xb204b60f         // movzx    eax, byte [rdx + 4*rsi]
-	WORD $0x0488; BYTE $0x31 // mov    byte [rcx + rsi], al
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1459
-
-LBB0_1460:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1461:
-	LONG $0xb204b60f             // movzx    eax, byte [rdx + 4*rsi]
-	WORD $0x0488; BYTE $0x31     // mov    byte [rcx + rsi], al
-	LONG $0xb244b60f; BYTE $0x04 // movzx    eax, byte [rdx + 4*rsi + 4]
-	LONG $0x01314488             // mov    byte [rcx + rsi + 1], al
-	LONG $0xb244b60f; BYTE $0x08 // movzx    eax, byte [rdx + 4*rsi + 8]
-	LONG $0x02314488             // mov    byte [rcx + rsi + 2], al
-	LONG $0xb244b60f; BYTE $0x0c // movzx    eax, byte [rdx + 4*rsi + 12]
-	LONG $0x03314488             // mov    byte [rcx + rsi + 3], al
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1461
-	JMP  LBB0_1526
-
-LBB0_413:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_415
-	LONG $0x8a048d4a         // lea    rax, [rdx + 4*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_929
-	LONG $0x89048d4a         // lea    rax, [rcx + 4*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_929
-
-LBB0_415:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1304:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1306
-
-LBB0_1305:
-	WORD $0x048b; BYTE $0xb2 // mov    eax, dword [rdx + 4*rsi]
-	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1305
-
-LBB0_1306:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1307:
-	WORD $0x048b; BYTE $0xb2 // mov    eax, dword [rdx + 4*rsi]
-	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
-	LONG $0x04b2448b         // mov    eax, dword [rdx + 4*rsi + 4]
-	LONG $0x04b14489         // mov    dword [rcx + 4*rsi + 4], eax
-	LONG $0x08b2448b         // mov    eax, dword [rdx + 4*rsi + 8]
-	LONG $0x08b14489         // mov    dword [rcx + 4*rsi + 8], eax
-	LONG $0x0cb2448b         // mov    eax, dword [rdx + 4*rsi + 12]
-	LONG $0x0cb14489         // mov    dword [rcx + 4*rsi + 12], eax
-	LONG $0x04c68348         // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1307
-	JMP  LBB0_1526
-
-LBB0_416:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_734
+	JAE  LBB0_519
 	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1077
+	JMP  LBB0_769
 
-LBB0_419:
+LBB0_296:
 	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
+	JLE  LBB0_992
 	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
 	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_421
-	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_931
-	LONG $0x89048d4a         // lea    rax, [rcx + 4*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_931
-
-LBB0_421:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1466:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xc8 // mov    rax, r9
-	LONG $0x03e08348         // and    rax, 3
-	JE   LBB0_1468
-
-LBB0_1467:
-	LONG $0x323cbe0f         // movsx    edi, byte [rdx + rsi]
-	WORD $0x3c89; BYTE $0xb1 // mov    dword [rcx + 4*rsi], edi
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc08348         // add    rax, -1
-	JNE  LBB0_1467
-
-LBB0_1468:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1469:
-	LONG $0x3204be0f             // movsx    eax, byte [rdx + rsi]
-	WORD $0x0489; BYTE $0xb1     // mov    dword [rcx + 4*rsi], eax
-	LONG $0x3244be0f; BYTE $0x01 // movsx    eax, byte [rdx + rsi + 1]
-	LONG $0x04b14489             // mov    dword [rcx + 4*rsi + 4], eax
-	LONG $0x3244be0f; BYTE $0x02 // movsx    eax, byte [rdx + rsi + 2]
-	LONG $0x08b14489             // mov    dword [rcx + 4*rsi + 8], eax
-	LONG $0x3244be0f; BYTE $0x03 // movsx    eax, byte [rdx + rsi + 3]
-	LONG $0x0cb14489             // mov    dword [rcx + 4*rsi + 12], eax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1469
-	JMP  LBB0_1526
-
-LBB0_422:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_740
+	JAE  LBB0_522
 	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_943
+	JMP  LBB0_774
 
-LBB0_425:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_743
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1082
-
-LBB0_428:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_746
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1087
-
-LBB0_431:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x04f88341         // cmp    r8d, 4
-	JAE  LBB0_749
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1092
-
-LBB0_434:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JAE  LBB0_752
-	WORD $0xf631             // xor    esi, esi
-	JMP  LBB0_1097
-
-LBB0_437:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_439
-	LONG $0x0a048d4a         // lea    rax, [rdx + r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_934
-	LONG $0x89048d4a         // lea    rax, [rcx + 4*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_934
-
-LBB0_439:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1474:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xc8 // mov    rax, r9
-	LONG $0x03e08348         // and    rax, 3
-	JE   LBB0_1476
-
-LBB0_1475:
-	LONG $0x323cb60f         // movzx    edi, byte [rdx + rsi]
-	WORD $0x3c89; BYTE $0xb1 // mov    dword [rcx + 4*rsi], edi
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc08348         // add    rax, -1
-	JNE  LBB0_1475
-
-LBB0_1476:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1477:
-	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
-	WORD $0x0489; BYTE $0xb1     // mov    dword [rcx + 4*rsi], eax
-	LONG $0x3244b60f; BYTE $0x01 // movzx    eax, byte [rdx + rsi + 1]
-	LONG $0x04b14489             // mov    dword [rcx + 4*rsi + 4], eax
-	LONG $0x3244b60f; BYTE $0x02 // movzx    eax, byte [rdx + rsi + 2]
-	LONG $0x08b14489             // mov    dword [rcx + 4*rsi + 8], eax
-	LONG $0x3244b60f; BYTE $0x03 // movzx    eax, byte [rdx + rsi + 3]
-	LONG $0x0cb14489             // mov    dword [rcx + 4*rsi + 12], eax
-	LONG $0x04c68348             // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1477
-	JMP  LBB0_1526
-
-LBB0_440:
-	WORD $0x8545; BYTE $0xc0 // test    r8d, r8d
-	JLE  LBB0_1526
-	WORD $0x8945; BYTE $0xc1 // mov    r9d, r8d
-	LONG $0x08f88341         // cmp    r8d, 8
-	JB   LBB0_442
-	LONG $0x8a048d4a         // lea    rax, [rdx + 4*r9]
-	WORD $0x3948; BYTE $0xc8 // cmp    rax, rcx
-	JBE  LBB0_937
-	LONG $0x89048d4a         // lea    rax, [rcx + 4*r9]
-	WORD $0x3948; BYTE $0xd0 // cmp    rax, rdx
-	JBE  LBB0_937
-
-LBB0_442:
-	WORD $0xf631 // xor    esi, esi
-
-LBB0_1314:
-	WORD $0x8949; BYTE $0xf0 // mov    r8, rsi
-	WORD $0xf749; BYTE $0xd0 // not    r8
-	WORD $0x014d; BYTE $0xc8 // add    r8, r9
-	WORD $0x894c; BYTE $0xcf // mov    rdi, r9
-	LONG $0x03e78348         // and    rdi, 3
-	JE   LBB0_1316
-
-LBB0_1315:
-	WORD $0x048b; BYTE $0xb2 // mov    eax, dword [rdx + 4*rsi]
-	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
-	LONG $0x01c68348         // add    rsi, 1
-	LONG $0xffc78348         // add    rdi, -1
-	JNE  LBB0_1315
-
-LBB0_1316:
-	LONG $0x03f88349 // cmp    r8, 3
-	JB   LBB0_1526
-
-LBB0_1317:
-	WORD $0x048b; BYTE $0xb2 // mov    eax, dword [rdx + 4*rsi]
-	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
-	LONG $0x04b2448b         // mov    eax, dword [rdx + 4*rsi + 4]
-	LONG $0x04b14489         // mov    dword [rcx + 4*rsi + 4], eax
-	LONG $0x08b2448b         // mov    eax, dword [rdx + 4*rsi + 8]
-	LONG $0x08b14489         // mov    dword [rcx + 4*rsi + 8], eax
-	LONG $0x0cb2448b         // mov    eax, dword [rdx + 4*rsi + 12]
-	LONG $0x0cb14489         // mov    dword [rcx + 4*rsi + 12], eax
-	LONG $0x04c68348         // add    rsi, 4
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1317
-	JMP  LBB0_1526
-
-LBB0_446:
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_447:
-	LONG $0x2c0f48f2; WORD $0xfa04             // cvttsd2si    rax, qword [rdx + 8*rdi]
-	WORD $0x0489; BYTE $0xb9                   // mov    dword [rcx + 4*rdi], eax
-	LONG $0x2c0f48f2; WORD $0xfa44; BYTE $0x08 // cvttsd2si    rax, qword [rdx + 8*rdi + 8]
-	LONG $0x04b94489                           // mov    dword [rcx + 4*rdi + 4], eax
-	LONG $0x2c0f48f2; WORD $0xfa44; BYTE $0x10 // cvttsd2si    rax, qword [rdx + 8*rdi + 16]
-	LONG $0x08b94489                           // mov    dword [rcx + 4*rdi + 8], eax
-	LONG $0x2c0f48f2; WORD $0xfa44; BYTE $0x18 // cvttsd2si    rax, qword [rdx + 8*rdi + 24]
-	LONG $0x0cb94489                           // mov    dword [rcx + 4*rdi + 12], eax
-	LONG $0x04c78348                           // add    rdi, 4
-	WORD $0x3948; BYTE $0xfe                   // cmp    rsi, rdi
-	JNE  LBB0_447
-
-LBB0_448:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1526
-	LONG $0xb90c8d48         // lea    rcx, [rcx + 4*rdi]
-	LONG $0xfa148d48         // lea    rdx, [rdx + 8*rdi]
-	WORD $0xf631             // xor    esi, esi
-
-LBB0_450:
-	LONG $0x2c0f48f2; WORD $0xf204 // cvttsd2si    rax, qword [rdx + 8*rsi]
-	WORD $0x0489; BYTE $0xb1       // mov    dword [rcx + 4*rsi], eax
-	LONG $0x01c68348               // add    rsi, 1
-	WORD $0x3949; BYTE $0xf0       // cmp    r8, rsi
-	JNE  LBB0_450
-	JMP  LBB0_1526
-
-LBB0_454:
+LBB0_305:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	LONG $0xfc468d48         // lea    rax, [rsi - 4]
@@ -3269,13 +2085,13 @@ LBB0_454:
 	LONG $0x02e8c149         // shr    r8, 2
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_944
+	JE   LBB0_613
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_456:
+LBB0_307:
 	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
 	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
 	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
@@ -3290,10 +2106,10 @@ LBB0_456:
 	LONG $0x447f0ff3; WORD $0x10b9 // movdqu    oword [rcx + 4*rdi + 16], xmm0
 	LONG $0x08c78348               // add    rdi, 8
 	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_456
-	JMP  LBB0_945
+	JNE  LBB0_307
+	JMP  LBB0_614
 
-LBB0_457:
+LBB0_308:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xf8 // and    esi, -8
 	LONG $0xf8468d48         // lea    rax, [rsi - 8]
@@ -3301,13 +2117,13 @@ LBB0_457:
 	LONG $0x03e8c149         // shr    r8, 3
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_949
+	JE   LBB0_618
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_459:
+LBB0_310:
 	LONG $0x33380f66; WORD $0x7a04             // pmovzxwd    xmm0, qword [rdx + 2*rdi]
 	LONG $0x33380f66; WORD $0x7a4c; BYTE $0x08 // pmovzxwd    xmm1, qword [rdx + 2*rdi + 8]
 	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
@@ -3318,10 +2134,10 @@ LBB0_459:
 	LONG $0x4c7f0ff3; WORD $0x30b9             // movdqu    oword [rcx + 4*rdi + 48], xmm1
 	LONG $0x10c78348                           // add    rdi, 16
 	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_459
-	JMP  LBB0_950
+	JNE  LBB0_310
+	JMP  LBB0_619
 
-LBB0_460:
+LBB0_311:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xf8 // and    esi, -8
 	LONG $0xf8468d48         // lea    rax, [rsi - 8]
@@ -3329,13 +2145,13 @@ LBB0_460:
 	LONG $0x03e8c149         // shr    r8, 3
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_954
+	JE   LBB0_623
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_462:
+LBB0_313:
 	LONG $0x23380f66; WORD $0x7a04             // pmovsxwd    xmm0, qword [rdx + 2*rdi]
 	LONG $0x23380f66; WORD $0x7a4c; BYTE $0x08 // pmovsxwd    xmm1, qword [rdx + 2*rdi + 8]
 	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
@@ -3346,10 +2162,10 @@ LBB0_462:
 	LONG $0x4c7f0ff3; WORD $0x30b9             // movdqu    oword [rcx + 4*rdi + 48], xmm1
 	LONG $0x10c78348                           // add    rdi, 16
 	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_462
-	JMP  LBB0_955
+	JNE  LBB0_313
+	JMP  LBB0_624
 
-LBB0_463:
+LBB0_314:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	LONG $0xfc468d48         // lea    rax, [rsi - 4]
@@ -3357,13 +2173,13 @@ LBB0_463:
 	LONG $0x02e8c149         // shr    r8, 2
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_959
+	JE   LBB0_628
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_465:
+LBB0_316:
 	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
 	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
 	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
@@ -3378,10 +2194,10 @@ LBB0_465:
 	LONG $0x447f0ff3; WORD $0x10b9 // movdqu    oword [rcx + 4*rdi + 16], xmm0
 	LONG $0x08c78348               // add    rdi, 8
 	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_465
-	JMP  LBB0_960
+	JNE  LBB0_316
+	JMP  LBB0_629
 
-LBB0_466:
+LBB0_326:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xf8 // and    esi, -8
 	LONG $0xf8468d48         // lea    rax, [rsi - 8]
@@ -3389,7 +2205,275 @@ LBB0_466:
 	LONG $0x03e8c149         // shr    r8, 3
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_964
+	JE   LBB0_633
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+	QUAD $0x000000b0856f0f66 // movdqa    xmm0, oword 176[rbp] /* [rip + .LCPI0_12] */
+
+LBB0_328:
+	LONG $0x0c6f0ff3; BYTE $0xba   // movdqu    xmm1, oword [rdx + 4*rdi]
+	LONG $0x546f0ff3; WORD $0x10ba // movdqu    xmm2, oword [rdx + 4*rdi + 16]
+	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
+	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
+	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
+	LONG $0x0c7f0ff3; BYTE $0x79   // movdqu    oword [rcx + 2*rdi], xmm1
+	LONG $0x4c6f0ff3; WORD $0x20ba // movdqu    xmm1, oword [rdx + 4*rdi + 32]
+	LONG $0x546f0ff3; WORD $0x30ba // movdqu    xmm2, oword [rdx + 4*rdi + 48]
+	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
+	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
+	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
+	LONG $0x4c7f0ff3; WORD $0x1079 // movdqu    oword [rcx + 2*rdi + 16], xmm1
+	LONG $0x10c78348               // add    rdi, 16
+	LONG $0x02c08348               // add    rax, 2
+	JNE  LBB0_328
+	JMP  LBB0_634
+
+LBB0_338:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
+	LONG $0xfc468d48         // lea    rax, [rsi - 4]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x02e8c149         // shr    r8, 2
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_603
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+
+LBB0_340:
+	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
+	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
+	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
+	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
+	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
+	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
+	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
+	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
+	LONG $0x446f0ff3; WORD $0x20fa // movdqu    xmm0, oword [rdx + 8*rdi + 32]
+	LONG $0x4c6f0ff3; WORD $0x30fa // movdqu    xmm1, oword [rdx + 8*rdi + 48]
+	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
+	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
+	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
+	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
+	LONG $0x447e0f66; WORD $0x0879 // movd    dword [rcx + 2*rdi + 8], xmm0
+	LONG $0x4c7e0f66; WORD $0x0c79 // movd    dword [rcx + 2*rdi + 12], xmm1
+	LONG $0x08c78348               // add    rdi, 8
+	LONG $0x02c08348               // add    rax, 2
+	JNE  LBB0_340
+	JMP  LBB0_604
+
+LBB0_356:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
+	LONG $0xfc468d48         // lea    rax, [rsi - 4]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x02e8c149         // shr    r8, 2
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_638
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+
+LBB0_358:
+	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
+	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
+	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
+	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
+	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
+	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
+	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
+	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
+	LONG $0x446f0ff3; WORD $0x20fa // movdqu    xmm0, oword [rdx + 8*rdi + 32]
+	LONG $0x4c6f0ff3; WORD $0x30fa // movdqu    xmm1, oword [rdx + 8*rdi + 48]
+	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
+	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
+	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
+	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
+	LONG $0x447e0f66; WORD $0x0879 // movd    dword [rcx + 2*rdi + 8], xmm0
+	LONG $0x4c7e0f66; WORD $0x0c79 // movd    dword [rcx + 2*rdi + 12], xmm1
+	LONG $0x08c78348               // add    rdi, 8
+	LONG $0x02c08348               // add    rax, 2
+	JNE  LBB0_358
+	JMP  LBB0_639
+
+LBB0_368:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf8 // and    esi, -8
+	LONG $0xf8468d48         // lea    rax, [rsi - 8]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x03e8c149         // shr    r8, 3
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_608
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+	QUAD $0x000000b0856f0f66 // movdqa    xmm0, oword 176[rbp] /* [rip + .LCPI0_12] */
+
+LBB0_370:
+	LONG $0x0c6f0ff3; BYTE $0xba   // movdqu    xmm1, oword [rdx + 4*rdi]
+	LONG $0x546f0ff3; WORD $0x10ba // movdqu    xmm2, oword [rdx + 4*rdi + 16]
+	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
+	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
+	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
+	LONG $0x0c7f0ff3; BYTE $0x79   // movdqu    oword [rcx + 2*rdi], xmm1
+	LONG $0x4c6f0ff3; WORD $0x20ba // movdqu    xmm1, oword [rdx + 4*rdi + 32]
+	LONG $0x546f0ff3; WORD $0x30ba // movdqu    xmm2, oword [rdx + 4*rdi + 48]
+	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
+	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
+	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
+	LONG $0x4c7f0ff3; WORD $0x1079 // movdqu    oword [rcx + 2*rdi + 16], xmm1
+	LONG $0x10c78348               // add    rdi, 16
+	LONG $0x02c08348               // add    rax, 2
+	JNE  LBB0_370
+	JMP  LBB0_609
+
+LBB0_371:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
+	LONG $0xfc468d48         // lea    rax, [rsi - 4]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x02efc148         // shr    rdi, 2
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x0cf88348         // cmp    rax, 12
+	JAE  LBB0_567
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_569
+
+LBB0_379:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
+	LONG $0xfc468d48         // lea    rax, [rsi - 4]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x02efc148         // shr    rdi, 2
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x0cf88348         // cmp    rax, 12
+	JAE  LBB0_578
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_580
+
+LBB0_381:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
+	LONG $0xfc468d48         // lea    rax, [rsi - 4]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x02efc148         // shr    rdi, 2
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x0cf88348         // cmp    rax, 12
+	JAE  LBB0_585
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_587
+
+LBB0_389:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
+	LONG $0xfc468d48         // lea    rax, [rsi - 4]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x02efc148         // shr    rdi, 2
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x0cf88348         // cmp    rax, 12
+	JAE  LBB0_596
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_598
+
+LBB0_525:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf8 // and    esi, -8
+	LONG $0xf8468d48         // lea    rax, [rsi - 8]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x03efc148         // shr    rdi, 3
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x18f88348         // cmp    rax, 24
+	JAE  LBB0_665
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_667
+
+LBB0_391:
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
+	WORD $0xff31             // xor    edi, edi
+
+LBB0_392:
+	LONG $0x2c0f48f2; WORD $0xfa04             // cvttsd2si    rax, qword [rdx + 8*rdi]
+	WORD $0x0489; BYTE $0xb9                   // mov    dword [rcx + 4*rdi], eax
+	LONG $0x2c0f48f2; WORD $0xfa44; BYTE $0x08 // cvttsd2si    rax, qword [rdx + 8*rdi + 8]
+	LONG $0x04b94489                           // mov    dword [rcx + 4*rdi + 4], eax
+	LONG $0x2c0f48f2; WORD $0xfa44; BYTE $0x10 // cvttsd2si    rax, qword [rdx + 8*rdi + 16]
+	LONG $0x08b94489                           // mov    dword [rcx + 4*rdi + 8], eax
+	LONG $0x2c0f48f2; WORD $0xfa44; BYTE $0x18 // cvttsd2si    rax, qword [rdx + 8*rdi + 24]
+	LONG $0x0cb94489                           // mov    dword [rcx + 4*rdi + 12], eax
+	LONG $0x04c78348                           // add    rdi, 4
+	WORD $0x3948; BYTE $0xfe                   // cmp    rsi, rdi
+	JNE  LBB0_392
+
+LBB0_393:
+	WORD $0x854d; BYTE $0xc0 // test    r8, r8
+	JE   LBB0_992
+	LONG $0xb90c8d48         // lea    rcx, [rcx + 4*rdi]
+	LONG $0xfa148d48         // lea    rdx, [rdx + 8*rdi]
+	WORD $0xf631             // xor    esi, esi
+
+LBB0_395:
+	LONG $0x2c0f48f2; WORD $0xf204 // cvttsd2si    rax, qword [rdx + 8*rsi]
+	WORD $0x0489; BYTE $0xb1       // mov    dword [rcx + 4*rsi], eax
+	LONG $0x01c68348               // add    rsi, 1
+	WORD $0x3949; BYTE $0xf0       // cmp    r8, rsi
+	JNE  LBB0_395
+	JMP  LBB0_992
+
+LBB0_527:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf8 // and    esi, -8
+	LONG $0xf8468d48         // lea    rax, [rsi - 8]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x03e8c149         // shr    r8, 3
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_860
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+
+LBB0_529:
+	LONG $0x21380f66; WORD $0x3a04             // pmovsxbd    xmm0, dword [rdx + rdi]
+	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x04 // pmovsxbd    xmm1, dword [rdx + rdi + 4]
+	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
+	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
+	LONG $0x21380f66; WORD $0x3a44; BYTE $0x08 // pmovsxbd    xmm0, dword [rdx + rdi + 8]
+	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x0c // pmovsxbd    xmm1, dword [rdx + rdi + 12]
+	LONG $0x447f0ff3; WORD $0x20b9             // movdqu    oword [rcx + 4*rdi + 32], xmm0
+	LONG $0x4c7f0ff3; WORD $0x30b9             // movdqu    oword [rcx + 4*rdi + 48], xmm1
+	LONG $0x10c78348                           // add    rdi, 16
+	LONG $0x02c08348                           // add    rax, 2
+	JNE  LBB0_529
+	JMP  LBB0_861
+
+LBB0_396:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf8 // and    esi, -8
+	LONG $0xf8468d48         // lea    rax, [rsi - 8]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x03e8c149         // shr    r8, 3
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_791
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
@@ -3397,7 +2481,7 @@ LBB0_466:
 	LONG $0x204d280f         // movaps    xmm1, oword 32[rbp] /* [rip + .LCPI0_3] */
 	LONG $0x3055280f         // movaps    xmm2, oword 48[rbp] /* [rip + .LCPI0_4] */
 
-LBB0_468:
+LBB0_398:
 	LONG $0xba1c100f             // movups    xmm3, oword [rdx + 4*rdi]
 	LONG $0xba64100f; BYTE $0x10 // movups    xmm4, oword [rdx + 4*rdi + 16]
 	WORD $0x280f; BYTE $0xc3     // movaps    xmm0, xmm3
@@ -3436,14 +2520,84 @@ LBB0_468:
 	LONG $0xb964110f; BYTE $0x30 // movups    oword [rcx + 4*rdi + 48], xmm4
 	LONG $0x10c78348             // add    rdi, 16
 	LONG $0x02c08348             // add    rax, 2
-	JNE  LBB0_468
-	JMP  LBB0_965
+	JNE  LBB0_398
+	JMP  LBB0_792
 
-LBB0_475:
+LBB0_530:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf8 // and    esi, -8
+	LONG $0xf8468d48         // lea    rax, [rsi - 8]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x03e8c149         // shr    r8, 3
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_868
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+
+LBB0_532:
+	LONG $0x31380f66; WORD $0x3a04             // pmovzxbd    xmm0, dword [rdx + rdi]
+	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x04 // pmovzxbd    xmm1, dword [rdx + rdi + 4]
+	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
+	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
+	LONG $0x31380f66; WORD $0x3a44; BYTE $0x08 // pmovzxbd    xmm0, dword [rdx + rdi + 8]
+	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x0c // pmovzxbd    xmm1, dword [rdx + rdi + 12]
+	LONG $0x447f0ff3; WORD $0x20b9             // movdqu    oword [rcx + 4*rdi + 32], xmm0
+	LONG $0x4c7f0ff3; WORD $0x30b9             // movdqu    oword [rcx + 4*rdi + 48], xmm1
+	LONG $0x10c78348                           // add    rdi, 16
+	LONG $0x02c08348                           // add    rax, 2
+	JNE  LBB0_532
+	JMP  LBB0_869
+
+LBB0_533:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf8 // and    esi, -8
+	LONG $0xf8468d48         // lea    rax, [rsi - 8]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x03efc148         // shr    rdi, 3
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x18f88348         // cmp    rax, 24
+	JAE  LBB0_675
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_677
+
+LBB0_402:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
+	LONG $0xfc468d48         // lea    rax, [rsi - 4]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x02e8c149         // shr    r8, 2
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_796
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+
+LBB0_404:
+	LONG $0xba045a0f               // cvtps2pd    xmm0, qword [rdx + 4*rdi]
+	LONG $0xba4c5a0f; BYTE $0x08   // cvtps2pd    xmm1, qword [rdx + 4*rdi + 8]
+	LONG $0xf904110f               // movups    oword [rcx + 8*rdi], xmm0
+	LONG $0xf94c110f; BYTE $0x10   // movups    oword [rcx + 8*rdi + 16], xmm1
+	LONG $0xba445a0f; BYTE $0x10   // cvtps2pd    xmm0, qword [rdx + 4*rdi + 16]
+	LONG $0xba4c5a0f; BYTE $0x18   // cvtps2pd    xmm1, qword [rdx + 4*rdi + 24]
+	LONG $0x44110f66; WORD $0x20f9 // movupd    oword [rcx + 8*rdi + 32], xmm0
+	LONG $0x4c110f66; WORD $0x30f9 // movupd    oword [rcx + 8*rdi + 48], xmm1
+	LONG $0x08c78348               // add    rdi, 8
+	LONG $0x02c08348               // add    rax, 2
+	JNE  LBB0_404
+	JMP  LBB0_797
+
+LBB0_405:
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_476:
+LBB0_406:
 	WORD $0x048b; BYTE $0xba       // mov    eax, dword [rdx + 4*rdi]
 	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
 	LONG $0x2a0f48f2; BYTE $0xc0   // cvtsi2sd    xmm0, rax
@@ -3462,30 +2616,30 @@ LBB0_476:
 	LONG $0x44110ff2; WORD $0x18f9 // movsd    qword [rcx + 8*rdi + 24], xmm0
 	LONG $0x04c78348               // add    rdi, 4
 	WORD $0x3948; BYTE $0xfe       // cmp    rsi, rdi
-	JNE  LBB0_476
+	JNE  LBB0_406
 
-LBB0_477:
+LBB0_407:
 	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1526
+	JE   LBB0_992
 	LONG $0xf90c8d48         // lea    rcx, [rcx + 8*rdi]
 	LONG $0xba148d48         // lea    rdx, [rdx + 4*rdi]
 	WORD $0xf631             // xor    esi, esi
 
-LBB0_479:
+LBB0_409:
 	WORD $0x048b; BYTE $0xb2     // mov    eax, dword [rdx + 4*rsi]
 	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
 	LONG $0x2a0f48f2; BYTE $0xc0 // cvtsi2sd    xmm0, rax
 	LONG $0x04110ff2; BYTE $0xf1 // movsd    qword [rcx + 8*rsi], xmm0
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf0     // cmp    r8, rsi
-	JNE  LBB0_479
-	JMP  LBB0_1526
+	JNE  LBB0_409
+	JMP  LBB0_992
 
-LBB0_483:
+LBB0_410:
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_484:
+LBB0_411:
 	LONG $0x3a04be0f               // movsx    eax, byte [rdx + rdi]
 	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
 	LONG $0xc02a0ff2               // cvtsi2sd    xmm0, eax
@@ -3504,26 +2658,26 @@ LBB0_484:
 	LONG $0x44110ff2; WORD $0x18f9 // movsd    qword [rcx + 8*rdi + 24], xmm0
 	LONG $0x04c78348               // add    rdi, 4
 	WORD $0x3948; BYTE $0xfe       // cmp    rsi, rdi
-	JNE  LBB0_484
+	JNE  LBB0_411
 
-LBB0_485:
+LBB0_412:
 	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1526
+	JE   LBB0_992
 	LONG $0xf90c8d48         // lea    rcx, [rcx + 8*rdi]
 	WORD $0x0148; BYTE $0xfa // add    rdx, rdi
 	WORD $0xf631             // xor    esi, esi
 
-LBB0_487:
+LBB0_414:
 	LONG $0x3204be0f             // movsx    eax, byte [rdx + rsi]
 	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
 	LONG $0xc02a0ff2             // cvtsi2sd    xmm0, eax
 	LONG $0x04110ff2; BYTE $0xf1 // movsd    qword [rcx + 8*rsi], xmm0
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf0     // cmp    r8, rsi
-	JNE  LBB0_487
-	JMP  LBB0_1526
+	JNE  LBB0_414
+	JMP  LBB0_992
 
-LBB0_488:
+LBB0_415:
 	WORD $0x8944; BYTE $0xce     // mov    esi, r9d
 	WORD $0xe683; BYTE $0xfc     // and    esi, -4
 	LONG $0xfc468d48             // lea    rax, [rsi - 4]
@@ -3531,17 +2685,17 @@ LBB0_488:
 	LONG $0x02e8c149             // shr    r8, 2
 	LONG $0x01c08349             // add    r8, 1
 	WORD $0x8548; BYTE $0xc0     // test    rax, rax
-	JE   LBB0_969
+	JE   LBB0_801
 	WORD $0x894c; BYTE $0xc0     // mov    rax, r8
 	LONG $0xfee08348             // and    rax, -2
 	WORD $0xf748; BYTE $0xd8     // neg    rax
 	WORD $0xff31                 // xor    edi, edi
 	LONG $0xc0ef0f66             // pxor    xmm0, xmm0
-	LONG $0x4d6f0f66; BYTE $0x50 // movdqa    xmm1, oword 80[rbp] /* [rip + .LCPI0_6] */
-	LONG $0x556f0f66; BYTE $0x60 // movdqa    xmm2, oword 96[rbp] /* [rip + .LCPI0_7] */
-	LONG $0x5d280f66; BYTE $0x70 // movapd    xmm3, oword 112[rbp] /* [rip + .LCPI0_8] */
+	LONG $0x4d6f0f66; BYTE $0x60 // movdqa    xmm1, oword 96[rbp] /* [rip + .LCPI0_7] */
+	LONG $0x556f0f66; BYTE $0x70 // movdqa    xmm2, oword 112[rbp] /* [rip + .LCPI0_8] */
+	QUAD $0x000000809d280f66     // movapd    xmm3, oword 128[rbp] /* [rip + .LCPI0_9] */
 
-LBB0_490:
+LBB0_417:
 	LONG $0x246f0ff3; BYTE $0xfa   // movdqu    xmm4, oword [rdx + 8*rdi]
 	LONG $0x6c6f0ff3; WORD $0x10fa // movdqu    xmm5, oword [rdx + 8*rdi + 16]
 	LONG $0xf46f0f66               // movdqa    xmm6, xmm4
@@ -3580,14 +2734,14 @@ LBB0_490:
 	LONG $0x6c110f66; WORD $0x30f9 // movupd    oword [rcx + 8*rdi + 48], xmm5
 	LONG $0x08c78348               // add    rdi, 8
 	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_490
-	JMP  LBB0_970
+	JNE  LBB0_417
+	JMP  LBB0_802
 
-LBB0_491:
+LBB0_418:
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_492:
+LBB0_419:
 	LONG $0x7a04b70f               // movzx    eax, word [rdx + 2*rdi]
 	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
 	LONG $0xc02a0ff2               // cvtsi2sd    xmm0, eax
@@ -3606,30 +2760,30 @@ LBB0_492:
 	LONG $0x44110ff2; WORD $0x18f9 // movsd    qword [rcx + 8*rdi + 24], xmm0
 	LONG $0x04c78348               // add    rdi, 4
 	WORD $0x3948; BYTE $0xfe       // cmp    rsi, rdi
-	JNE  LBB0_492
+	JNE  LBB0_419
 
-LBB0_493:
+LBB0_420:
 	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1526
+	JE   LBB0_992
 	LONG $0xf90c8d48         // lea    rcx, [rcx + 8*rdi]
 	LONG $0x7a148d48         // lea    rdx, [rdx + 2*rdi]
 	WORD $0xf631             // xor    esi, esi
 
-LBB0_495:
+LBB0_422:
 	LONG $0x7204b70f             // movzx    eax, word [rdx + 2*rsi]
 	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
 	LONG $0xc02a0ff2             // cvtsi2sd    xmm0, eax
 	LONG $0x04110ff2; BYTE $0xf1 // movsd    qword [rcx + 8*rsi], xmm0
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf0     // cmp    r8, rsi
-	JNE  LBB0_495
-	JMP  LBB0_1526
+	JNE  LBB0_422
+	JMP  LBB0_992
 
-LBB0_496:
+LBB0_423:
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_497:
+LBB0_424:
 	LONG $0x7a04bf0f               // movsx    eax, word [rdx + 2*rdi]
 	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
 	LONG $0xc02a0ff2               // cvtsi2sd    xmm0, eax
@@ -3648,30 +2802,30 @@ LBB0_497:
 	LONG $0x44110ff2; WORD $0x18f9 // movsd    qword [rcx + 8*rdi + 24], xmm0
 	LONG $0x04c78348               // add    rdi, 4
 	WORD $0x3948; BYTE $0xfe       // cmp    rsi, rdi
-	JNE  LBB0_497
+	JNE  LBB0_424
 
-LBB0_498:
+LBB0_425:
 	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1526
+	JE   LBB0_992
 	LONG $0xf90c8d48         // lea    rcx, [rcx + 8*rdi]
 	LONG $0x7a148d48         // lea    rdx, [rdx + 2*rdi]
 	WORD $0xf631             // xor    esi, esi
 
-LBB0_500:
+LBB0_427:
 	LONG $0x7204bf0f             // movsx    eax, word [rdx + 2*rsi]
 	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
 	LONG $0xc02a0ff2             // cvtsi2sd    xmm0, eax
 	LONG $0x04110ff2; BYTE $0xf1 // movsd    qword [rcx + 8*rsi], xmm0
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf0     // cmp    r8, rsi
-	JNE  LBB0_500
-	JMP  LBB0_1526
+	JNE  LBB0_427
+	JMP  LBB0_992
 
-LBB0_501:
+LBB0_428:
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_502:
+LBB0_429:
 	WORD $0x570f; BYTE $0xc0                   // xorps    xmm0, xmm0
 	LONG $0x2a0f48f2; WORD $0xfa04             // cvtsi2sd    xmm0, qword [rdx + 8*rdi]
 	LONG $0x04110ff2; BYTE $0xf9               // movsd    qword [rcx + 8*rdi], xmm0
@@ -3686,57 +2840,29 @@ LBB0_502:
 	LONG $0x44110ff2; WORD $0x18f9             // movsd    qword [rcx + 8*rdi + 24], xmm0
 	LONG $0x04c78348                           // add    rdi, 4
 	WORD $0x3948; BYTE $0xfe                   // cmp    rsi, rdi
-	JNE  LBB0_502
+	JNE  LBB0_429
 
-LBB0_503:
+LBB0_430:
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1526
+	JE   LBB0_992
 	LONG $0xf90c8d48         // lea    rcx, [rcx + 8*rdi]
 	LONG $0xfa148d48         // lea    rdx, [rdx + 8*rdi]
 	WORD $0xf631             // xor    esi, esi
 
-LBB0_505:
+LBB0_432:
 	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
 	LONG $0x2a0f48f2; WORD $0xf204 // cvtsi2sd    xmm0, qword [rdx + 8*rsi]
 	LONG $0x04110ff2; BYTE $0xf1   // movsd    qword [rcx + 8*rsi], xmm0
 	LONG $0x01c68348               // add    rsi, 1
 	WORD $0x3948; BYTE $0xf0       // cmp    rax, rsi
-	JNE  LBB0_505
-	JMP  LBB0_1526
+	JNE  LBB0_432
+	JMP  LBB0_992
 
-LBB0_506:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x02e8c149         // shr    r8, 2
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_975
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_508:
-	LONG $0xba045a0f               // cvtps2pd    xmm0, qword [rdx + 4*rdi]
-	LONG $0xba4c5a0f; BYTE $0x08   // cvtps2pd    xmm1, qword [rdx + 4*rdi + 8]
-	LONG $0xf904110f               // movups    oword [rcx + 8*rdi], xmm0
-	LONG $0xf94c110f; BYTE $0x10   // movups    oword [rcx + 8*rdi + 16], xmm1
-	LONG $0xba445a0f; BYTE $0x10   // cvtps2pd    xmm0, qword [rdx + 4*rdi + 16]
-	LONG $0xba4c5a0f; BYTE $0x18   // cvtps2pd    xmm1, qword [rdx + 4*rdi + 24]
-	LONG $0x44110f66; WORD $0x20f9 // movupd    oword [rcx + 8*rdi + 32], xmm0
-	LONG $0x4c110f66; WORD $0x30f9 // movupd    oword [rcx + 8*rdi + 48], xmm1
-	LONG $0x08c78348               // add    rdi, 8
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_508
-	JMP  LBB0_976
-
-LBB0_509:
+LBB0_433:
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_510:
+LBB0_434:
 	LONG $0x3a04b60f               // movzx    eax, byte [rdx + rdi]
 	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
 	LONG $0xc02a0ff2               // cvtsi2sd    xmm0, eax
@@ -3755,30 +2881,30 @@ LBB0_510:
 	LONG $0x44110ff2; WORD $0x18f9 // movsd    qword [rcx + 8*rdi + 24], xmm0
 	LONG $0x04c78348               // add    rdi, 4
 	WORD $0x3948; BYTE $0xfe       // cmp    rsi, rdi
-	JNE  LBB0_510
+	JNE  LBB0_434
 
-LBB0_511:
+LBB0_435:
 	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1526
+	JE   LBB0_992
 	LONG $0xf90c8d48         // lea    rcx, [rcx + 8*rdi]
 	WORD $0x0148; BYTE $0xfa // add    rdx, rdi
 	WORD $0xf631             // xor    esi, esi
 
-LBB0_513:
+LBB0_437:
 	LONG $0x3204b60f             // movzx    eax, byte [rdx + rsi]
 	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
 	LONG $0xc02a0ff2             // cvtsi2sd    xmm0, eax
 	LONG $0x04110ff2; BYTE $0xf1 // movsd    qword [rcx + 8*rsi], xmm0
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf0     // cmp    r8, rsi
-	JNE  LBB0_513
-	JMP  LBB0_1526
+	JNE  LBB0_437
+	JMP  LBB0_992
 
-LBB0_514:
+LBB0_438:
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_515:
+LBB0_439:
 	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
 	LONG $0x042a0ff2; BYTE $0xba   // cvtsi2sd    xmm0, dword [rdx + 4*rdi]
 	LONG $0x04110ff2; BYTE $0xf9   // movsd    qword [rcx + 8*rdi], xmm0
@@ -3793,44 +2919,30 @@ LBB0_515:
 	LONG $0x44110ff2; WORD $0x18f9 // movsd    qword [rcx + 8*rdi + 24], xmm0
 	LONG $0x04c78348               // add    rdi, 4
 	WORD $0x3948; BYTE $0xfe       // cmp    rsi, rdi
-	JNE  LBB0_515
+	JNE  LBB0_439
 
-LBB0_516:
+LBB0_440:
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1526
+	JE   LBB0_992
 	LONG $0xf90c8d48         // lea    rcx, [rcx + 8*rdi]
 	LONG $0xba148d48         // lea    rdx, [rdx + 4*rdi]
 	WORD $0xf631             // xor    esi, esi
 
-LBB0_518:
+LBB0_442:
 	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
 	LONG $0x042a0ff2; BYTE $0xb2 // cvtsi2sd    xmm0, dword [rdx + 4*rsi]
 	LONG $0x04110ff2; BYTE $0xf1 // movsd    qword [rcx + 8*rsi], xmm0
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3948; BYTE $0xf0     // cmp    rax, rsi
-	JNE  LBB0_518
-	JMP  LBB0_1526
+	JNE  LBB0_442
+	JMP  LBB0_992
 
-LBB0_549:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_801
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_803
-
-LBB0_551:
+LBB0_449:
 	LONG $0xfce18341             // and    r9d, -4
 	WORD $0xc031                 // xor    eax, eax
 	LONG $0x45100ff2; BYTE $0x00 // movsd    xmm0, qword 0[rbp] /* [rip + .LCPI0_0] */
 
-LBB0_552:
+LBB0_450:
 	LONG $0x0c100ff2; BYTE $0xc2   // movsd    xmm1, qword [rdx + 8*rax]
 	LONG $0xd1280f66               // movapd    xmm2, xmm1
 	LONG $0xd05c0ff2               // subsd    xmm2, xmm0
@@ -3869,17 +2981,17 @@ LBB0_552:
 	LONG $0xc17c8948; BYTE $0x18   // mov    qword [rcx + 8*rax + 24], rdi
 	LONG $0x04c08348               // add    rax, 4
 	WORD $0x3949; BYTE $0xc1       // cmp    r9, rax
-	JNE  LBB0_552
+	JNE  LBB0_450
 
-LBB0_553:
+LBB0_451:
 	WORD $0x854d; BYTE $0xc0     // test    r8, r8
-	JE   LBB0_1526
+	JE   LBB0_992
 	LONG $0xc10c8d48             // lea    rcx, [rcx + 8*rax]
 	LONG $0xc2048d48             // lea    rax, [rdx + 8*rax]
 	WORD $0xd231                 // xor    edx, edx
 	LONG $0x45100ff2; BYTE $0x00 // movsd    xmm0, qword 0[rbp] /* [rip + .LCPI0_0] */
 
-LBB0_555:
+LBB0_453:
 	LONG $0x0c100ff2; BYTE $0xd0 // movsd    xmm1, qword [rax + 8*rdx]
 	LONG $0xd1280f66             // movapd    xmm2, xmm1
 	LONG $0xd05c0ff2             // subsd    xmm2, xmm0
@@ -3891,44 +3003,16 @@ LBB0_555:
 	LONG $0xd13c8948             // mov    qword [rcx + 8*rdx], rdi
 	LONG $0x01c28348             // add    rdx, 1
 	WORD $0x3949; BYTE $0xd0     // cmp    r8, rdx
-	JNE  LBB0_555
-	JMP  LBB0_1526
+	JNE  LBB0_453
+	JMP  LBB0_992
 
-LBB0_562:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_812
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_814
-
-LBB0_564:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_819
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_821
-
-LBB0_569:
+LBB0_454:
 	LONG $0xfce18341                       // and    r9d, -4
 	WORD $0xff31                           // xor    edi, edi
 	QUAD $0x0000011085100ff3               // movss    xmm0, dword 272[rbp] /* [rip + .LCPI0_2] */
 	QUAD $0x000000000000ba49; WORD $0x8000 // mov    r10, -9223372036854775808
 
-LBB0_570:
+LBB0_455:
 	LONG $0x0c100ff3; BYTE $0xba   // movss    xmm1, dword [rdx + 4*rdi]
 	WORD $0x280f; BYTE $0xd1       // movaps    xmm2, xmm1
 	LONG $0xd05c0ff3               // subss    xmm2, xmm0
@@ -3967,18 +3051,18 @@ LBB0_570:
 	LONG $0xf9748948; BYTE $0x18   // mov    qword [rcx + 8*rdi + 24], rsi
 	LONG $0x04c78348               // add    rdi, 4
 	WORD $0x3949; BYTE $0xf9       // cmp    r9, rdi
-	JNE  LBB0_570
+	JNE  LBB0_455
 
-LBB0_571:
+LBB0_456:
 	WORD $0x854d; BYTE $0xc0               // test    r8, r8
-	JE   LBB0_1526
+	JE   LBB0_992
 	LONG $0xf9048d48                       // lea    rax, [rcx + 8*rdi]
 	LONG $0xba0c8d48                       // lea    rcx, [rdx + 4*rdi]
 	WORD $0xd231                           // xor    edx, edx
 	QUAD $0x0000011085100ff3               // movss    xmm0, dword 272[rbp] /* [rip + .LCPI0_2] */
 	QUAD $0x000000000000b949; WORD $0x8000 // mov    r9, -9223372036854775808
 
-LBB0_573:
+LBB0_458:
 	LONG $0x0c100ff3; BYTE $0x91 // movss    xmm1, dword [rcx + 4*rdx]
 	WORD $0x280f; BYTE $0xd1     // movaps    xmm2, xmm1
 	LONG $0xd05c0ff3             // subss    xmm2, xmm0
@@ -3990,10 +3074,320 @@ LBB0_573:
 	LONG $0xd0348948             // mov    qword [rax + 8*rdx], rsi
 	LONG $0x01c28348             // add    rdx, 1
 	WORD $0x3949; BYTE $0xd0     // cmp    r8, rdx
-	JNE  LBB0_573
-	JMP  LBB0_1526
+	JNE  LBB0_458
+	JMP  LBB0_992
 
-LBB0_577:
+LBB0_535:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf8 // and    esi, -8
+	LONG $0xf8468d48         // lea    rax, [rsi - 8]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x03e8c149         // shr    r8, 3
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_876
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+	QUAD $0x000000c0856f0f66 // movdqa    xmm0, oword 192[rbp] /* [rip + .LCPI0_13] */
+
+LBB0_537:
+	LONG $0x0c6f0ff3; BYTE $0xba   // movdqu    xmm1, oword [rdx + 4*rdi]
+	LONG $0x546f0ff3; WORD $0x10ba // movdqu    xmm2, oword [rdx + 4*rdi + 16]
+	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
+	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
+	LONG $0x0c7e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm1
+	LONG $0x547e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm2
+	LONG $0x4c6f0ff3; WORD $0x20ba // movdqu    xmm1, oword [rdx + 4*rdi + 32]
+	LONG $0x546f0ff3; WORD $0x30ba // movdqu    xmm2, oword [rdx + 4*rdi + 48]
+	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
+	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
+	LONG $0x4c7e0f66; WORD $0x0839 // movd    dword [rcx + rdi + 8], xmm1
+	LONG $0x547e0f66; WORD $0x0c39 // movd    dword [rcx + rdi + 12], xmm2
+	LONG $0x10c78348               // add    rdi, 16
+	LONG $0x02c08348               // add    rax, 2
+	JNE  LBB0_537
+	JMP  LBB0_877
+
+LBB0_538:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xe0 // and    esi, -32
+	LONG $0xe0468d48         // lea    rax, [rsi - 32]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x05efc148         // shr    rdi, 5
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x60f88348         // cmp    rax, 96
+	JAE  LBB0_685
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_687
+
+LBB0_540:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf0 // and    esi, -16
+	LONG $0xf0468d48         // lea    rax, [rsi - 16]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x04e8c149         // shr    r8, 4
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_775
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+
+LBB0_542:
+	LONG $0x20380f66; WORD $0x3a04             // pmovsxbw    xmm0, qword [rdx + rdi]
+	LONG $0x20380f66; WORD $0x3a4c; BYTE $0x08 // pmovsxbw    xmm1, qword [rdx + rdi + 8]
+	LONG $0x047f0ff3; BYTE $0x79               // movdqu    oword [rcx + 2*rdi], xmm0
+	LONG $0x4c7f0ff3; WORD $0x1079             // movdqu    oword [rcx + 2*rdi + 16], xmm1
+	LONG $0x20380f66; WORD $0x3a44; BYTE $0x10 // pmovsxbw    xmm0, qword [rdx + rdi + 16]
+	LONG $0x20380f66; WORD $0x3a4c; BYTE $0x18 // pmovsxbw    xmm1, qword [rdx + rdi + 24]
+	LONG $0x447f0ff3; WORD $0x2079             // movdqu    oword [rcx + 2*rdi + 32], xmm0
+	LONG $0x4c7f0ff3; WORD $0x3079             // movdqu    oword [rcx + 2*rdi + 48], xmm1
+	LONG $0x20c78348                           // add    rdi, 32
+	LONG $0x02c08348                           // add    rax, 2
+	JNE  LBB0_542
+	JMP  LBB0_776
+
+LBB0_543:
+	WORD $0x8944; BYTE $0xce     // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc     // and    esi, -4
+	LONG $0xfc468d48             // lea    rax, [rsi - 4]
+	WORD $0x8949; BYTE $0xc0     // mov    r8, rax
+	LONG $0x02e8c149             // shr    r8, 2
+	LONG $0x01c08349             // add    r8, 1
+	WORD $0x8548; BYTE $0xc0     // test    rax, rax
+	JE   LBB0_884
+	WORD $0x894c; BYTE $0xc0     // mov    rax, r8
+	LONG $0xfee08348             // and    rax, -2
+	WORD $0xf748; BYTE $0xd8     // neg    rax
+	WORD $0xff31                 // xor    edi, edi
+	LONG $0x456f0f66; BYTE $0x40 // movdqa    xmm0, oword 64[rbp] /* [rip + .LCPI0_5] */
+
+LBB0_545:
+	LONG $0x0c6f0ff3; BYTE $0xfa               // movdqu    xmm1, oword [rdx + 8*rdi]
+	LONG $0x546f0ff3; WORD $0x10fa             // movdqu    xmm2, oword [rdx + 8*rdi + 16]
+	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
+	LONG $0x153a0f66; WORD $0x390c; BYTE $0x00 // pextrw    word [rcx + rdi], xmm1, 0
+	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
+	QUAD $0x00023954153a0f66                   // pextrw    word [rcx + rdi + 2], xmm2, 0
+	LONG $0x4c6f0ff3; WORD $0x20fa             // movdqu    xmm1, oword [rdx + 8*rdi + 32]
+	LONG $0x546f0ff3; WORD $0x30fa             // movdqu    xmm2, oword [rdx + 8*rdi + 48]
+	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
+	QUAD $0x0004394c153a0f66                   // pextrw    word [rcx + rdi + 4], xmm1, 0
+	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
+	QUAD $0x00063954153a0f66                   // pextrw    word [rcx + rdi + 6], xmm2, 0
+	LONG $0x08c78348                           // add    rdi, 8
+	LONG $0x02c08348                           // add    rax, 2
+	JNE  LBB0_545
+	JMP  LBB0_885
+
+LBB0_546:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf0 // and    esi, -16
+	LONG $0xf0468d48         // lea    rax, [rsi - 16]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x04e8c149         // shr    r8, 4
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_892
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+	QUAD $0x00000100856f0f66 // movdqa    xmm0, oword 256[rbp] /* [rip + .LCPI0_17] */
+
+LBB0_548:
+	LONG $0x0c6f0ff3; BYTE $0x7a   // movdqu    xmm1, oword [rdx + 2*rdi]
+	LONG $0x546f0ff3; WORD $0x107a // movdqu    xmm2, oword [rdx + 2*rdi + 16]
+	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
+	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
+	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
+	LONG $0x0c7f0ff3; BYTE $0x39   // movdqu    oword [rcx + rdi], xmm1
+	LONG $0x4c6f0ff3; WORD $0x207a // movdqu    xmm1, oword [rdx + 2*rdi + 32]
+	LONG $0x546f0ff3; WORD $0x307a // movdqu    xmm2, oword [rdx + 2*rdi + 48]
+	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
+	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
+	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
+	LONG $0x4c7f0ff3; WORD $0x1039 // movdqu    oword [rcx + rdi + 16], xmm1
+	LONG $0x20c78348               // add    rdi, 32
+	LONG $0x02c08348               // add    rax, 2
+	JNE  LBB0_548
+	JMP  LBB0_893
+
+LBB0_549:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf0 // and    esi, -16
+	LONG $0xf0468d48         // lea    rax, [rsi - 16]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x04efc148         // shr    rdi, 4
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x30f88348         // cmp    rax, 48
+	JAE  LBB0_695
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_697
+
+LBB0_551:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf0 // and    esi, -16
+	LONG $0xf0468d48         // lea    rax, [rsi - 16]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x04e8c149         // shr    r8, 4
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_900
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+	QUAD $0x00000100856f0f66 // movdqa    xmm0, oword 256[rbp] /* [rip + .LCPI0_17] */
+
+LBB0_553:
+	LONG $0x0c6f0ff3; BYTE $0x7a   // movdqu    xmm1, oword [rdx + 2*rdi]
+	LONG $0x546f0ff3; WORD $0x107a // movdqu    xmm2, oword [rdx + 2*rdi + 16]
+	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
+	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
+	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
+	LONG $0x0c7f0ff3; BYTE $0x39   // movdqu    oword [rcx + rdi], xmm1
+	LONG $0x4c6f0ff3; WORD $0x207a // movdqu    xmm1, oword [rdx + 2*rdi + 32]
+	LONG $0x546f0ff3; WORD $0x307a // movdqu    xmm2, oword [rdx + 2*rdi + 48]
+	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
+	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
+	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
+	LONG $0x4c7f0ff3; WORD $0x1039 // movdqu    oword [rcx + rdi + 16], xmm1
+	LONG $0x20c78348               // add    rdi, 32
+	LONG $0x02c08348               // add    rax, 2
+	JNE  LBB0_553
+	JMP  LBB0_901
+
+LBB0_554:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf0 // and    esi, -16
+	LONG $0xf0468d48         // lea    rax, [rsi - 16]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x04efc148         // shr    rdi, 4
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x30f88348         // cmp    rax, 48
+	JAE  LBB0_705
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_707
+
+LBB0_556:
+	WORD $0x8944; BYTE $0xce     // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc     // and    esi, -4
+	LONG $0xfc468d48             // lea    rax, [rsi - 4]
+	WORD $0x8949; BYTE $0xc0     // mov    r8, rax
+	LONG $0x02e8c149             // shr    r8, 2
+	LONG $0x01c08349             // add    r8, 1
+	WORD $0x8548; BYTE $0xc0     // test    rax, rax
+	JE   LBB0_908
+	WORD $0x894c; BYTE $0xc0     // mov    rax, r8
+	LONG $0xfee08348             // and    rax, -2
+	WORD $0xf748; BYTE $0xd8     // neg    rax
+	WORD $0xff31                 // xor    edi, edi
+	LONG $0x456f0f66; BYTE $0x40 // movdqa    xmm0, oword 64[rbp] /* [rip + .LCPI0_5] */
+
+LBB0_558:
+	LONG $0x0c6f0ff3; BYTE $0xfa               // movdqu    xmm1, oword [rdx + 8*rdi]
+	LONG $0x546f0ff3; WORD $0x10fa             // movdqu    xmm2, oword [rdx + 8*rdi + 16]
+	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
+	LONG $0x153a0f66; WORD $0x390c; BYTE $0x00 // pextrw    word [rcx + rdi], xmm1, 0
+	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
+	QUAD $0x00023954153a0f66                   // pextrw    word [rcx + rdi + 2], xmm2, 0
+	LONG $0x4c6f0ff3; WORD $0x20fa             // movdqu    xmm1, oword [rdx + 8*rdi + 32]
+	LONG $0x546f0ff3; WORD $0x30fa             // movdqu    xmm2, oword [rdx + 8*rdi + 48]
+	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
+	QUAD $0x0004394c153a0f66                   // pextrw    word [rcx + rdi + 4], xmm1, 0
+	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
+	QUAD $0x00063954153a0f66                   // pextrw    word [rcx + rdi + 6], xmm2, 0
+	LONG $0x08c78348                           // add    rdi, 8
+	LONG $0x02c08348                           // add    rax, 2
+	JNE  LBB0_558
+	JMP  LBB0_909
+
+LBB0_559:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xe0 // and    esi, -32
+	LONG $0xe0468d48         // lea    rax, [rsi - 32]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x05efc148         // shr    rdi, 5
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x60f88348         // cmp    rax, 96
+	JAE  LBB0_715
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_717
+
+LBB0_561:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf0 // and    esi, -16
+	LONG $0xf0468d48         // lea    rax, [rsi - 16]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x04e8c149         // shr    r8, 4
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_783
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+
+LBB0_563:
+	LONG $0x30380f66; WORD $0x3a04             // pmovzxbw    xmm0, qword [rdx + rdi]
+	LONG $0x30380f66; WORD $0x3a4c; BYTE $0x08 // pmovzxbw    xmm1, qword [rdx + rdi + 8]
+	LONG $0x047f0ff3; BYTE $0x79               // movdqu    oword [rcx + 2*rdi], xmm0
+	LONG $0x4c7f0ff3; WORD $0x1079             // movdqu    oword [rcx + 2*rdi + 16], xmm1
+	LONG $0x30380f66; WORD $0x3a44; BYTE $0x10 // pmovzxbw    xmm0, qword [rdx + rdi + 16]
+	LONG $0x30380f66; WORD $0x3a4c; BYTE $0x18 // pmovzxbw    xmm1, qword [rdx + rdi + 24]
+	LONG $0x447f0ff3; WORD $0x2079             // movdqu    oword [rcx + 2*rdi + 32], xmm0
+	LONG $0x4c7f0ff3; WORD $0x3079             // movdqu    oword [rcx + 2*rdi + 48], xmm1
+	LONG $0x20c78348                           // add    rdi, 32
+	LONG $0x02c08348                           // add    rax, 2
+	JNE  LBB0_563
+	JMP  LBB0_784
+
+LBB0_564:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf8 // and    esi, -8
+	LONG $0xf8468d48         // lea    rax, [rsi - 8]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x03e8c149         // shr    r8, 3
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_916
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+	QUAD $0x000000c0856f0f66 // movdqa    xmm0, oword 192[rbp] /* [rip + .LCPI0_13] */
+
+LBB0_566:
+	LONG $0x0c6f0ff3; BYTE $0xba   // movdqu    xmm1, oword [rdx + 4*rdi]
+	LONG $0x546f0ff3; WORD $0x10ba // movdqu    xmm2, oword [rdx + 4*rdi + 16]
+	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
+	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
+	LONG $0x0c7e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm1
+	LONG $0x547e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm2
+	LONG $0x4c6f0ff3; WORD $0x20ba // movdqu    xmm1, oword [rdx + 4*rdi + 32]
+	LONG $0x546f0ff3; WORD $0x30ba // movdqu    xmm2, oword [rdx + 4*rdi + 48]
+	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
+	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
+	LONG $0x4c7e0f66; WORD $0x0839 // movd    dword [rcx + rdi + 8], xmm1
+	LONG $0x547e0f66; WORD $0x0c39 // movd    dword [rcx + rdi + 12], xmm2
+	LONG $0x10c78348               // add    rdi, 16
+	LONG $0x02c08348               // add    rax, 2
+	JNE  LBB0_566
+	JMP  LBB0_917
+
+LBB0_574:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	LONG $0xfc468d48         // lea    rax, [rsi - 4]
@@ -4003,77 +3397,53 @@ LBB0_577:
 	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
 	LONG $0x03e08341         // and    r8d, 3
 	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_830
+	JAE  LBB0_725
 	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_832
+	JMP  LBB0_727
 
-LBB0_579:
+LBB0_576:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_980
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-	QUAD $0x000000b0856f0f66 // movdqa    xmm0, oword 176[rbp] /* [rip + .LCPI0_12] */
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
+	LONG $0xfc468d48         // lea    rax, [rsi - 4]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x02efc148         // shr    rdi, 2
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x0cf88348         // cmp    rax, 12
+	JAE  LBB0_735
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_737
 
-LBB0_581:
-	LONG $0x0c6f0ff3; BYTE $0xba   // movdqu    xmm1, oword [rdx + 4*rdi]
-	LONG $0x546f0ff3; WORD $0x10ba // movdqu    xmm2, oword [rdx + 4*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x0c7f0ff3; BYTE $0x79   // movdqu    oword [rcx + 2*rdi], xmm1
-	LONG $0x4c6f0ff3; WORD $0x20ba // movdqu    xmm1, oword [rdx + 4*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x30ba // movdqu    xmm2, oword [rdx + 4*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x4c7f0ff3; WORD $0x1079 // movdqu    oword [rcx + 2*rdi + 16], xmm1
-	LONG $0x10c78348               // add    rdi, 16
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_581
-	JMP  LBB0_981
-
-LBB0_582:
+LBB0_592:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_985
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-	QUAD $0x000000b0856f0f66 // movdqa    xmm0, oword 176[rbp] /* [rip + .LCPI0_12] */
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
+	LONG $0xfc468d48         // lea    rax, [rsi - 4]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x02efc148         // shr    rdi, 2
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x0cf88348         // cmp    rax, 12
+	JAE  LBB0_745
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_747
 
-LBB0_584:
-	LONG $0x0c6f0ff3; BYTE $0xba   // movdqu    xmm1, oword [rdx + 4*rdi]
-	LONG $0x546f0ff3; WORD $0x10ba // movdqu    xmm2, oword [rdx + 4*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x0c7f0ff3; BYTE $0x79   // movdqu    oword [rcx + 2*rdi], xmm1
-	LONG $0x4c6f0ff3; WORD $0x20ba // movdqu    xmm1, oword [rdx + 4*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x30ba // movdqu    xmm2, oword [rdx + 4*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x4c7f0ff3; WORD $0x1079 // movdqu    oword [rcx + 2*rdi + 16], xmm1
-	LONG $0x10c78348               // add    rdi, 16
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_584
-	JMP  LBB0_986
+LBB0_594:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
+	LONG $0xfc468d48         // lea    rax, [rsi - 4]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x02efc148         // shr    rdi, 2
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x0cf88348         // cmp    rax, 12
+	JAE  LBB0_755
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_757
 
-LBB0_585:
+LBB0_459:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	LONG $0xfc468d48         // lea    rax, [rsi - 4]
@@ -4081,13 +3451,13 @@ LBB0_585:
 	LONG $0x02e8c149         // shr    r8, 2
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_990
+	JE   LBB0_807
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_587:
+LBB0_461:
 	LONG $0x04100f66; BYTE $0xfa   // movupd    xmm0, oword [rdx + 8*rdi]
 	LONG $0x4c100f66; WORD $0x10fa // movupd    xmm1, oword [rdx + 8*rdi + 16]
 	LONG $0xc0e60f66               // cvttpd2dq    xmm0, xmm0
@@ -4106,10 +3476,10 @@ LBB0_587:
 	LONG $0x4c7e0f66; WORD $0x0c79 // movd    dword [rcx + 2*rdi + 12], xmm1
 	LONG $0x08c78348               // add    rdi, 8
 	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_587
-	JMP  LBB0_991
+	JNE  LBB0_461
+	JMP  LBB0_808
 
-LBB0_588:
+LBB0_462:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	LONG $0xfc468d48         // lea    rax, [rsi - 4]
@@ -4117,13 +3487,13 @@ LBB0_588:
 	LONG $0x02e8c149         // shr    r8, 2
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_995
+	JE   LBB0_812
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_590:
+LBB0_464:
 	LONG $0x04100f66; BYTE $0xfa   // movupd    xmm0, oword [rdx + 8*rdi]
 	LONG $0x4c100f66; WORD $0x10fa // movupd    xmm1, oword [rdx + 8*rdi + 16]
 	LONG $0xc0e60f66               // cvttpd2dq    xmm0, xmm0
@@ -4142,154 +3512,10 @@ LBB0_590:
 	LONG $0x4c7e0f66; WORD $0x0c79 // movd    dword [rcx + 2*rdi + 12], xmm1
 	LONG $0x08c78348               // add    rdi, 8
 	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_590
-	JMP  LBB0_996
+	JNE  LBB0_464
+	JMP  LBB0_813
 
-LBB0_597:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x02e8c149         // shr    r8, 2
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1000
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_599:
-	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
-	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
-	LONG $0x446f0ff3; WORD $0x20fa // movdqu    xmm0, oword [rdx + 8*rdi + 32]
-	LONG $0x4c6f0ff3; WORD $0x30fa // movdqu    xmm1, oword [rdx + 8*rdi + 48]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
-	LONG $0x447e0f66; WORD $0x0879 // movd    dword [rcx + 2*rdi + 8], xmm0
-	LONG $0x4c7e0f66; WORD $0x0c79 // movd    dword [rcx + 2*rdi + 12], xmm1
-	LONG $0x08c78348               // add    rdi, 8
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_599
-	JMP  LBB0_1001
-
-LBB0_600:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x02e8c149         // shr    r8, 2
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1005
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_602:
-	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
-	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
-	LONG $0x446f0ff3; WORD $0x20fa // movdqu    xmm0, oword [rdx + 8*rdi + 32]
-	LONG $0x4c6f0ff3; WORD $0x30fa // movdqu    xmm1, oword [rdx + 8*rdi + 48]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
-	LONG $0x447e0f66; WORD $0x0879 // movd    dword [rcx + 2*rdi + 8], xmm0
-	LONG $0x4c7e0f66; WORD $0x0c79 // movd    dword [rcx + 2*rdi + 12], xmm1
-	LONG $0x08c78348               // add    rdi, 8
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_602
-	JMP  LBB0_1006
-
-LBB0_615:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x02e8c149         // shr    r8, 2
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1010
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_617:
-	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
-	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
-	LONG $0x446f0ff3; WORD $0x20fa // movdqu    xmm0, oword [rdx + 8*rdi + 32]
-	LONG $0x4c6f0ff3; WORD $0x30fa // movdqu    xmm1, oword [rdx + 8*rdi + 48]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
-	LONG $0x447e0f66; WORD $0x0879 // movd    dword [rcx + 2*rdi + 8], xmm0
-	LONG $0x4c7e0f66; WORD $0x0c79 // movd    dword [rcx + 2*rdi + 12], xmm1
-	LONG $0x08c78348               // add    rdi, 8
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_617
-	JMP  LBB0_1011
-
-LBB0_618:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x02e8c149         // shr    r8, 2
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1015
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_620:
-	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
-	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
-	LONG $0x446f0ff3; WORD $0x20fa // movdqu    xmm0, oword [rdx + 8*rdi + 32]
-	LONG $0x4c6f0ff3; WORD $0x30fa // movdqu    xmm1, oword [rdx + 8*rdi + 48]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
-	LONG $0x447e0f66; WORD $0x0879 // movd    dword [rcx + 2*rdi + 8], xmm0
-	LONG $0x4c7e0f66; WORD $0x0c79 // movd    dword [rcx + 2*rdi + 12], xmm1
-	LONG $0x08c78348               // add    rdi, 8
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_620
-	JMP  LBB0_1016
-
-LBB0_621:
+LBB0_465:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xf8 // and    esi, -8
 	LONG $0xf8468d48         // lea    rax, [rsi - 8]
@@ -4297,13 +3523,13 @@ LBB0_621:
 	LONG $0x03e8c149         // shr    r8, 3
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1020
+	JE   LBB0_817
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_623:
+LBB0_467:
 	LONG $0xba04100f               // movups    xmm0, oword [rdx + 4*rdi]
 	LONG $0xba4c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rdi + 16]
 	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
@@ -4318,10 +3544,10 @@ LBB0_623:
 	LONG $0x447f0ff3; WORD $0x1079 // movdqu    oword [rcx + 2*rdi + 16], xmm0
 	LONG $0x10c78348               // add    rdi, 16
 	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_623
-	JMP  LBB0_1021
+	JNE  LBB0_467
+	JMP  LBB0_818
 
-LBB0_624:
+LBB0_468:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xf8 // and    esi, -8
 	LONG $0xf8468d48         // lea    rax, [rsi - 8]
@@ -4329,13 +3555,13 @@ LBB0_624:
 	LONG $0x03e8c149         // shr    r8, 3
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1025
+	JE   LBB0_822
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_626:
+LBB0_470:
 	LONG $0xba04100f               // movups    xmm0, oword [rdx + 4*rdi]
 	LONG $0xba4c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rdi + 16]
 	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
@@ -4350,90 +3576,106 @@ LBB0_626:
 	LONG $0x447f0ff3; WORD $0x1079 // movdqu    oword [rcx + 2*rdi + 16], xmm0
 	LONG $0x10c78348               // add    rdi, 16
 	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_626
-	JMP  LBB0_1026
+	JNE  LBB0_470
+	JMP  LBB0_823
 
-LBB0_633:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1030
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
+LBB0_471:
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	WORD $0xff31             // xor    edi, edi
-	QUAD $0x000000b0856f0f66 // movdqa    xmm0, oword 176[rbp] /* [rip + .LCPI0_12] */
 
-LBB0_635:
-	LONG $0x0c6f0ff3; BYTE $0xba   // movdqu    xmm1, oword [rdx + 4*rdi]
-	LONG $0x546f0ff3; WORD $0x10ba // movdqu    xmm2, oword [rdx + 4*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x0c7f0ff3; BYTE $0x79   // movdqu    oword [rcx + 2*rdi], xmm1
-	LONG $0x4c6f0ff3; WORD $0x20ba // movdqu    xmm1, oword [rdx + 4*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x30ba // movdqu    xmm2, oword [rdx + 4*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x4c7f0ff3; WORD $0x1079 // movdqu    oword [rcx + 2*rdi + 16], xmm1
-	LONG $0x10c78348               // add    rdi, 16
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_635
-	JMP  LBB0_1031
+LBB0_472:
+	LONG $0x2c0f48f2; WORD $0xfa04             // cvttsd2si    rax, qword [rdx + 8*rdi]
+	LONG $0xf9048948                           // mov    qword [rcx + 8*rdi], rax
+	LONG $0x2c0f48f2; WORD $0xfa44; BYTE $0x08 // cvttsd2si    rax, qword [rdx + 8*rdi + 8]
+	LONG $0xf9448948; BYTE $0x08               // mov    qword [rcx + 8*rdi + 8], rax
+	LONG $0x2c0f48f2; WORD $0xfa44; BYTE $0x10 // cvttsd2si    rax, qword [rdx + 8*rdi + 16]
+	LONG $0xf9448948; BYTE $0x10               // mov    qword [rcx + 8*rdi + 16], rax
+	LONG $0x2c0f48f2; WORD $0xfa44; BYTE $0x18 // cvttsd2si    rax, qword [rdx + 8*rdi + 24]
+	LONG $0xf9448948; BYTE $0x18               // mov    qword [rcx + 8*rdi + 24], rax
+	LONG $0x04c78348                           // add    rdi, 4
+	WORD $0x3948; BYTE $0xfe                   // cmp    rsi, rdi
+	JNE  LBB0_472
 
-LBB0_636:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1035
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-	QUAD $0x000000b0856f0f66 // movdqa    xmm0, oword 176[rbp] /* [rip + .LCPI0_12] */
+LBB0_473:
+	WORD $0x854d; BYTE $0xc0 // test    r8, r8
+	JE   LBB0_992
+	LONG $0xf90c8d48         // lea    rcx, [rcx + 8*rdi]
+	LONG $0xfa148d48         // lea    rdx, [rdx + 8*rdi]
+	WORD $0xf631             // xor    esi, esi
 
-LBB0_638:
-	LONG $0x0c6f0ff3; BYTE $0xba   // movdqu    xmm1, oword [rdx + 4*rdi]
-	LONG $0x546f0ff3; WORD $0x10ba // movdqu    xmm2, oword [rdx + 4*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x0c7f0ff3; BYTE $0x79   // movdqu    oword [rcx + 2*rdi], xmm1
-	LONG $0x4c6f0ff3; WORD $0x20ba // movdqu    xmm1, oword [rdx + 4*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x30ba // movdqu    xmm2, oword [rdx + 4*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x4c7f0ff3; WORD $0x1079 // movdqu    oword [rcx + 2*rdi + 16], xmm1
-	LONG $0x10c78348               // add    rdi, 16
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_638
-	JMP  LBB0_1036
+LBB0_475:
+	LONG $0x2c0f48f2; WORD $0xf204 // cvttsd2si    rax, qword [rdx + 8*rsi]
+	LONG $0xf1048948               // mov    qword [rcx + 8*rsi], rax
+	LONG $0x01c68348               // add    rsi, 1
+	WORD $0x3949; BYTE $0xf0       // cmp    r8, rsi
+	JNE  LBB0_475
+	JMP  LBB0_992
 
-LBB0_639:
+LBB0_476:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_857
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_859
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x02e8c149         // shr    r8, 2
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_827
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
 
-LBB0_641:
+LBB0_478:
+	LONG $0x04100f66; BYTE $0xfa   // movupd    xmm0, oword [rdx + 8*rdi]
+	LONG $0x4c100f66; WORD $0x10fa // movupd    xmm1, oword [rdx + 8*rdi + 16]
+	LONG $0xc05a0f66               // cvtpd2ps    xmm0, xmm0
+	LONG $0xc95a0f66               // cvtpd2ps    xmm1, xmm1
+	LONG $0xc1140f66               // unpcklpd    xmm0, xmm1
+	LONG $0x04110f66; BYTE $0xb9   // movupd    oword [rcx + 4*rdi], xmm0
+	LONG $0x44100f66; WORD $0x20fa // movupd    xmm0, oword [rdx + 8*rdi + 32]
+	LONG $0x4c100f66; WORD $0x30fa // movupd    xmm1, oword [rdx + 8*rdi + 48]
+	LONG $0xc05a0f66               // cvtpd2ps    xmm0, xmm0
+	LONG $0xc95a0f66               // cvtpd2ps    xmm1, xmm1
+	LONG $0xc1140f66               // unpcklpd    xmm0, xmm1
+	LONG $0x44110f66; WORD $0x10b9 // movupd    oword [rcx + 4*rdi + 16], xmm0
+	LONG $0x08c78348               // add    rdi, 8
+	LONG $0x02c08348               // add    rax, 2
+	JNE  LBB0_478
+	JMP  LBB0_828
+
+LBB0_479:
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
+	WORD $0xff31             // xor    edi, edi
+
+LBB0_480:
+	LONG $0x2c0f48f3; WORD $0xba04             // cvttss2si    rax, dword [rdx + 4*rdi]
+	LONG $0xf9048948                           // mov    qword [rcx + 8*rdi], rax
+	LONG $0x2c0f48f3; WORD $0xba44; BYTE $0x04 // cvttss2si    rax, dword [rdx + 4*rdi + 4]
+	LONG $0xf9448948; BYTE $0x08               // mov    qword [rcx + 8*rdi + 8], rax
+	LONG $0x2c0f48f3; WORD $0xba44; BYTE $0x08 // cvttss2si    rax, dword [rdx + 4*rdi + 8]
+	LONG $0xf9448948; BYTE $0x10               // mov    qword [rcx + 8*rdi + 16], rax
+	LONG $0x2c0f48f3; WORD $0xba44; BYTE $0x0c // cvttss2si    rax, dword [rdx + 4*rdi + 12]
+	LONG $0xf9448948; BYTE $0x18               // mov    qword [rcx + 8*rdi + 24], rax
+	LONG $0x04c78348                           // add    rdi, 4
+	WORD $0x3948; BYTE $0xfe                   // cmp    rsi, rdi
+	JNE  LBB0_480
+
+LBB0_481:
+	WORD $0x854d; BYTE $0xc0 // test    r8, r8
+	JE   LBB0_992
+	LONG $0xf90c8d48         // lea    rcx, [rcx + 8*rdi]
+	LONG $0xba148d48         // lea    rdx, [rdx + 4*rdi]
+	WORD $0xf631             // xor    esi, esi
+
+LBB0_483:
+	LONG $0x2c0f48f3; WORD $0xb204 // cvttss2si    rax, dword [rdx + 4*rsi]
+	LONG $0xf1048948               // mov    qword [rcx + 8*rsi], rax
+	LONG $0x01c68348               // add    rsi, 1
+	WORD $0x3949; BYTE $0xf0       // cmp    r8, rsi
+	JNE  LBB0_483
+	JMP  LBB0_992
+
+LBB0_487:
 	WORD $0x8944; BYTE $0xce                   // mov    esi, r9d
 	WORD $0xe683; BYTE $0xf8                   // and    esi, -8
 	LONG $0xf8468d48                           // lea    rax, [rsi - 8]
@@ -4441,7 +3683,7 @@ LBB0_641:
 	LONG $0x03e8c149                           // shr    r8, 3
 	LONG $0x01c08349                           // add    r8, 1
 	WORD $0x8548; BYTE $0xc0                   // test    rax, rax
-	JE   LBB0_1040
+	JE   LBB0_832
 	WORD $0x894c; BYTE $0xc0                   // mov    rax, r8
 	LONG $0xfee08348                           // and    rax, -2
 	WORD $0xf748; BYTE $0xd8                   // neg    rax
@@ -4450,7 +3692,7 @@ LBB0_641:
 	QUAD $0x000000e08d6f0f66                   // movdqa    xmm1, oword 224[rbp] /* [rip + .LCPI0_15] */
 	LONG $0xf095280f; WORD $0x0000; BYTE $0x00 // movaps    xmm2, oword 240[rbp] /* [rip + .LCPI0_16] */
 
-LBB0_643:
+LBB0_489:
 	LONG $0x1c6f0ff3; BYTE $0xba   // movdqu    xmm3, oword [rdx + 4*rdi]
 	LONG $0x646f0ff3; WORD $0x10ba // movdqu    xmm4, oword [rdx + 4*rdi + 16]
 	LONG $0xeb6f0f66               // movdqa    xmm5, xmm3
@@ -4485,89 +3727,25 @@ LBB0_643:
 	LONG $0xb964110f; BYTE $0x30   // movups    oword [rcx + 4*rdi + 48], xmm4
 	LONG $0x10c78348               // add    rdi, 16
 	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_643
-	JMP  LBB0_1041
+	JNE  LBB0_489
+	JMP  LBB0_833
 
-LBB0_644:
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	WORD $0xff31             // xor    edi, edi
+LBB0_493:
+	WORD $0x8944; BYTE $0xce     // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc     // and    esi, -4
+	LONG $0xfc468d48             // lea    rax, [rsi - 4]
+	WORD $0x8949; BYTE $0xc0     // mov    r8, rax
+	LONG $0x02e8c149             // shr    r8, 2
+	LONG $0x01c08349             // add    r8, 1
+	WORD $0x8548; BYTE $0xc0     // test    rax, rax
+	JE   LBB0_837
+	WORD $0x894d; BYTE $0xc2     // mov    r10, r8
+	LONG $0xfee28349             // and    r10, -2
+	WORD $0xf749; BYTE $0xda     // neg    r10
+	WORD $0xff31                 // xor    edi, edi
+	LONG $0x556f0f66; BYTE $0x50 // movdqa    xmm2, oword 80[rbp] /* [rip + .LCPI0_6] */
 
-LBB0_645:
-	LONG $0x2c0f48f2; WORD $0xfa04             // cvttsd2si    rax, qword [rdx + 8*rdi]
-	LONG $0xf9048948                           // mov    qword [rcx + 8*rdi], rax
-	LONG $0x2c0f48f2; WORD $0xfa44; BYTE $0x08 // cvttsd2si    rax, qword [rdx + 8*rdi + 8]
-	LONG $0xf9448948; BYTE $0x08               // mov    qword [rcx + 8*rdi + 8], rax
-	LONG $0x2c0f48f2; WORD $0xfa44; BYTE $0x10 // cvttsd2si    rax, qword [rdx + 8*rdi + 16]
-	LONG $0xf9448948; BYTE $0x10               // mov    qword [rcx + 8*rdi + 16], rax
-	LONG $0x2c0f48f2; WORD $0xfa44; BYTE $0x18 // cvttsd2si    rax, qword [rdx + 8*rdi + 24]
-	LONG $0xf9448948; BYTE $0x18               // mov    qword [rcx + 8*rdi + 24], rax
-	LONG $0x04c78348                           // add    rdi, 4
-	WORD $0x3948; BYTE $0xfe                   // cmp    rsi, rdi
-	JNE  LBB0_645
-
-LBB0_646:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1526
-	LONG $0xf90c8d48         // lea    rcx, [rcx + 8*rdi]
-	LONG $0xfa148d48         // lea    rdx, [rdx + 8*rdi]
-	WORD $0xf631             // xor    esi, esi
-
-LBB0_648:
-	LONG $0x2c0f48f2; WORD $0xf204 // cvttsd2si    rax, qword [rdx + 8*rsi]
-	LONG $0xf1048948               // mov    qword [rcx + 8*rsi], rax
-	LONG $0x01c68348               // add    rsi, 1
-	WORD $0x3949; BYTE $0xf0       // cmp    r8, rsi
-	JNE  LBB0_648
-	JMP  LBB0_1526
-
-LBB0_649:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x02e8c149         // shr    r8, 2
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1045
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_651:
-	LONG $0x04100f66; BYTE $0xfa   // movupd    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c100f66; WORD $0x10fa // movupd    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc05a0f66               // cvtpd2ps    xmm0, xmm0
-	LONG $0xc95a0f66               // cvtpd2ps    xmm1, xmm1
-	LONG $0xc1140f66               // unpcklpd    xmm0, xmm1
-	LONG $0x04110f66; BYTE $0xb9   // movupd    oword [rcx + 4*rdi], xmm0
-	LONG $0x44100f66; WORD $0x20fa // movupd    xmm0, oword [rdx + 8*rdi + 32]
-	LONG $0x4c100f66; WORD $0x30fa // movupd    xmm1, oword [rdx + 8*rdi + 48]
-	LONG $0xc05a0f66               // cvtpd2ps    xmm0, xmm0
-	LONG $0xc95a0f66               // cvtpd2ps    xmm1, xmm1
-	LONG $0xc1140f66               // unpcklpd    xmm0, xmm1
-	LONG $0x44110f66; WORD $0x10b9 // movupd    oword [rcx + 4*rdi + 16], xmm0
-	LONG $0x08c78348               // add    rdi, 8
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_651
-	JMP  LBB0_1046
-
-LBB0_661:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x02e8c149         // shr    r8, 2
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1050
-	WORD $0x894d; BYTE $0xc2 // mov    r10, r8
-	LONG $0xfee28349         // and    r10, -2
-	WORD $0xf749; BYTE $0xda // neg    r10
-	WORD $0xff31             // xor    edi, edi
-	QUAD $0x000000a0956f0f66 // movdqa    xmm2, oword 160[rbp] /* [rip + .LCPI0_11] */
-
-LBB0_663:
+LBB0_495:
 	LONG $0x046f0ff3; BYTE $0xfa               // movdqu    xmm0, oword [rdx + 8*rdi]
 	LONG $0xc86f0f66                           // movdqa    xmm1, xmm0
 	LONG $0xcadb0f66                           // pand    xmm1, xmm2
@@ -4656,24 +3834,10 @@ LBB0_663:
 	LONG $0xb95c110f; BYTE $0x10               // movups    oword [rcx + 4*rdi + 16], xmm3
 	LONG $0x08c78348                           // add    rdi, 8
 	LONG $0x02c28349                           // add    r10, 2
-	JNE  LBB0_663
-	JMP  LBB0_1051
+	JNE  LBB0_495
+	JMP  LBB0_838
 
-LBB0_664:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_871
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_873
-
-LBB0_666:
+LBB0_496:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xf8 // and    esi, -8
 	LONG $0xf8468d48         // lea    rax, [rsi - 8]
@@ -4681,13 +3845,13 @@ LBB0_666:
 	LONG $0x03e8c149         // shr    r8, 3
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1058
+	JE   LBB0_845
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_668:
+LBB0_498:
 	LONG $0x33380f66; WORD $0x7a04             // pmovzxwd    xmm0, qword [rdx + 2*rdi]
 	LONG $0x33380f66; WORD $0x7a4c; BYTE $0x08 // pmovzxwd    xmm1, qword [rdx + 2*rdi + 8]
 	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
@@ -4702,24 +3866,10 @@ LBB0_668:
 	LONG $0xb94c110f; BYTE $0x30               // movups    oword [rcx + 4*rdi + 48], xmm1
 	LONG $0x10c78348                           // add    rdi, 16
 	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_668
-	JMP  LBB0_1059
+	JNE  LBB0_498
+	JMP  LBB0_846
 
-LBB0_669:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_878
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_880
-
-LBB0_671:
+LBB0_499:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xf8 // and    esi, -8
 	LONG $0xf8468d48         // lea    rax, [rsi - 8]
@@ -4727,13 +3877,13 @@ LBB0_671:
 	LONG $0x03e8c149         // shr    r8, 3
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1063
+	JE   LBB0_850
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_673:
+LBB0_501:
 	LONG $0x23380f66; WORD $0x7a04             // pmovsxwd    xmm0, qword [rdx + 2*rdi]
 	LONG $0x23380f66; WORD $0x7a4c; BYTE $0x08 // pmovsxwd    xmm1, qword [rdx + 2*rdi + 8]
 	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
@@ -4748,14 +3898,14 @@ LBB0_673:
 	LONG $0xb94c110f; BYTE $0x30               // movups    oword [rcx + 4*rdi + 48], xmm1
 	LONG $0x10c78348                           // add    rdi, 16
 	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_673
-	JMP  LBB0_1064
+	JNE  LBB0_501
+	JMP  LBB0_851
 
-LBB0_677:
+LBB0_502:
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_678:
+LBB0_503:
 	WORD $0x570f; BYTE $0xc0                   // xorps    xmm0, xmm0
 	LONG $0x2a0f48f3; WORD $0xfa04             // cvtsi2ss    xmm0, qword [rdx + 8*rdi]
 	LONG $0x04110ff3; BYTE $0xb9               // movss    dword [rcx + 4*rdi], xmm0
@@ -4770,71 +3920,25 @@ LBB0_678:
 	LONG $0x44110ff3; WORD $0x0cb9             // movss    dword [rcx + 4*rdi + 12], xmm0
 	LONG $0x04c78348                           // add    rdi, 4
 	WORD $0x3948; BYTE $0xfe                   // cmp    rsi, rdi
-	JNE  LBB0_678
+	JNE  LBB0_503
 
-LBB0_679:
+LBB0_504:
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1526
+	JE   LBB0_992
 	LONG $0xb90c8d48         // lea    rcx, [rcx + 4*rdi]
 	LONG $0xfa148d48         // lea    rdx, [rdx + 8*rdi]
 	WORD $0xf631             // xor    esi, esi
 
-LBB0_681:
+LBB0_506:
 	WORD $0x570f; BYTE $0xc0       // xorps    xmm0, xmm0
 	LONG $0x2a0f48f3; WORD $0xf204 // cvtsi2ss    xmm0, qword [rdx + 8*rsi]
 	LONG $0x04110ff3; BYTE $0xb1   // movss    dword [rcx + 4*rsi], xmm0
 	LONG $0x01c68348               // add    rsi, 1
 	WORD $0x3948; BYTE $0xf0       // cmp    rax, rsi
-	JNE  LBB0_681
-	JMP  LBB0_1526
+	JNE  LBB0_506
+	JMP  LBB0_992
 
-LBB0_682:
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_683:
-	LONG $0x2c0f48f3; WORD $0xba04             // cvttss2si    rax, dword [rdx + 4*rdi]
-	LONG $0xf9048948                           // mov    qword [rcx + 8*rdi], rax
-	LONG $0x2c0f48f3; WORD $0xba44; BYTE $0x04 // cvttss2si    rax, dword [rdx + 4*rdi + 4]
-	LONG $0xf9448948; BYTE $0x08               // mov    qword [rcx + 8*rdi + 8], rax
-	LONG $0x2c0f48f3; WORD $0xba44; BYTE $0x08 // cvttss2si    rax, dword [rdx + 4*rdi + 8]
-	LONG $0xf9448948; BYTE $0x10               // mov    qword [rcx + 8*rdi + 16], rax
-	LONG $0x2c0f48f3; WORD $0xba44; BYTE $0x0c // cvttss2si    rax, dword [rdx + 4*rdi + 12]
-	LONG $0xf9448948; BYTE $0x18               // mov    qword [rcx + 8*rdi + 24], rax
-	LONG $0x04c78348                           // add    rdi, 4
-	WORD $0x3948; BYTE $0xfe                   // cmp    rsi, rdi
-	JNE  LBB0_683
-
-LBB0_684:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1526
-	LONG $0xf90c8d48         // lea    rcx, [rcx + 8*rdi]
-	LONG $0xba148d48         // lea    rdx, [rdx + 4*rdi]
-	WORD $0xf631             // xor    esi, esi
-
-LBB0_686:
-	LONG $0x2c0f48f3; WORD $0xb204 // cvttss2si    rax, dword [rdx + 4*rsi]
-	LONG $0xf1048948               // mov    qword [rcx + 8*rsi], rax
-	LONG $0x01c68348               // add    rsi, 1
-	WORD $0x3949; BYTE $0xf0       // cmp    r8, rsi
-	JNE  LBB0_686
-	JMP  LBB0_1526
-
-LBB0_696:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_894
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_896
-
-LBB0_698:
+LBB0_510:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xf8 // and    esi, -8
 	LONG $0xf8468d48         // lea    rax, [rsi - 8]
@@ -4842,13 +3946,13 @@ LBB0_698:
 	LONG $0x03e8c149         // shr    r8, 3
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1068
+	JE   LBB0_855
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_700:
+LBB0_512:
 	LONG $0xba04100f             // movups    xmm0, oword [rdx + 4*rdi]
 	LONG $0xba4c100f; BYTE $0x10 // movups    xmm1, oword [rdx + 4*rdi + 16]
 	WORD $0x5b0f; BYTE $0xc0     // cvtdq2ps    xmm0, xmm0
@@ -4863,10 +3967,10 @@ LBB0_700:
 	LONG $0xb94c110f; BYTE $0x30 // movups    oword [rcx + 4*rdi + 48], xmm1
 	LONG $0x10c78348             // add    rdi, 16
 	LONG $0x02c08348             // add    rax, 2
-	JNE  LBB0_700
-	JMP  LBB0_1069
+	JNE  LBB0_512
+	JMP  LBB0_856
 
-LBB0_734:
+LBB0_519:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xfc // and    esi, -4
 	LONG $0xfc468d48         // lea    rax, [rsi - 4]
@@ -4874,13 +3978,13 @@ LBB0_734:
 	LONG $0x02e8c149         // shr    r8, 2
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1073
+	JE   LBB0_765
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_736:
+LBB0_521:
 	LONG $0x04100f66; BYTE $0xfa   // movupd    xmm0, oword [rdx + 8*rdi]
 	LONG $0x4c100f66; WORD $0x10fa // movupd    xmm1, oword [rdx + 8*rdi + 16]
 	LONG $0xc0e60f66               // cvttpd2dq    xmm0, xmm0
@@ -4895,42 +3999,10 @@ LBB0_736:
 	LONG $0x44110f66; WORD $0x10b9 // movupd    oword [rcx + 4*rdi + 16], xmm0
 	LONG $0x08c78348               // add    rdi, 8
 	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_736
-	JMP  LBB0_1074
+	JNE  LBB0_521
+	JMP  LBB0_766
 
-LBB0_740:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x02e8c149         // shr    r8, 2
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_939
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_742:
-	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x047f0ff3; BYTE $0xb9   // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x446f0ff3; WORD $0x20fa // movdqu    xmm0, oword [rdx + 8*rdi + 32]
-	LONG $0x4c6f0ff3; WORD $0x30fa // movdqu    xmm1, oword [rdx + 8*rdi + 48]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x447f0ff3; WORD $0x10b9 // movdqu    oword [rcx + 4*rdi + 16], xmm0
-	LONG $0x08c78348               // add    rdi, 8
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_742
-	JMP  LBB0_940
-
-LBB0_743:
+LBB0_522:
 	WORD $0x8944; BYTE $0xce // mov    esi, r9d
 	WORD $0xe683; BYTE $0xf8 // and    esi, -8
 	LONG $0xf8468d48         // lea    rax, [rsi - 8]
@@ -4938,101 +4010,13 @@ LBB0_743:
 	LONG $0x03e8c149         // shr    r8, 3
 	LONG $0x01c08349         // add    r8, 1
 	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1078
+	JE   LBB0_770
 	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
 	LONG $0xfee08348         // and    rax, -2
 	WORD $0xf748; BYTE $0xd8 // neg    rax
 	WORD $0xff31             // xor    edi, edi
 
-LBB0_745:
-	LONG $0x33380f66; WORD $0x7a04             // pmovzxwd    xmm0, qword [rdx + 2*rdi]
-	LONG $0x33380f66; WORD $0x7a4c; BYTE $0x08 // pmovzxwd    xmm1, qword [rdx + 2*rdi + 8]
-	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
-	LONG $0x33380f66; WORD $0x7a44; BYTE $0x10 // pmovzxwd    xmm0, qword [rdx + 2*rdi + 16]
-	LONG $0x33380f66; WORD $0x7a4c; BYTE $0x18 // pmovzxwd    xmm1, qword [rdx + 2*rdi + 24]
-	LONG $0x447f0ff3; WORD $0x20b9             // movdqu    oword [rcx + 4*rdi + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30b9             // movdqu    oword [rcx + 4*rdi + 48], xmm1
-	LONG $0x10c78348                           // add    rdi, 16
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_745
-	JMP  LBB0_1079
-
-LBB0_746:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1083
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_748:
-	LONG $0x23380f66; WORD $0x7a04             // pmovsxwd    xmm0, qword [rdx + 2*rdi]
-	LONG $0x23380f66; WORD $0x7a4c; BYTE $0x08 // pmovsxwd    xmm1, qword [rdx + 2*rdi + 8]
-	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
-	LONG $0x23380f66; WORD $0x7a44; BYTE $0x10 // pmovsxwd    xmm0, qword [rdx + 2*rdi + 16]
-	LONG $0x23380f66; WORD $0x7a4c; BYTE $0x18 // pmovsxwd    xmm1, qword [rdx + 2*rdi + 24]
-	LONG $0x447f0ff3; WORD $0x20b9             // movdqu    oword [rcx + 4*rdi + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30b9             // movdqu    oword [rcx + 4*rdi + 48], xmm1
-	LONG $0x10c78348                           // add    rdi, 16
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_748
-	JMP  LBB0_1084
-
-LBB0_749:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x02e8c149         // shr    r8, 2
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1088
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_751:
-	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x047f0ff3; BYTE $0xb9   // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x446f0ff3; WORD $0x20fa // movdqu    xmm0, oword [rdx + 8*rdi + 32]
-	LONG $0x4c6f0ff3; WORD $0x30fa // movdqu    xmm1, oword [rdx + 8*rdi + 48]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x447f0ff3; WORD $0x10b9 // movdqu    oword [rcx + 4*rdi + 16], xmm0
-	LONG $0x08c78348               // add    rdi, 8
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_751
-	JMP  LBB0_1089
-
-LBB0_752:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1093
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_754:
+LBB0_524:
 	LONG $0xba04100f               // movups    xmm0, oword [rdx + 4*rdi]
 	LONG $0xba4c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rdi + 16]
 	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
@@ -5047,1161 +4031,15 @@ LBB0_754:
 	LONG $0x4c110f66; WORD $0x30b9 // movupd    oword [rcx + 4*rdi + 48], xmm1
 	LONG $0x10c78348               // add    rdi, 16
 	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_754
-	JMP  LBB0_1094
+	JNE  LBB0_524
+	JMP  LBB0_771
 
-LBB0_761:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x03efc148         // shr    rdi, 3
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x18f88348         // cmp    rax, 24
-	JAE  LBB0_1098
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1100
-
-LBB0_763:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1478
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_765:
-	LONG $0x21380f66; WORD $0x3a04             // pmovsxbd    xmm0, dword [rdx + rdi]
-	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x04 // pmovsxbd    xmm1, dword [rdx + rdi + 4]
-	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
-	LONG $0x21380f66; WORD $0x3a44; BYTE $0x08 // pmovsxbd    xmm0, dword [rdx + rdi + 8]
-	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x0c // pmovsxbd    xmm1, dword [rdx + rdi + 12]
-	LONG $0x447f0ff3; WORD $0x20b9             // movdqu    oword [rcx + 4*rdi + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30b9             // movdqu    oword [rcx + 4*rdi + 48], xmm1
-	LONG $0x10c78348                           // add    rdi, 16
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_765
-	JMP  LBB0_1479
-
-LBB0_766:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1486
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_768:
-	LONG $0x31380f66; WORD $0x3a04             // pmovzxbd    xmm0, dword [rdx + rdi]
-	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x04 // pmovzxbd    xmm1, dword [rdx + rdi + 4]
-	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
-	LONG $0x31380f66; WORD $0x3a44; BYTE $0x08 // pmovzxbd    xmm0, dword [rdx + rdi + 8]
-	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x0c // pmovzxbd    xmm1, dword [rdx + rdi + 12]
-	LONG $0x447f0ff3; WORD $0x20b9             // movdqu    oword [rcx + 4*rdi + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30b9             // movdqu    oword [rcx + 4*rdi + 48], xmm1
-	LONG $0x10c78348                           // add    rdi, 16
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_768
-	JMP  LBB0_1487
-
-LBB0_769:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x03efc148         // shr    rdi, 3
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x18f88348         // cmp    rax, 24
-	JAE  LBB0_1108
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1110
-
-LBB0_771:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_1118
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1120
-
-LBB0_773:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1494
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-	QUAD $0x000000c0856f0f66 // movdqa    xmm0, oword 192[rbp] /* [rip + .LCPI0_13] */
-
-LBB0_775:
-	LONG $0x0c6f0ff3; BYTE $0xba   // movdqu    xmm1, oword [rdx + 4*rdi]
-	LONG $0x546f0ff3; WORD $0x10ba // movdqu    xmm2, oword [rdx + 4*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0x0c7e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm1
-	LONG $0x547e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm2
-	LONG $0x4c6f0ff3; WORD $0x20ba // movdqu    xmm1, oword [rdx + 4*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x30ba // movdqu    xmm2, oword [rdx + 4*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0x4c7e0f66; WORD $0x0839 // movd    dword [rcx + rdi + 8], xmm1
-	LONG $0x547e0f66; WORD $0x0c39 // movd    dword [rcx + rdi + 12], xmm2
-	LONG $0x10c78348               // add    rdi, 16
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_775
-	JMP  LBB0_1495
-
-LBB0_776:
-	WORD $0x8944; BYTE $0xce     // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc     // and    esi, -4
-	LONG $0xfc468d48             // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0     // mov    r8, rax
-	LONG $0x02e8c149             // shr    r8, 2
-	LONG $0x01c08349             // add    r8, 1
-	WORD $0x8548; BYTE $0xc0     // test    rax, rax
-	JE   LBB0_1502
-	WORD $0x894c; BYTE $0xc0     // mov    rax, r8
-	LONG $0xfee08348             // and    rax, -2
-	WORD $0xf748; BYTE $0xd8     // neg    rax
-	WORD $0xff31                 // xor    edi, edi
-	LONG $0x456f0f66; BYTE $0x10 // movdqa    xmm0, oword 16[rbp] /* [rip + .LCPI0_1] */
-
-LBB0_778:
-	LONG $0x0c100f66; BYTE $0xfa               // movupd    xmm1, oword [rdx + 8*rdi]
-	LONG $0x54100f66; WORD $0x10fa             // movupd    xmm2, oword [rdx + 8*rdi + 16]
-	LONG $0xc9e60f66                           // cvttpd2dq    xmm1, xmm1
-	LONG $0xd2e60f66                           // cvttpd2dq    xmm2, xmm2
-	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
-	LONG $0x153a0f66; WORD $0x390c; BYTE $0x00 // pextrw    word [rcx + rdi], xmm1, 0
-	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
-	QUAD $0x00023954153a0f66                   // pextrw    word [rcx + rdi + 2], xmm2, 0
-	LONG $0x4c100f66; WORD $0x20fa             // movupd    xmm1, oword [rdx + 8*rdi + 32]
-	LONG $0x54100f66; WORD $0x30fa             // movupd    xmm2, oword [rdx + 8*rdi + 48]
-	LONG $0xc9e60f66                           // cvttpd2dq    xmm1, xmm1
-	LONG $0xd2e60f66                           // cvttpd2dq    xmm2, xmm2
-	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
-	QUAD $0x0004394c153a0f66                   // pextrw    word [rcx + rdi + 4], xmm1, 0
-	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
-	QUAD $0x00063954153a0f66                   // pextrw    word [rcx + rdi + 6], xmm2, 0
-	LONG $0x08c78348                           // add    rdi, 8
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_778
-	JMP  LBB0_1503
-
-LBB0_779:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xe0 // and    esi, -32
-	LONG $0xe0468d48         // lea    rax, [rsi - 32]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x05efc148         // shr    rdi, 5
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x60f88348         // cmp    rax, 96
-	JAE  LBB0_1128
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1130
-
-LBB0_781:
-	WORD $0x8944; BYTE $0xce     // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc     // and    esi, -4
-	LONG $0xfc468d48             // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0     // mov    r8, rax
-	LONG $0x02e8c149             // shr    r8, 2
-	LONG $0x01c08349             // add    r8, 1
-	WORD $0x8548; BYTE $0xc0     // test    rax, rax
-	JE   LBB0_1318
-	WORD $0x894c; BYTE $0xc0     // mov    rax, r8
-	LONG $0xfee08348             // and    rax, -2
-	WORD $0xf748; BYTE $0xd8     // neg    rax
-	WORD $0xff31                 // xor    edi, edi
-	LONG $0x456f0f66; BYTE $0x40 // movdqa    xmm0, oword 64[rbp] /* [rip + .LCPI0_5] */
-
-LBB0_783:
-	LONG $0x0c6f0ff3; BYTE $0xfa               // movdqu    xmm1, oword [rdx + 8*rdi]
-	LONG $0x546f0ff3; WORD $0x10fa             // movdqu    xmm2, oword [rdx + 8*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
-	LONG $0x153a0f66; WORD $0x390c; BYTE $0x00 // pextrw    word [rcx + rdi], xmm1, 0
-	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
-	QUAD $0x00023954153a0f66                   // pextrw    word [rcx + rdi + 2], xmm2, 0
-	LONG $0x4c6f0ff3; WORD $0x20fa             // movdqu    xmm1, oword [rdx + 8*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x30fa             // movdqu    xmm2, oword [rdx + 8*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
-	QUAD $0x0004394c153a0f66                   // pextrw    word [rcx + rdi + 4], xmm1, 0
-	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
-	QUAD $0x00063954153a0f66                   // pextrw    word [rcx + rdi + 6], xmm2, 0
-	LONG $0x08c78348                           // add    rdi, 8
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_783
-	JMP  LBB0_1319
-
-LBB0_784:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf0 // and    esi, -16
-	LONG $0xf0468d48         // lea    rax, [rsi - 16]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x04e8c149         // shr    r8, 4
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1326
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-	QUAD $0x00000100856f0f66 // movdqa    xmm0, oword 256[rbp] /* [rip + .LCPI0_17] */
-
-LBB0_786:
-	LONG $0x0c6f0ff3; BYTE $0x7a   // movdqu    xmm1, oword [rdx + 2*rdi]
-	LONG $0x546f0ff3; WORD $0x107a // movdqu    xmm2, oword [rdx + 2*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x0c7f0ff3; BYTE $0x39   // movdqu    oword [rcx + rdi], xmm1
-	LONG $0x4c6f0ff3; WORD $0x207a // movdqu    xmm1, oword [rdx + 2*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x307a // movdqu    xmm2, oword [rdx + 2*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x4c7f0ff3; WORD $0x1039 // movdqu    oword [rcx + rdi + 16], xmm1
-	LONG $0x20c78348               // add    rdi, 32
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_786
-	JMP  LBB0_1327
-
-LBB0_787:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf0 // and    esi, -16
-	LONG $0xf0468d48         // lea    rax, [rsi - 16]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x04e8c149         // shr    r8, 4
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1510
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-	QUAD $0x00000100856f0f66 // movdqa    xmm0, oword 256[rbp] /* [rip + .LCPI0_17] */
-
-LBB0_789:
-	LONG $0x0c6f0ff3; BYTE $0x7a   // movdqu    xmm1, oword [rdx + 2*rdi]
-	LONG $0x546f0ff3; WORD $0x107a // movdqu    xmm2, oword [rdx + 2*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x0c7f0ff3; BYTE $0x39   // movdqu    oword [rcx + rdi], xmm1
-	LONG $0x4c6f0ff3; WORD $0x207a // movdqu    xmm1, oword [rdx + 2*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x307a // movdqu    xmm2, oword [rdx + 2*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x4c7f0ff3; WORD $0x1039 // movdqu    oword [rcx + rdi + 16], xmm1
-	LONG $0x20c78348               // add    rdi, 32
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_789
-	JMP  LBB0_1511
-
-LBB0_790:
-	WORD $0x8944; BYTE $0xce     // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc     // and    esi, -4
-	LONG $0xfc468d48             // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0     // mov    r8, rax
-	LONG $0x02e8c149             // shr    r8, 2
-	LONG $0x01c08349             // add    r8, 1
-	WORD $0x8548; BYTE $0xc0     // test    rax, rax
-	JE   LBB0_1334
-	WORD $0x894c; BYTE $0xc0     // mov    rax, r8
-	LONG $0xfee08348             // and    rax, -2
-	WORD $0xf748; BYTE $0xd8     // neg    rax
-	WORD $0xff31                 // xor    edi, edi
-	LONG $0x456f0f66; BYTE $0x40 // movdqa    xmm0, oword 64[rbp] /* [rip + .LCPI0_5] */
-
-LBB0_792:
-	LONG $0x0c6f0ff3; BYTE $0xfa               // movdqu    xmm1, oword [rdx + 8*rdi]
-	LONG $0x546f0ff3; WORD $0x10fa             // movdqu    xmm2, oword [rdx + 8*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
-	LONG $0x153a0f66; WORD $0x390c; BYTE $0x00 // pextrw    word [rcx + rdi], xmm1, 0
-	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
-	QUAD $0x00023954153a0f66                   // pextrw    word [rcx + rdi + 2], xmm2, 0
-	LONG $0x4c6f0ff3; WORD $0x20fa             // movdqu    xmm1, oword [rdx + 8*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x30fa             // movdqu    xmm2, oword [rdx + 8*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
-	QUAD $0x0004394c153a0f66                   // pextrw    word [rcx + rdi + 4], xmm1, 0
-	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
-	QUAD $0x00063954153a0f66                   // pextrw    word [rcx + rdi + 6], xmm2, 0
-	LONG $0x08c78348                           // add    rdi, 8
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_792
-	JMP  LBB0_1335
-
-LBB0_793:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1518
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_795:
-	LONG $0xba04100f               // movups    xmm0, oword [rdx + 4*rdi]
-	LONG $0xba4c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rdi + 16]
-	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
-	LONG $0xc06b0f66               // packssdw    xmm0, xmm0
-	LONG $0xc0630f66               // packsswb    xmm0, xmm0
-	LONG $0xc95b0ff3               // cvttps2dq    xmm1, xmm1
-	LONG $0xc96b0f66               // packssdw    xmm1, xmm1
-	LONG $0xc9630f66               // packsswb    xmm1, xmm1
-	LONG $0x047e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm1
-	LONG $0xba44100f; BYTE $0x20   // movups    xmm0, oword [rdx + 4*rdi + 32]
-	LONG $0xba4c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 4*rdi + 48]
-	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
-	LONG $0xc06b0f66               // packssdw    xmm0, xmm0
-	LONG $0xc0630f66               // packsswb    xmm0, xmm0
-	LONG $0xc95b0ff3               // cvttps2dq    xmm1, xmm1
-	LONG $0xc96b0f66               // packssdw    xmm1, xmm1
-	LONG $0xc9630f66               // packsswb    xmm1, xmm1
-	LONG $0x447e0f66; WORD $0x0839 // movd    dword [rcx + rdi + 8], xmm0
-	LONG $0x4c7e0f66; WORD $0x0c39 // movd    dword [rcx + rdi + 12], xmm1
-	LONG $0x10c78348               // add    rdi, 16
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_795
-	JMP  LBB0_1519
-
-LBB0_796:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xe0 // and    esi, -32
-	LONG $0xe0468d48         // lea    rax, [rsi - 32]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x05efc148         // shr    rdi, 5
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x60f88348         // cmp    rax, 96
-	JAE  LBB0_1138
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1140
-
-LBB0_798:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1342
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-	QUAD $0x000000c0856f0f66 // movdqa    xmm0, oword 192[rbp] /* [rip + .LCPI0_13] */
-
-LBB0_800:
-	LONG $0x0c6f0ff3; BYTE $0xba   // movdqu    xmm1, oword [rdx + 4*rdi]
-	LONG $0x546f0ff3; WORD $0x10ba // movdqu    xmm2, oword [rdx + 4*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0x0c7e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm1
-	LONG $0x547e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm2
-	LONG $0x4c6f0ff3; WORD $0x20ba // movdqu    xmm1, oword [rdx + 4*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x30ba // movdqu    xmm2, oword [rdx + 4*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0x4c7e0f66; WORD $0x0839 // movd    dword [rcx + rdi + 8], xmm1
-	LONG $0x547e0f66; WORD $0x0c39 // movd    dword [rcx + rdi + 12], xmm2
-	LONG $0x10c78348               // add    rdi, 16
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_800
-	JMP  LBB0_1343
-
-LBB0_808:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_1148
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1150
-
-LBB0_810:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_1158
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1160
-
-LBB0_826:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_1168
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1170
-
-LBB0_828:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_1178
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1180
-
-LBB0_837:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf0 // and    esi, -16
-	LONG $0xf0468d48         // lea    rax, [rsi - 16]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x04e8c149         // shr    r8, 4
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1350
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_839:
-	LONG $0x20380f66; WORD $0x3a04             // pmovsxbw    xmm0, qword [rdx + rdi]
-	LONG $0x20380f66; WORD $0x3a4c; BYTE $0x08 // pmovsxbw    xmm1, qword [rdx + rdi + 8]
-	LONG $0x047f0ff3; BYTE $0x79               // movdqu    oword [rcx + 2*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x1079             // movdqu    oword [rcx + 2*rdi + 16], xmm1
-	LONG $0x20380f66; WORD $0x3a44; BYTE $0x10 // pmovsxbw    xmm0, qword [rdx + rdi + 16]
-	LONG $0x20380f66; WORD $0x3a4c; BYTE $0x18 // pmovsxbw    xmm1, qword [rdx + rdi + 24]
-	LONG $0x447f0ff3; WORD $0x2079             // movdqu    oword [rcx + 2*rdi + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x3079             // movdqu    oword [rcx + 2*rdi + 48], xmm1
-	LONG $0x20c78348                           // add    rdi, 32
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_839
-	JMP  LBB0_1351
-
-LBB0_840:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf0 // and    esi, -16
-	LONG $0xf0468d48         // lea    rax, [rsi - 16]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x04e8c149         // shr    r8, 4
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1358
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_842:
-	LONG $0x20380f66; WORD $0x3a04             // pmovsxbw    xmm0, qword [rdx + rdi]
-	LONG $0x20380f66; WORD $0x3a4c; BYTE $0x08 // pmovsxbw    xmm1, qword [rdx + rdi + 8]
-	LONG $0x047f0ff3; BYTE $0x79               // movdqu    oword [rcx + 2*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x1079             // movdqu    oword [rcx + 2*rdi + 16], xmm1
-	LONG $0x20380f66; WORD $0x3a44; BYTE $0x10 // pmovsxbw    xmm0, qword [rdx + rdi + 16]
-	LONG $0x20380f66; WORD $0x3a4c; BYTE $0x18 // pmovsxbw    xmm1, qword [rdx + rdi + 24]
-	LONG $0x447f0ff3; WORD $0x2079             // movdqu    oword [rcx + 2*rdi + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x3079             // movdqu    oword [rcx + 2*rdi + 48], xmm1
-	LONG $0x20c78348                           // add    rdi, 32
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_842
-	JMP  LBB0_1359
-
-LBB0_843:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf0 // and    esi, -16
-	LONG $0xf0468d48         // lea    rax, [rsi - 16]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x04efc148         // shr    rdi, 4
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x30f88348         // cmp    rax, 48
-	JAE  LBB0_1188
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1190
-
-LBB0_845:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf0 // and    esi, -16
-	LONG $0xf0468d48         // lea    rax, [rsi - 16]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x04efc148         // shr    rdi, 4
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x30f88348         // cmp    rax, 48
-	JAE  LBB0_1198
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1200
-
-LBB0_847:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf0 // and    esi, -16
-	LONG $0xf0468d48         // lea    rax, [rsi - 16]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x04efc148         // shr    rdi, 4
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x30f88348         // cmp    rax, 48
-	JAE  LBB0_1208
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1210
-
-LBB0_849:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf0 // and    esi, -16
-	LONG $0xf0468d48         // lea    rax, [rsi - 16]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x04efc148         // shr    rdi, 4
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x30f88348         // cmp    rax, 48
-	JAE  LBB0_1218
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1220
-
-LBB0_851:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf0 // and    esi, -16
-	LONG $0xf0468d48         // lea    rax, [rsi - 16]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x04e8c149         // shr    r8, 4
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1366
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_853:
-	LONG $0x30380f66; WORD $0x3a04             // pmovzxbw    xmm0, qword [rdx + rdi]
-	LONG $0x30380f66; WORD $0x3a4c; BYTE $0x08 // pmovzxbw    xmm1, qword [rdx + rdi + 8]
-	LONG $0x047f0ff3; BYTE $0x79               // movdqu    oword [rcx + 2*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x1079             // movdqu    oword [rcx + 2*rdi + 16], xmm1
-	LONG $0x30380f66; WORD $0x3a44; BYTE $0x10 // pmovzxbw    xmm0, qword [rdx + rdi + 16]
-	LONG $0x30380f66; WORD $0x3a4c; BYTE $0x18 // pmovzxbw    xmm1, qword [rdx + rdi + 24]
-	LONG $0x447f0ff3; WORD $0x2079             // movdqu    oword [rcx + 2*rdi + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x3079             // movdqu    oword [rcx + 2*rdi + 48], xmm1
-	LONG $0x20c78348                           // add    rdi, 32
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_853
-	JMP  LBB0_1367
-
-LBB0_854:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf0 // and    esi, -16
-	LONG $0xf0468d48         // lea    rax, [rsi - 16]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x04e8c149         // shr    r8, 4
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1374
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_856:
-	LONG $0x30380f66; WORD $0x3a04             // pmovzxbw    xmm0, qword [rdx + rdi]
-	LONG $0x30380f66; WORD $0x3a4c; BYTE $0x08 // pmovzxbw    xmm1, qword [rdx + rdi + 8]
-	LONG $0x047f0ff3; BYTE $0x79               // movdqu    oword [rcx + 2*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x1079             // movdqu    oword [rcx + 2*rdi + 16], xmm1
-	LONG $0x30380f66; WORD $0x3a44; BYTE $0x10 // pmovzxbw    xmm0, qword [rdx + rdi + 16]
-	LONG $0x30380f66; WORD $0x3a4c; BYTE $0x18 // pmovzxbw    xmm1, qword [rdx + rdi + 24]
-	LONG $0x447f0ff3; WORD $0x2079             // movdqu    oword [rcx + 2*rdi + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x3079             // movdqu    oword [rcx + 2*rdi + 48], xmm1
-	LONG $0x20c78348                           // add    rdi, 32
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_856
-	JMP  LBB0_1375
-
-LBB0_864:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_1228
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1230
-
-LBB0_866:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1382
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_868:
-	LONG $0x21380f66; WORD $0x3a04             // pmovsxbd    xmm0, dword [rdx + rdi]
-	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x04 // pmovsxbd    xmm1, dword [rdx + rdi + 4]
-	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
-	WORD $0x5b0f; BYTE $0xc9                   // cvtdq2ps    xmm1, xmm1
-	LONG $0xb904110f                           // movups    oword [rcx + 4*rdi], xmm0
-	LONG $0xb94c110f; BYTE $0x10               // movups    oword [rcx + 4*rdi + 16], xmm1
-	LONG $0x21380f66; WORD $0x3a44; BYTE $0x08 // pmovsxbd    xmm0, dword [rdx + rdi + 8]
-	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x0c // pmovsxbd    xmm1, dword [rdx + rdi + 12]
-	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
-	WORD $0x5b0f; BYTE $0xc9                   // cvtdq2ps    xmm1, xmm1
-	LONG $0xb944110f; BYTE $0x20               // movups    oword [rcx + 4*rdi + 32], xmm0
-	LONG $0xb94c110f; BYTE $0x30               // movups    oword [rcx + 4*rdi + 48], xmm1
-	LONG $0x10c78348                           // add    rdi, 16
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_868
-	JMP  LBB0_1383
-
-LBB0_869:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_1238
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1240
-
-LBB0_885:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_1248
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1250
-
-LBB0_887:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x03efc148         // shr    rdi, 3
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x18f88348         // cmp    rax, 24
-	JAE  LBB0_1258
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1260
-
-LBB0_889:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc // and    esi, -4
-	LONG $0xfc468d48         // lea    rax, [rsi - 4]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x02efc148         // shr    rdi, 2
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x0cf88348         // cmp    rax, 12
-	JAE  LBB0_1268
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1270
-
-LBB0_891:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1390
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_893:
-	LONG $0x31380f66; WORD $0x3a04             // pmovzxbd    xmm0, dword [rdx + rdi]
-	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x04 // pmovzxbd    xmm1, dword [rdx + rdi + 4]
-	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
-	WORD $0x5b0f; BYTE $0xc9                   // cvtdq2ps    xmm1, xmm1
-	LONG $0xb904110f                           // movups    oword [rcx + 4*rdi], xmm0
-	LONG $0xb94c110f; BYTE $0x10               // movups    oword [rcx + 4*rdi + 16], xmm1
-	LONG $0x31380f66; WORD $0x3a44; BYTE $0x08 // pmovzxbd    xmm0, dword [rdx + rdi + 8]
-	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x0c // pmovzxbd    xmm1, dword [rdx + rdi + 12]
-	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
-	WORD $0x5b0f; BYTE $0xc9                   // cvtdq2ps    xmm1, xmm1
-	LONG $0xb944110f; BYTE $0x20               // movups    oword [rcx + 4*rdi + 32], xmm0
-	LONG $0xb94c110f; BYTE $0x30               // movups    oword [rcx + 4*rdi + 48], xmm1
-	LONG $0x10c78348                           // add    rdi, 16
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_893
-	JMP  LBB0_1391
-
-LBB0_901:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1398
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-	QUAD $0x000000c0856f0f66 // movdqa    xmm0, oword 192[rbp] /* [rip + .LCPI0_13] */
-
-LBB0_903:
-	LONG $0x0c6f0ff3; BYTE $0xba   // movdqu    xmm1, oword [rdx + 4*rdi]
-	LONG $0x546f0ff3; WORD $0x10ba // movdqu    xmm2, oword [rdx + 4*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0x0c7e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm1
-	LONG $0x547e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm2
-	LONG $0x4c6f0ff3; WORD $0x20ba // movdqu    xmm1, oword [rdx + 4*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x30ba // movdqu    xmm2, oword [rdx + 4*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0x4c7e0f66; WORD $0x0839 // movd    dword [rcx + rdi + 8], xmm1
-	LONG $0x547e0f66; WORD $0x0c39 // movd    dword [rcx + rdi + 12], xmm2
-	LONG $0x10c78348               // add    rdi, 16
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_903
-	JMP  LBB0_1399
-
-LBB0_904:
-	WORD $0x8944; BYTE $0xce     // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc     // and    esi, -4
-	LONG $0xfc468d48             // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0     // mov    r8, rax
-	LONG $0x02e8c149             // shr    r8, 2
-	LONG $0x01c08349             // add    r8, 1
-	WORD $0x8548; BYTE $0xc0     // test    rax, rax
-	JE   LBB0_1406
-	WORD $0x894c; BYTE $0xc0     // mov    rax, r8
-	LONG $0xfee08348             // and    rax, -2
-	WORD $0xf748; BYTE $0xd8     // neg    rax
-	WORD $0xff31                 // xor    edi, edi
-	LONG $0x456f0f66; BYTE $0x10 // movdqa    xmm0, oword 16[rbp] /* [rip + .LCPI0_1] */
-
-LBB0_906:
-	LONG $0x0c100f66; BYTE $0xfa               // movupd    xmm1, oword [rdx + 8*rdi]
-	LONG $0x54100f66; WORD $0x10fa             // movupd    xmm2, oword [rdx + 8*rdi + 16]
-	LONG $0xc9e60f66                           // cvttpd2dq    xmm1, xmm1
-	LONG $0xd2e60f66                           // cvttpd2dq    xmm2, xmm2
-	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
-	LONG $0x153a0f66; WORD $0x390c; BYTE $0x00 // pextrw    word [rcx + rdi], xmm1, 0
-	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
-	QUAD $0x00023954153a0f66                   // pextrw    word [rcx + rdi + 2], xmm2, 0
-	LONG $0x4c100f66; WORD $0x20fa             // movupd    xmm1, oword [rdx + 8*rdi + 32]
-	LONG $0x54100f66; WORD $0x30fa             // movupd    xmm2, oword [rdx + 8*rdi + 48]
-	LONG $0xc9e60f66                           // cvttpd2dq    xmm1, xmm1
-	LONG $0xd2e60f66                           // cvttpd2dq    xmm2, xmm2
-	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
-	QUAD $0x0004394c153a0f66                   // pextrw    word [rcx + rdi + 4], xmm1, 0
-	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
-	QUAD $0x00063954153a0f66                   // pextrw    word [rcx + rdi + 6], xmm2, 0
-	LONG $0x08c78348                           // add    rdi, 8
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_906
-	JMP  LBB0_1407
-
-LBB0_907:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xe0 // and    esi, -32
-	LONG $0xe0468d48         // lea    rax, [rsi - 32]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x05efc148         // shr    rdi, 5
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x60f88348         // cmp    rax, 96
-	JAE  LBB0_1278
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1280
-
-LBB0_909:
-	WORD $0x8944; BYTE $0xce     // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc     // and    esi, -4
-	LONG $0xfc468d48             // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0     // mov    r8, rax
-	LONG $0x02e8c149             // shr    r8, 2
-	LONG $0x01c08349             // add    r8, 1
-	WORD $0x8548; BYTE $0xc0     // test    rax, rax
-	JE   LBB0_1414
-	WORD $0x894c; BYTE $0xc0     // mov    rax, r8
-	LONG $0xfee08348             // and    rax, -2
-	WORD $0xf748; BYTE $0xd8     // neg    rax
-	WORD $0xff31                 // xor    edi, edi
-	LONG $0x456f0f66; BYTE $0x40 // movdqa    xmm0, oword 64[rbp] /* [rip + .LCPI0_5] */
-
-LBB0_911:
-	LONG $0x0c6f0ff3; BYTE $0xfa               // movdqu    xmm1, oword [rdx + 8*rdi]
-	LONG $0x546f0ff3; WORD $0x10fa             // movdqu    xmm2, oword [rdx + 8*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
-	LONG $0x153a0f66; WORD $0x390c; BYTE $0x00 // pextrw    word [rcx + rdi], xmm1, 0
-	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
-	QUAD $0x00023954153a0f66                   // pextrw    word [rcx + rdi + 2], xmm2, 0
-	LONG $0x4c6f0ff3; WORD $0x20fa             // movdqu    xmm1, oword [rdx + 8*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x30fa             // movdqu    xmm2, oword [rdx + 8*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
-	QUAD $0x0004394c153a0f66                   // pextrw    word [rcx + rdi + 4], xmm1, 0
-	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
-	QUAD $0x00063954153a0f66                   // pextrw    word [rcx + rdi + 6], xmm2, 0
-	LONG $0x08c78348                           // add    rdi, 8
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_911
-	JMP  LBB0_1415
-
-LBB0_912:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf0 // and    esi, -16
-	LONG $0xf0468d48         // lea    rax, [rsi - 16]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x04e8c149         // shr    r8, 4
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1422
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-	QUAD $0x00000100856f0f66 // movdqa    xmm0, oword 256[rbp] /* [rip + .LCPI0_17] */
-
-LBB0_914:
-	LONG $0x0c6f0ff3; BYTE $0x7a   // movdqu    xmm1, oword [rdx + 2*rdi]
-	LONG $0x546f0ff3; WORD $0x107a // movdqu    xmm2, oword [rdx + 2*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x0c7f0ff3; BYTE $0x39   // movdqu    oword [rcx + rdi], xmm1
-	LONG $0x4c6f0ff3; WORD $0x207a // movdqu    xmm1, oword [rdx + 2*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x307a // movdqu    xmm2, oword [rdx + 2*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x4c7f0ff3; WORD $0x1039 // movdqu    oword [rcx + rdi + 16], xmm1
-	LONG $0x20c78348               // add    rdi, 32
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_914
-	JMP  LBB0_1423
-
-LBB0_915:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf0 // and    esi, -16
-	LONG $0xf0468d48         // lea    rax, [rsi - 16]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x04e8c149         // shr    r8, 4
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1430
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-	QUAD $0x00000100856f0f66 // movdqa    xmm0, oword 256[rbp] /* [rip + .LCPI0_17] */
-
-LBB0_917:
-	LONG $0x0c6f0ff3; BYTE $0x7a   // movdqu    xmm1, oword [rdx + 2*rdi]
-	LONG $0x546f0ff3; WORD $0x107a // movdqu    xmm2, oword [rdx + 2*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x0c7f0ff3; BYTE $0x39   // movdqu    oword [rcx + rdi], xmm1
-	LONG $0x4c6f0ff3; WORD $0x207a // movdqu    xmm1, oword [rdx + 2*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x307a // movdqu    xmm2, oword [rdx + 2*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0xca6c0f66               // punpcklqdq    xmm1, xmm2
-	LONG $0x4c7f0ff3; WORD $0x1039 // movdqu    oword [rcx + rdi + 16], xmm1
-	LONG $0x20c78348               // add    rdi, 32
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_917
-	JMP  LBB0_1431
-
-LBB0_918:
-	WORD $0x8944; BYTE $0xce     // mov    esi, r9d
-	WORD $0xe683; BYTE $0xfc     // and    esi, -4
-	LONG $0xfc468d48             // lea    rax, [rsi - 4]
-	WORD $0x8949; BYTE $0xc0     // mov    r8, rax
-	LONG $0x02e8c149             // shr    r8, 2
-	LONG $0x01c08349             // add    r8, 1
-	WORD $0x8548; BYTE $0xc0     // test    rax, rax
-	JE   LBB0_1438
-	WORD $0x894c; BYTE $0xc0     // mov    rax, r8
-	LONG $0xfee08348             // and    rax, -2
-	WORD $0xf748; BYTE $0xd8     // neg    rax
-	WORD $0xff31                 // xor    edi, edi
-	LONG $0x456f0f66; BYTE $0x40 // movdqa    xmm0, oword 64[rbp] /* [rip + .LCPI0_5] */
-
-LBB0_920:
-	LONG $0x0c6f0ff3; BYTE $0xfa               // movdqu    xmm1, oword [rdx + 8*rdi]
-	LONG $0x546f0ff3; WORD $0x10fa             // movdqu    xmm2, oword [rdx + 8*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
-	LONG $0x153a0f66; WORD $0x390c; BYTE $0x00 // pextrw    word [rcx + rdi], xmm1, 0
-	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
-	QUAD $0x00023954153a0f66                   // pextrw    word [rcx + rdi + 2], xmm2, 0
-	LONG $0x4c6f0ff3; WORD $0x20fa             // movdqu    xmm1, oword [rdx + 8*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x30fa             // movdqu    xmm2, oword [rdx + 8*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
-	QUAD $0x0004394c153a0f66                   // pextrw    word [rcx + rdi + 4], xmm1, 0
-	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
-	QUAD $0x00063954153a0f66                   // pextrw    word [rcx + rdi + 6], xmm2, 0
-	LONG $0x08c78348                           // add    rdi, 8
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_920
-	JMP  LBB0_1439
-
-LBB0_921:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1446
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_923:
-	LONG $0xba04100f               // movups    xmm0, oword [rdx + 4*rdi]
-	LONG $0xba4c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rdi + 16]
-	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
-	LONG $0x2b380f66; BYTE $0xc0   // packusdw    xmm0, xmm0
-	LONG $0xc0670f66               // packuswb    xmm0, xmm0
-	LONG $0xc95b0ff3               // cvttps2dq    xmm1, xmm1
-	LONG $0x2b380f66; BYTE $0xc9   // packusdw    xmm1, xmm1
-	LONG $0xc9670f66               // packuswb    xmm1, xmm1
-	LONG $0x047e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm1
-	LONG $0xba44100f; BYTE $0x20   // movups    xmm0, oword [rdx + 4*rdi + 32]
-	LONG $0xba4c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 4*rdi + 48]
-	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
-	LONG $0x2b380f66; BYTE $0xc0   // packusdw    xmm0, xmm0
-	LONG $0xc0670f66               // packuswb    xmm0, xmm0
-	LONG $0xc95b0ff3               // cvttps2dq    xmm1, xmm1
-	LONG $0x2b380f66; BYTE $0xc9   // packusdw    xmm1, xmm1
-	LONG $0xc9670f66               // packuswb    xmm1, xmm1
-	LONG $0x447e0f66; WORD $0x0839 // movd    dword [rcx + rdi + 8], xmm0
-	LONG $0x4c7e0f66; WORD $0x0c39 // movd    dword [rcx + rdi + 12], xmm1
-	LONG $0x10c78348               // add    rdi, 16
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_923
-	JMP  LBB0_1447
-
-LBB0_924:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xe0 // and    esi, -32
-	LONG $0xe0468d48         // lea    rax, [rsi - 32]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x05efc148         // shr    rdi, 5
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x60f88348         // cmp    rax, 96
-	JAE  LBB0_1288
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1290
-
-LBB0_926:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1454
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-	QUAD $0x000000c0856f0f66 // movdqa    xmm0, oword 192[rbp] /* [rip + .LCPI0_13] */
-
-LBB0_928:
-	LONG $0x0c6f0ff3; BYTE $0xba   // movdqu    xmm1, oword [rdx + 4*rdi]
-	LONG $0x546f0ff3; WORD $0x10ba // movdqu    xmm2, oword [rdx + 4*rdi + 16]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0x0c7e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm1
-	LONG $0x547e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm2
-	LONG $0x4c6f0ff3; WORD $0x20ba // movdqu    xmm1, oword [rdx + 4*rdi + 32]
-	LONG $0x546f0ff3; WORD $0x30ba // movdqu    xmm2, oword [rdx + 4*rdi + 48]
-	LONG $0x00380f66; BYTE $0xc8   // pshufb    xmm1, xmm0
-	LONG $0x00380f66; BYTE $0xd0   // pshufb    xmm2, xmm0
-	LONG $0x4c7e0f66; WORD $0x0839 // movd    dword [rcx + rdi + 8], xmm1
-	LONG $0x547e0f66; WORD $0x0c39 // movd    dword [rcx + rdi + 12], xmm2
-	LONG $0x10c78348               // add    rdi, 16
-	LONG $0x02c08348               // add    rax, 2
-	JNE  LBB0_928
-	JMP  LBB0_1455
-
-LBB0_929:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x03efc148         // shr    rdi, 3
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x18f88348         // cmp    rax, 24
-	JAE  LBB0_1298
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1300
-
-LBB0_931:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1462
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_933:
-	LONG $0x21380f66; WORD $0x3a04             // pmovsxbd    xmm0, dword [rdx + rdi]
-	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x04 // pmovsxbd    xmm1, dword [rdx + rdi + 4]
-	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
-	LONG $0x21380f66; WORD $0x3a44; BYTE $0x08 // pmovsxbd    xmm0, dword [rdx + rdi + 8]
-	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x0c // pmovsxbd    xmm1, dword [rdx + rdi + 12]
-	LONG $0x447f0ff3; WORD $0x20b9             // movdqu    oword [rcx + 4*rdi + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30b9             // movdqu    oword [rcx + 4*rdi + 48], xmm1
-	LONG $0x10c78348                           // add    rdi, 16
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_933
-	JMP  LBB0_1463
-
-LBB0_934:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
-	LONG $0x03e8c149         // shr    r8, 3
-	LONG $0x01c08349         // add    r8, 1
-	WORD $0x8548; BYTE $0xc0 // test    rax, rax
-	JE   LBB0_1470
-	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
-	LONG $0xfee08348         // and    rax, -2
-	WORD $0xf748; BYTE $0xd8 // neg    rax
-	WORD $0xff31             // xor    edi, edi
-
-LBB0_936:
-	LONG $0x31380f66; WORD $0x3a04             // pmovzxbd    xmm0, dword [rdx + rdi]
-	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x04 // pmovzxbd    xmm1, dword [rdx + rdi + 4]
-	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
-	LONG $0x31380f66; WORD $0x3a44; BYTE $0x08 // pmovzxbd    xmm0, dword [rdx + rdi + 8]
-	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x0c // pmovzxbd    xmm1, dword [rdx + rdi + 12]
-	LONG $0x447f0ff3; WORD $0x20b9             // movdqu    oword [rcx + 4*rdi + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30b9             // movdqu    oword [rcx + 4*rdi + 48], xmm1
-	LONG $0x10c78348                           // add    rdi, 16
-	LONG $0x02c08348                           // add    rax, 2
-	JNE  LBB0_936
-	JMP  LBB0_1471
-
-LBB0_937:
-	WORD $0x8944; BYTE $0xce // mov    esi, r9d
-	WORD $0xe683; BYTE $0xf8 // and    esi, -8
-	LONG $0xf8468d48         // lea    rax, [rsi - 8]
-	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
-	LONG $0x03efc148         // shr    rdi, 3
-	LONG $0x01c78348         // add    rdi, 1
-	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
-	LONG $0x03e08341         // and    r8d, 3
-	LONG $0x18f88348         // cmp    rax, 24
-	JAE  LBB0_1308
-	WORD $0xc031             // xor    eax, eax
-	JMP  LBB0_1310
-
-LBB0_801:
+LBB0_567:
 	LONG $0xfce78348         // and    rdi, -4
 	WORD $0xf748; BYTE $0xdf // neg    rdi
 	WORD $0xc031             // xor    eax, eax
 
-LBB0_802:
+LBB0_568:
 	LONG $0x35380f66; WORD $0x8204             // pmovzxdq    xmm0, qword [rdx + 4*rax]
 	LONG $0x35380f66; WORD $0x824c; BYTE $0x08 // pmovzxdq    xmm1, qword [rdx + 4*rax + 8]
 	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
@@ -6220,41 +4058,41 @@ LBB0_802:
 	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
 	LONG $0x10c08348                           // add    rax, 16
 	LONG $0x04c78348                           // add    rdi, 4
-	JNE  LBB0_802
+	JNE  LBB0_568
 
-LBB0_803:
+LBB0_569:
 	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_806
+	JE   LBB0_572
 	QUAD $0x0000000885048d48 // lea    rax, [4*rax + 8]
 	WORD $0xf749; BYTE $0xd8 // neg    r8
 
-LBB0_805:
+LBB0_571:
 	LONG $0x35380f66; WORD $0x0244; BYTE $0xf8 // pmovzxdq    xmm0, qword [rdx + rax - 8]
 	LONG $0x35380f66; WORD $0x020c             // pmovzxdq    xmm1, qword [rdx + rax]
 	LONG $0x447f0ff3; WORD $0xf041             // movdqu    oword [rcx + 2*rax - 16], xmm0
 	LONG $0x0c7f0ff3; BYTE $0x41               // movdqu    oword [rcx + 2*rax], xmm1
 	LONG $0x10c08348                           // add    rax, 16
 	WORD $0xff49; BYTE $0xc0                   // inc    r8
-	JNE  LBB0_805
+	JNE  LBB0_571
 
-LBB0_806:
+LBB0_572:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_807:
+LBB0_573:
 	WORD $0x048b; BYTE $0xb2 // mov    eax, dword [rdx + 4*rsi]
 	LONG $0xf1048948         // mov    qword [rcx + 8*rsi], rax
 	LONG $0x01c68348         // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_807
-	JMP  LBB0_1526
+	JNE  LBB0_573
+	JMP  LBB0_992
 
-LBB0_812:
+LBB0_578:
 	LONG $0xfce78348         // and    rdi, -4
 	WORD $0xf748; BYTE $0xdf // neg    rdi
 	WORD $0xc031             // xor    eax, eax
 
-LBB0_813:
+LBB0_579:
 	LONG $0x34380f66; WORD $0x4204             // pmovzxwq    xmm0, dword [rdx + 2*rax]
 	LONG $0x34380f66; WORD $0x424c; BYTE $0x04 // pmovzxwq    xmm1, dword [rdx + 2*rax + 4]
 	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
@@ -6273,18 +4111,18 @@ LBB0_813:
 	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
 	LONG $0x10c08348                           // add    rax, 16
 	LONG $0x04c78348                           // add    rdi, 4
-	JNE  LBB0_813
+	JNE  LBB0_579
 
-LBB0_814:
+LBB0_580:
 	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_817
+	JE   LBB0_583
 	LONG $0xc13c8d48         // lea    rdi, [rcx + 8*rax]
 	LONG $0x10c78348         // add    rdi, 16
 	LONG $0x42148d4c         // lea    r10, [rdx + 2*rax]
 	LONG $0x04c28349         // add    r10, 4
 	WORD $0xc031             // xor    eax, eax
 
-LBB0_816:
+LBB0_582:
 	QUAD $0xfcc24434380f4166                   // pmovzxwq    xmm0, dword [r10 + 8*rax - 4]
 	LONG $0x380f4166; WORD $0x0c34; BYTE $0xc2 // pmovzxwq    xmm1, dword [r10 + 8*rax]
 	LONG $0x477f0ff3; BYTE $0xf0               // movdqu    oword [rdi - 16], xmm0
@@ -6292,26 +4130,26 @@ LBB0_816:
 	LONG $0x20c78348                           // add    rdi, 32
 	LONG $0x01c08348                           // add    rax, 1
 	WORD $0x3949; BYTE $0xc0                   // cmp    r8, rax
-	JNE  LBB0_816
+	JNE  LBB0_582
 
-LBB0_817:
+LBB0_583:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_818:
+LBB0_584:
 	LONG $0x7204b70f         // movzx    eax, word [rdx + 2*rsi]
 	LONG $0xf1048948         // mov    qword [rcx + 8*rsi], rax
 	LONG $0x01c68348         // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_818
-	JMP  LBB0_1526
+	JNE  LBB0_584
+	JMP  LBB0_992
 
-LBB0_819:
+LBB0_585:
 	LONG $0xfce78348         // and    rdi, -4
 	WORD $0xf748; BYTE $0xdf // neg    rdi
 	WORD $0xc031             // xor    eax, eax
 
-LBB0_820:
+LBB0_586:
 	LONG $0x24380f66; WORD $0x4204             // pmovsxwq    xmm0, dword [rdx + 2*rax]
 	LONG $0x24380f66; WORD $0x424c; BYTE $0x04 // pmovsxwq    xmm1, dword [rdx + 2*rax + 4]
 	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
@@ -6330,18 +4168,18 @@ LBB0_820:
 	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
 	LONG $0x10c08348                           // add    rax, 16
 	LONG $0x04c78348                           // add    rdi, 4
-	JNE  LBB0_820
+	JNE  LBB0_586
 
-LBB0_821:
+LBB0_587:
 	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_824
+	JE   LBB0_590
 	LONG $0xc13c8d48         // lea    rdi, [rcx + 8*rax]
 	LONG $0x10c78348         // add    rdi, 16
 	LONG $0x42148d4c         // lea    r10, [rdx + 2*rax]
 	LONG $0x04c28349         // add    r10, 4
 	WORD $0xc031             // xor    eax, eax
 
-LBB0_823:
+LBB0_589:
 	QUAD $0xfcc24424380f4166                   // pmovsxwq    xmm0, dword [r10 + 8*rax - 4]
 	LONG $0x380f4166; WORD $0x0c24; BYTE $0xc2 // pmovsxwq    xmm1, dword [r10 + 8*rax]
 	LONG $0x477f0ff3; BYTE $0xf0               // movdqu    oword [rdi - 16], xmm0
@@ -6349,26 +4187,26 @@ LBB0_823:
 	LONG $0x20c78348                           // add    rdi, 32
 	LONG $0x01c08348                           // add    rax, 1
 	WORD $0x3949; BYTE $0xc0                   // cmp    r8, rax
-	JNE  LBB0_823
+	JNE  LBB0_589
 
-LBB0_824:
+LBB0_590:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_825:
+LBB0_591:
 	LONG $0x04bf0f48; BYTE $0x72 // movsx    rax, word [rdx + 2*rsi]
 	LONG $0xf1048948             // mov    qword [rcx + 8*rsi], rax
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_825
-	JMP  LBB0_1526
+	JNE  LBB0_591
+	JMP  LBB0_992
 
-LBB0_830:
+LBB0_596:
 	LONG $0xfce78348         // and    rdi, -4
 	WORD $0xf748; BYTE $0xdf // neg    rdi
 	WORD $0xc031             // xor    eax, eax
 
-LBB0_831:
+LBB0_597:
 	LONG $0x25380f66; WORD $0x8204             // pmovsxdq    xmm0, qword [rdx + 4*rax]
 	LONG $0x25380f66; WORD $0x824c; BYTE $0x08 // pmovsxdq    xmm1, qword [rdx + 4*rax + 8]
 	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
@@ -6387,261 +4225,94 @@ LBB0_831:
 	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
 	LONG $0x10c08348                           // add    rax, 16
 	LONG $0x04c78348                           // add    rdi, 4
-	JNE  LBB0_831
+	JNE  LBB0_597
 
-LBB0_832:
+LBB0_598:
 	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_835
+	JE   LBB0_601
 	QUAD $0x0000000885048d48 // lea    rax, [4*rax + 8]
 	WORD $0xf749; BYTE $0xd8 // neg    r8
 
-LBB0_834:
+LBB0_600:
 	LONG $0x25380f66; WORD $0x0244; BYTE $0xf8 // pmovsxdq    xmm0, qword [rdx + rax - 8]
 	LONG $0x25380f66; WORD $0x020c             // pmovsxdq    xmm1, qword [rdx + rax]
 	LONG $0x447f0ff3; WORD $0xf041             // movdqu    oword [rcx + 2*rax - 16], xmm0
 	LONG $0x0c7f0ff3; BYTE $0x41               // movdqu    oword [rcx + 2*rax], xmm1
 	LONG $0x10c08348                           // add    rax, 16
 	WORD $0xff49; BYTE $0xc0                   // inc    r8
-	JNE  LBB0_834
+	JNE  LBB0_600
 
-LBB0_835:
+LBB0_601:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_836:
+LBB0_602:
 	LONG $0xb2046348         // movsxd    rax, dword [rdx + 4*rsi]
 	LONG $0xf1048948         // mov    qword [rcx + 8*rsi], rax
 	LONG $0x01c68348         // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_836
-	JMP  LBB0_1526
+	JNE  LBB0_602
+	JMP  LBB0_992
 
-LBB0_857:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_858:
-	LONG $0x35380f66; WORD $0x8204             // pmovzxdq    xmm0, qword [rdx + 4*rax]
-	LONG $0x35380f66; WORD $0x824c; BYTE $0x08 // pmovzxdq    xmm1, qword [rdx + 4*rax + 8]
-	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10c1             // movdqu    oword [rcx + 8*rax + 16], xmm1
-	LONG $0x35380f66; WORD $0x8244; BYTE $0x10 // pmovzxdq    xmm0, qword [rdx + 4*rax + 16]
-	LONG $0x35380f66; WORD $0x824c; BYTE $0x18 // pmovzxdq    xmm1, qword [rdx + 4*rax + 24]
-	LONG $0x447f0ff3; WORD $0x20c1             // movdqu    oword [rcx + 8*rax + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30c1             // movdqu    oword [rcx + 8*rax + 48], xmm1
-	LONG $0x35380f66; WORD $0x8244; BYTE $0x20 // pmovzxdq    xmm0, qword [rdx + 4*rax + 32]
-	LONG $0x35380f66; WORD $0x824c; BYTE $0x28 // pmovzxdq    xmm1, qword [rdx + 4*rax + 40]
-	LONG $0x447f0ff3; WORD $0x40c1             // movdqu    oword [rcx + 8*rax + 64], xmm0
-	LONG $0x4c7f0ff3; WORD $0x50c1             // movdqu    oword [rcx + 8*rax + 80], xmm1
-	LONG $0x35380f66; WORD $0x8244; BYTE $0x30 // pmovzxdq    xmm0, qword [rdx + 4*rax + 48]
-	LONG $0x35380f66; WORD $0x824c; BYTE $0x38 // pmovzxdq    xmm1, qword [rdx + 4*rax + 56]
-	LONG $0x447f0ff3; WORD $0x60c1             // movdqu    oword [rcx + 8*rax + 96], xmm0
-	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
-	LONG $0x10c08348                           // add    rax, 16
-	LONG $0x04c78348                           // add    rdi, 4
-	JNE  LBB0_858
-
-LBB0_859:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_862
-	QUAD $0x0000000885048d48 // lea    rax, [4*rax + 8]
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_861:
-	LONG $0x35380f66; WORD $0x0244; BYTE $0xf8 // pmovzxdq    xmm0, qword [rdx + rax - 8]
-	LONG $0x35380f66; WORD $0x020c             // pmovzxdq    xmm1, qword [rdx + rax]
-	LONG $0x447f0ff3; WORD $0xf041             // movdqu    oword [rcx + 2*rax - 16], xmm0
-	LONG $0x0c7f0ff3; BYTE $0x41               // movdqu    oword [rcx + 2*rax], xmm1
-	LONG $0x10c08348                           // add    rax, 16
-	WORD $0xff49; BYTE $0xc0                   // inc    r8
-	JNE  LBB0_861
-
-LBB0_862:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_863:
-	WORD $0x048b; BYTE $0xb2 // mov    eax, dword [rdx + 4*rsi]
-	LONG $0xf1048948         // mov    qword [rcx + 8*rsi], rax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_863
-	JMP  LBB0_1526
-
-LBB0_871:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_872:
-	LONG $0x34380f66; WORD $0x4204             // pmovzxwq    xmm0, dword [rdx + 2*rax]
-	LONG $0x34380f66; WORD $0x424c; BYTE $0x04 // pmovzxwq    xmm1, dword [rdx + 2*rax + 4]
-	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10c1             // movdqu    oword [rcx + 8*rax + 16], xmm1
-	LONG $0x34380f66; WORD $0x4244; BYTE $0x08 // pmovzxwq    xmm0, dword [rdx + 2*rax + 8]
-	LONG $0x34380f66; WORD $0x424c; BYTE $0x0c // pmovzxwq    xmm1, dword [rdx + 2*rax + 12]
-	LONG $0x447f0ff3; WORD $0x20c1             // movdqu    oword [rcx + 8*rax + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30c1             // movdqu    oword [rcx + 8*rax + 48], xmm1
-	LONG $0x34380f66; WORD $0x4244; BYTE $0x10 // pmovzxwq    xmm0, dword [rdx + 2*rax + 16]
-	LONG $0x34380f66; WORD $0x424c; BYTE $0x14 // pmovzxwq    xmm1, dword [rdx + 2*rax + 20]
-	LONG $0x447f0ff3; WORD $0x40c1             // movdqu    oword [rcx + 8*rax + 64], xmm0
-	LONG $0x4c7f0ff3; WORD $0x50c1             // movdqu    oword [rcx + 8*rax + 80], xmm1
-	LONG $0x34380f66; WORD $0x4244; BYTE $0x18 // pmovzxwq    xmm0, dword [rdx + 2*rax + 24]
-	LONG $0x34380f66; WORD $0x424c; BYTE $0x1c // pmovzxwq    xmm1, dword [rdx + 2*rax + 28]
-	LONG $0x447f0ff3; WORD $0x60c1             // movdqu    oword [rcx + 8*rax + 96], xmm0
-	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
-	LONG $0x10c08348                           // add    rax, 16
-	LONG $0x04c78348                           // add    rdi, 4
-	JNE  LBB0_872
-
-LBB0_873:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_876
-	LONG $0xc13c8d48         // lea    rdi, [rcx + 8*rax]
-	LONG $0x10c78348         // add    rdi, 16
-	LONG $0x42148d4c         // lea    r10, [rdx + 2*rax]
-	LONG $0x04c28349         // add    r10, 4
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_875:
-	QUAD $0xfcc24434380f4166                   // pmovzxwq    xmm0, dword [r10 + 8*rax - 4]
-	LONG $0x380f4166; WORD $0x0c34; BYTE $0xc2 // pmovzxwq    xmm1, dword [r10 + 8*rax]
-	LONG $0x477f0ff3; BYTE $0xf0               // movdqu    oword [rdi - 16], xmm0
-	LONG $0x0f7f0ff3                           // movdqu    oword [rdi], xmm1
-	LONG $0x20c78348                           // add    rdi, 32
-	LONG $0x01c08348                           // add    rax, 1
-	WORD $0x3949; BYTE $0xc0                   // cmp    r8, rax
-	JNE  LBB0_875
-
-LBB0_876:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_877:
-	LONG $0x7204b70f         // movzx    eax, word [rdx + 2*rsi]
-	LONG $0xf1048948         // mov    qword [rcx + 8*rsi], rax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_877
-	JMP  LBB0_1526
-
-LBB0_878:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_879:
-	LONG $0x24380f66; WORD $0x4204             // pmovsxwq    xmm0, dword [rdx + 2*rax]
-	LONG $0x24380f66; WORD $0x424c; BYTE $0x04 // pmovsxwq    xmm1, dword [rdx + 2*rax + 4]
-	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10c1             // movdqu    oword [rcx + 8*rax + 16], xmm1
-	LONG $0x24380f66; WORD $0x4244; BYTE $0x08 // pmovsxwq    xmm0, dword [rdx + 2*rax + 8]
-	LONG $0x24380f66; WORD $0x424c; BYTE $0x0c // pmovsxwq    xmm1, dword [rdx + 2*rax + 12]
-	LONG $0x447f0ff3; WORD $0x20c1             // movdqu    oword [rcx + 8*rax + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30c1             // movdqu    oword [rcx + 8*rax + 48], xmm1
-	LONG $0x24380f66; WORD $0x4244; BYTE $0x10 // pmovsxwq    xmm0, dword [rdx + 2*rax + 16]
-	LONG $0x24380f66; WORD $0x424c; BYTE $0x14 // pmovsxwq    xmm1, dword [rdx + 2*rax + 20]
-	LONG $0x447f0ff3; WORD $0x40c1             // movdqu    oword [rcx + 8*rax + 64], xmm0
-	LONG $0x4c7f0ff3; WORD $0x50c1             // movdqu    oword [rcx + 8*rax + 80], xmm1
-	LONG $0x24380f66; WORD $0x4244; BYTE $0x18 // pmovsxwq    xmm0, dword [rdx + 2*rax + 24]
-	LONG $0x24380f66; WORD $0x424c; BYTE $0x1c // pmovsxwq    xmm1, dword [rdx + 2*rax + 28]
-	LONG $0x447f0ff3; WORD $0x60c1             // movdqu    oword [rcx + 8*rax + 96], xmm0
-	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
-	LONG $0x10c08348                           // add    rax, 16
-	LONG $0x04c78348                           // add    rdi, 4
-	JNE  LBB0_879
-
-LBB0_880:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_883
-	LONG $0xc13c8d48         // lea    rdi, [rcx + 8*rax]
-	LONG $0x10c78348         // add    rdi, 16
-	LONG $0x42148d4c         // lea    r10, [rdx + 2*rax]
-	LONG $0x04c28349         // add    r10, 4
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_882:
-	QUAD $0xfcc24424380f4166                   // pmovsxwq    xmm0, dword [r10 + 8*rax - 4]
-	LONG $0x380f4166; WORD $0x0c24; BYTE $0xc2 // pmovsxwq    xmm1, dword [r10 + 8*rax]
-	LONG $0x477f0ff3; BYTE $0xf0               // movdqu    oword [rdi - 16], xmm0
-	LONG $0x0f7f0ff3                           // movdqu    oword [rdi], xmm1
-	LONG $0x20c78348                           // add    rdi, 32
-	LONG $0x01c08348                           // add    rax, 1
-	WORD $0x3949; BYTE $0xc0                   // cmp    r8, rax
-	JNE  LBB0_882
-
-LBB0_883:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_884:
-	LONG $0x04bf0f48; BYTE $0x72 // movsx    rax, word [rdx + 2*rsi]
-	LONG $0xf1048948             // mov    qword [rcx + 8*rsi], rax
-	LONG $0x01c68348             // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_884
-	JMP  LBB0_1526
-
-LBB0_894:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_895:
-	LONG $0x25380f66; WORD $0x8204             // pmovsxdq    xmm0, qword [rdx + 4*rax]
-	LONG $0x25380f66; WORD $0x824c; BYTE $0x08 // pmovsxdq    xmm1, qword [rdx + 4*rax + 8]
-	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10c1             // movdqu    oword [rcx + 8*rax + 16], xmm1
-	LONG $0x25380f66; WORD $0x8244; BYTE $0x10 // pmovsxdq    xmm0, qword [rdx + 4*rax + 16]
-	LONG $0x25380f66; WORD $0x824c; BYTE $0x18 // pmovsxdq    xmm1, qword [rdx + 4*rax + 24]
-	LONG $0x447f0ff3; WORD $0x20c1             // movdqu    oword [rcx + 8*rax + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30c1             // movdqu    oword [rcx + 8*rax + 48], xmm1
-	LONG $0x25380f66; WORD $0x8244; BYTE $0x20 // pmovsxdq    xmm0, qword [rdx + 4*rax + 32]
-	LONG $0x25380f66; WORD $0x824c; BYTE $0x28 // pmovsxdq    xmm1, qword [rdx + 4*rax + 40]
-	LONG $0x447f0ff3; WORD $0x40c1             // movdqu    oword [rcx + 8*rax + 64], xmm0
-	LONG $0x4c7f0ff3; WORD $0x50c1             // movdqu    oword [rcx + 8*rax + 80], xmm1
-	LONG $0x25380f66; WORD $0x8244; BYTE $0x30 // pmovsxdq    xmm0, qword [rdx + 4*rax + 48]
-	LONG $0x25380f66; WORD $0x824c; BYTE $0x38 // pmovsxdq    xmm1, qword [rdx + 4*rax + 56]
-	LONG $0x447f0ff3; WORD $0x60c1             // movdqu    oword [rcx + 8*rax + 96], xmm0
-	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
-	LONG $0x10c08348                           // add    rax, 16
-	LONG $0x04c78348                           // add    rdi, 4
-	JNE  LBB0_895
-
-LBB0_896:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_899
-	QUAD $0x0000000885048d48 // lea    rax, [4*rax + 8]
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_898:
-	LONG $0x25380f66; WORD $0x0244; BYTE $0xf8 // pmovsxdq    xmm0, qword [rdx + rax - 8]
-	LONG $0x25380f66; WORD $0x020c             // pmovsxdq    xmm1, qword [rdx + rax]
-	LONG $0x447f0ff3; WORD $0xf041             // movdqu    oword [rcx + 2*rax - 16], xmm0
-	LONG $0x0c7f0ff3; BYTE $0x41               // movdqu    oword [rcx + 2*rax], xmm1
-	LONG $0x10c08348                           // add    rax, 16
-	WORD $0xff49; BYTE $0xc0                   // inc    r8
-	JNE  LBB0_898
-
-LBB0_899:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_900:
-	LONG $0xb2046348         // movsxd    rax, dword [rdx + 4*rsi]
-	LONG $0xf1048948         // mov    qword [rcx + 8*rsi], rax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_900
-	JMP  LBB0_1526
-
-LBB0_939:
+LBB0_603:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_940:
+LBB0_604:
 	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_942
+	JE   LBB0_606
+	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
+	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
+	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
+	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
+	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
+	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
+	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
+	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
+
+LBB0_606:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+
+LBB0_607:
+	LONG $0xf204b70f         // movzx    eax, word [rdx + 8*rsi]
+	LONG $0x71048966         // mov    word [rcx + 2*rsi], ax
+	LONG $0x01c68348         // add    rsi, 1
+	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
+	JNE  LBB0_607
+	JMP  LBB0_992
+
+LBB0_608:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_609:
+	LONG $0x01c0f641               // test    r8b, 1
+	JE   LBB0_611
+	LONG $0x046f0ff3; BYTE $0xba   // movdqu    xmm0, oword [rdx + 4*rdi]
+	LONG $0x4c6f0ff3; WORD $0x10ba // movdqu    xmm1, oword [rdx + 4*rdi + 16]
+	QUAD $0x000000b0956f0f66       // movdqa    xmm2, oword 176[rbp] /* [rip + .LCPI0_12] */
+	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
+	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
+	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
+	LONG $0x047f0ff3; BYTE $0x79   // movdqu    oword [rcx + 2*rdi], xmm0
+
+LBB0_611:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+
+LBB0_612:
+	LONG $0xb204b70f         // movzx    eax, word [rdx + 4*rsi]
+	LONG $0x71048966         // mov    word [rcx + 2*rsi], ax
+	LONG $0x01c68348         // add    rsi, 1
+	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
+	JNE  LBB0_612
+	JMP  LBB0_992
+
+LBB0_613:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_614:
+	LONG $0x01c0f641               // test    r8b, 1
+	JE   LBB0_616
 	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
 	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
 	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
@@ -6649,95 +4320,70 @@ LBB0_940:
 	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
 	LONG $0x047f0ff3; BYTE $0xb9   // movdqu    oword [rcx + 4*rdi], xmm0
 
-LBB0_942:
+LBB0_616:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_943:
+LBB0_617:
 	WORD $0x048b; BYTE $0xf2 // mov    eax, dword [rdx + 8*rsi]
 	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
 	LONG $0x01c68348         // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_943
-	JMP  LBB0_1526
+	JNE  LBB0_617
+	JMP  LBB0_992
 
-LBB0_944:
+LBB0_618:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_945:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_947
-	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x047f0ff3; BYTE $0xb9   // movdqu    oword [rcx + 4*rdi], xmm0
-
-LBB0_947:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_948:
-	WORD $0x048b; BYTE $0xf2 // mov    eax, dword [rdx + 8*rsi]
-	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_948
-	JMP  LBB0_1526
-
-LBB0_949:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_950:
+LBB0_619:
 	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_952
+	JE   LBB0_621
 	LONG $0x33380f66; WORD $0x7a04             // pmovzxwd    xmm0, qword [rdx + 2*rdi]
 	LONG $0x33380f66; WORD $0x7a4c; BYTE $0x08 // pmovzxwd    xmm1, qword [rdx + 2*rdi + 8]
 	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
 	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
 
-LBB0_952:
+LBB0_621:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_953:
+LBB0_622:
 	LONG $0x7204b70f         // movzx    eax, word [rdx + 2*rsi]
 	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
 	LONG $0x01c68348         // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_953
-	JMP  LBB0_1526
+	JNE  LBB0_622
+	JMP  LBB0_992
 
-LBB0_954:
+LBB0_623:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_955:
+LBB0_624:
 	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_957
+	JE   LBB0_626
 	LONG $0x23380f66; WORD $0x7a04             // pmovsxwd    xmm0, qword [rdx + 2*rdi]
 	LONG $0x23380f66; WORD $0x7a4c; BYTE $0x08 // pmovsxwd    xmm1, qword [rdx + 2*rdi + 8]
 	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
 	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
 
-LBB0_957:
+LBB0_626:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_958:
+LBB0_627:
 	LONG $0x7204bf0f         // movsx    eax, word [rdx + 2*rsi]
 	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
 	LONG $0x01c68348         // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_958
-	JMP  LBB0_1526
+	JNE  LBB0_627
+	JMP  LBB0_992
 
-LBB0_959:
+LBB0_628:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_960:
+LBB0_629:
 	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_962
+	JE   LBB0_631
 	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
 	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
 	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
@@ -6745,24 +4391,891 @@ LBB0_960:
 	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
 	LONG $0x047f0ff3; BYTE $0xb9   // movdqu    oword [rcx + 4*rdi], xmm0
 
-LBB0_962:
+LBB0_631:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_963:
+LBB0_632:
 	WORD $0x048b; BYTE $0xf2 // mov    eax, dword [rdx + 8*rsi]
 	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
 	LONG $0x01c68348         // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_963
-	JMP  LBB0_1526
+	JNE  LBB0_632
+	JMP  LBB0_992
 
-LBB0_964:
+LBB0_633:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_965:
+LBB0_634:
+	LONG $0x01c0f641               // test    r8b, 1
+	JE   LBB0_636
+	LONG $0x046f0ff3; BYTE $0xba   // movdqu    xmm0, oword [rdx + 4*rdi]
+	LONG $0x4c6f0ff3; WORD $0x10ba // movdqu    xmm1, oword [rdx + 4*rdi + 16]
+	QUAD $0x000000b0956f0f66       // movdqa    xmm2, oword 176[rbp] /* [rip + .LCPI0_12] */
+	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
+	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
+	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
+	LONG $0x047f0ff3; BYTE $0x79   // movdqu    oword [rcx + 2*rdi], xmm0
+
+LBB0_636:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+
+LBB0_637:
+	LONG $0xb204b70f         // movzx    eax, word [rdx + 4*rsi]
+	LONG $0x71048966         // mov    word [rcx + 2*rsi], ax
+	LONG $0x01c68348         // add    rsi, 1
+	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
+	JNE  LBB0_637
+	JMP  LBB0_992
+
+LBB0_638:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_639:
+	LONG $0x01c0f641               // test    r8b, 1
+	JE   LBB0_641
+	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
+	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
+	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
+	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
+	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
+	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
+	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
+	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
+
+LBB0_641:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+
+LBB0_642:
+	LONG $0xf204b70f         // movzx    eax, word [rdx + 8*rsi]
+	LONG $0x71048966         // mov    word [rcx + 2*rsi], ax
+	LONG $0x01c68348         // add    rsi, 1
+	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
+	JNE  LBB0_642
+	JMP  LBB0_992
+
+LBB0_643:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc // and    esi, -4
+	LONG $0xfc468d48         // lea    rax, [rsi - 4]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x02efc148         // shr    rdi, 2
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x0cf88348         // cmp    rax, 12
+	JAE  LBB0_924
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_926
+
+LBB0_645:
+	WORD $0x8944; BYTE $0xce     // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc     // and    esi, -4
+	LONG $0xfc468d48             // lea    rax, [rsi - 4]
+	WORD $0x8949; BYTE $0xc0     // mov    r8, rax
+	LONG $0x02e8c149             // shr    r8, 2
+	LONG $0x01c08349             // add    r8, 1
+	WORD $0x8548; BYTE $0xc0     // test    rax, rax
+	JE   LBB0_944
+	WORD $0x894c; BYTE $0xc0     // mov    rax, r8
+	LONG $0xfee08348             // and    rax, -2
+	WORD $0xf748; BYTE $0xd8     // neg    rax
+	WORD $0xff31                 // xor    edi, edi
+	LONG $0x456f0f66; BYTE $0x10 // movdqa    xmm0, oword 16[rbp] /* [rip + .LCPI0_1] */
+
+LBB0_647:
+	LONG $0x0c100f66; BYTE $0xfa               // movupd    xmm1, oword [rdx + 8*rdi]
+	LONG $0x54100f66; WORD $0x10fa             // movupd    xmm2, oword [rdx + 8*rdi + 16]
+	LONG $0xc9e60f66                           // cvttpd2dq    xmm1, xmm1
+	LONG $0xd2e60f66                           // cvttpd2dq    xmm2, xmm2
+	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
+	LONG $0x153a0f66; WORD $0x390c; BYTE $0x00 // pextrw    word [rcx + rdi], xmm1, 0
+	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
+	QUAD $0x00023954153a0f66                   // pextrw    word [rcx + rdi + 2], xmm2, 0
+	LONG $0x4c100f66; WORD $0x20fa             // movupd    xmm1, oword [rdx + 8*rdi + 32]
+	LONG $0x54100f66; WORD $0x30fa             // movupd    xmm2, oword [rdx + 8*rdi + 48]
+	LONG $0xc9e60f66                           // cvttpd2dq    xmm1, xmm1
+	LONG $0xd2e60f66                           // cvttpd2dq    xmm2, xmm2
+	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
+	QUAD $0x0004394c153a0f66                   // pextrw    word [rcx + rdi + 4], xmm1, 0
+	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
+	QUAD $0x00063954153a0f66                   // pextrw    word [rcx + rdi + 6], xmm2, 0
+	LONG $0x08c78348                           // add    rdi, 8
+	LONG $0x02c08348                           // add    rax, 2
+	JNE  LBB0_647
+	JMP  LBB0_945
+
+LBB0_648:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf8 // and    esi, -8
+	LONG $0xf8468d48         // lea    rax, [rsi - 8]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x03e8c149         // shr    r8, 3
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_952
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+
+LBB0_650:
+	LONG $0xba04100f               // movups    xmm0, oword [rdx + 4*rdi]
+	LONG $0xba4c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rdi + 16]
+	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
+	LONG $0xc06b0f66               // packssdw    xmm0, xmm0
+	LONG $0xc0630f66               // packsswb    xmm0, xmm0
+	LONG $0xc95b0ff3               // cvttps2dq    xmm1, xmm1
+	LONG $0xc96b0f66               // packssdw    xmm1, xmm1
+	LONG $0xc9630f66               // packsswb    xmm1, xmm1
+	LONG $0x047e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm0
+	LONG $0x4c7e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm1
+	LONG $0xba44100f; BYTE $0x20   // movups    xmm0, oword [rdx + 4*rdi + 32]
+	LONG $0xba4c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 4*rdi + 48]
+	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
+	LONG $0xc06b0f66               // packssdw    xmm0, xmm0
+	LONG $0xc0630f66               // packsswb    xmm0, xmm0
+	LONG $0xc95b0ff3               // cvttps2dq    xmm1, xmm1
+	LONG $0xc96b0f66               // packssdw    xmm1, xmm1
+	LONG $0xc9630f66               // packsswb    xmm1, xmm1
+	LONG $0x447e0f66; WORD $0x0839 // movd    dword [rcx + rdi + 8], xmm0
+	LONG $0x4c7e0f66; WORD $0x0c39 // movd    dword [rcx + rdi + 12], xmm1
+	LONG $0x10c78348               // add    rdi, 16
+	LONG $0x02c08348               // add    rax, 2
+	JNE  LBB0_650
+	JMP  LBB0_953
+
+LBB0_651:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf8 // and    esi, -8
+	LONG $0xf8468d48         // lea    rax, [rsi - 8]
+	WORD $0x8948; BYTE $0xc7 // mov    rdi, rax
+	LONG $0x03efc148         // shr    rdi, 3
+	LONG $0x01c78348         // add    rdi, 1
+	WORD $0x8941; BYTE $0xf8 // mov    r8d, edi
+	LONG $0x03e08341         // and    r8d, 3
+	LONG $0x18f88348         // cmp    rax, 24
+	JAE  LBB0_934
+	WORD $0xc031             // xor    eax, eax
+	JMP  LBB0_936
+
+LBB0_653:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf8 // and    esi, -8
+	LONG $0xf8468d48         // lea    rax, [rsi - 8]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x03e8c149         // shr    r8, 3
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_960
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+
+LBB0_655:
+	LONG $0x21380f66; WORD $0x3a04             // pmovsxbd    xmm0, dword [rdx + rdi]
+	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x04 // pmovsxbd    xmm1, dword [rdx + rdi + 4]
+	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
+	WORD $0x5b0f; BYTE $0xc9                   // cvtdq2ps    xmm1, xmm1
+	LONG $0xb904110f                           // movups    oword [rcx + 4*rdi], xmm0
+	LONG $0xb94c110f; BYTE $0x10               // movups    oword [rcx + 4*rdi + 16], xmm1
+	LONG $0x21380f66; WORD $0x3a44; BYTE $0x08 // pmovsxbd    xmm0, dword [rdx + rdi + 8]
+	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x0c // pmovsxbd    xmm1, dword [rdx + rdi + 12]
+	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
+	WORD $0x5b0f; BYTE $0xc9                   // cvtdq2ps    xmm1, xmm1
+	LONG $0xb944110f; BYTE $0x20               // movups    oword [rcx + 4*rdi + 32], xmm0
+	LONG $0xb94c110f; BYTE $0x30               // movups    oword [rcx + 4*rdi + 48], xmm1
+	LONG $0x10c78348                           // add    rdi, 16
+	LONG $0x02c08348                           // add    rax, 2
+	JNE  LBB0_655
+	JMP  LBB0_961
+
+LBB0_656:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf8 // and    esi, -8
+	LONG $0xf8468d48         // lea    rax, [rsi - 8]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x03e8c149         // shr    r8, 3
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_968
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+
+LBB0_658:
+	LONG $0x31380f66; WORD $0x3a04             // pmovzxbd    xmm0, dword [rdx + rdi]
+	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x04 // pmovzxbd    xmm1, dword [rdx + rdi + 4]
+	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
+	WORD $0x5b0f; BYTE $0xc9                   // cvtdq2ps    xmm1, xmm1
+	LONG $0xb904110f                           // movups    oword [rcx + 4*rdi], xmm0
+	LONG $0xb94c110f; BYTE $0x10               // movups    oword [rcx + 4*rdi + 16], xmm1
+	LONG $0x31380f66; WORD $0x3a44; BYTE $0x08 // pmovzxbd    xmm0, dword [rdx + rdi + 8]
+	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x0c // pmovzxbd    xmm1, dword [rdx + rdi + 12]
+	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
+	WORD $0x5b0f; BYTE $0xc9                   // cvtdq2ps    xmm1, xmm1
+	LONG $0xb944110f; BYTE $0x20               // movups    oword [rcx + 4*rdi + 32], xmm0
+	LONG $0xb94c110f; BYTE $0x30               // movups    oword [rcx + 4*rdi + 48], xmm1
+	LONG $0x10c78348                           // add    rdi, 16
+	LONG $0x02c08348                           // add    rax, 2
+	JNE  LBB0_658
+	JMP  LBB0_969
+
+LBB0_659:
+	WORD $0x8944; BYTE $0xce     // mov    esi, r9d
+	WORD $0xe683; BYTE $0xfc     // and    esi, -4
+	LONG $0xfc468d48             // lea    rax, [rsi - 4]
+	WORD $0x8949; BYTE $0xc0     // mov    r8, rax
+	LONG $0x02e8c149             // shr    r8, 2
+	LONG $0x01c08349             // add    r8, 1
+	WORD $0x8548; BYTE $0xc0     // test    rax, rax
+	JE   LBB0_976
+	WORD $0x894c; BYTE $0xc0     // mov    rax, r8
+	LONG $0xfee08348             // and    rax, -2
+	WORD $0xf748; BYTE $0xd8     // neg    rax
+	WORD $0xff31                 // xor    edi, edi
+	LONG $0x456f0f66; BYTE $0x10 // movdqa    xmm0, oword 16[rbp] /* [rip + .LCPI0_1] */
+
+LBB0_661:
+	LONG $0x0c100f66; BYTE $0xfa               // movupd    xmm1, oword [rdx + 8*rdi]
+	LONG $0x54100f66; WORD $0x10fa             // movupd    xmm2, oword [rdx + 8*rdi + 16]
+	LONG $0xc9e60f66                           // cvttpd2dq    xmm1, xmm1
+	LONG $0xd2e60f66                           // cvttpd2dq    xmm2, xmm2
+	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
+	LONG $0x153a0f66; WORD $0x390c; BYTE $0x00 // pextrw    word [rcx + rdi], xmm1, 0
+	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
+	QUAD $0x00023954153a0f66                   // pextrw    word [rcx + rdi + 2], xmm2, 0
+	LONG $0x4c100f66; WORD $0x20fa             // movupd    xmm1, oword [rdx + 8*rdi + 32]
+	LONG $0x54100f66; WORD $0x30fa             // movupd    xmm2, oword [rdx + 8*rdi + 48]
+	LONG $0xc9e60f66                           // cvttpd2dq    xmm1, xmm1
+	LONG $0xd2e60f66                           // cvttpd2dq    xmm2, xmm2
+	LONG $0x00380f66; BYTE $0xc8               // pshufb    xmm1, xmm0
+	QUAD $0x0004394c153a0f66                   // pextrw    word [rcx + rdi + 4], xmm1, 0
+	LONG $0x00380f66; BYTE $0xd0               // pshufb    xmm2, xmm0
+	QUAD $0x00063954153a0f66                   // pextrw    word [rcx + rdi + 6], xmm2, 0
+	LONG $0x08c78348                           // add    rdi, 8
+	LONG $0x02c08348                           // add    rax, 2
+	JNE  LBB0_661
+	JMP  LBB0_977
+
+LBB0_662:
+	WORD $0x8944; BYTE $0xce // mov    esi, r9d
+	WORD $0xe683; BYTE $0xf8 // and    esi, -8
+	LONG $0xf8468d48         // lea    rax, [rsi - 8]
+	WORD $0x8949; BYTE $0xc0 // mov    r8, rax
+	LONG $0x03e8c149         // shr    r8, 3
+	LONG $0x01c08349         // add    r8, 1
+	WORD $0x8548; BYTE $0xc0 // test    rax, rax
+	JE   LBB0_984
+	WORD $0x894c; BYTE $0xc0 // mov    rax, r8
+	LONG $0xfee08348         // and    rax, -2
+	WORD $0xf748; BYTE $0xd8 // neg    rax
+	WORD $0xff31             // xor    edi, edi
+
+LBB0_664:
+	LONG $0xba04100f               // movups    xmm0, oword [rdx + 4*rdi]
+	LONG $0xba4c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rdi + 16]
+	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
+	LONG $0x2b380f66; BYTE $0xc0   // packusdw    xmm0, xmm0
+	LONG $0xc0670f66               // packuswb    xmm0, xmm0
+	LONG $0xc95b0ff3               // cvttps2dq    xmm1, xmm1
+	LONG $0x2b380f66; BYTE $0xc9   // packusdw    xmm1, xmm1
+	LONG $0xc9670f66               // packuswb    xmm1, xmm1
+	LONG $0x047e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm0
+	LONG $0x4c7e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm1
+	LONG $0xba44100f; BYTE $0x20   // movups    xmm0, oword [rdx + 4*rdi + 32]
+	LONG $0xba4c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 4*rdi + 48]
+	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
+	LONG $0x2b380f66; BYTE $0xc0   // packusdw    xmm0, xmm0
+	LONG $0xc0670f66               // packuswb    xmm0, xmm0
+	LONG $0xc95b0ff3               // cvttps2dq    xmm1, xmm1
+	LONG $0x2b380f66; BYTE $0xc9   // packusdw    xmm1, xmm1
+	LONG $0xc9670f66               // packuswb    xmm1, xmm1
+	LONG $0x447e0f66; WORD $0x0839 // movd    dword [rcx + rdi + 8], xmm0
+	LONG $0x4c7e0f66; WORD $0x0c39 // movd    dword [rcx + rdi + 12], xmm1
+	LONG $0x10c78348               // add    rdi, 16
+	LONG $0x02c08348               // add    rax, 2
+	JNE  LBB0_664
+	JMP  LBB0_985
+
+LBB0_665:
+	LONG $0xfce78348         // and    rdi, -4
+	WORD $0xf748; BYTE $0xdf // neg    rdi
+	WORD $0xc031             // xor    eax, eax
+
+LBB0_666:
+	LONG $0x8204100f               // movups    xmm0, oword [rdx + 4*rax]
+	LONG $0x824c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rax + 16]
+	LONG $0x8104110f               // movups    oword [rcx + 4*rax], xmm0
+	LONG $0x814c110f; BYTE $0x10   // movups    oword [rcx + 4*rax + 16], xmm1
+	LONG $0x8244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 4*rax + 32]
+	LONG $0x824c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 4*rax + 48]
+	LONG $0x8144110f; BYTE $0x20   // movups    oword [rcx + 4*rax + 32], xmm0
+	LONG $0x814c110f; BYTE $0x30   // movups    oword [rcx + 4*rax + 48], xmm1
+	LONG $0x8244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 4*rax + 64]
+	LONG $0x824c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 4*rax + 80]
+	LONG $0x8144110f; BYTE $0x40   // movups    oword [rcx + 4*rax + 64], xmm0
+	LONG $0x814c110f; BYTE $0x50   // movups    oword [rcx + 4*rax + 80], xmm1
+	LONG $0x44100f66; WORD $0x6082 // movupd    xmm0, oword [rdx + 4*rax + 96]
+	LONG $0x4c100f66; WORD $0x7082 // movupd    xmm1, oword [rdx + 4*rax + 112]
+	LONG $0x44110f66; WORD $0x6081 // movupd    oword [rcx + 4*rax + 96], xmm0
+	LONG $0x4c110f66; WORD $0x7081 // movupd    oword [rcx + 4*rax + 112], xmm1
+	LONG $0x20c08348               // add    rax, 32
+	LONG $0x04c78348               // add    rdi, 4
+	JNE  LBB0_666
+
+LBB0_667:
+	WORD $0x854d; BYTE $0xc0 // test    r8, r8
+	JE   LBB0_670
+	QUAD $0x0000001085048d48 // lea    rax, [4*rax + 16]
+	WORD $0xf749; BYTE $0xd8 // neg    r8
+
+LBB0_669:
+	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
+	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
+	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
+	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
+	LONG $0x20c08348               // add    rax, 32
+	WORD $0xff49; BYTE $0xc0       // inc    r8
+	JNE  LBB0_669
+
+LBB0_670:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_671
+
+LBB0_675:
+	LONG $0xfce78348         // and    rdi, -4
+	WORD $0xf748; BYTE $0xdf // neg    rdi
+	WORD $0xc031             // xor    eax, eax
+
+LBB0_676:
+	LONG $0x8204100f               // movups    xmm0, oword [rdx + 4*rax]
+	LONG $0x824c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rax + 16]
+	LONG $0x8104110f               // movups    oword [rcx + 4*rax], xmm0
+	LONG $0x814c110f; BYTE $0x10   // movups    oword [rcx + 4*rax + 16], xmm1
+	LONG $0x8244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 4*rax + 32]
+	LONG $0x824c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 4*rax + 48]
+	LONG $0x8144110f; BYTE $0x20   // movups    oword [rcx + 4*rax + 32], xmm0
+	LONG $0x814c110f; BYTE $0x30   // movups    oword [rcx + 4*rax + 48], xmm1
+	LONG $0x8244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 4*rax + 64]
+	LONG $0x824c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 4*rax + 80]
+	LONG $0x8144110f; BYTE $0x40   // movups    oword [rcx + 4*rax + 64], xmm0
+	LONG $0x814c110f; BYTE $0x50   // movups    oword [rcx + 4*rax + 80], xmm1
+	LONG $0x44100f66; WORD $0x6082 // movupd    xmm0, oword [rdx + 4*rax + 96]
+	LONG $0x4c100f66; WORD $0x7082 // movupd    xmm1, oword [rdx + 4*rax + 112]
+	LONG $0x44110f66; WORD $0x6081 // movupd    oword [rcx + 4*rax + 96], xmm0
+	LONG $0x4c110f66; WORD $0x7081 // movupd    oword [rcx + 4*rax + 112], xmm1
+	LONG $0x20c08348               // add    rax, 32
+	LONG $0x04c78348               // add    rdi, 4
+	JNE  LBB0_676
+
+LBB0_677:
+	WORD $0x854d; BYTE $0xc0 // test    r8, r8
+	JE   LBB0_680
+	QUAD $0x0000001085048d48 // lea    rax, [4*rax + 16]
+	WORD $0xf749; BYTE $0xd8 // neg    r8
+
+LBB0_679:
+	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
+	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
+	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
+	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
+	LONG $0x20c08348               // add    rax, 32
+	WORD $0xff49; BYTE $0xc0       // inc    r8
+	JNE  LBB0_679
+
+LBB0_680:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_681
+
+LBB0_685:
+	LONG $0xfce78348         // and    rdi, -4
+	WORD $0xf748; BYTE $0xdf // neg    rdi
+	WORD $0xc031             // xor    eax, eax
+
+LBB0_686:
+	LONG $0x0204100f               // movups    xmm0, oword [rdx + rax]
+	LONG $0x024c100f; BYTE $0x10   // movups    xmm1, oword [rdx + rax + 16]
+	LONG $0x0104110f               // movups    oword [rcx + rax], xmm0
+	LONG $0x014c110f; BYTE $0x10   // movups    oword [rcx + rax + 16], xmm1
+	LONG $0x0244100f; BYTE $0x20   // movups    xmm0, oword [rdx + rax + 32]
+	LONG $0x024c100f; BYTE $0x30   // movups    xmm1, oword [rdx + rax + 48]
+	LONG $0x0144110f; BYTE $0x20   // movups    oword [rcx + rax + 32], xmm0
+	LONG $0x014c110f; BYTE $0x30   // movups    oword [rcx + rax + 48], xmm1
+	LONG $0x0244100f; BYTE $0x40   // movups    xmm0, oword [rdx + rax + 64]
+	LONG $0x024c100f; BYTE $0x50   // movups    xmm1, oword [rdx + rax + 80]
+	LONG $0x0144110f; BYTE $0x40   // movups    oword [rcx + rax + 64], xmm0
+	LONG $0x014c110f; BYTE $0x50   // movups    oword [rcx + rax + 80], xmm1
+	LONG $0x44100f66; WORD $0x6002 // movupd    xmm0, oword [rdx + rax + 96]
+	LONG $0x4c100f66; WORD $0x7002 // movupd    xmm1, oword [rdx + rax + 112]
+	LONG $0x44110f66; WORD $0x6001 // movupd    oword [rcx + rax + 96], xmm0
+	LONG $0x4c110f66; WORD $0x7001 // movupd    oword [rcx + rax + 112], xmm1
+	LONG $0x80e88348               // sub    rax, -128
+	LONG $0x04c78348               // add    rdi, 4
+	JNE  LBB0_686
+
+LBB0_687:
+	WORD $0x854d; BYTE $0xc0 // test    r8, r8
+	JE   LBB0_690
+	LONG $0x10c08348         // add    rax, 16
+	WORD $0xf749; BYTE $0xd8 // neg    r8
+
+LBB0_689:
+	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
+	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
+	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
+	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
+	LONG $0x20c08348               // add    rax, 32
+	WORD $0xff49; BYTE $0xc0       // inc    r8
+	JNE  LBB0_689
+
+LBB0_690:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_691
+
+LBB0_695:
+	LONG $0xfce78348         // and    rdi, -4
+	WORD $0xf748; BYTE $0xdf // neg    rdi
+	WORD $0xc031             // xor    eax, eax
+
+LBB0_696:
+	LONG $0x4204100f               // movups    xmm0, oword [rdx + 2*rax]
+	LONG $0x424c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 2*rax + 16]
+	LONG $0x4104110f               // movups    oword [rcx + 2*rax], xmm0
+	LONG $0x414c110f; BYTE $0x10   // movups    oword [rcx + 2*rax + 16], xmm1
+	LONG $0x4244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 2*rax + 32]
+	LONG $0x424c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 2*rax + 48]
+	LONG $0x4144110f; BYTE $0x20   // movups    oword [rcx + 2*rax + 32], xmm0
+	LONG $0x414c110f; BYTE $0x30   // movups    oword [rcx + 2*rax + 48], xmm1
+	LONG $0x4244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 2*rax + 64]
+	LONG $0x424c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 2*rax + 80]
+	LONG $0x4144110f; BYTE $0x40   // movups    oword [rcx + 2*rax + 64], xmm0
+	LONG $0x414c110f; BYTE $0x50   // movups    oword [rcx + 2*rax + 80], xmm1
+	LONG $0x44100f66; WORD $0x6042 // movupd    xmm0, oword [rdx + 2*rax + 96]
+	LONG $0x4c100f66; WORD $0x7042 // movupd    xmm1, oword [rdx + 2*rax + 112]
+	LONG $0x44110f66; WORD $0x6041 // movupd    oword [rcx + 2*rax + 96], xmm0
+	LONG $0x4c110f66; WORD $0x7041 // movupd    oword [rcx + 2*rax + 112], xmm1
+	LONG $0x40c08348               // add    rax, 64
+	LONG $0x04c78348               // add    rdi, 4
+	JNE  LBB0_696
+
+LBB0_697:
+	WORD $0x854d; BYTE $0xc0 // test    r8, r8
+	JE   LBB0_700
+	WORD $0x0148; BYTE $0xc0 // add    rax, rax
+	LONG $0x10c08348         // add    rax, 16
+	WORD $0xf749; BYTE $0xd8 // neg    r8
+
+LBB0_699:
+	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
+	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
+	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
+	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
+	LONG $0x20c08348               // add    rax, 32
+	WORD $0xff49; BYTE $0xc0       // inc    r8
+	JNE  LBB0_699
+
+LBB0_700:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_701
+
+LBB0_705:
+	LONG $0xfce78348         // and    rdi, -4
+	WORD $0xf748; BYTE $0xdf // neg    rdi
+	WORD $0xc031             // xor    eax, eax
+
+LBB0_706:
+	LONG $0x4204100f               // movups    xmm0, oword [rdx + 2*rax]
+	LONG $0x424c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 2*rax + 16]
+	LONG $0x4104110f               // movups    oword [rcx + 2*rax], xmm0
+	LONG $0x414c110f; BYTE $0x10   // movups    oword [rcx + 2*rax + 16], xmm1
+	LONG $0x4244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 2*rax + 32]
+	LONG $0x424c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 2*rax + 48]
+	LONG $0x4144110f; BYTE $0x20   // movups    oword [rcx + 2*rax + 32], xmm0
+	LONG $0x414c110f; BYTE $0x30   // movups    oword [rcx + 2*rax + 48], xmm1
+	LONG $0x4244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 2*rax + 64]
+	LONG $0x424c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 2*rax + 80]
+	LONG $0x4144110f; BYTE $0x40   // movups    oword [rcx + 2*rax + 64], xmm0
+	LONG $0x414c110f; BYTE $0x50   // movups    oword [rcx + 2*rax + 80], xmm1
+	LONG $0x44100f66; WORD $0x6042 // movupd    xmm0, oword [rdx + 2*rax + 96]
+	LONG $0x4c100f66; WORD $0x7042 // movupd    xmm1, oword [rdx + 2*rax + 112]
+	LONG $0x44110f66; WORD $0x6041 // movupd    oword [rcx + 2*rax + 96], xmm0
+	LONG $0x4c110f66; WORD $0x7041 // movupd    oword [rcx + 2*rax + 112], xmm1
+	LONG $0x40c08348               // add    rax, 64
+	LONG $0x04c78348               // add    rdi, 4
+	JNE  LBB0_706
+
+LBB0_707:
+	WORD $0x854d; BYTE $0xc0 // test    r8, r8
+	JE   LBB0_710
+	WORD $0x0148; BYTE $0xc0 // add    rax, rax
+	LONG $0x10c08348         // add    rax, 16
+	WORD $0xf749; BYTE $0xd8 // neg    r8
+
+LBB0_709:
+	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
+	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
+	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
+	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
+	LONG $0x20c08348               // add    rax, 32
+	WORD $0xff49; BYTE $0xc0       // inc    r8
+	JNE  LBB0_709
+
+LBB0_710:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_711
+
+LBB0_715:
+	LONG $0xfce78348         // and    rdi, -4
+	WORD $0xf748; BYTE $0xdf // neg    rdi
+	WORD $0xc031             // xor    eax, eax
+
+LBB0_716:
+	LONG $0x0204100f               // movups    xmm0, oword [rdx + rax]
+	LONG $0x024c100f; BYTE $0x10   // movups    xmm1, oword [rdx + rax + 16]
+	LONG $0x0104110f               // movups    oword [rcx + rax], xmm0
+	LONG $0x014c110f; BYTE $0x10   // movups    oword [rcx + rax + 16], xmm1
+	LONG $0x0244100f; BYTE $0x20   // movups    xmm0, oword [rdx + rax + 32]
+	LONG $0x024c100f; BYTE $0x30   // movups    xmm1, oword [rdx + rax + 48]
+	LONG $0x0144110f; BYTE $0x20   // movups    oword [rcx + rax + 32], xmm0
+	LONG $0x014c110f; BYTE $0x30   // movups    oword [rcx + rax + 48], xmm1
+	LONG $0x0244100f; BYTE $0x40   // movups    xmm0, oword [rdx + rax + 64]
+	LONG $0x024c100f; BYTE $0x50   // movups    xmm1, oword [rdx + rax + 80]
+	LONG $0x0144110f; BYTE $0x40   // movups    oword [rcx + rax + 64], xmm0
+	LONG $0x014c110f; BYTE $0x50   // movups    oword [rcx + rax + 80], xmm1
+	LONG $0x44100f66; WORD $0x6002 // movupd    xmm0, oword [rdx + rax + 96]
+	LONG $0x4c100f66; WORD $0x7002 // movupd    xmm1, oword [rdx + rax + 112]
+	LONG $0x44110f66; WORD $0x6001 // movupd    oword [rcx + rax + 96], xmm0
+	LONG $0x4c110f66; WORD $0x7001 // movupd    oword [rcx + rax + 112], xmm1
+	LONG $0x80e88348               // sub    rax, -128
+	LONG $0x04c78348               // add    rdi, 4
+	JNE  LBB0_716
+
+LBB0_717:
+	WORD $0x854d; BYTE $0xc0 // test    r8, r8
+	JE   LBB0_720
+	LONG $0x10c08348         // add    rax, 16
+	WORD $0xf749; BYTE $0xd8 // neg    r8
+
+LBB0_719:
+	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
+	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
+	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
+	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
+	LONG $0x20c08348               // add    rax, 32
+	WORD $0xff49; BYTE $0xc0       // inc    r8
+	JNE  LBB0_719
+
+LBB0_720:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_721
+
+LBB0_725:
+	LONG $0xfce78348         // and    rdi, -4
+	WORD $0xf748; BYTE $0xdf // neg    rdi
+	WORD $0xc031             // xor    eax, eax
+
+LBB0_726:
+	LONG $0x22380f66; WORD $0x0204             // pmovsxbq    xmm0, word [rdx + rax]
+	LONG $0x22380f66; WORD $0x024c; BYTE $0x02 // pmovsxbq    xmm1, word [rdx + rax + 2]
+	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
+	LONG $0x4c7f0ff3; WORD $0x10c1             // movdqu    oword [rcx + 8*rax + 16], xmm1
+	LONG $0x22380f66; WORD $0x0244; BYTE $0x04 // pmovsxbq    xmm0, word [rdx + rax + 4]
+	LONG $0x22380f66; WORD $0x024c; BYTE $0x06 // pmovsxbq    xmm1, word [rdx + rax + 6]
+	LONG $0x447f0ff3; WORD $0x20c1             // movdqu    oword [rcx + 8*rax + 32], xmm0
+	LONG $0x4c7f0ff3; WORD $0x30c1             // movdqu    oword [rcx + 8*rax + 48], xmm1
+	LONG $0x22380f66; WORD $0x0244; BYTE $0x08 // pmovsxbq    xmm0, word [rdx + rax + 8]
+	LONG $0x22380f66; WORD $0x024c; BYTE $0x0a // pmovsxbq    xmm1, word [rdx + rax + 10]
+	LONG $0x447f0ff3; WORD $0x40c1             // movdqu    oword [rcx + 8*rax + 64], xmm0
+	LONG $0x4c7f0ff3; WORD $0x50c1             // movdqu    oword [rcx + 8*rax + 80], xmm1
+	LONG $0x22380f66; WORD $0x0244; BYTE $0x0c // pmovsxbq    xmm0, word [rdx + rax + 12]
+	LONG $0x22380f66; WORD $0x024c; BYTE $0x0e // pmovsxbq    xmm1, word [rdx + rax + 14]
+	LONG $0x447f0ff3; WORD $0x60c1             // movdqu    oword [rcx + 8*rax + 96], xmm0
+	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
+	LONG $0x10c08348                           // add    rax, 16
+	LONG $0x04c78348                           // add    rdi, 4
+	JNE  LBB0_726
+
+LBB0_727:
+	WORD $0x854d; BYTE $0xc0 // test    r8, r8
+	JE   LBB0_730
+	LONG $0xc13c8d48         // lea    rdi, [rcx + 8*rax]
+	LONG $0x10c78348         // add    rdi, 16
+	LONG $0x10148d4c         // lea    r10, [rax + rdx]
+	LONG $0x02c28349         // add    r10, 2
+	WORD $0xc031             // xor    eax, eax
+
+LBB0_729:
+	QUAD $0xfe824422380f4166                   // pmovsxbq    xmm0, word [r10 + 4*rax - 2]
+	LONG $0x380f4166; WORD $0x0c22; BYTE $0x82 // pmovsxbq    xmm1, word [r10 + 4*rax]
+	LONG $0x477f0ff3; BYTE $0xf0               // movdqu    oword [rdi - 16], xmm0
+	LONG $0x0f7f0ff3                           // movdqu    oword [rdi], xmm1
+	LONG $0x20c78348                           // add    rdi, 32
+	LONG $0x01c08348                           // add    rax, 1
+	WORD $0x3949; BYTE $0xc0                   // cmp    r8, rax
+	JNE  LBB0_729
+
+LBB0_730:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_731
+
+LBB0_735:
+	LONG $0xfce78348         // and    rdi, -4
+	WORD $0xf748; BYTE $0xdf // neg    rdi
+	WORD $0xc031             // xor    eax, eax
+
+LBB0_736:
+	LONG $0xc204100f               // movups    xmm0, oword [rdx + 8*rax]
+	LONG $0xc24c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 8*rax + 16]
+	LONG $0xc104110f               // movups    oword [rcx + 8*rax], xmm0
+	LONG $0xc14c110f; BYTE $0x10   // movups    oword [rcx + 8*rax + 16], xmm1
+	LONG $0xc244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 8*rax + 32]
+	LONG $0xc24c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 8*rax + 48]
+	LONG $0xc144110f; BYTE $0x20   // movups    oword [rcx + 8*rax + 32], xmm0
+	LONG $0xc14c110f; BYTE $0x30   // movups    oword [rcx + 8*rax + 48], xmm1
+	LONG $0xc244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 8*rax + 64]
+	LONG $0xc24c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 8*rax + 80]
+	LONG $0xc144110f; BYTE $0x40   // movups    oword [rcx + 8*rax + 64], xmm0
+	LONG $0xc14c110f; BYTE $0x50   // movups    oword [rcx + 8*rax + 80], xmm1
+	LONG $0x44100f66; WORD $0x60c2 // movupd    xmm0, oword [rdx + 8*rax + 96]
+	LONG $0x4c100f66; WORD $0x70c2 // movupd    xmm1, oword [rdx + 8*rax + 112]
+	LONG $0x44110f66; WORD $0x60c1 // movupd    oword [rcx + 8*rax + 96], xmm0
+	LONG $0x4c110f66; WORD $0x70c1 // movupd    oword [rcx + 8*rax + 112], xmm1
+	LONG $0x10c08348               // add    rax, 16
+	LONG $0x04c78348               // add    rdi, 4
+	JNE  LBB0_736
+
+LBB0_737:
+	WORD $0x854d; BYTE $0xc0 // test    r8, r8
+	JE   LBB0_740
+	QUAD $0x00000010c5048d48 // lea    rax, [8*rax + 16]
+	WORD $0xf749; BYTE $0xd8 // neg    r8
+
+LBB0_739:
+	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
+	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
+	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
+	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
+	LONG $0x20c08348               // add    rax, 32
+	WORD $0xff49; BYTE $0xc0       // inc    r8
+	JNE  LBB0_739
+
+LBB0_740:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_741
+
+LBB0_745:
+	LONG $0xfce78348         // and    rdi, -4
+	WORD $0xf748; BYTE $0xdf // neg    rdi
+	WORD $0xc031             // xor    eax, eax
+
+LBB0_746:
+	LONG $0xc204100f               // movups    xmm0, oword [rdx + 8*rax]
+	LONG $0xc24c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 8*rax + 16]
+	LONG $0xc104110f               // movups    oword [rcx + 8*rax], xmm0
+	LONG $0xc14c110f; BYTE $0x10   // movups    oword [rcx + 8*rax + 16], xmm1
+	LONG $0xc244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 8*rax + 32]
+	LONG $0xc24c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 8*rax + 48]
+	LONG $0xc144110f; BYTE $0x20   // movups    oword [rcx + 8*rax + 32], xmm0
+	LONG $0xc14c110f; BYTE $0x30   // movups    oword [rcx + 8*rax + 48], xmm1
+	LONG $0xc244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 8*rax + 64]
+	LONG $0xc24c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 8*rax + 80]
+	LONG $0xc144110f; BYTE $0x40   // movups    oword [rcx + 8*rax + 64], xmm0
+	LONG $0xc14c110f; BYTE $0x50   // movups    oword [rcx + 8*rax + 80], xmm1
+	LONG $0x44100f66; WORD $0x60c2 // movupd    xmm0, oword [rdx + 8*rax + 96]
+	LONG $0x4c100f66; WORD $0x70c2 // movupd    xmm1, oword [rdx + 8*rax + 112]
+	LONG $0x44110f66; WORD $0x60c1 // movupd    oword [rcx + 8*rax + 96], xmm0
+	LONG $0x4c110f66; WORD $0x70c1 // movupd    oword [rcx + 8*rax + 112], xmm1
+	LONG $0x10c08348               // add    rax, 16
+	LONG $0x04c78348               // add    rdi, 4
+	JNE  LBB0_746
+
+LBB0_747:
+	WORD $0x854d; BYTE $0xc0 // test    r8, r8
+	JE   LBB0_750
+	QUAD $0x00000010c5048d48 // lea    rax, [8*rax + 16]
+	WORD $0xf749; BYTE $0xd8 // neg    r8
+
+LBB0_749:
+	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
+	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
+	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
+	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
+	LONG $0x20c08348               // add    rax, 32
+	WORD $0xff49; BYTE $0xc0       // inc    r8
+	JNE  LBB0_749
+
+LBB0_750:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_751
+
+LBB0_755:
+	LONG $0xfce78348         // and    rdi, -4
+	WORD $0xf748; BYTE $0xdf // neg    rdi
+	WORD $0xc031             // xor    eax, eax
+
+LBB0_756:
+	LONG $0x32380f66; WORD $0x0204             // pmovzxbq    xmm0, word [rdx + rax]
+	LONG $0x32380f66; WORD $0x024c; BYTE $0x02 // pmovzxbq    xmm1, word [rdx + rax + 2]
+	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
+	LONG $0x4c7f0ff3; WORD $0x10c1             // movdqu    oword [rcx + 8*rax + 16], xmm1
+	LONG $0x32380f66; WORD $0x0244; BYTE $0x04 // pmovzxbq    xmm0, word [rdx + rax + 4]
+	LONG $0x32380f66; WORD $0x024c; BYTE $0x06 // pmovzxbq    xmm1, word [rdx + rax + 6]
+	LONG $0x447f0ff3; WORD $0x20c1             // movdqu    oword [rcx + 8*rax + 32], xmm0
+	LONG $0x4c7f0ff3; WORD $0x30c1             // movdqu    oword [rcx + 8*rax + 48], xmm1
+	LONG $0x32380f66; WORD $0x0244; BYTE $0x08 // pmovzxbq    xmm0, word [rdx + rax + 8]
+	LONG $0x32380f66; WORD $0x024c; BYTE $0x0a // pmovzxbq    xmm1, word [rdx + rax + 10]
+	LONG $0x447f0ff3; WORD $0x40c1             // movdqu    oword [rcx + 8*rax + 64], xmm0
+	LONG $0x4c7f0ff3; WORD $0x50c1             // movdqu    oword [rcx + 8*rax + 80], xmm1
+	LONG $0x32380f66; WORD $0x0244; BYTE $0x0c // pmovzxbq    xmm0, word [rdx + rax + 12]
+	LONG $0x32380f66; WORD $0x024c; BYTE $0x0e // pmovzxbq    xmm1, word [rdx + rax + 14]
+	LONG $0x447f0ff3; WORD $0x60c1             // movdqu    oword [rcx + 8*rax + 96], xmm0
+	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
+	LONG $0x10c08348                           // add    rax, 16
+	LONG $0x04c78348                           // add    rdi, 4
+	JNE  LBB0_756
+
+LBB0_757:
+	WORD $0x854d; BYTE $0xc0 // test    r8, r8
+	JE   LBB0_760
+	LONG $0xc13c8d48         // lea    rdi, [rcx + 8*rax]
+	LONG $0x10c78348         // add    rdi, 16
+	LONG $0x10148d4c         // lea    r10, [rax + rdx]
+	LONG $0x02c28349         // add    r10, 2
+	WORD $0xc031             // xor    eax, eax
+
+LBB0_759:
+	QUAD $0xfe824432380f4166                   // pmovzxbq    xmm0, word [r10 + 4*rax - 2]
+	LONG $0x380f4166; WORD $0x0c32; BYTE $0x82 // pmovzxbq    xmm1, word [r10 + 4*rax]
+	LONG $0x477f0ff3; BYTE $0xf0               // movdqu    oword [rdi - 16], xmm0
+	LONG $0x0f7f0ff3                           // movdqu    oword [rdi], xmm1
+	LONG $0x20c78348                           // add    rdi, 32
+	LONG $0x01c08348                           // add    rax, 1
+	WORD $0x3949; BYTE $0xc0                   // cmp    r8, rax
+	JNE  LBB0_759
+
+LBB0_760:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_761
+
+LBB0_775:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_776:
+	LONG $0x01c0f641                           // test    r8b, 1
+	JE   LBB0_778
+	LONG $0x20380f66; WORD $0x3a04             // pmovsxbw    xmm0, qword [rdx + rdi]
+	LONG $0x20380f66; WORD $0x3a4c; BYTE $0x08 // pmovsxbw    xmm1, qword [rdx + rdi + 8]
+	LONG $0x047f0ff3; BYTE $0x79               // movdqu    oword [rcx + 2*rdi], xmm0
+	LONG $0x4c7f0ff3; WORD $0x1079             // movdqu    oword [rcx + 2*rdi + 16], xmm1
+
+LBB0_778:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_779
+
+LBB0_783:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_784:
+	LONG $0x01c0f641                           // test    r8b, 1
+	JE   LBB0_786
+	LONG $0x30380f66; WORD $0x3a04             // pmovzxbw    xmm0, qword [rdx + rdi]
+	LONG $0x30380f66; WORD $0x3a4c; BYTE $0x08 // pmovzxbw    xmm1, qword [rdx + rdi + 8]
+	LONG $0x047f0ff3; BYTE $0x79               // movdqu    oword [rcx + 2*rdi], xmm0
+	LONG $0x4c7f0ff3; WORD $0x1079             // movdqu    oword [rcx + 2*rdi + 16], xmm1
+
+LBB0_786:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_787
+
+LBB0_765:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_766:
+	LONG $0x01c0f641               // test    r8b, 1
+	JE   LBB0_768
+	LONG $0x04100f66; BYTE $0xfa   // movupd    xmm0, oword [rdx + 8*rdi]
+	LONG $0x4c100f66; WORD $0x10fa // movupd    xmm1, oword [rdx + 8*rdi + 16]
+	LONG $0xc0e60f66               // cvttpd2dq    xmm0, xmm0
+	LONG $0xc9e60f66               // cvttpd2dq    xmm1, xmm1
+	LONG $0xc1140f66               // unpcklpd    xmm0, xmm1
+	LONG $0x04110f66; BYTE $0xb9   // movupd    oword [rcx + 4*rdi], xmm0
+
+LBB0_768:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+
+LBB0_769:
+	LONG $0x042c0ff2; BYTE $0xf2 // cvttsd2si    eax, qword [rdx + 8*rsi]
+	WORD $0x0489; BYTE $0xb1     // mov    dword [rcx + 4*rsi], eax
+	LONG $0x01c68348             // add    rsi, 1
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_769
+	JMP  LBB0_992
+
+LBB0_770:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_771:
+	LONG $0x01c0f641               // test    r8b, 1
+	JE   LBB0_773
+	LONG $0xba04100f               // movups    xmm0, oword [rdx + 4*rdi]
+	LONG $0xba4c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rdi + 16]
+	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
+	LONG $0xc95b0ff3               // cvttps2dq    xmm1, xmm1
+	LONG $0x04110f66; BYTE $0xb9   // movupd    oword [rcx + 4*rdi], xmm0
+	LONG $0x4c110f66; WORD $0x10b9 // movupd    oword [rcx + 4*rdi + 16], xmm1
+
+LBB0_773:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+
+LBB0_774:
+	LONG $0x042c0ff3; BYTE $0xb2 // cvttss2si    eax, dword [rdx + 4*rsi]
+	WORD $0x0489; BYTE $0xb1     // mov    dword [rcx + 4*rsi], eax
+	LONG $0x01c68348             // add    rsi, 1
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_774
+	JMP  LBB0_992
+
+LBB0_860:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_861:
+	LONG $0x01c0f641                           // test    r8b, 1
+	JE   LBB0_863
+	LONG $0x21380f66; WORD $0x3a04             // pmovsxbd    xmm0, dword [rdx + rdi]
+	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x04 // pmovsxbd    xmm1, dword [rdx + rdi + 4]
+	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
+	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
+
+LBB0_863:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_864
+
+LBB0_791:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_792:
 	LONG $0x01c0f641             // test    r8b, 1
-	JE   LBB0_967
+	JE   LBB0_794
 	LONG $0xba0c100f             // movups    xmm1, oword [rdx + 4*rdi]
 	LONG $0xba54100f; BYTE $0x10 // movups    xmm2, oword [rdx + 4*rdi + 16]
 	LONG $0x205d280f             // movaps    xmm3, oword 32[rbp] /* [rip + .LCPI0_3] */
@@ -6784,35 +5297,75 @@ LBB0_965:
 	LONG $0xb90c110f             // movups    oword [rcx + 4*rdi], xmm1
 	LONG $0xb954110f; BYTE $0x10 // movups    oword [rcx + 4*rdi + 16], xmm2
 
-LBB0_967:
+LBB0_794:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_968:
+LBB0_795:
 	LONG $0x2c0f48f3; WORD $0xb204 // cvttss2si    rax, dword [rdx + 4*rsi]
 	WORD $0x0489; BYTE $0xb1       // mov    dword [rcx + 4*rsi], eax
 	LONG $0x01c68348               // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1       // cmp    r9, rsi
-	JNE  LBB0_968
-	JMP  LBB0_1526
+	JNE  LBB0_795
+	JMP  LBB0_992
 
-LBB0_969:
+LBB0_868:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_970:
+LBB0_869:
+	LONG $0x01c0f641                           // test    r8b, 1
+	JE   LBB0_871
+	LONG $0x31380f66; WORD $0x3a04             // pmovzxbd    xmm0, dword [rdx + rdi]
+	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x04 // pmovzxbd    xmm1, dword [rdx + rdi + 4]
+	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
+	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
+
+LBB0_871:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_872
+
+LBB0_796:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_797:
 	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_972
+	JE   LBB0_799
+	LONG $0xba045a0f               // cvtps2pd    xmm0, qword [rdx + 4*rdi]
+	LONG $0xba4c5a0f; BYTE $0x08   // cvtps2pd    xmm1, qword [rdx + 4*rdi + 8]
+	LONG $0x04110f66; BYTE $0xf9   // movupd    oword [rcx + 8*rdi], xmm0
+	LONG $0x4c110f66; WORD $0x10f9 // movupd    oword [rcx + 8*rdi + 16], xmm1
+
+LBB0_799:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+
+LBB0_800:
+	LONG $0x04100ff3; BYTE $0xb2 // movss    xmm0, dword [rdx + 4*rsi]
+	LONG $0xc05a0ff3             // cvtss2sd    xmm0, xmm0
+	LONG $0x04110ff2; BYTE $0xf1 // movsd    qword [rcx + 8*rsi], xmm0
+	LONG $0x01c68348             // add    rsi, 1
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_800
+	JMP  LBB0_992
+
+LBB0_801:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_802:
+	LONG $0x01c0f641               // test    r8b, 1
+	JE   LBB0_804
 	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
 	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
 	LONG $0xd2ef0f66               // pxor    xmm2, xmm2
 	LONG $0xd86f0f66               // movdqa    xmm3, xmm0
 	LONG $0x0e3a0f66; WORD $0xccda // pblendw    xmm3, xmm2, 204
-	LONG $0x656f0f66; BYTE $0x50   // movdqa    xmm4, oword 80[rbp] /* [rip + .LCPI0_6] */
+	LONG $0x656f0f66; BYTE $0x60   // movdqa    xmm4, oword 96[rbp] /* [rip + .LCPI0_7] */
 	LONG $0xdceb0f66               // por    xmm3, xmm4
 	LONG $0xd0730f66; BYTE $0x20   // psrlq    xmm0, 32
-	LONG $0x6d6f0f66; BYTE $0x60   // movdqa    xmm5, oword 96[rbp] /* [rip + .LCPI0_7] */
+	LONG $0x6d6f0f66; BYTE $0x70   // movdqa    xmm5, oword 112[rbp] /* [rip + .LCPI0_8] */
 	LONG $0xc5eb0f66               // por    xmm0, xmm5
-	LONG $0x75280f66; BYTE $0x70   // movapd    xmm6, oword 112[rbp] /* [rip + .LCPI0_8] */
+	QUAD $0x00000080b5280f66       // movapd    xmm6, oword 128[rbp] /* [rip + .LCPI0_9] */
 	LONG $0xc65c0f66               // subpd    xmm0, xmm6
 	LONG $0xc3580f66               // addpd    xmm0, xmm3
 	LONG $0x0e3a0f66; WORD $0x33d1 // pblendw    xmm2, xmm1, 51
@@ -6824,15 +5377,15 @@ LBB0_970:
 	LONG $0x04110f66; BYTE $0xf9   // movupd    oword [rcx + 8*rdi], xmm0
 	LONG $0x4c110f66; WORD $0x10f9 // movupd    oword [rcx + 8*rdi + 16], xmm1
 
-LBB0_972:
+LBB0_804:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_973:
-	QUAD $0x0000008085280f66 // movapd    xmm0, oword 128[rbp] /* [rip + .LCPI0_9] */
-	QUAD $0x000000908d280f66 // movapd    xmm1, oword 144[rbp] /* [rip + .LCPI0_10] */
+LBB0_805:
+	QUAD $0x0000009085280f66 // movapd    xmm0, oword 144[rbp] /* [rip + .LCPI0_10] */
+	QUAD $0x000000a08d280f66 // movapd    xmm1, oword 160[rbp] /* [rip + .LCPI0_11] */
 
-LBB0_974:
+LBB0_806:
 	LONG $0x14100ff2; BYTE $0xf2 // movsd    xmm2, qword [rdx + 8*rsi]
 	WORD $0x140f; BYTE $0xd0     // unpcklps    xmm2, xmm0
 	LONG $0xd15c0f66             // subpd    xmm2, xmm1
@@ -6842,91 +5395,129 @@ LBB0_974:
 	LONG $0x1c110ff2; BYTE $0xf1 // movsd    qword [rcx + 8*rsi], xmm3
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_974
-	JMP  LBB0_1526
+	JNE  LBB0_806
+	JMP  LBB0_992
 
-LBB0_975:
+LBB0_876:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_976:
+LBB0_877:
 	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_978
-	LONG $0xba045a0f               // cvtps2pd    xmm0, qword [rdx + 4*rdi]
-	LONG $0xba4c5a0f; BYTE $0x08   // cvtps2pd    xmm1, qword [rdx + 4*rdi + 8]
-	LONG $0x04110f66; BYTE $0xf9   // movupd    oword [rcx + 8*rdi], xmm0
-	LONG $0x4c110f66; WORD $0x10f9 // movupd    oword [rcx + 8*rdi + 16], xmm1
-
-LBB0_978:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_979:
-	LONG $0x04100ff3; BYTE $0xb2 // movss    xmm0, dword [rdx + 4*rsi]
-	LONG $0xc05a0ff3             // cvtss2sd    xmm0, xmm0
-	LONG $0x04110ff2; BYTE $0xf1 // movsd    qword [rcx + 8*rsi], xmm0
-	LONG $0x01c68348             // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_979
-	JMP  LBB0_1526
-
-LBB0_980:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_981:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_983
+	JE   LBB0_879
 	LONG $0x046f0ff3; BYTE $0xba   // movdqu    xmm0, oword [rdx + 4*rdi]
 	LONG $0x4c6f0ff3; WORD $0x10ba // movdqu    xmm1, oword [rdx + 4*rdi + 16]
-	QUAD $0x000000b0956f0f66       // movdqa    xmm2, oword 176[rbp] /* [rip + .LCPI0_12] */
+	QUAD $0x000000c0956f0f66       // movdqa    xmm2, oword 192[rbp] /* [rip + .LCPI0_13] */
+	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
+	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
+	LONG $0x047e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm0
+	LONG $0x4c7e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm1
+
+LBB0_879:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_880
+
+LBB0_884:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_885:
+	LONG $0x01c0f641                           // test    r8b, 1
+	JE   LBB0_887
+	LONG $0x046f0ff3; BYTE $0xfa               // movdqu    xmm0, oword [rdx + 8*rdi]
+	LONG $0x4c6f0ff3; WORD $0x10fa             // movdqu    xmm1, oword [rdx + 8*rdi + 16]
+	LONG $0x556f0f66; BYTE $0x40               // movdqa    xmm2, oword 64[rbp] /* [rip + .LCPI0_5] */
+	LONG $0x00380f66; BYTE $0xc2               // pshufb    xmm0, xmm2
+	LONG $0x153a0f66; WORD $0x3904; BYTE $0x00 // pextrw    word [rcx + rdi], xmm0, 0
+	LONG $0x00380f66; BYTE $0xca               // pshufb    xmm1, xmm2
+	QUAD $0x0002394c153a0f66                   // pextrw    word [rcx + rdi + 2], xmm1, 0
+
+LBB0_887:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_888
+
+LBB0_892:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_893:
+	LONG $0x01c0f641               // test    r8b, 1
+	JE   LBB0_895
+	LONG $0x046f0ff3; BYTE $0x7a   // movdqu    xmm0, oword [rdx + 2*rdi]
+	LONG $0x4c6f0ff3; WORD $0x107a // movdqu    xmm1, oword [rdx + 2*rdi + 16]
+	QUAD $0x00000100956f0f66       // movdqa    xmm2, oword 256[rbp] /* [rip + .LCPI0_17] */
 	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
 	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
 	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x047f0ff3; BYTE $0x79   // movdqu    oword [rcx + 2*rdi], xmm0
+	LONG $0x047f0ff3; BYTE $0x39   // movdqu    oword [rcx + rdi], xmm0
 
-LBB0_983:
+LBB0_895:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
+	JMP  LBB0_896
 
-LBB0_984:
-	LONG $0xb204b70f         // movzx    eax, word [rdx + 4*rsi]
-	LONG $0x71048966         // mov    word [rcx + 2*rsi], ax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_984
-	JMP  LBB0_1526
-
-LBB0_985:
+LBB0_900:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_986:
+LBB0_901:
 	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_988
-	LONG $0x046f0ff3; BYTE $0xba   // movdqu    xmm0, oword [rdx + 4*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10ba // movdqu    xmm1, oword [rdx + 4*rdi + 16]
-	QUAD $0x000000b0956f0f66       // movdqa    xmm2, oword 176[rbp] /* [rip + .LCPI0_12] */
+	JE   LBB0_903
+	LONG $0x046f0ff3; BYTE $0x7a   // movdqu    xmm0, oword [rdx + 2*rdi]
+	LONG $0x4c6f0ff3; WORD $0x107a // movdqu    xmm1, oword [rdx + 2*rdi + 16]
+	QUAD $0x00000100956f0f66       // movdqa    xmm2, oword 256[rbp] /* [rip + .LCPI0_17] */
 	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
 	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
 	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x047f0ff3; BYTE $0x79   // movdqu    oword [rcx + 2*rdi], xmm0
+	LONG $0x047f0ff3; BYTE $0x39   // movdqu    oword [rcx + rdi], xmm0
 
-LBB0_988:
+LBB0_903:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
+	JMP  LBB0_904
 
-LBB0_989:
-	LONG $0xb204b70f         // movzx    eax, word [rdx + 4*rsi]
-	LONG $0x71048966         // mov    word [rcx + 2*rsi], ax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_989
-	JMP  LBB0_1526
-
-LBB0_990:
+LBB0_908:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_991:
+LBB0_909:
+	LONG $0x01c0f641                           // test    r8b, 1
+	JE   LBB0_911
+	LONG $0x046f0ff3; BYTE $0xfa               // movdqu    xmm0, oword [rdx + 8*rdi]
+	LONG $0x4c6f0ff3; WORD $0x10fa             // movdqu    xmm1, oword [rdx + 8*rdi + 16]
+	LONG $0x556f0f66; BYTE $0x40               // movdqa    xmm2, oword 64[rbp] /* [rip + .LCPI0_5] */
+	LONG $0x00380f66; BYTE $0xc2               // pshufb    xmm0, xmm2
+	LONG $0x153a0f66; WORD $0x3904; BYTE $0x00 // pextrw    word [rcx + rdi], xmm0, 0
+	LONG $0x00380f66; BYTE $0xca               // pshufb    xmm1, xmm2
+	QUAD $0x0002394c153a0f66                   // pextrw    word [rcx + rdi + 2], xmm1, 0
+
+LBB0_911:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_912
+
+LBB0_916:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_917:
 	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_993
+	JE   LBB0_919
+	LONG $0x046f0ff3; BYTE $0xba   // movdqu    xmm0, oword [rdx + 4*rdi]
+	LONG $0x4c6f0ff3; WORD $0x10ba // movdqu    xmm1, oword [rdx + 4*rdi + 16]
+	QUAD $0x000000c0956f0f66       // movdqa    xmm2, oword 192[rbp] /* [rip + .LCPI0_13] */
+	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
+	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
+	LONG $0x047e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm0
+	LONG $0x4c7e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm1
+
+LBB0_919:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_920
+
+LBB0_807:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_808:
+	LONG $0x01c0f641               // test    r8b, 1
+	JE   LBB0_810
 	LONG $0x04100f66; BYTE $0xfa   // movupd    xmm0, oword [rdx + 8*rdi]
 	LONG $0x4c100f66; WORD $0x10fa // movupd    xmm1, oword [rdx + 8*rdi + 16]
 	LONG $0xc0e60f66               // cvttpd2dq    xmm0, xmm0
@@ -6936,24 +5527,24 @@ LBB0_991:
 	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
 	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
 
-LBB0_993:
+LBB0_810:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_994:
+LBB0_811:
 	LONG $0x042c0ff2; BYTE $0xf2 // cvttsd2si    eax, qword [rdx + 8*rsi]
 	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_994
-	JMP  LBB0_1526
+	JNE  LBB0_811
+	JMP  LBB0_992
 
-LBB0_995:
+LBB0_812:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_996:
+LBB0_813:
 	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_998
+	JE   LBB0_815
 	LONG $0x04100f66; BYTE $0xfa   // movupd    xmm0, oword [rdx + 8*rdi]
 	LONG $0x4c100f66; WORD $0x10fa // movupd    xmm1, oword [rdx + 8*rdi + 16]
 	LONG $0xc0e60f66               // cvttpd2dq    xmm0, xmm0
@@ -6963,132 +5554,24 @@ LBB0_996:
 	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
 	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
 
-LBB0_998:
+LBB0_815:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_999:
+LBB0_816:
 	LONG $0x042c0ff2; BYTE $0xf2 // cvttsd2si    eax, qword [rdx + 8*rsi]
 	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_999
-	JMP  LBB0_1526
+	JNE  LBB0_816
+	JMP  LBB0_992
 
-LBB0_1000:
+LBB0_817:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_1001:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1003
-	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
-	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
-
-LBB0_1003:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_1004:
-	LONG $0xf204b70f         // movzx    eax, word [rdx + 8*rsi]
-	LONG $0x71048966         // mov    word [rcx + 2*rsi], ax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1004
-	JMP  LBB0_1526
-
-LBB0_1005:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1006:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1008
-	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
-	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
-
-LBB0_1008:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_1009:
-	LONG $0xf204b70f         // movzx    eax, word [rdx + 8*rsi]
-	LONG $0x71048966         // mov    word [rcx + 2*rsi], ax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1009
-	JMP  LBB0_1526
-
-LBB0_1010:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1011:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1013
-	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
-	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
-
-LBB0_1013:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_1014:
-	LONG $0xf204b70f         // movzx    eax, word [rdx + 8*rsi]
-	LONG $0x71048966         // mov    word [rcx + 2*rsi], ax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1014
-	JMP  LBB0_1526
-
-LBB0_1015:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1016:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1018
-	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc0700ff2; BYTE $0xe8   // pshuflw    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc9700ff2; BYTE $0xe8   // pshuflw    xmm1, xmm1, 232
-	LONG $0x047e0f66; BYTE $0x79   // movd    dword [rcx + 2*rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0479 // movd    dword [rcx + 2*rdi + 4], xmm1
-
-LBB0_1018:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_1019:
-	LONG $0xf204b70f         // movzx    eax, word [rdx + 8*rsi]
-	LONG $0x71048966         // mov    word [rcx + 2*rsi], ax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1019
-	JMP  LBB0_1526
-
-LBB0_1020:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1021:
+LBB0_818:
 	LONG $0x01c0f641             // test    r8b, 1
-	JE   LBB0_1023
+	JE   LBB0_820
 	LONG $0xba04100f             // movups    xmm0, oword [rdx + 4*rdi]
 	LONG $0xba4c100f; BYTE $0x10 // movups    xmm1, oword [rdx + 4*rdi + 16]
 	LONG $0xc05b0ff3             // cvttps2dq    xmm0, xmm0
@@ -7096,24 +5579,24 @@ LBB0_1021:
 	LONG $0x2b380f66; BYTE $0xc1 // packusdw    xmm0, xmm1
 	LONG $0x047f0ff3; BYTE $0x79 // movdqu    oword [rcx + 2*rdi], xmm0
 
-LBB0_1023:
+LBB0_820:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_1024:
+LBB0_821:
 	LONG $0x042c0ff3; BYTE $0xb2 // cvttss2si    eax, dword [rdx + 4*rsi]
 	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1024
-	JMP  LBB0_1526
+	JNE  LBB0_821
+	JMP  LBB0_992
 
-LBB0_1025:
+LBB0_822:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_1026:
+LBB0_823:
 	LONG $0x01c0f641             // test    r8b, 1
-	JE   LBB0_1028
+	JE   LBB0_825
 	LONG $0xba04100f             // movups    xmm0, oword [rdx + 4*rdi]
 	LONG $0xba4c100f; BYTE $0x10 // movups    xmm1, oword [rdx + 4*rdi + 16]
 	LONG $0xc05b0ff3             // cvttps2dq    xmm0, xmm0
@@ -7121,76 +5604,50 @@ LBB0_1026:
 	LONG $0xc16b0f66             // packssdw    xmm0, xmm1
 	LONG $0x047f0ff3; BYTE $0x79 // movdqu    oword [rcx + 2*rdi], xmm0
 
-LBB0_1028:
+LBB0_825:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_1029:
+LBB0_826:
 	LONG $0x042c0ff3; BYTE $0xb2 // cvttss2si    eax, dword [rdx + 4*rsi]
 	LONG $0x71048966             // mov    word [rcx + 2*rsi], ax
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1029
-	JMP  LBB0_1526
+	JNE  LBB0_826
+	JMP  LBB0_992
 
-LBB0_1030:
+LBB0_827:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_1031:
+LBB0_828:
 	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1033
-	LONG $0x046f0ff3; BYTE $0xba   // movdqu    xmm0, oword [rdx + 4*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10ba // movdqu    xmm1, oword [rdx + 4*rdi + 16]
-	QUAD $0x000000b0956f0f66       // movdqa    xmm2, oword 176[rbp] /* [rip + .LCPI0_12] */
-	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
-	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
-	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x047f0ff3; BYTE $0x79   // movdqu    oword [rcx + 2*rdi], xmm0
+	JE   LBB0_830
+	LONG $0x04100f66; BYTE $0xfa   // movupd    xmm0, oword [rdx + 8*rdi]
+	LONG $0x4c100f66; WORD $0x10fa // movupd    xmm1, oword [rdx + 8*rdi + 16]
+	LONG $0xc05a0f66               // cvtpd2ps    xmm0, xmm0
+	LONG $0xc95a0f66               // cvtpd2ps    xmm1, xmm1
+	LONG $0xc1140f66               // unpcklpd    xmm0, xmm1
+	LONG $0x04110f66; BYTE $0xb9   // movupd    oword [rcx + 4*rdi], xmm0
 
-LBB0_1033:
+LBB0_830:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_1034:
-	LONG $0xb204b70f         // movzx    eax, word [rdx + 4*rsi]
-	LONG $0x71048966         // mov    word [rcx + 2*rsi], ax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1034
-	JMP  LBB0_1526
+LBB0_831:
+	LONG $0x04100ff2; BYTE $0xf2 // movsd    xmm0, qword [rdx + 8*rsi]
+	LONG $0xc05a0ff2             // cvtsd2ss    xmm0, xmm0
+	LONG $0x04110ff3; BYTE $0xb1 // movss    dword [rcx + 4*rsi], xmm0
+	LONG $0x01c68348             // add    rsi, 1
+	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
+	JNE  LBB0_831
+	JMP  LBB0_992
 
-LBB0_1035:
+LBB0_832:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_1036:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1038
-	LONG $0x046f0ff3; BYTE $0xba   // movdqu    xmm0, oword [rdx + 4*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10ba // movdqu    xmm1, oword [rdx + 4*rdi + 16]
-	QUAD $0x000000b0956f0f66       // movdqa    xmm2, oword 176[rbp] /* [rip + .LCPI0_12] */
-	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
-	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
-	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x047f0ff3; BYTE $0x79   // movdqu    oword [rcx + 2*rdi], xmm0
-
-LBB0_1038:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_1039:
-	LONG $0xb204b70f         // movzx    eax, word [rdx + 4*rsi]
-	LONG $0x71048966         // mov    word [rcx + 2*rsi], ax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1039
-	JMP  LBB0_1526
-
-LBB0_1040:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1041:
+LBB0_833:
 	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1043
+	JE   LBB0_835
 	LONG $0x046f0ff3; BYTE $0xba               // movdqu    xmm0, oword [rdx + 4*rdi]
 	LONG $0x4c6f0ff3; WORD $0x10ba             // movdqu    xmm1, oword [rdx + 4*rdi + 16]
 	QUAD $0x000000d0956f0f66                   // movdqa    xmm2, oword 208[rbp] /* [rip + .LCPI0_14] */
@@ -7210,54 +5667,28 @@ LBB0_1041:
 	LONG $0xb904110f                           // movups    oword [rcx + 4*rdi], xmm0
 	LONG $0xb94c110f; BYTE $0x10               // movups    oword [rcx + 4*rdi + 16], xmm1
 
-LBB0_1043:
+LBB0_835:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_1044:
+LBB0_836:
 	WORD $0x048b; BYTE $0xb2     // mov    eax, dword [rdx + 4*rsi]
 	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
 	LONG $0x2a0f48f3; BYTE $0xc0 // cvtsi2ss    xmm0, rax
 	LONG $0x04110ff3; BYTE $0xb1 // movss    dword [rcx + 4*rsi], xmm0
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1044
-	JMP  LBB0_1526
+	JNE  LBB0_836
+	JMP  LBB0_992
 
-LBB0_1045:
+LBB0_837:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_1046:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1048
-	LONG $0x04100f66; BYTE $0xfa   // movupd    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c100f66; WORD $0x10fa // movupd    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc05a0f66               // cvtpd2ps    xmm0, xmm0
-	LONG $0xc95a0f66               // cvtpd2ps    xmm1, xmm1
-	LONG $0xc1140f66               // unpcklpd    xmm0, xmm1
-	LONG $0x04110f66; BYTE $0xb9   // movupd    oword [rcx + 4*rdi], xmm0
-
-LBB0_1048:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_1049:
-	LONG $0x04100ff2; BYTE $0xf2 // movsd    xmm0, qword [rdx + 8*rsi]
-	LONG $0xc05a0ff2             // cvtsd2ss    xmm0, xmm0
-	LONG $0x04110ff3; BYTE $0xb1 // movss    dword [rcx + 4*rsi], xmm0
-	LONG $0x01c68348             // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1049
-	JMP  LBB0_1526
-
-LBB0_1050:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1051:
+LBB0_838:
 	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1053
+	JE   LBB0_840
 	LONG $0x046f0ff3; BYTE $0xfa               // movdqu    xmm0, oword [rdx + 8*rdi]
-	QUAD $0x000000a09d6f0f66                   // movdqa    xmm3, oword 160[rbp] /* [rip + .LCPI0_11] */
+	LONG $0x5d6f0f66; BYTE $0x50               // movdqa    xmm3, oword 80[rbp] /* [rip + .LCPI0_6] */
 	LONG $0xc86f0f66                           // movdqa    xmm1, xmm0
 	LONG $0xd06f0f66                           // movdqa    xmm2, xmm0
 	LONG $0xe06f0f66                           // movdqa    xmm4, xmm0
@@ -7301,23 +5732,23 @@ LBB0_1051:
 	WORD $0x160f; BYTE $0xd1                   // movlhps    xmm2, xmm1
 	LONG $0xb914110f                           // movups    oword [rcx + 4*rdi], xmm2
 
-LBB0_1053:
+LBB0_840:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JNE  LBB0_1056
-	JMP  LBB0_1526
+	JNE  LBB0_843
+	JMP  LBB0_992
 
-LBB0_1054:
+LBB0_841:
 	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
 	LONG $0x2a0f48f3; BYTE $0xc0 // cvtsi2ss    xmm0, rax
 	LONG $0x04110ff3; BYTE $0xb1 // movss    dword [rcx + 4*rsi], xmm0
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_1056:
+LBB0_843:
 	LONG $0xf2048b48             // mov    rax, qword [rdx + 8*rsi]
 	WORD $0x8548; BYTE $0xc0     // test    rax, rax
-	JNS  LBB0_1054
+	JNS  LBB0_841
 	WORD $0x8948; BYTE $0xc7     // mov    rdi, rax
 	WORD $0xd148; BYTE $0xef     // shr    rdi, 1
 	WORD $0xe083; BYTE $0x01     // and    eax, 1
@@ -7328,15 +5759,15 @@ LBB0_1056:
 	LONG $0x04110ff3; BYTE $0xb1 // movss    dword [rcx + 4*rsi], xmm0
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1056
-	JMP  LBB0_1526
+	JNE  LBB0_843
+	JMP  LBB0_992
 
-LBB0_1058:
+LBB0_845:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_1059:
+LBB0_846:
 	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1061
+	JE   LBB0_848
 	LONG $0x33380f66; WORD $0x7a04             // pmovzxwd    xmm0, qword [rdx + 2*rdi]
 	LONG $0x33380f66; WORD $0x7a4c; BYTE $0x08 // pmovzxwd    xmm1, qword [rdx + 2*rdi + 8]
 	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
@@ -7344,26 +5775,26 @@ LBB0_1059:
 	LONG $0xb904110f                           // movups    oword [rcx + 4*rdi], xmm0
 	LONG $0xb94c110f; BYTE $0x10               // movups    oword [rcx + 4*rdi + 16], xmm1
 
-LBB0_1061:
+LBB0_848:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_1062:
+LBB0_849:
 	LONG $0x7204b70f             // movzx    eax, word [rdx + 2*rsi]
 	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
 	LONG $0xc02a0ff3             // cvtsi2ss    xmm0, eax
 	LONG $0x04110ff3; BYTE $0xb1 // movss    dword [rcx + 4*rsi], xmm0
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1062
-	JMP  LBB0_1526
+	JNE  LBB0_849
+	JMP  LBB0_992
 
-LBB0_1063:
+LBB0_850:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_1064:
+LBB0_851:
 	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1066
+	JE   LBB0_853
 	LONG $0x23380f66; WORD $0x7a04             // pmovsxwd    xmm0, qword [rdx + 2*rdi]
 	LONG $0x23380f66; WORD $0x7a4c; BYTE $0x08 // pmovsxwd    xmm1, qword [rdx + 2*rdi + 8]
 	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
@@ -7371,26 +5802,26 @@ LBB0_1064:
 	LONG $0xb904110f                           // movups    oword [rcx + 4*rdi], xmm0
 	LONG $0xb94c110f; BYTE $0x10               // movups    oword [rcx + 4*rdi + 16], xmm1
 
-LBB0_1066:
+LBB0_853:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_1067:
+LBB0_854:
 	LONG $0x7204bf0f             // movsx    eax, word [rdx + 2*rsi]
 	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
 	LONG $0xc02a0ff3             // cvtsi2ss    xmm0, eax
 	LONG $0x04110ff3; BYTE $0xb1 // movss    dword [rcx + 4*rsi], xmm0
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1067
-	JMP  LBB0_1526
+	JNE  LBB0_854
+	JMP  LBB0_992
 
-LBB0_1068:
+LBB0_855:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_1069:
+LBB0_856:
 	LONG $0x01c0f641             // test    r8b, 1
-	JE   LBB0_1071
+	JE   LBB0_858
 	LONG $0xba04100f             // movups    xmm0, oword [rdx + 4*rdi]
 	LONG $0xba4c100f; BYTE $0x10 // movups    xmm1, oword [rdx + 4*rdi + 16]
 	WORD $0x5b0f; BYTE $0xc0     // cvtdq2ps    xmm0, xmm0
@@ -7398,240 +5829,27 @@ LBB0_1069:
 	LONG $0xb904110f             // movups    oword [rcx + 4*rdi], xmm0
 	LONG $0xb94c110f; BYTE $0x10 // movups    oword [rcx + 4*rdi + 16], xmm1
 
-LBB0_1071:
+LBB0_858:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
+	JE   LBB0_992
 
-LBB0_1072:
+LBB0_859:
 	WORD $0x570f; BYTE $0xc0     // xorps    xmm0, xmm0
 	LONG $0x042a0ff3; BYTE $0xb2 // cvtsi2ss    xmm0, dword [rdx + 4*rsi]
 	LONG $0x04110ff3; BYTE $0xb1 // movss    dword [rcx + 4*rsi], xmm0
 	LONG $0x01c68348             // add    rsi, 1
 	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1072
-	JMP  LBB0_1526
+	JNE  LBB0_859
 
-LBB0_1073:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1074:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1076
-	LONG $0x04100f66; BYTE $0xfa   // movupd    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c100f66; WORD $0x10fa // movupd    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc0e60f66               // cvttpd2dq    xmm0, xmm0
-	LONG $0xc9e60f66               // cvttpd2dq    xmm1, xmm1
-	LONG $0xc1140f66               // unpcklpd    xmm0, xmm1
-	LONG $0x04110f66; BYTE $0xb9   // movupd    oword [rcx + 4*rdi], xmm0
-
-LBB0_1076:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_1077:
-	LONG $0x042c0ff2; BYTE $0xf2 // cvttsd2si    eax, qword [rdx + 8*rsi]
-	WORD $0x0489; BYTE $0xb1     // mov    dword [rcx + 4*rsi], eax
-	LONG $0x01c68348             // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1077
-	JMP  LBB0_1526
-
-LBB0_1078:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1079:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1081
-	LONG $0x33380f66; WORD $0x7a04             // pmovzxwd    xmm0, qword [rdx + 2*rdi]
-	LONG $0x33380f66; WORD $0x7a4c; BYTE $0x08 // pmovzxwd    xmm1, qword [rdx + 2*rdi + 8]
-	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
-
-LBB0_1081:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_1082:
-	LONG $0x7204b70f         // movzx    eax, word [rdx + 2*rsi]
-	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1082
-	JMP  LBB0_1526
-
-LBB0_1083:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1084:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1086
-	LONG $0x23380f66; WORD $0x7a04             // pmovsxwd    xmm0, qword [rdx + 2*rdi]
-	LONG $0x23380f66; WORD $0x7a4c; BYTE $0x08 // pmovsxwd    xmm1, qword [rdx + 2*rdi + 8]
-	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
-
-LBB0_1086:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_1087:
-	LONG $0x7204bf0f         // movsx    eax, word [rdx + 2*rsi]
-	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1087
-	JMP  LBB0_1526
-
-LBB0_1088:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1089:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1091
-	LONG $0x046f0ff3; BYTE $0xfa   // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0xc0700f66; BYTE $0xe8   // pshufd    xmm0, xmm0, 232
-	LONG $0xc9700f66; BYTE $0xe8   // pshufd    xmm1, xmm1, 232
-	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x047f0ff3; BYTE $0xb9   // movdqu    oword [rcx + 4*rdi], xmm0
-
-LBB0_1091:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_1092:
-	WORD $0x048b; BYTE $0xf2 // mov    eax, dword [rdx + 8*rsi]
-	WORD $0x0489; BYTE $0xb1 // mov    dword [rcx + 4*rsi], eax
-	LONG $0x01c68348         // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1 // cmp    r9, rsi
-	JNE  LBB0_1092
-	JMP  LBB0_1526
-
-LBB0_1093:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1094:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1096
-	LONG $0xba04100f               // movups    xmm0, oword [rdx + 4*rdi]
-	LONG $0xba4c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rdi + 16]
-	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
-	LONG $0xc95b0ff3               // cvttps2dq    xmm1, xmm1
-	LONG $0x04110f66; BYTE $0xb9   // movupd    oword [rcx + 4*rdi], xmm0
-	LONG $0x4c110f66; WORD $0x10b9 // movupd    oword [rcx + 4*rdi + 16], xmm1
-
-LBB0_1096:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-
-LBB0_1097:
-	LONG $0x042c0ff3; BYTE $0xb2 // cvttss2si    eax, dword [rdx + 4*rsi]
-	WORD $0x0489; BYTE $0xb1     // mov    dword [rcx + 4*rsi], eax
-	LONG $0x01c68348             // add    rsi, 1
-	WORD $0x3949; BYTE $0xf1     // cmp    r9, rsi
-	JNE  LBB0_1097
-
-LBB0_1526:
+LBB0_992:
 	RET
 
-LBB0_1098:
+LBB0_924:
 	LONG $0xfce78348         // and    rdi, -4
 	WORD $0xf748; BYTE $0xdf // neg    rdi
 	WORD $0xc031             // xor    eax, eax
 
-LBB0_1099:
-	LONG $0x8204100f               // movups    xmm0, oword [rdx + 4*rax]
-	LONG $0x824c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rax + 16]
-	LONG $0x8104110f               // movups    oword [rcx + 4*rax], xmm0
-	LONG $0x814c110f; BYTE $0x10   // movups    oword [rcx + 4*rax + 16], xmm1
-	LONG $0x8244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 4*rax + 32]
-	LONG $0x824c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 4*rax + 48]
-	LONG $0x8144110f; BYTE $0x20   // movups    oword [rcx + 4*rax + 32], xmm0
-	LONG $0x814c110f; BYTE $0x30   // movups    oword [rcx + 4*rax + 48], xmm1
-	LONG $0x8244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 4*rax + 64]
-	LONG $0x824c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 4*rax + 80]
-	LONG $0x8144110f; BYTE $0x40   // movups    oword [rcx + 4*rax + 64], xmm0
-	LONG $0x814c110f; BYTE $0x50   // movups    oword [rcx + 4*rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x6082 // movupd    xmm0, oword [rdx + 4*rax + 96]
-	LONG $0x4c100f66; WORD $0x7082 // movupd    xmm1, oword [rdx + 4*rax + 112]
-	LONG $0x44110f66; WORD $0x6081 // movupd    oword [rcx + 4*rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x7081 // movupd    oword [rcx + 4*rax + 112], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1099
-
-LBB0_1100:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1103
-	QUAD $0x0000001085048d48 // lea    rax, [4*rax + 16]
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1102:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1102
-
-LBB0_1103:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1104
-
-LBB0_1108:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1109:
-	LONG $0x8204100f               // movups    xmm0, oword [rdx + 4*rax]
-	LONG $0x824c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rax + 16]
-	LONG $0x8104110f               // movups    oword [rcx + 4*rax], xmm0
-	LONG $0x814c110f; BYTE $0x10   // movups    oword [rcx + 4*rax + 16], xmm1
-	LONG $0x8244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 4*rax + 32]
-	LONG $0x824c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 4*rax + 48]
-	LONG $0x8144110f; BYTE $0x20   // movups    oword [rcx + 4*rax + 32], xmm0
-	LONG $0x814c110f; BYTE $0x30   // movups    oword [rcx + 4*rax + 48], xmm1
-	LONG $0x8244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 4*rax + 64]
-	LONG $0x824c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 4*rax + 80]
-	LONG $0x8144110f; BYTE $0x40   // movups    oword [rcx + 4*rax + 64], xmm0
-	LONG $0x814c110f; BYTE $0x50   // movups    oword [rcx + 4*rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x6082 // movupd    xmm0, oword [rdx + 4*rax + 96]
-	LONG $0x4c100f66; WORD $0x7082 // movupd    xmm1, oword [rdx + 4*rax + 112]
-	LONG $0x44110f66; WORD $0x6081 // movupd    oword [rcx + 4*rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x7081 // movupd    oword [rcx + 4*rax + 112], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1109
-
-LBB0_1110:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1113
-	QUAD $0x0000001085048d48 // lea    rax, [4*rax + 16]
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1112:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1112
-
-LBB0_1113:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1114
-
-LBB0_1118:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1119:
+LBB0_925:
 	LONG $0xc204100f               // movups    xmm0, oword [rdx + 8*rax]
 	LONG $0xc24c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 8*rax + 16]
 	LONG $0xc104110f               // movups    oword [rcx + 8*rax], xmm0
@@ -7650,648 +5868,34 @@ LBB0_1119:
 	LONG $0x4c110f66; WORD $0x70c1 // movupd    oword [rcx + 8*rax + 112], xmm1
 	LONG $0x10c08348               // add    rax, 16
 	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1119
+	JNE  LBB0_925
 
-LBB0_1120:
+LBB0_926:
 	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1123
+	JE   LBB0_929
 	QUAD $0x00000010c5048d48 // lea    rax, [8*rax + 16]
 	WORD $0xf749; BYTE $0xd8 // neg    r8
 
-LBB0_1122:
+LBB0_928:
 	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
 	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
 	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
 	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
 	LONG $0x20c08348               // add    rax, 32
 	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1122
+	JNE  LBB0_928
 
-LBB0_1123:
+LBB0_929:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1124
+	JE   LBB0_992
+	JMP  LBB0_930
 
-LBB0_1128:
+LBB0_934:
 	LONG $0xfce78348         // and    rdi, -4
 	WORD $0xf748; BYTE $0xdf // neg    rdi
 	WORD $0xc031             // xor    eax, eax
 
-LBB0_1129:
-	LONG $0x0204100f               // movups    xmm0, oword [rdx + rax]
-	LONG $0x024c100f; BYTE $0x10   // movups    xmm1, oword [rdx + rax + 16]
-	LONG $0x0104110f               // movups    oword [rcx + rax], xmm0
-	LONG $0x014c110f; BYTE $0x10   // movups    oword [rcx + rax + 16], xmm1
-	LONG $0x0244100f; BYTE $0x20   // movups    xmm0, oword [rdx + rax + 32]
-	LONG $0x024c100f; BYTE $0x30   // movups    xmm1, oword [rdx + rax + 48]
-	LONG $0x0144110f; BYTE $0x20   // movups    oword [rcx + rax + 32], xmm0
-	LONG $0x014c110f; BYTE $0x30   // movups    oword [rcx + rax + 48], xmm1
-	LONG $0x0244100f; BYTE $0x40   // movups    xmm0, oword [rdx + rax + 64]
-	LONG $0x024c100f; BYTE $0x50   // movups    xmm1, oword [rdx + rax + 80]
-	LONG $0x0144110f; BYTE $0x40   // movups    oword [rcx + rax + 64], xmm0
-	LONG $0x014c110f; BYTE $0x50   // movups    oword [rcx + rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x6002 // movupd    xmm0, oword [rdx + rax + 96]
-	LONG $0x4c100f66; WORD $0x7002 // movupd    xmm1, oword [rdx + rax + 112]
-	LONG $0x44110f66; WORD $0x6001 // movupd    oword [rcx + rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x7001 // movupd    oword [rcx + rax + 112], xmm1
-	LONG $0x80e88348               // sub    rax, -128
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1129
-
-LBB0_1130:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1133
-	LONG $0x10c08348         // add    rax, 16
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1132:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1132
-
-LBB0_1133:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1134
-
-LBB0_1138:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1139:
-	LONG $0x0204100f               // movups    xmm0, oword [rdx + rax]
-	LONG $0x024c100f; BYTE $0x10   // movups    xmm1, oword [rdx + rax + 16]
-	LONG $0x0104110f               // movups    oword [rcx + rax], xmm0
-	LONG $0x014c110f; BYTE $0x10   // movups    oword [rcx + rax + 16], xmm1
-	LONG $0x0244100f; BYTE $0x20   // movups    xmm0, oword [rdx + rax + 32]
-	LONG $0x024c100f; BYTE $0x30   // movups    xmm1, oword [rdx + rax + 48]
-	LONG $0x0144110f; BYTE $0x20   // movups    oword [rcx + rax + 32], xmm0
-	LONG $0x014c110f; BYTE $0x30   // movups    oword [rcx + rax + 48], xmm1
-	LONG $0x0244100f; BYTE $0x40   // movups    xmm0, oword [rdx + rax + 64]
-	LONG $0x024c100f; BYTE $0x50   // movups    xmm1, oword [rdx + rax + 80]
-	LONG $0x0144110f; BYTE $0x40   // movups    oword [rcx + rax + 64], xmm0
-	LONG $0x014c110f; BYTE $0x50   // movups    oword [rcx + rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x6002 // movupd    xmm0, oword [rdx + rax + 96]
-	LONG $0x4c100f66; WORD $0x7002 // movupd    xmm1, oword [rdx + rax + 112]
-	LONG $0x44110f66; WORD $0x6001 // movupd    oword [rcx + rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x7001 // movupd    oword [rcx + rax + 112], xmm1
-	LONG $0x80e88348               // sub    rax, -128
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1139
-
-LBB0_1140:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1143
-	LONG $0x10c08348         // add    rax, 16
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1142:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1142
-
-LBB0_1143:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1144
-
-LBB0_1148:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1149:
-	LONG $0x22380f66; WORD $0x0204             // pmovsxbq    xmm0, word [rdx + rax]
-	LONG $0x22380f66; WORD $0x024c; BYTE $0x02 // pmovsxbq    xmm1, word [rdx + rax + 2]
-	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10c1             // movdqu    oword [rcx + 8*rax + 16], xmm1
-	LONG $0x22380f66; WORD $0x0244; BYTE $0x04 // pmovsxbq    xmm0, word [rdx + rax + 4]
-	LONG $0x22380f66; WORD $0x024c; BYTE $0x06 // pmovsxbq    xmm1, word [rdx + rax + 6]
-	LONG $0x447f0ff3; WORD $0x20c1             // movdqu    oword [rcx + 8*rax + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30c1             // movdqu    oword [rcx + 8*rax + 48], xmm1
-	LONG $0x22380f66; WORD $0x0244; BYTE $0x08 // pmovsxbq    xmm0, word [rdx + rax + 8]
-	LONG $0x22380f66; WORD $0x024c; BYTE $0x0a // pmovsxbq    xmm1, word [rdx + rax + 10]
-	LONG $0x447f0ff3; WORD $0x40c1             // movdqu    oword [rcx + 8*rax + 64], xmm0
-	LONG $0x4c7f0ff3; WORD $0x50c1             // movdqu    oword [rcx + 8*rax + 80], xmm1
-	LONG $0x22380f66; WORD $0x0244; BYTE $0x0c // pmovsxbq    xmm0, word [rdx + rax + 12]
-	LONG $0x22380f66; WORD $0x024c; BYTE $0x0e // pmovsxbq    xmm1, word [rdx + rax + 14]
-	LONG $0x447f0ff3; WORD $0x60c1             // movdqu    oword [rcx + 8*rax + 96], xmm0
-	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
-	LONG $0x10c08348                           // add    rax, 16
-	LONG $0x04c78348                           // add    rdi, 4
-	JNE  LBB0_1149
-
-LBB0_1150:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1153
-	LONG $0xc13c8d48         // lea    rdi, [rcx + 8*rax]
-	LONG $0x10c78348         // add    rdi, 16
-	LONG $0x10148d4c         // lea    r10, [rax + rdx]
-	LONG $0x02c28349         // add    r10, 2
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1152:
-	QUAD $0xfe824422380f4166                   // pmovsxbq    xmm0, word [r10 + 4*rax - 2]
-	LONG $0x380f4166; WORD $0x0c22; BYTE $0x82 // pmovsxbq    xmm1, word [r10 + 4*rax]
-	LONG $0x477f0ff3; BYTE $0xf0               // movdqu    oword [rdi - 16], xmm0
-	LONG $0x0f7f0ff3                           // movdqu    oword [rdi], xmm1
-	LONG $0x20c78348                           // add    rdi, 32
-	LONG $0x01c08348                           // add    rax, 1
-	WORD $0x3949; BYTE $0xc0                   // cmp    r8, rax
-	JNE  LBB0_1152
-
-LBB0_1153:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1154
-
-LBB0_1158:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1159:
-	LONG $0xc204100f               // movups    xmm0, oword [rdx + 8*rax]
-	LONG $0xc24c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 8*rax + 16]
-	LONG $0xc104110f               // movups    oword [rcx + 8*rax], xmm0
-	LONG $0xc14c110f; BYTE $0x10   // movups    oword [rcx + 8*rax + 16], xmm1
-	LONG $0xc244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 8*rax + 32]
-	LONG $0xc24c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 8*rax + 48]
-	LONG $0xc144110f; BYTE $0x20   // movups    oword [rcx + 8*rax + 32], xmm0
-	LONG $0xc14c110f; BYTE $0x30   // movups    oword [rcx + 8*rax + 48], xmm1
-	LONG $0xc244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 8*rax + 64]
-	LONG $0xc24c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 8*rax + 80]
-	LONG $0xc144110f; BYTE $0x40   // movups    oword [rcx + 8*rax + 64], xmm0
-	LONG $0xc14c110f; BYTE $0x50   // movups    oword [rcx + 8*rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x60c2 // movupd    xmm0, oword [rdx + 8*rax + 96]
-	LONG $0x4c100f66; WORD $0x70c2 // movupd    xmm1, oword [rdx + 8*rax + 112]
-	LONG $0x44110f66; WORD $0x60c1 // movupd    oword [rcx + 8*rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x70c1 // movupd    oword [rcx + 8*rax + 112], xmm1
-	LONG $0x10c08348               // add    rax, 16
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1159
-
-LBB0_1160:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1163
-	QUAD $0x00000010c5048d48 // lea    rax, [8*rax + 16]
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1162:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1162
-
-LBB0_1163:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1164
-
-LBB0_1168:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1169:
-	LONG $0xc204100f               // movups    xmm0, oword [rdx + 8*rax]
-	LONG $0xc24c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 8*rax + 16]
-	LONG $0xc104110f               // movups    oword [rcx + 8*rax], xmm0
-	LONG $0xc14c110f; BYTE $0x10   // movups    oword [rcx + 8*rax + 16], xmm1
-	LONG $0xc244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 8*rax + 32]
-	LONG $0xc24c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 8*rax + 48]
-	LONG $0xc144110f; BYTE $0x20   // movups    oword [rcx + 8*rax + 32], xmm0
-	LONG $0xc14c110f; BYTE $0x30   // movups    oword [rcx + 8*rax + 48], xmm1
-	LONG $0xc244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 8*rax + 64]
-	LONG $0xc24c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 8*rax + 80]
-	LONG $0xc144110f; BYTE $0x40   // movups    oword [rcx + 8*rax + 64], xmm0
-	LONG $0xc14c110f; BYTE $0x50   // movups    oword [rcx + 8*rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x60c2 // movupd    xmm0, oword [rdx + 8*rax + 96]
-	LONG $0x4c100f66; WORD $0x70c2 // movupd    xmm1, oword [rdx + 8*rax + 112]
-	LONG $0x44110f66; WORD $0x60c1 // movupd    oword [rcx + 8*rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x70c1 // movupd    oword [rcx + 8*rax + 112], xmm1
-	LONG $0x10c08348               // add    rax, 16
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1169
-
-LBB0_1170:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1173
-	QUAD $0x00000010c5048d48 // lea    rax, [8*rax + 16]
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1172:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1172
-
-LBB0_1173:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1174
-
-LBB0_1178:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1179:
-	LONG $0x32380f66; WORD $0x0204             // pmovzxbq    xmm0, word [rdx + rax]
-	LONG $0x32380f66; WORD $0x024c; BYTE $0x02 // pmovzxbq    xmm1, word [rdx + rax + 2]
-	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10c1             // movdqu    oword [rcx + 8*rax + 16], xmm1
-	LONG $0x32380f66; WORD $0x0244; BYTE $0x04 // pmovzxbq    xmm0, word [rdx + rax + 4]
-	LONG $0x32380f66; WORD $0x024c; BYTE $0x06 // pmovzxbq    xmm1, word [rdx + rax + 6]
-	LONG $0x447f0ff3; WORD $0x20c1             // movdqu    oword [rcx + 8*rax + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30c1             // movdqu    oword [rcx + 8*rax + 48], xmm1
-	LONG $0x32380f66; WORD $0x0244; BYTE $0x08 // pmovzxbq    xmm0, word [rdx + rax + 8]
-	LONG $0x32380f66; WORD $0x024c; BYTE $0x0a // pmovzxbq    xmm1, word [rdx + rax + 10]
-	LONG $0x447f0ff3; WORD $0x40c1             // movdqu    oword [rcx + 8*rax + 64], xmm0
-	LONG $0x4c7f0ff3; WORD $0x50c1             // movdqu    oword [rcx + 8*rax + 80], xmm1
-	LONG $0x32380f66; WORD $0x0244; BYTE $0x0c // pmovzxbq    xmm0, word [rdx + rax + 12]
-	LONG $0x32380f66; WORD $0x024c; BYTE $0x0e // pmovzxbq    xmm1, word [rdx + rax + 14]
-	LONG $0x447f0ff3; WORD $0x60c1             // movdqu    oword [rcx + 8*rax + 96], xmm0
-	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
-	LONG $0x10c08348                           // add    rax, 16
-	LONG $0x04c78348                           // add    rdi, 4
-	JNE  LBB0_1179
-
-LBB0_1180:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1183
-	LONG $0xc13c8d48         // lea    rdi, [rcx + 8*rax]
-	LONG $0x10c78348         // add    rdi, 16
-	LONG $0x10148d4c         // lea    r10, [rax + rdx]
-	LONG $0x02c28349         // add    r10, 2
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1182:
-	QUAD $0xfe824432380f4166                   // pmovzxbq    xmm0, word [r10 + 4*rax - 2]
-	LONG $0x380f4166; WORD $0x0c32; BYTE $0x82 // pmovzxbq    xmm1, word [r10 + 4*rax]
-	LONG $0x477f0ff3; BYTE $0xf0               // movdqu    oword [rdi - 16], xmm0
-	LONG $0x0f7f0ff3                           // movdqu    oword [rdi], xmm1
-	LONG $0x20c78348                           // add    rdi, 32
-	LONG $0x01c08348                           // add    rax, 1
-	WORD $0x3949; BYTE $0xc0                   // cmp    r8, rax
-	JNE  LBB0_1182
-
-LBB0_1183:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1184
-
-LBB0_1188:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1189:
-	LONG $0x4204100f               // movups    xmm0, oword [rdx + 2*rax]
-	LONG $0x424c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 2*rax + 16]
-	LONG $0x4104110f               // movups    oword [rcx + 2*rax], xmm0
-	LONG $0x414c110f; BYTE $0x10   // movups    oword [rcx + 2*rax + 16], xmm1
-	LONG $0x4244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 2*rax + 32]
-	LONG $0x424c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 2*rax + 48]
-	LONG $0x4144110f; BYTE $0x20   // movups    oword [rcx + 2*rax + 32], xmm0
-	LONG $0x414c110f; BYTE $0x30   // movups    oword [rcx + 2*rax + 48], xmm1
-	LONG $0x4244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 2*rax + 64]
-	LONG $0x424c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 2*rax + 80]
-	LONG $0x4144110f; BYTE $0x40   // movups    oword [rcx + 2*rax + 64], xmm0
-	LONG $0x414c110f; BYTE $0x50   // movups    oword [rcx + 2*rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x6042 // movupd    xmm0, oword [rdx + 2*rax + 96]
-	LONG $0x4c100f66; WORD $0x7042 // movupd    xmm1, oword [rdx + 2*rax + 112]
-	LONG $0x44110f66; WORD $0x6041 // movupd    oword [rcx + 2*rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x7041 // movupd    oword [rcx + 2*rax + 112], xmm1
-	LONG $0x40c08348               // add    rax, 64
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1189
-
-LBB0_1190:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1193
-	WORD $0x0148; BYTE $0xc0 // add    rax, rax
-	LONG $0x10c08348         // add    rax, 16
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1192:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1192
-
-LBB0_1193:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1194
-
-LBB0_1198:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1199:
-	LONG $0x4204100f               // movups    xmm0, oword [rdx + 2*rax]
-	LONG $0x424c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 2*rax + 16]
-	LONG $0x4104110f               // movups    oword [rcx + 2*rax], xmm0
-	LONG $0x414c110f; BYTE $0x10   // movups    oword [rcx + 2*rax + 16], xmm1
-	LONG $0x4244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 2*rax + 32]
-	LONG $0x424c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 2*rax + 48]
-	LONG $0x4144110f; BYTE $0x20   // movups    oword [rcx + 2*rax + 32], xmm0
-	LONG $0x414c110f; BYTE $0x30   // movups    oword [rcx + 2*rax + 48], xmm1
-	LONG $0x4244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 2*rax + 64]
-	LONG $0x424c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 2*rax + 80]
-	LONG $0x4144110f; BYTE $0x40   // movups    oword [rcx + 2*rax + 64], xmm0
-	LONG $0x414c110f; BYTE $0x50   // movups    oword [rcx + 2*rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x6042 // movupd    xmm0, oword [rdx + 2*rax + 96]
-	LONG $0x4c100f66; WORD $0x7042 // movupd    xmm1, oword [rdx + 2*rax + 112]
-	LONG $0x44110f66; WORD $0x6041 // movupd    oword [rcx + 2*rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x7041 // movupd    oword [rcx + 2*rax + 112], xmm1
-	LONG $0x40c08348               // add    rax, 64
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1199
-
-LBB0_1200:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1203
-	WORD $0x0148; BYTE $0xc0 // add    rax, rax
-	LONG $0x10c08348         // add    rax, 16
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1202:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1202
-
-LBB0_1203:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1204
-
-LBB0_1208:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1209:
-	LONG $0x4204100f               // movups    xmm0, oword [rdx + 2*rax]
-	LONG $0x424c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 2*rax + 16]
-	LONG $0x4104110f               // movups    oword [rcx + 2*rax], xmm0
-	LONG $0x414c110f; BYTE $0x10   // movups    oword [rcx + 2*rax + 16], xmm1
-	LONG $0x4244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 2*rax + 32]
-	LONG $0x424c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 2*rax + 48]
-	LONG $0x4144110f; BYTE $0x20   // movups    oword [rcx + 2*rax + 32], xmm0
-	LONG $0x414c110f; BYTE $0x30   // movups    oword [rcx + 2*rax + 48], xmm1
-	LONG $0x4244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 2*rax + 64]
-	LONG $0x424c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 2*rax + 80]
-	LONG $0x4144110f; BYTE $0x40   // movups    oword [rcx + 2*rax + 64], xmm0
-	LONG $0x414c110f; BYTE $0x50   // movups    oword [rcx + 2*rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x6042 // movupd    xmm0, oword [rdx + 2*rax + 96]
-	LONG $0x4c100f66; WORD $0x7042 // movupd    xmm1, oword [rdx + 2*rax + 112]
-	LONG $0x44110f66; WORD $0x6041 // movupd    oword [rcx + 2*rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x7041 // movupd    oword [rcx + 2*rax + 112], xmm1
-	LONG $0x40c08348               // add    rax, 64
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1209
-
-LBB0_1210:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1213
-	WORD $0x0148; BYTE $0xc0 // add    rax, rax
-	LONG $0x10c08348         // add    rax, 16
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1212:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1212
-
-LBB0_1213:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1214
-
-LBB0_1218:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1219:
-	LONG $0x4204100f               // movups    xmm0, oword [rdx + 2*rax]
-	LONG $0x424c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 2*rax + 16]
-	LONG $0x4104110f               // movups    oword [rcx + 2*rax], xmm0
-	LONG $0x414c110f; BYTE $0x10   // movups    oword [rcx + 2*rax + 16], xmm1
-	LONG $0x4244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 2*rax + 32]
-	LONG $0x424c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 2*rax + 48]
-	LONG $0x4144110f; BYTE $0x20   // movups    oword [rcx + 2*rax + 32], xmm0
-	LONG $0x414c110f; BYTE $0x30   // movups    oword [rcx + 2*rax + 48], xmm1
-	LONG $0x4244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 2*rax + 64]
-	LONG $0x424c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 2*rax + 80]
-	LONG $0x4144110f; BYTE $0x40   // movups    oword [rcx + 2*rax + 64], xmm0
-	LONG $0x414c110f; BYTE $0x50   // movups    oword [rcx + 2*rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x6042 // movupd    xmm0, oword [rdx + 2*rax + 96]
-	LONG $0x4c100f66; WORD $0x7042 // movupd    xmm1, oword [rdx + 2*rax + 112]
-	LONG $0x44110f66; WORD $0x6041 // movupd    oword [rcx + 2*rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x7041 // movupd    oword [rcx + 2*rax + 112], xmm1
-	LONG $0x40c08348               // add    rax, 64
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1219
-
-LBB0_1220:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1223
-	WORD $0x0148; BYTE $0xc0 // add    rax, rax
-	LONG $0x10c08348         // add    rax, 16
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1222:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1222
-
-LBB0_1223:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1224
-
-LBB0_1228:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1229:
-	LONG $0x22380f66; WORD $0x0204             // pmovsxbq    xmm0, word [rdx + rax]
-	LONG $0x22380f66; WORD $0x024c; BYTE $0x02 // pmovsxbq    xmm1, word [rdx + rax + 2]
-	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10c1             // movdqu    oword [rcx + 8*rax + 16], xmm1
-	LONG $0x22380f66; WORD $0x0244; BYTE $0x04 // pmovsxbq    xmm0, word [rdx + rax + 4]
-	LONG $0x22380f66; WORD $0x024c; BYTE $0x06 // pmovsxbq    xmm1, word [rdx + rax + 6]
-	LONG $0x447f0ff3; WORD $0x20c1             // movdqu    oword [rcx + 8*rax + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30c1             // movdqu    oword [rcx + 8*rax + 48], xmm1
-	LONG $0x22380f66; WORD $0x0244; BYTE $0x08 // pmovsxbq    xmm0, word [rdx + rax + 8]
-	LONG $0x22380f66; WORD $0x024c; BYTE $0x0a // pmovsxbq    xmm1, word [rdx + rax + 10]
-	LONG $0x447f0ff3; WORD $0x40c1             // movdqu    oword [rcx + 8*rax + 64], xmm0
-	LONG $0x4c7f0ff3; WORD $0x50c1             // movdqu    oword [rcx + 8*rax + 80], xmm1
-	LONG $0x22380f66; WORD $0x0244; BYTE $0x0c // pmovsxbq    xmm0, word [rdx + rax + 12]
-	LONG $0x22380f66; WORD $0x024c; BYTE $0x0e // pmovsxbq    xmm1, word [rdx + rax + 14]
-	LONG $0x447f0ff3; WORD $0x60c1             // movdqu    oword [rcx + 8*rax + 96], xmm0
-	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
-	LONG $0x10c08348                           // add    rax, 16
-	LONG $0x04c78348                           // add    rdi, 4
-	JNE  LBB0_1229
-
-LBB0_1230:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1233
-	LONG $0xc13c8d48         // lea    rdi, [rcx + 8*rax]
-	LONG $0x10c78348         // add    rdi, 16
-	LONG $0x10148d4c         // lea    r10, [rax + rdx]
-	LONG $0x02c28349         // add    r10, 2
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1232:
-	QUAD $0xfe824422380f4166                   // pmovsxbq    xmm0, word [r10 + 4*rax - 2]
-	LONG $0x380f4166; WORD $0x0c22; BYTE $0x82 // pmovsxbq    xmm1, word [r10 + 4*rax]
-	LONG $0x477f0ff3; BYTE $0xf0               // movdqu    oword [rdi - 16], xmm0
-	LONG $0x0f7f0ff3                           // movdqu    oword [rdi], xmm1
-	LONG $0x20c78348                           // add    rdi, 32
-	LONG $0x01c08348                           // add    rax, 1
-	WORD $0x3949; BYTE $0xc0                   // cmp    r8, rax
-	JNE  LBB0_1232
-
-LBB0_1233:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1234
-
-LBB0_1238:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1239:
-	LONG $0xc204100f               // movups    xmm0, oword [rdx + 8*rax]
-	LONG $0xc24c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 8*rax + 16]
-	LONG $0xc104110f               // movups    oword [rcx + 8*rax], xmm0
-	LONG $0xc14c110f; BYTE $0x10   // movups    oword [rcx + 8*rax + 16], xmm1
-	LONG $0xc244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 8*rax + 32]
-	LONG $0xc24c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 8*rax + 48]
-	LONG $0xc144110f; BYTE $0x20   // movups    oword [rcx + 8*rax + 32], xmm0
-	LONG $0xc14c110f; BYTE $0x30   // movups    oword [rcx + 8*rax + 48], xmm1
-	LONG $0xc244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 8*rax + 64]
-	LONG $0xc24c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 8*rax + 80]
-	LONG $0xc144110f; BYTE $0x40   // movups    oword [rcx + 8*rax + 64], xmm0
-	LONG $0xc14c110f; BYTE $0x50   // movups    oword [rcx + 8*rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x60c2 // movupd    xmm0, oword [rdx + 8*rax + 96]
-	LONG $0x4c100f66; WORD $0x70c2 // movupd    xmm1, oword [rdx + 8*rax + 112]
-	LONG $0x44110f66; WORD $0x60c1 // movupd    oword [rcx + 8*rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x70c1 // movupd    oword [rcx + 8*rax + 112], xmm1
-	LONG $0x10c08348               // add    rax, 16
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1239
-
-LBB0_1240:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1243
-	QUAD $0x00000010c5048d48 // lea    rax, [8*rax + 16]
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1242:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1242
-
-LBB0_1243:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1244
-
-LBB0_1248:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1249:
-	LONG $0xc204100f               // movups    xmm0, oword [rdx + 8*rax]
-	LONG $0xc24c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 8*rax + 16]
-	LONG $0xc104110f               // movups    oword [rcx + 8*rax], xmm0
-	LONG $0xc14c110f; BYTE $0x10   // movups    oword [rcx + 8*rax + 16], xmm1
-	LONG $0xc244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 8*rax + 32]
-	LONG $0xc24c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 8*rax + 48]
-	LONG $0xc144110f; BYTE $0x20   // movups    oword [rcx + 8*rax + 32], xmm0
-	LONG $0xc14c110f; BYTE $0x30   // movups    oword [rcx + 8*rax + 48], xmm1
-	LONG $0xc244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 8*rax + 64]
-	LONG $0xc24c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 8*rax + 80]
-	LONG $0xc144110f; BYTE $0x40   // movups    oword [rcx + 8*rax + 64], xmm0
-	LONG $0xc14c110f; BYTE $0x50   // movups    oword [rcx + 8*rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x60c2 // movupd    xmm0, oword [rdx + 8*rax + 96]
-	LONG $0x4c100f66; WORD $0x70c2 // movupd    xmm1, oword [rdx + 8*rax + 112]
-	LONG $0x44110f66; WORD $0x60c1 // movupd    oword [rcx + 8*rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x70c1 // movupd    oword [rcx + 8*rax + 112], xmm1
-	LONG $0x10c08348               // add    rax, 16
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1249
-
-LBB0_1250:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1253
-	QUAD $0x00000010c5048d48 // lea    rax, [8*rax + 16]
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1252:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1252
-
-LBB0_1253:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1254
-
-LBB0_1258:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1259:
+LBB0_935:
 	LONG $0x8204100f               // movups    xmm0, oword [rdx + 4*rax]
 	LONG $0x824c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rax + 16]
 	LONG $0x8104110f               // movups    oword [rcx + 4*rax], xmm0
@@ -8310,463 +5914,34 @@ LBB0_1259:
 	LONG $0x4c110f66; WORD $0x7081 // movupd    oword [rcx + 4*rax + 112], xmm1
 	LONG $0x20c08348               // add    rax, 32
 	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1259
+	JNE  LBB0_935
 
-LBB0_1260:
+LBB0_936:
 	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1263
+	JE   LBB0_939
 	QUAD $0x0000001085048d48 // lea    rax, [4*rax + 16]
 	WORD $0xf749; BYTE $0xd8 // neg    r8
 
-LBB0_1262:
+LBB0_938:
 	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
 	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
 	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
 	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
 	LONG $0x20c08348               // add    rax, 32
 	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1262
+	JNE  LBB0_938
 
-LBB0_1263:
+LBB0_939:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1264
+	JE   LBB0_992
+	JMP  LBB0_940
 
-LBB0_1268:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1269:
-	LONG $0x32380f66; WORD $0x0204             // pmovzxbq    xmm0, word [rdx + rax]
-	LONG $0x32380f66; WORD $0x024c; BYTE $0x02 // pmovzxbq    xmm1, word [rdx + rax + 2]
-	LONG $0x047f0ff3; BYTE $0xc1               // movdqu    oword [rcx + 8*rax], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10c1             // movdqu    oword [rcx + 8*rax + 16], xmm1
-	LONG $0x32380f66; WORD $0x0244; BYTE $0x04 // pmovzxbq    xmm0, word [rdx + rax + 4]
-	LONG $0x32380f66; WORD $0x024c; BYTE $0x06 // pmovzxbq    xmm1, word [rdx + rax + 6]
-	LONG $0x447f0ff3; WORD $0x20c1             // movdqu    oword [rcx + 8*rax + 32], xmm0
-	LONG $0x4c7f0ff3; WORD $0x30c1             // movdqu    oword [rcx + 8*rax + 48], xmm1
-	LONG $0x32380f66; WORD $0x0244; BYTE $0x08 // pmovzxbq    xmm0, word [rdx + rax + 8]
-	LONG $0x32380f66; WORD $0x024c; BYTE $0x0a // pmovzxbq    xmm1, word [rdx + rax + 10]
-	LONG $0x447f0ff3; WORD $0x40c1             // movdqu    oword [rcx + 8*rax + 64], xmm0
-	LONG $0x4c7f0ff3; WORD $0x50c1             // movdqu    oword [rcx + 8*rax + 80], xmm1
-	LONG $0x32380f66; WORD $0x0244; BYTE $0x0c // pmovzxbq    xmm0, word [rdx + rax + 12]
-	LONG $0x32380f66; WORD $0x024c; BYTE $0x0e // pmovzxbq    xmm1, word [rdx + rax + 14]
-	LONG $0x447f0ff3; WORD $0x60c1             // movdqu    oword [rcx + 8*rax + 96], xmm0
-	LONG $0x4c7f0ff3; WORD $0x70c1             // movdqu    oword [rcx + 8*rax + 112], xmm1
-	LONG $0x10c08348                           // add    rax, 16
-	LONG $0x04c78348                           // add    rdi, 4
-	JNE  LBB0_1269
-
-LBB0_1270:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1273
-	LONG $0xc13c8d48         // lea    rdi, [rcx + 8*rax]
-	LONG $0x10c78348         // add    rdi, 16
-	LONG $0x10148d4c         // lea    r10, [rax + rdx]
-	LONG $0x02c28349         // add    r10, 2
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1272:
-	QUAD $0xfe824432380f4166                   // pmovzxbq    xmm0, word [r10 + 4*rax - 2]
-	LONG $0x380f4166; WORD $0x0c32; BYTE $0x82 // pmovzxbq    xmm1, word [r10 + 4*rax]
-	LONG $0x477f0ff3; BYTE $0xf0               // movdqu    oword [rdi - 16], xmm0
-	LONG $0x0f7f0ff3                           // movdqu    oword [rdi], xmm1
-	LONG $0x20c78348                           // add    rdi, 32
-	LONG $0x01c08348                           // add    rax, 1
-	WORD $0x3949; BYTE $0xc0                   // cmp    r8, rax
-	JNE  LBB0_1272
-
-LBB0_1273:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1274
-
-LBB0_1278:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1279:
-	LONG $0x0204100f               // movups    xmm0, oword [rdx + rax]
-	LONG $0x024c100f; BYTE $0x10   // movups    xmm1, oword [rdx + rax + 16]
-	LONG $0x0104110f               // movups    oword [rcx + rax], xmm0
-	LONG $0x014c110f; BYTE $0x10   // movups    oword [rcx + rax + 16], xmm1
-	LONG $0x0244100f; BYTE $0x20   // movups    xmm0, oword [rdx + rax + 32]
-	LONG $0x024c100f; BYTE $0x30   // movups    xmm1, oword [rdx + rax + 48]
-	LONG $0x0144110f; BYTE $0x20   // movups    oword [rcx + rax + 32], xmm0
-	LONG $0x014c110f; BYTE $0x30   // movups    oword [rcx + rax + 48], xmm1
-	LONG $0x0244100f; BYTE $0x40   // movups    xmm0, oword [rdx + rax + 64]
-	LONG $0x024c100f; BYTE $0x50   // movups    xmm1, oword [rdx + rax + 80]
-	LONG $0x0144110f; BYTE $0x40   // movups    oword [rcx + rax + 64], xmm0
-	LONG $0x014c110f; BYTE $0x50   // movups    oword [rcx + rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x6002 // movupd    xmm0, oword [rdx + rax + 96]
-	LONG $0x4c100f66; WORD $0x7002 // movupd    xmm1, oword [rdx + rax + 112]
-	LONG $0x44110f66; WORD $0x6001 // movupd    oword [rcx + rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x7001 // movupd    oword [rcx + rax + 112], xmm1
-	LONG $0x80e88348               // sub    rax, -128
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1279
-
-LBB0_1280:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1283
-	LONG $0x10c08348         // add    rax, 16
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1282:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1282
-
-LBB0_1283:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1284
-
-LBB0_1288:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1289:
-	LONG $0x0204100f               // movups    xmm0, oword [rdx + rax]
-	LONG $0x024c100f; BYTE $0x10   // movups    xmm1, oword [rdx + rax + 16]
-	LONG $0x0104110f               // movups    oword [rcx + rax], xmm0
-	LONG $0x014c110f; BYTE $0x10   // movups    oword [rcx + rax + 16], xmm1
-	LONG $0x0244100f; BYTE $0x20   // movups    xmm0, oword [rdx + rax + 32]
-	LONG $0x024c100f; BYTE $0x30   // movups    xmm1, oword [rdx + rax + 48]
-	LONG $0x0144110f; BYTE $0x20   // movups    oword [rcx + rax + 32], xmm0
-	LONG $0x014c110f; BYTE $0x30   // movups    oword [rcx + rax + 48], xmm1
-	LONG $0x0244100f; BYTE $0x40   // movups    xmm0, oword [rdx + rax + 64]
-	LONG $0x024c100f; BYTE $0x50   // movups    xmm1, oword [rdx + rax + 80]
-	LONG $0x0144110f; BYTE $0x40   // movups    oword [rcx + rax + 64], xmm0
-	LONG $0x014c110f; BYTE $0x50   // movups    oword [rcx + rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x6002 // movupd    xmm0, oword [rdx + rax + 96]
-	LONG $0x4c100f66; WORD $0x7002 // movupd    xmm1, oword [rdx + rax + 112]
-	LONG $0x44110f66; WORD $0x6001 // movupd    oword [rcx + rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x7001 // movupd    oword [rcx + rax + 112], xmm1
-	LONG $0x80e88348               // sub    rax, -128
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1289
-
-LBB0_1290:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1293
-	LONG $0x10c08348         // add    rax, 16
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1292:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1292
-
-LBB0_1293:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1294
-
-LBB0_1298:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1299:
-	LONG $0x8204100f               // movups    xmm0, oword [rdx + 4*rax]
-	LONG $0x824c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rax + 16]
-	LONG $0x8104110f               // movups    oword [rcx + 4*rax], xmm0
-	LONG $0x814c110f; BYTE $0x10   // movups    oword [rcx + 4*rax + 16], xmm1
-	LONG $0x8244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 4*rax + 32]
-	LONG $0x824c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 4*rax + 48]
-	LONG $0x8144110f; BYTE $0x20   // movups    oword [rcx + 4*rax + 32], xmm0
-	LONG $0x814c110f; BYTE $0x30   // movups    oword [rcx + 4*rax + 48], xmm1
-	LONG $0x8244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 4*rax + 64]
-	LONG $0x824c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 4*rax + 80]
-	LONG $0x8144110f; BYTE $0x40   // movups    oword [rcx + 4*rax + 64], xmm0
-	LONG $0x814c110f; BYTE $0x50   // movups    oword [rcx + 4*rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x6082 // movupd    xmm0, oword [rdx + 4*rax + 96]
-	LONG $0x4c100f66; WORD $0x7082 // movupd    xmm1, oword [rdx + 4*rax + 112]
-	LONG $0x44110f66; WORD $0x6081 // movupd    oword [rcx + 4*rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x7081 // movupd    oword [rcx + 4*rax + 112], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1299
-
-LBB0_1300:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1303
-	QUAD $0x0000001085048d48 // lea    rax, [4*rax + 16]
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1302:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1302
-
-LBB0_1303:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1304
-
-LBB0_1308:
-	LONG $0xfce78348         // and    rdi, -4
-	WORD $0xf748; BYTE $0xdf // neg    rdi
-	WORD $0xc031             // xor    eax, eax
-
-LBB0_1309:
-	LONG $0x8204100f               // movups    xmm0, oword [rdx + 4*rax]
-	LONG $0x824c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rax + 16]
-	LONG $0x8104110f               // movups    oword [rcx + 4*rax], xmm0
-	LONG $0x814c110f; BYTE $0x10   // movups    oword [rcx + 4*rax + 16], xmm1
-	LONG $0x8244100f; BYTE $0x20   // movups    xmm0, oword [rdx + 4*rax + 32]
-	LONG $0x824c100f; BYTE $0x30   // movups    xmm1, oword [rdx + 4*rax + 48]
-	LONG $0x8144110f; BYTE $0x20   // movups    oword [rcx + 4*rax + 32], xmm0
-	LONG $0x814c110f; BYTE $0x30   // movups    oword [rcx + 4*rax + 48], xmm1
-	LONG $0x8244100f; BYTE $0x40   // movups    xmm0, oword [rdx + 4*rax + 64]
-	LONG $0x824c100f; BYTE $0x50   // movups    xmm1, oword [rdx + 4*rax + 80]
-	LONG $0x8144110f; BYTE $0x40   // movups    oword [rcx + 4*rax + 64], xmm0
-	LONG $0x814c110f; BYTE $0x50   // movups    oword [rcx + 4*rax + 80], xmm1
-	LONG $0x44100f66; WORD $0x6082 // movupd    xmm0, oword [rdx + 4*rax + 96]
-	LONG $0x4c100f66; WORD $0x7082 // movupd    xmm1, oword [rdx + 4*rax + 112]
-	LONG $0x44110f66; WORD $0x6081 // movupd    oword [rcx + 4*rax + 96], xmm0
-	LONG $0x4c110f66; WORD $0x7081 // movupd    oword [rcx + 4*rax + 112], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	LONG $0x04c78348               // add    rdi, 4
-	JNE  LBB0_1309
-
-LBB0_1310:
-	WORD $0x854d; BYTE $0xc0 // test    r8, r8
-	JE   LBB0_1313
-	QUAD $0x0000001085048d48 // lea    rax, [4*rax + 16]
-	WORD $0xf749; BYTE $0xd8 // neg    r8
-
-LBB0_1312:
-	LONG $0x44100f66; WORD $0xf002 // movupd    xmm0, oword [rdx + rax - 16]
-	LONG $0x0c100f66; BYTE $0x02   // movupd    xmm1, oword [rdx + rax]
-	LONG $0x44110f66; WORD $0xf001 // movupd    oword [rcx + rax - 16], xmm0
-	LONG $0x0c110f66; BYTE $0x01   // movupd    oword [rcx + rax], xmm1
-	LONG $0x20c08348               // add    rax, 32
-	WORD $0xff49; BYTE $0xc0       // inc    r8
-	JNE  LBB0_1312
-
-LBB0_1313:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1314
-
-LBB0_1318:
+LBB0_944:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_1319:
+LBB0_945:
 	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1321
-	LONG $0x046f0ff3; BYTE $0xfa               // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa             // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0x556f0f66; BYTE $0x40               // movdqa    xmm2, oword 64[rbp] /* [rip + .LCPI0_5] */
-	LONG $0x00380f66; BYTE $0xc2               // pshufb    xmm0, xmm2
-	LONG $0x153a0f66; WORD $0x3904; BYTE $0x00 // pextrw    word [rcx + rdi], xmm0, 0
-	LONG $0x00380f66; BYTE $0xca               // pshufb    xmm1, xmm2
-	QUAD $0x0002394c153a0f66                   // pextrw    word [rcx + rdi + 2], xmm1, 0
-
-LBB0_1321:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1322
-
-LBB0_1326:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1327:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1329
-	LONG $0x046f0ff3; BYTE $0x7a   // movdqu    xmm0, oword [rdx + 2*rdi]
-	LONG $0x4c6f0ff3; WORD $0x107a // movdqu    xmm1, oword [rdx + 2*rdi + 16]
-	QUAD $0x00000100956f0f66       // movdqa    xmm2, oword 256[rbp] /* [rip + .LCPI0_17] */
-	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
-	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
-	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x047f0ff3; BYTE $0x39   // movdqu    oword [rcx + rdi], xmm0
-
-LBB0_1329:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1330
-
-LBB0_1334:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1335:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1337
-	LONG $0x046f0ff3; BYTE $0xfa               // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa             // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0x556f0f66; BYTE $0x40               // movdqa    xmm2, oword 64[rbp] /* [rip + .LCPI0_5] */
-	LONG $0x00380f66; BYTE $0xc2               // pshufb    xmm0, xmm2
-	LONG $0x153a0f66; WORD $0x3904; BYTE $0x00 // pextrw    word [rcx + rdi], xmm0, 0
-	LONG $0x00380f66; BYTE $0xca               // pshufb    xmm1, xmm2
-	QUAD $0x0002394c153a0f66                   // pextrw    word [rcx + rdi + 2], xmm1, 0
-
-LBB0_1337:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1338
-
-LBB0_1342:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1343:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1345
-	LONG $0x046f0ff3; BYTE $0xba   // movdqu    xmm0, oword [rdx + 4*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10ba // movdqu    xmm1, oword [rdx + 4*rdi + 16]
-	QUAD $0x000000c0956f0f66       // movdqa    xmm2, oword 192[rbp] /* [rip + .LCPI0_13] */
-	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
-	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
-	LONG $0x047e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm1
-
-LBB0_1345:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1346
-
-LBB0_1350:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1351:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1353
-	LONG $0x20380f66; WORD $0x3a04             // pmovsxbw    xmm0, qword [rdx + rdi]
-	LONG $0x20380f66; WORD $0x3a4c; BYTE $0x08 // pmovsxbw    xmm1, qword [rdx + rdi + 8]
-	LONG $0x047f0ff3; BYTE $0x79               // movdqu    oword [rcx + 2*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x1079             // movdqu    oword [rcx + 2*rdi + 16], xmm1
-
-LBB0_1353:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1354
-
-LBB0_1358:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1359:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1361
-	LONG $0x20380f66; WORD $0x3a04             // pmovsxbw    xmm0, qword [rdx + rdi]
-	LONG $0x20380f66; WORD $0x3a4c; BYTE $0x08 // pmovsxbw    xmm1, qword [rdx + rdi + 8]
-	LONG $0x047f0ff3; BYTE $0x79               // movdqu    oword [rcx + 2*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x1079             // movdqu    oword [rcx + 2*rdi + 16], xmm1
-
-LBB0_1361:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1362
-
-LBB0_1366:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1367:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1369
-	LONG $0x30380f66; WORD $0x3a04             // pmovzxbw    xmm0, qword [rdx + rdi]
-	LONG $0x30380f66; WORD $0x3a4c; BYTE $0x08 // pmovzxbw    xmm1, qword [rdx + rdi + 8]
-	LONG $0x047f0ff3; BYTE $0x79               // movdqu    oword [rcx + 2*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x1079             // movdqu    oword [rcx + 2*rdi + 16], xmm1
-
-LBB0_1369:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1370
-
-LBB0_1374:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1375:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1377
-	LONG $0x30380f66; WORD $0x3a04             // pmovzxbw    xmm0, qword [rdx + rdi]
-	LONG $0x30380f66; WORD $0x3a4c; BYTE $0x08 // pmovzxbw    xmm1, qword [rdx + rdi + 8]
-	LONG $0x047f0ff3; BYTE $0x79               // movdqu    oword [rcx + 2*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x1079             // movdqu    oword [rcx + 2*rdi + 16], xmm1
-
-LBB0_1377:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1378
-
-LBB0_1382:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1383:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1385
-	LONG $0x21380f66; WORD $0x3a04             // pmovsxbd    xmm0, dword [rdx + rdi]
-	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x04 // pmovsxbd    xmm1, dword [rdx + rdi + 4]
-	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
-	WORD $0x5b0f; BYTE $0xc9                   // cvtdq2ps    xmm1, xmm1
-	LONG $0xb904110f                           // movups    oword [rcx + 4*rdi], xmm0
-	LONG $0xb94c110f; BYTE $0x10               // movups    oword [rcx + 4*rdi + 16], xmm1
-
-LBB0_1385:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1386
-
-LBB0_1390:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1391:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1393
-	LONG $0x31380f66; WORD $0x3a04             // pmovzxbd    xmm0, dword [rdx + rdi]
-	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x04 // pmovzxbd    xmm1, dword [rdx + rdi + 4]
-	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
-	WORD $0x5b0f; BYTE $0xc9                   // cvtdq2ps    xmm1, xmm1
-	LONG $0xb904110f                           // movups    oword [rcx + 4*rdi], xmm0
-	LONG $0xb94c110f; BYTE $0x10               // movups    oword [rcx + 4*rdi + 16], xmm1
-
-LBB0_1393:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1394
-
-LBB0_1398:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1399:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1401
-	LONG $0x046f0ff3; BYTE $0xba   // movdqu    xmm0, oword [rdx + 4*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10ba // movdqu    xmm1, oword [rdx + 4*rdi + 16]
-	QUAD $0x000000c0956f0f66       // movdqa    xmm2, oword 192[rbp] /* [rip + .LCPI0_13] */
-	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
-	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
-	LONG $0x047e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm1
-
-LBB0_1401:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1402
-
-LBB0_1406:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1407:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1409
+	JE   LBB0_947
 	LONG $0x04100f66; BYTE $0xfa               // movupd    xmm0, oword [rdx + 8*rdi]
 	LONG $0xc0e60f66                           // cvttpd2dq    xmm0, xmm0
 	LONG $0x4c100f66; WORD $0x10fa             // movupd    xmm1, oword [rdx + 8*rdi + 16]
@@ -8777,257 +5952,17 @@ LBB0_1407:
 	LONG $0x00380f66; BYTE $0xca               // pshufb    xmm1, xmm2
 	QUAD $0x0002394c153a0f66                   // pextrw    word [rcx + rdi + 2], xmm1, 0
 
-LBB0_1409:
+LBB0_947:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1410
+	JE   LBB0_992
+	JMP  LBB0_948
 
-LBB0_1414:
+LBB0_952:
 	WORD $0xff31 // xor    edi, edi
 
-LBB0_1415:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1417
-	LONG $0x046f0ff3; BYTE $0xfa               // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa             // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0x556f0f66; BYTE $0x40               // movdqa    xmm2, oword 64[rbp] /* [rip + .LCPI0_5] */
-	LONG $0x00380f66; BYTE $0xc2               // pshufb    xmm0, xmm2
-	LONG $0x153a0f66; WORD $0x3904; BYTE $0x00 // pextrw    word [rcx + rdi], xmm0, 0
-	LONG $0x00380f66; BYTE $0xca               // pshufb    xmm1, xmm2
-	QUAD $0x0002394c153a0f66                   // pextrw    word [rcx + rdi + 2], xmm1, 0
-
-LBB0_1417:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1418
-
-LBB0_1422:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1423:
+LBB0_953:
 	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1425
-	LONG $0x046f0ff3; BYTE $0x7a   // movdqu    xmm0, oword [rdx + 2*rdi]
-	LONG $0x4c6f0ff3; WORD $0x107a // movdqu    xmm1, oword [rdx + 2*rdi + 16]
-	QUAD $0x00000100956f0f66       // movdqa    xmm2, oword 256[rbp] /* [rip + .LCPI0_17] */
-	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
-	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
-	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x047f0ff3; BYTE $0x39   // movdqu    oword [rcx + rdi], xmm0
-
-LBB0_1425:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1426
-
-LBB0_1430:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1431:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1433
-	LONG $0x046f0ff3; BYTE $0x7a   // movdqu    xmm0, oword [rdx + 2*rdi]
-	LONG $0x4c6f0ff3; WORD $0x107a // movdqu    xmm1, oword [rdx + 2*rdi + 16]
-	QUAD $0x00000100956f0f66       // movdqa    xmm2, oword 256[rbp] /* [rip + .LCPI0_17] */
-	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
-	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
-	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x047f0ff3; BYTE $0x39   // movdqu    oword [rcx + rdi], xmm0
-
-LBB0_1433:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1434
-
-LBB0_1438:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1439:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1441
-	LONG $0x046f0ff3; BYTE $0xfa               // movdqu    xmm0, oword [rdx + 8*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10fa             // movdqu    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0x556f0f66; BYTE $0x40               // movdqa    xmm2, oword 64[rbp] /* [rip + .LCPI0_5] */
-	LONG $0x00380f66; BYTE $0xc2               // pshufb    xmm0, xmm2
-	LONG $0x153a0f66; WORD $0x3904; BYTE $0x00 // pextrw    word [rcx + rdi], xmm0, 0
-	LONG $0x00380f66; BYTE $0xca               // pshufb    xmm1, xmm2
-	QUAD $0x0002394c153a0f66                   // pextrw    word [rcx + rdi + 2], xmm1, 0
-
-LBB0_1441:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1442
-
-LBB0_1446:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1447:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1449
-	LONG $0xba04100f               // movups    xmm0, oword [rdx + 4*rdi]
-	LONG $0xba4c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rdi + 16]
-	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
-	LONG $0x2b380f66; BYTE $0xc0   // packusdw    xmm0, xmm0
-	LONG $0xc0670f66               // packuswb    xmm0, xmm0
-	LONG $0xc95b0ff3               // cvttps2dq    xmm1, xmm1
-	LONG $0x2b380f66; BYTE $0xc9   // packusdw    xmm1, xmm1
-	LONG $0xc9670f66               // packuswb    xmm1, xmm1
-	LONG $0x047e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm1
-
-LBB0_1449:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1450
-
-LBB0_1454:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1455:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1457
-	LONG $0x046f0ff3; BYTE $0xba   // movdqu    xmm0, oword [rdx + 4*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10ba // movdqu    xmm1, oword [rdx + 4*rdi + 16]
-	QUAD $0x000000c0956f0f66       // movdqa    xmm2, oword 192[rbp] /* [rip + .LCPI0_13] */
-	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
-	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
-	LONG $0x047e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm1
-
-LBB0_1457:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1458
-
-LBB0_1462:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1463:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1465
-	LONG $0x21380f66; WORD $0x3a04             // pmovsxbd    xmm0, dword [rdx + rdi]
-	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x04 // pmovsxbd    xmm1, dword [rdx + rdi + 4]
-	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
-
-LBB0_1465:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1466
-
-LBB0_1470:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1471:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1473
-	LONG $0x31380f66; WORD $0x3a04             // pmovzxbd    xmm0, dword [rdx + rdi]
-	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x04 // pmovzxbd    xmm1, dword [rdx + rdi + 4]
-	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
-
-LBB0_1473:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1474
-
-LBB0_1478:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1479:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1481
-	LONG $0x21380f66; WORD $0x3a04             // pmovsxbd    xmm0, dword [rdx + rdi]
-	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x04 // pmovsxbd    xmm1, dword [rdx + rdi + 4]
-	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
-
-LBB0_1481:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1482
-
-LBB0_1486:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1487:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1489
-	LONG $0x31380f66; WORD $0x3a04             // pmovzxbd    xmm0, dword [rdx + rdi]
-	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x04 // pmovzxbd    xmm1, dword [rdx + rdi + 4]
-	LONG $0x047f0ff3; BYTE $0xb9               // movdqu    oword [rcx + 4*rdi], xmm0
-	LONG $0x4c7f0ff3; WORD $0x10b9             // movdqu    oword [rcx + 4*rdi + 16], xmm1
-
-LBB0_1489:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1490
-
-LBB0_1494:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1495:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1497
-	LONG $0x046f0ff3; BYTE $0xba   // movdqu    xmm0, oword [rdx + 4*rdi]
-	LONG $0x4c6f0ff3; WORD $0x10ba // movdqu    xmm1, oword [rdx + 4*rdi + 16]
-	QUAD $0x000000c0956f0f66       // movdqa    xmm2, oword 192[rbp] /* [rip + .LCPI0_13] */
-	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
-	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
-	LONG $0x047e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm0
-	LONG $0x4c7e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm1
-
-LBB0_1497:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1498
-
-LBB0_1502:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1503:
-	LONG $0x01c0f641                           // test    r8b, 1
-	JE   LBB0_1505
-	LONG $0x04100f66; BYTE $0xfa               // movupd    xmm0, oword [rdx + 8*rdi]
-	LONG $0xc0e60f66                           // cvttpd2dq    xmm0, xmm0
-	LONG $0x4c100f66; WORD $0x10fa             // movupd    xmm1, oword [rdx + 8*rdi + 16]
-	LONG $0x556f0f66; BYTE $0x10               // movdqa    xmm2, oword 16[rbp] /* [rip + .LCPI0_1] */
-	LONG $0xc9e60f66                           // cvttpd2dq    xmm1, xmm1
-	LONG $0x00380f66; BYTE $0xc2               // pshufb    xmm0, xmm2
-	LONG $0x153a0f66; WORD $0x3904; BYTE $0x00 // pextrw    word [rcx + rdi], xmm0, 0
-	LONG $0x00380f66; BYTE $0xca               // pshufb    xmm1, xmm2
-	QUAD $0x0002394c153a0f66                   // pextrw    word [rcx + rdi + 2], xmm1, 0
-
-LBB0_1505:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1506
-
-LBB0_1510:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1511:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1513
-	LONG $0x046f0ff3; BYTE $0x7a   // movdqu    xmm0, oword [rdx + 2*rdi]
-	LONG $0x4c6f0ff3; WORD $0x107a // movdqu    xmm1, oword [rdx + 2*rdi + 16]
-	QUAD $0x00000100956f0f66       // movdqa    xmm2, oword 256[rbp] /* [rip + .LCPI0_17] */
-	LONG $0x00380f66; BYTE $0xc2   // pshufb    xmm0, xmm2
-	LONG $0x00380f66; BYTE $0xca   // pshufb    xmm1, xmm2
-	LONG $0xc16c0f66               // punpcklqdq    xmm0, xmm1
-	LONG $0x047f0ff3; BYTE $0x39   // movdqu    oword [rcx + rdi], xmm0
-
-LBB0_1513:
-	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1514
-
-LBB0_1518:
-	WORD $0xff31 // xor    edi, edi
-
-LBB0_1519:
-	LONG $0x01c0f641               // test    r8b, 1
-	JE   LBB0_1521
+	JE   LBB0_955
 	LONG $0xba04100f               // movups    xmm0, oword [rdx + 4*rdi]
 	LONG $0xba4c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rdi + 16]
 	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
@@ -9039,7 +5974,86 @@ LBB0_1519:
 	LONG $0x047e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm0
 	LONG $0x4c7e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm1
 
-LBB0_1521:
+LBB0_955:
 	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
-	JE   LBB0_1526
-	JMP  LBB0_1522
+	JE   LBB0_992
+	JMP  LBB0_956
+
+LBB0_960:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_961:
+	LONG $0x01c0f641                           // test    r8b, 1
+	JE   LBB0_963
+	LONG $0x21380f66; WORD $0x3a04             // pmovsxbd    xmm0, dword [rdx + rdi]
+	LONG $0x21380f66; WORD $0x3a4c; BYTE $0x04 // pmovsxbd    xmm1, dword [rdx + rdi + 4]
+	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
+	WORD $0x5b0f; BYTE $0xc9                   // cvtdq2ps    xmm1, xmm1
+	LONG $0xb904110f                           // movups    oword [rcx + 4*rdi], xmm0
+	LONG $0xb94c110f; BYTE $0x10               // movups    oword [rcx + 4*rdi + 16], xmm1
+
+LBB0_963:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_964
+
+LBB0_968:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_969:
+	LONG $0x01c0f641                           // test    r8b, 1
+	JE   LBB0_971
+	LONG $0x31380f66; WORD $0x3a04             // pmovzxbd    xmm0, dword [rdx + rdi]
+	LONG $0x31380f66; WORD $0x3a4c; BYTE $0x04 // pmovzxbd    xmm1, dword [rdx + rdi + 4]
+	WORD $0x5b0f; BYTE $0xc0                   // cvtdq2ps    xmm0, xmm0
+	WORD $0x5b0f; BYTE $0xc9                   // cvtdq2ps    xmm1, xmm1
+	LONG $0xb904110f                           // movups    oword [rcx + 4*rdi], xmm0
+	LONG $0xb94c110f; BYTE $0x10               // movups    oword [rcx + 4*rdi + 16], xmm1
+
+LBB0_971:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_972
+
+LBB0_976:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_977:
+	LONG $0x01c0f641                           // test    r8b, 1
+	JE   LBB0_979
+	LONG $0x04100f66; BYTE $0xfa               // movupd    xmm0, oword [rdx + 8*rdi]
+	LONG $0xc0e60f66                           // cvttpd2dq    xmm0, xmm0
+	LONG $0x4c100f66; WORD $0x10fa             // movupd    xmm1, oword [rdx + 8*rdi + 16]
+	LONG $0x556f0f66; BYTE $0x10               // movdqa    xmm2, oword 16[rbp] /* [rip + .LCPI0_1] */
+	LONG $0xc9e60f66                           // cvttpd2dq    xmm1, xmm1
+	LONG $0x00380f66; BYTE $0xc2               // pshufb    xmm0, xmm2
+	LONG $0x153a0f66; WORD $0x3904; BYTE $0x00 // pextrw    word [rcx + rdi], xmm0, 0
+	LONG $0x00380f66; BYTE $0xca               // pshufb    xmm1, xmm2
+	QUAD $0x0002394c153a0f66                   // pextrw    word [rcx + rdi + 2], xmm1, 0
+
+LBB0_979:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_980
+
+LBB0_984:
+	WORD $0xff31 // xor    edi, edi
+
+LBB0_985:
+	LONG $0x01c0f641               // test    r8b, 1
+	JE   LBB0_987
+	LONG $0xba04100f               // movups    xmm0, oword [rdx + 4*rdi]
+	LONG $0xba4c100f; BYTE $0x10   // movups    xmm1, oword [rdx + 4*rdi + 16]
+	LONG $0xc05b0ff3               // cvttps2dq    xmm0, xmm0
+	LONG $0x2b380f66; BYTE $0xc0   // packusdw    xmm0, xmm0
+	LONG $0xc0670f66               // packuswb    xmm0, xmm0
+	LONG $0xc95b0ff3               // cvttps2dq    xmm1, xmm1
+	LONG $0x2b380f66; BYTE $0xc9   // packusdw    xmm1, xmm1
+	LONG $0xc9670f66               // packuswb    xmm1, xmm1
+	LONG $0x047e0f66; BYTE $0x39   // movd    dword [rcx + rdi], xmm0
+	LONG $0x4c7e0f66; WORD $0x0439 // movd    dword [rcx + rdi + 4], xmm1
+
+LBB0_987:
+	WORD $0x394c; BYTE $0xce // cmp    rsi, r9
+	JE   LBB0_992
+	JMP  LBB0_988
