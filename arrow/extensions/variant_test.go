@@ -2362,6 +2362,269 @@ func TestShreddedVariantNested(t *testing.T) {
 	assert.Truef(t, arrow.TypeEqual(vt.Storage, s), "expected %s, got %s", s, vt.Storage)
 }
 
+func TestNewShreddedVariantTypeWithOptions(t *testing.T) {
+	meta := arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary}
+	val := arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true}
+	typed := func(dt arrow.DataType) arrow.Field {
+		return arrow.Field{Name: "typed_value", Type: dt, Nullable: true}
+	}
+	withValue := func(dt arrow.DataType) *arrow.StructType {
+		return arrow.StructOf(val, typed(dt))
+	}
+	withoutValue := func(dt arrow.DataType) *arrow.StructType {
+		return arrow.StructOf(typed(dt))
+	}
+	root := func(dt arrow.DataType) *arrow.StructType {
+		return arrow.StructOf(meta, val, typed(dt))
+	}
+
+	t.Run("nil and null dt", func(t *testing.T) {
+		for _, dt := range []arrow.DataType{nil, arrow.Null} {
+			for _, opts := range [][]extensions.ShreddedVariantOption{
+				nil,
+				{nil},
+				{extensions.WithOmitLeafValue()},
+				{extensions.WithOmitAllFieldValues()},
+			} {
+				vt, err := extensions.NewShreddedVariantTypeWithOptions(dt, opts...)
+				require.NoError(t, err)
+				assert.True(t, arrow.TypeEqual(extensions.NewDefaultVariantType(), vt))
+			}
+		}
+	})
+
+	t.Run("top-level primitive retains root value", func(t *testing.T) {
+		want := root(arrow.PrimitiveTypes.Int64)
+		for _, opts := range [][]extensions.ShreddedVariantOption{
+			nil,
+			{extensions.WithOmitLeafValue()},
+			{extensions.WithOmitAllFieldValues()},
+		} {
+			vt, err := extensions.NewShreddedVariantTypeWithOptions(arrow.PrimitiveTypes.Int64, opts...)
+			require.NoError(t, err)
+			assert.Truef(t, arrow.TypeEqual(want, vt.Storage), "expected %s, got %s", want, vt.Storage)
+		}
+	})
+
+	t.Run("nested struct and lists schema shape", func(t *testing.T) {
+		input := arrow.StructOf(
+			arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+			arrow.Field{Name: "nested", Type: arrow.StructOf(
+				arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Int64},
+			)},
+			arrow.Field{Name: "nums", Type: arrow.ListOf(arrow.PrimitiveTypes.Int64)},
+			arrow.Field{Name: "items", Type: arrow.LargeListOf(arrow.StructOf(
+				arrow.Field{Name: "k", Type: arrow.BinaryTypes.String},
+			))},
+		)
+
+		wantDefault := root(arrow.StructOf(
+			arrow.Field{Name: "id", Type: withValue(arrow.PrimitiveTypes.Int64)},
+			arrow.Field{Name: "nested", Type: withValue(arrow.StructOf(
+				arrow.Field{Name: "x", Type: withValue(arrow.PrimitiveTypes.Int64)},
+			))},
+			arrow.Field{Name: "nums", Type: withValue(arrow.ListOfNonNullable(
+				withValue(arrow.PrimitiveTypes.Int64),
+			))},
+			arrow.Field{Name: "items", Type: withValue(arrow.ListOfNonNullable(
+				withValue(arrow.StructOf(
+					arrow.Field{Name: "k", Type: withValue(arrow.BinaryTypes.String)},
+				)),
+			))},
+		))
+		wantOmitLeaf := root(arrow.StructOf(
+			arrow.Field{Name: "id", Type: withoutValue(arrow.PrimitiveTypes.Int64)},
+			arrow.Field{Name: "nested", Type: withValue(arrow.StructOf(
+				arrow.Field{Name: "x", Type: withoutValue(arrow.PrimitiveTypes.Int64)},
+			))},
+			arrow.Field{Name: "nums", Type: withValue(arrow.ListOfNonNullable(
+				withValue(arrow.PrimitiveTypes.Int64),
+			))},
+			arrow.Field{Name: "items", Type: withValue(arrow.ListOfNonNullable(
+				withValue(arrow.StructOf(
+					arrow.Field{Name: "k", Type: withoutValue(arrow.BinaryTypes.String)},
+				)),
+			))},
+		))
+		wantOmitAll := root(arrow.StructOf(
+			arrow.Field{Name: "id", Type: withoutValue(arrow.PrimitiveTypes.Int64)},
+			arrow.Field{Name: "nested", Type: withoutValue(arrow.StructOf(
+				arrow.Field{Name: "x", Type: withoutValue(arrow.PrimitiveTypes.Int64)},
+			))},
+			arrow.Field{Name: "nums", Type: withoutValue(arrow.ListOfNonNullable(
+				withoutValue(arrow.PrimitiveTypes.Int64),
+			))},
+			arrow.Field{Name: "items", Type: withoutValue(arrow.ListOfNonNullable(
+				withoutValue(arrow.StructOf(
+					arrow.Field{Name: "k", Type: withoutValue(arrow.BinaryTypes.String)},
+				)),
+			))},
+		))
+
+		cases := []struct {
+			name string
+			opts []extensions.ShreddedVariantOption
+			want arrow.DataType
+		}{
+			{"default", nil, wantDefault},
+			{"nil option ignored", []extensions.ShreddedVariantOption{nil}, wantDefault},
+			{"omit leaf value", []extensions.ShreddedVariantOption{extensions.WithOmitLeafValue()}, wantOmitLeaf},
+			{"omit all field values", []extensions.ShreddedVariantOption{extensions.WithOmitAllFieldValues()}, wantOmitAll},
+			{"leaf then all", []extensions.ShreddedVariantOption{extensions.WithOmitLeafValue(), extensions.WithOmitAllFieldValues()}, wantOmitAll},
+			{"all then leaf", []extensions.ShreddedVariantOption{extensions.WithOmitAllFieldValues(), extensions.WithOmitLeafValue()}, wantOmitAll},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				vt, err := extensions.NewShreddedVariantTypeWithOptions(input, tc.opts...)
+				require.NoError(t, err)
+				assert.Truef(t, arrow.TypeEqual(tc.want, vt.Storage), "expected %s, got %s", tc.want, vt.Storage)
+			})
+		}
+	})
+
+	t.Run("top-level list of primitives and structs", func(t *testing.T) {
+		primList := arrow.ListOf(arrow.PrimitiveTypes.Int64)
+		vtLeaf, err := extensions.NewShreddedVariantTypeWithOptions(primList, extensions.WithOmitLeafValue())
+		require.NoError(t, err)
+		assert.True(t, arrow.TypeEqual(
+			root(arrow.ListOfNonNullable(withValue(arrow.PrimitiveTypes.Int64))),
+			vtLeaf.Storage,
+		))
+
+		vtAll, err := extensions.NewShreddedVariantTypeWithOptions(primList, extensions.WithOmitAllFieldValues())
+		require.NoError(t, err)
+		assert.True(t, arrow.TypeEqual(
+			root(arrow.ListOfNonNullable(withoutValue(arrow.PrimitiveTypes.Int64))),
+			vtAll.Storage,
+		))
+
+		structList := arrow.ListOf(arrow.StructOf(arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Int64}))
+		vtStructLeaf, err := extensions.NewShreddedVariantTypeWithOptions(structList, extensions.WithOmitLeafValue())
+		require.NoError(t, err)
+		assert.True(t, arrow.TypeEqual(
+			root(arrow.ListOfNonNullable(withValue(arrow.StructOf(
+				arrow.Field{Name: "x", Type: withoutValue(arrow.PrimitiveTypes.Int64)},
+			)))),
+			vtStructLeaf.Storage,
+		))
+	})
+
+	t.Run("invalid types return errors", func(t *testing.T) {
+		_, err := extensions.NewShreddedVariantTypeWithOptions(arrow.PrimitiveTypes.Uint64, extensions.WithOmitLeafValue())
+		require.ErrorIs(t, err, arrow.ErrInvalid)
+		require.ErrorContains(t, err, "unsigned typed_value uint64")
+
+		dup := arrow.StructOf(
+			arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Int64},
+			arrow.Field{Name: "x", Type: arrow.BinaryTypes.String},
+		)
+		_, err = extensions.NewShreddedVariantTypeWithOptions(dup, extensions.WithOmitAllFieldValues())
+		require.ErrorIs(t, err, arrow.ErrInvalid)
+		require.ErrorContains(t, err, `duplicate shredded object field "x"`)
+	})
+
+	t.Run("list null element behavior", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		primList := arrow.ListOf(arrow.PrimitiveTypes.Int64)
+		vtLeaf, err := extensions.NewShreddedVariantTypeWithOptions(primList, extensions.WithOmitLeafValue())
+		require.NoError(t, err)
+		bldr := extensions.NewVariantBuilder(mem, vtLeaf)
+		defer bldr.Release()
+		require.NoError(t, bldr.UnmarshalJSON([]byte(`[[1, null]]`)))
+		arr := bldr.NewArray().(*extensions.VariantArray)
+		defer arr.Release()
+		assert.JSONEq(t, `[1, null]`, variantRowJSON(t, arr, 0))
+
+		vtAll, err := extensions.NewShreddedVariantTypeWithOptions(primList, extensions.WithOmitAllFieldValues())
+		require.NoError(t, err)
+		bldrAll := extensions.NewVariantBuilder(mem, vtAll)
+		defer bldrAll.Release()
+		err = bldrAll.UnmarshalJSON([]byte(`[[1, null]]`))
+		require.ErrorContains(t, err, "cannot encode untyped residual value for list element without a 'value' field")
+	})
+
+	t.Run("builder and unshred round-trip", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		schemaType := arrow.StructOf(
+			arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+			arrow.Field{Name: "nested", Type: arrow.StructOf(
+				arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Int64},
+			)},
+			arrow.Field{Name: "items", Type: arrow.ListOf(arrow.StructOf(
+				arrow.Field{Name: "k", Type: arrow.BinaryTypes.String},
+			))},
+		)
+
+		cases := []struct {
+			name string
+			opt  extensions.ShreddedVariantOption
+			rows []string
+		}{
+			{
+				name: "omit leaf value",
+				opt:  extensions.WithOmitLeafValue(),
+				rows: []string{
+					`{"id":1,"nested":{"x":10,"extra":"ok"},"items":[{"k":"a"},null,{"k":"b","z":2}]}`,
+					`{"id":2,"nested":"not-an-obj","items":[],"root_extra":true}`,
+					`{}`,
+					"",
+					`"scalar"`,
+				},
+			},
+			{
+				name: "omit all field values",
+				opt:  extensions.WithOmitAllFieldValues(),
+				rows: []string{
+					`{"id":1,"nested":{"x":10},"items":[{"k":"a"},{"k":"b"}]}`,
+					`{"id":2,"nested":{},"items":[],"root_extra":true}`,
+					`{}`,
+					"",
+					`"scalar"`,
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				vt, err := extensions.NewShreddedVariantTypeWithOptions(schemaType, tc.opt)
+				require.NoError(t, err)
+
+				bldr := extensions.NewVariantBuilder(mem, vt)
+				defer bldr.Release()
+				for _, row := range tc.rows {
+					if row == "" {
+						bldr.AppendNull()
+						continue
+					}
+					v, err := variant.ParseJSON(row, false)
+					require.NoError(t, err)
+					bldr.Append(v)
+				}
+
+				arr := bldr.NewArray().(*extensions.VariantArray)
+				defer arr.Release()
+
+				out := unshredVariant(t, arr, mem)
+				defer out.Release()
+
+				for i, want := range tc.rows {
+					if want == "" {
+						assert.True(t, arr.IsNull(i))
+						assert.True(t, out.IsNull(i))
+						continue
+					}
+					assert.JSONEq(t, want, variantRowJSON(t, arr, i))
+					assert.JSONEq(t, want, variantRowJSON(t, out, i))
+				}
+			})
+		}
+	})
+}
+
 func TestUnshredVariant(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)

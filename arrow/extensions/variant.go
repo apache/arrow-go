@@ -61,28 +61,79 @@ func NewDefaultVariantType() *VariantType {
 	return vt
 }
 
-func createShreddedField(dt arrow.DataType) arrow.DataType {
+type shreddedVariantConfig struct {
+	omitLeafValue      bool
+	omitAllFieldValues bool
+}
+
+// ShreddedVariantOption configures [NewShreddedVariantTypeWithOptions].
+type ShreddedVariantOption func(*shreddedVariantConfig)
+
+// WithOmitLeafValue omits the optional untyped "value" field on primitive
+// shredded object fields (struct fields whose typed_value is a scalar type).
+//
+// The root "value" field, nested struct/list container "value" fields, and list
+// element "value" fields are retained so extra object keys, non-matching
+// container values, and JSON null list elements remain encodable while keeping
+// Parquet writes compliant with the Variant shredding specification.
+func WithOmitLeafValue() ShreddedVariantOption {
+	return func(cfg *shreddedVariantConfig) {
+		cfg.omitLeafValue = true
+	}
+}
+
+// WithOmitAllFieldValues omits the optional untyped "value" field on all
+// shredded object fields and list elements (both primitive and nested
+// containers), while retaining the root "value" field required when writing to
+// Parquet.
+//
+// Because "value" is omitted on list elements and nested containers, JSON null
+// list elements, extra unshredded keys in nested objects, and values whose type
+// does not match the shredded field type cannot be encoded at those paths.
+//
+// WithOmitAllFieldValues is a superset of [WithOmitLeafValue]; if both options
+// are passed in any order, all field and list element "value" fields are omitted.
+func WithOmitAllFieldValues() ShreddedVariantOption {
+	return func(cfg *shreddedVariantConfig) {
+		cfg.omitAllFieldValues = true
+	}
+}
+
+func isShreddedContainer(dt arrow.DataType) bool {
+	switch dt.(type) {
+	case *arrow.StructType, arrow.ListLikeType:
+		return true
+	default:
+		return false
+	}
+}
+
+func shreddedFieldStruct(typedType arrow.DataType, omitValue bool) *arrow.StructType {
+	typed := arrow.Field{Name: "typed_value", Type: typedType, Nullable: true}
+	if omitValue {
+		return arrow.StructOf(typed)
+	}
+	return arrow.StructOf(
+		arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
+		typed,
+	)
+}
+
+func createShreddedField(dt arrow.DataType, cfg shreddedVariantConfig) arrow.DataType {
 	switch t := dt.(type) {
 	case arrow.ListLikeType:
-		return arrow.ListOfNonNullable(arrow.StructOf(
-			arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
-			arrow.Field{Name: "typed_value", Type: createShreddedField(t.Elem()), Nullable: true},
+		return arrow.ListOfNonNullable(shreddedFieldStruct(
+			createShreddedField(t.Elem(), cfg),
+			cfg.omitAllFieldValues,
 		))
 	case *arrow.StructType:
 		fields := make([]arrow.Field, 0, t.NumFields())
 		for i := range t.NumFields() {
 			f := t.Field(i)
+			omitValue := cfg.omitAllFieldValues || (cfg.omitLeafValue && !isShreddedContainer(f.Type))
 			fields = append(fields, arrow.Field{
-				Name: f.Name,
-				Type: arrow.StructOf(arrow.Field{
-					Name:     "value",
-					Type:     arrow.BinaryTypes.Binary,
-					Nullable: true,
-				}, arrow.Field{
-					Name:     "typed_value",
-					Type:     createShreddedField(f.Type),
-					Nullable: true,
-				}),
+				Name:     f.Name,
+				Type:     shreddedFieldStruct(createShreddedField(f.Type, cfg), omitValue),
 				Nullable: false,
 				Metadata: f.Metadata,
 			})
@@ -91,6 +142,34 @@ func createShreddedField(dt arrow.DataType) arrow.DataType {
 	default:
 		return dt
 	}
+}
+
+// NewShreddedVariantTypeWithOptions creates a new VariantType extension type
+// using the provided type to define a shredded schema, configured with opts.
+//
+// If dt is nil or Null, it returns [NewDefaultVariantType] with a nil error.
+// Otherwise, it builds the shredded storage struct and validates it via
+// [NewVariantType], returning any validation error.
+func NewShreddedVariantTypeWithOptions(dt arrow.DataType, opts ...ShreddedVariantOption) (*VariantType, error) {
+	var cfg shreddedVariantConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	if dt == nil || dt.ID() == arrow.NULL {
+		return NewDefaultVariantType(), nil
+	}
+
+	return NewVariantType(arrow.StructOf(
+		arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary, Nullable: false},
+		arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
+		arrow.Field{
+			Name:     "typed_value",
+			Type:     createShreddedField(dt, cfg),
+			Nullable: true,
+		}))
 }
 
 // NewShreddedVariantType creates a new VariantType extension type using the provided
@@ -123,18 +202,7 @@ func createShreddedField(dt arrow.DataType) arrow.DataType {
 // of the fields to shred. If the provided data type is nil or Null, it will create a
 // default variant type. If the resulting shredded schema is invalid, it returns nil.
 func NewShreddedVariantType(dt arrow.DataType) *VariantType {
-	if dt == nil || dt.ID() == arrow.NULL {
-		return NewDefaultVariantType()
-	}
-
-	vt, _ := NewVariantType(arrow.StructOf(
-		arrow.Field{Name: "metadata", Type: arrow.BinaryTypes.Binary, Nullable: false},
-		arrow.Field{Name: "value", Type: arrow.BinaryTypes.Binary, Nullable: true},
-		arrow.Field{
-			Name:     "typed_value",
-			Type:     createShreddedField(dt),
-			Nullable: true,
-		}))
+	vt, _ := NewShreddedVariantTypeWithOptions(dt)
 	return vt
 }
 
