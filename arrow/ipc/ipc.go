@@ -29,6 +29,7 @@ const (
 	errNotArrowFile             = errString("arrow/ipc: not an Arrow file")
 	errInconsistentFileMetadata = errString("arrow/ipc: file is smaller than indicated metadata size")
 	errInconsistentSchema       = errString("arrow/ipc: tried to write record batch with different schema")
+	errStreamSchemaMismatch     = errString("arrow/ipc: stream schema does not match the expected schema")
 	errFileWriterClosed         = errString("arrow/ipc: file writer is already closed")
 	errMaxRecursion             = errString("arrow/ipc: max recursion depth reached")
 	errBigArray                 = errString("arrow/ipc: array larger than 2^31-1 in length")
@@ -143,7 +144,9 @@ func WithAllocator(mem memory.Allocator) Option {
 	}
 }
 
-// WithSchema specifies the Arrow schema to be used for reading or writing.
+// WithSchema sets the schema for writers. Readers use [arrow.Schema.Equal]
+// to check the schema read from the file or stream against the supplied
+// schema, if non-nil. A stream must still begin with a schema message.
 func WithSchema(schema *arrow.Schema) Option {
 	return func(cfg *config) {
 		cfg.schema = schema
@@ -215,9 +218,9 @@ func WithEnsureNativeEndian(v bool) Option {
 	}
 }
 
-// WithDelayedReadSchema alters the ipc.Reader behavior to delay attempting
-// to read the schema from the stream until the first call to Next instead
-// of immediately attempting to read a schema from the stream when created.
+// WithDelayReadSchema controls when a [Reader] reads and checks the stream
+// schema. By default it does so at construction. If enabled, the check runs
+// on the first call to [Reader.Schema], [Reader.Next] or [Reader.Read].
 func WithDelayReadSchema(v bool) Option {
 	return func(cfg *config) {
 		cfg.noAutoSchema = v

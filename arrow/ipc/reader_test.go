@@ -97,6 +97,43 @@ func TestReaderCheckedAllocator(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestReaderWithSchema(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	schema := arrow.NewSchema([]arrow.Field{{Name: "id", Type: arrow.PrimitiveTypes.Int64}}, nil)
+	other := arrow.NewSchema([]arrow.Field{{Name: "id", Type: arrow.PrimitiveTypes.Int32}}, nil)
+	var buf bytes.Buffer
+	w := NewWriter(&buf, WithAllocator(mem), WithSchema(schema))
+	require.NoError(t, w.Close())
+
+	open := func(expected *arrow.Schema, delay bool) (*Reader, error) {
+		return NewReader(bytes.NewReader(buf.Bytes()), WithAllocator(mem), WithSchema(expected), WithDelayReadSchema(delay))
+	}
+
+	r, err := open(schema, false)
+	require.NoError(t, err)
+	defer r.Release()
+	assert.True(t, schema.Equal(r.Schema()))
+
+	const mismatch = "stream schema does not match"
+	r, err = open(other, false)
+	assert.Nil(t, r)
+	assert.ErrorContains(t, err, mismatch)
+
+	r, err = open(other, true)
+	require.NoError(t, err)
+	defer r.Release()
+	r.Schema()
+	assert.ErrorContains(t, r.Err(), mismatch)
+
+	r, err = open(other, true)
+	require.NoError(t, err)
+	defer r.Release()
+	assert.False(t, r.Next())
+	assert.ErrorContains(t, r.Err(), mismatch)
+}
+
 func TestMappedReader(t *testing.T) {
 	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer pool.AssertSize(t, 0)
