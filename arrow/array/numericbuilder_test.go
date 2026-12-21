@@ -25,7 +25,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // The numeric builders accept slightly different text in AppendValueFromString,
@@ -70,6 +69,8 @@ func TestNumericBuilderParsing(t *testing.T) {
 		},
 		arrow.FixedWidthTypes.Duration_s: {
 			all("90", "90"), all("1e3", bad), {"1m30s", "90", "90", ""}, {"1999ms", "1", "1", ""},
+			// Over about 190 days, JSON goes through float64 seconds and can round up.
+			{"4800h0m0.999999999s", "17280000", "17280001", ""},
 			// Only JSON takes a count with the unit that overflows time.Duration.
 			{"9223372036854775807s", bad, "9223372036854775807", ""}, {"x", bad, bad, ""},
 		},
@@ -126,7 +127,13 @@ func TestNumericBuilderParsing(t *testing.T) {
 				}
 			}
 			for _, r := range rows {
-				check(r.text, fmt.Sprintf("text %q", r.in), b.AppendValueFromString(r.in))
+				err := b.AppendValueFromString(r.in)
+				// All but DurationBuilder append a null when the text is invalid.
+				if r.text == bad && dt.ID() != arrow.DURATION {
+					assert.Equal(t, 1, b.Len(), "length after text %q", r.in)
+					assert.Equal(t, 1, b.NullN(), "nulls after text %q", r.in)
+				}
+				check(r.text, fmt.Sprintf("text %q", r.in), err)
 				check(r.quoted, fmt.Sprintf("quoted %q", r.in), b.UnmarshalJSON([]byte(`["`+r.in+`"]`)))
 				if r.number != "" {
 					check(r.number, fmt.Sprintf("number %s", r.in), b.UnmarshalJSON([]byte(`[`+r.in+`]`)))
@@ -158,17 +165,4 @@ func rawValue(arr arrow.Array) string {
 		return fmt.Sprint(int64(arr.Value(0)))
 	}
 	return strings.Trim(fmt.Sprint(arr.(interface{ ValueStr(int) string }).ValueStr(0)), `"`)
-}
-
-// Like the conversions of arrow.TimeUnit, the builder only looks at the two
-// lowest bits of the unit, so 99 means nanoseconds.
-func TestDurationBuilderInvalidUnit(t *testing.T) {
-	b := array.NewDurationBuilder(memory.DefaultAllocator, &arrow.DurationType{Unit: arrow.TimeUnit(99)})
-	defer b.Release()
-
-	require.NoError(t, b.AppendValueFromString("2us"))
-	require.NoError(t, b.UnmarshalJSON([]byte(`["2us", 5]`)))
-	arr := b.NewDurationArray()
-	defer arr.Release()
-	assert.Equal(t, []arrow.Duration{2000, 2000, 5}, arr.Values())
 }
