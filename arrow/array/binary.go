@@ -27,7 +27,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
-	"github.com/apache/arrow-go/v18/internal/json"
 )
 
 type BinaryLike interface {
@@ -169,13 +168,7 @@ func (a *Binary) ValueAsAny(i int) any {
 }
 
 func (a *Binary) MarshalJSON() ([]byte, error) {
-	vals := make([]interface{}, a.Len())
-	for i := 0; i < a.Len(); i++ {
-		vals[i] = a.GetOneForMarshal(i)
-	}
-	// golang marshal standard says that []byte will be marshalled
-	// as a base64-encoded string
-	return json.Marshal(vals)
+	return appendJSONArray(nil, a)
 }
 
 // Validate performs a basic, O(1) consistency check on the array data.
@@ -376,13 +369,7 @@ func (a *LargeBinary) ValueAsAny(i int) any {
 }
 
 func (a *LargeBinary) MarshalJSON() ([]byte, error) {
-	vals := make([]interface{}, a.Len())
-	for i := 0; i < a.Len(); i++ {
-		vals[i] = a.GetOneForMarshal(i)
-	}
-	// golang marshal standard says that []byte will be marshalled
-	// as a base64-encoded string
-	return json.Marshal(vals)
+	return appendJSONArray(nil, a)
 }
 
 // Validate performs a basic, O(1) consistency check on the array data.
@@ -684,13 +671,7 @@ func (a *BinaryView) ValueAsAny(i int) any {
 }
 
 func (a *BinaryView) MarshalJSON() ([]byte, error) {
-	vals := make([]interface{}, a.Len())
-	for i := 0; i < a.Len(); i++ {
-		vals[i] = a.GetOneForMarshal(i)
-	}
-	// golang marshal standard says that []byte will be marshalled
-	// as a base64-encoded string
-	return json.Marshal(vals)
+	return appendJSONArray(nil, a)
 }
 
 func arrayEqualBinaryView(left, right *BinaryView) bool {
