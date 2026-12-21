@@ -30,6 +30,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/endian"
+	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
 	"github.com/apache/arrow-go/v18/internal/utils"
@@ -234,7 +235,14 @@ func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *Sch
 	if err != nil {
 		return arrowColumnWriter{}, err
 	}
+	remaining := manifest.descr.NumColumns() - leafColIdx
+	if leafCount > remaining {
+		return arrowColumnWriter{}, fmt.Errorf("%w: array needs %d Parquet columns starting at index %d, with %d remaining",
+			arrow.ErrInvalid, leafCount, leafColIdx, remaining)
+	}
 	isNullable = nullableRoot(manifest, schemaField)
+
+	vectorLeaves := finiteVectorLeaves(manifest.descr, leafColIdx, leafCount)
 
 	builders := make([]*multipathLevelBuilder, 0)
 	releaseBuilders := func() {
@@ -252,7 +260,7 @@ func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *Sch
 		arrToWrite := array.NewSlice(chunk, chunkOffset, chunkOffset+chunkWriteSize)
 
 		if arrToWrite.Len() > 0 {
-			bldr, err := newMultipathLevelBuilder(arrToWrite, isNullable)
+			bldr, err := newMultipathLevelBuilder(arrToWrite, isNullable, vectorLeaves)
 			arrToWrite.Release()
 			if err != nil {
 				releaseBuilders()
@@ -279,10 +287,11 @@ func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *Sch
 }
 
 type leafWriteJob struct {
-	builders []*multipathLevelBuilder
-	leafIdx  int
-	cw       file.ColumnChunkWriter
-	chunker  *cdc.Chunker
+	builders         []*multipathLevelBuilder
+	leafIdx          int
+	cw               file.ColumnChunkWriter
+	chunker          *cdc.Chunker
+	vectorsValidated bool
 }
 
 func (job leafWriteJob) execute(props *ArrowWriterProperties) error {
@@ -311,7 +320,7 @@ func (job leafWriteJob) writeChunk(arrCtx *arrowWriteContext, bldr *multipathLev
 	}
 	defer values.Release()
 
-	return writeArrowToColumn(arrCtx, job.cw, job.chunker, values, res.defLevels, res.repLevels, res.leafIsNullable)
+	return writeArrowToColumn(arrCtx, job.cw, job.chunker, values, res.defLevels, res.repLevels, res.leafIsNullable, job.vectorsValidated)
 }
 
 func (acw *arrowColumnWriter) Release() {
@@ -321,7 +330,7 @@ func (acw *arrowColumnWriter) Release() {
 	acw.builders = nil
 }
 
-func (acw *arrowColumnWriter) leafJob(leafIdx int) (leafWriteJob, error) {
+func (acw *arrowColumnWriter) leafJob(leafIdx int, vectorsValidated bool) (leafWriteJob, error) {
 	var (
 		cw  file.ColumnChunkWriter
 		err error
@@ -342,17 +351,18 @@ func (acw *arrowColumnWriter) leafJob(leafIdx int) (leafWriteJob, error) {
 	}
 
 	return leafWriteJob{
-		builders: acw.builders,
-		leafIdx:  leafIdx,
-		cw:       cw,
-		chunker:  chunker,
+		builders:         acw.builders,
+		leafIdx:          leafIdx,
+		cw:               cw,
+		chunker:          chunker,
+		vectorsValidated: vectorsValidated,
 	}, nil
 }
 
-func (acw *arrowColumnWriter) Write(props *ArrowWriterProperties) error {
+func (acw *arrowColumnWriter) Write(props *ArrowWriterProperties, vectorsValidated bool) error {
 	defer acw.Release()
 	for leafIdx := 0; leafIdx < acw.leafCount; leafIdx++ {
-		job, err := acw.leafJob(leafIdx)
+		job, err := acw.leafJob(leafIdx, vectorsValidated)
 		if err != nil {
 			return err
 		}
@@ -394,13 +404,18 @@ func WriteArrowToColumn(ctx context.Context, cw file.ColumnChunkWriter, leafArr 
 	if _, ok := cw.Properties().ContentDefinedChunking(); ok {
 		return fmt.Errorf("%w: pqarrow: content-defined chunking is only supported by FileWriter", arrow.ErrNotImplemented)
 	}
-	return writeArrowToColumn(arrowCtxFromContext(ctx), cw, nil, leafArr, defLevels, repLevels, leafFieldNullable)
+	return writeArrowToColumn(arrowCtxFromContext(ctx), cw, nil, leafArr, defLevels, repLevels, leafFieldNullable, false)
 }
 
 // writeArrowToColumn is WriteArrowToColumn with optional content-defined
 // chunking: when chunker is non-nil the data is split at chunk boundaries and a
 // data page is closed between consecutive chunks.
-func writeArrowToColumn(arrCtx *arrowWriteContext, cw file.ColumnChunkWriter, chunker *cdc.Chunker, leafArr arrow.Array, defLevels, repLevels []int16, leafFieldNullable bool) error {
+func writeArrowToColumn(arrCtx *arrowWriteContext, cw file.ColumnChunkWriter, chunker *cdc.Chunker, leafArr arrow.Array, defLevels, repLevels []int16, leafFieldNullable, vectorsValidated bool) error {
+	if !vectorsValidated && isFiniteVectorLeaf(cw.Descr().SchemaNode()) {
+		if err := validateFiniteVectorValues(cw.Descr(), leafArr); err != nil {
+			return err
+		}
+	}
 	// Leaf nulls are canonical when there is only a single null element after a list
 	// and it is at the leaf.
 	colLevelInfo := cw.LevelInfo()
@@ -468,6 +483,102 @@ func writeArrowToColumn(arrCtx *arrowWriteContext, cw file.ColumnChunkWriter, ch
 		}
 	}
 	return nil
+}
+
+func finiteVectorLeaves(descr *schema.Schema, firstLeaf, leafCount int) []bool {
+	var leaves []bool
+	for leaf := range leafCount {
+		if isFiniteVectorLeaf(descr.Column(firstLeaf + leaf).SchemaNode()) {
+			if leaves == nil {
+				leaves = make([]bool, leafCount)
+			}
+			leaves[leaf] = true
+		}
+	}
+	return leaves
+}
+
+func isFiniteVectorLeaf(node schema.Node) bool {
+	list := node.Parent()
+	if list == nil || list.Parent() == nil {
+		return false
+	}
+	_, ok := list.Parent().LogicalType().(schema.FiniteVectorLogicalType)
+	return ok
+}
+
+func validateFiniteVectorRanges(col *schema.Column, result *multipathLevelResult) error {
+	for _, rng := range result.postListVisitedElems {
+		values := array.NewSlice(result.leafArr, rng.start, rng.end)
+		err := validateFiniteVectorValues(col, values)
+		values.Release()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateFiniteVectorValues(col *schema.Column, values arrow.Array) error {
+	if err := checkFiniteVectorValues(values, col.LogicalType()); err != nil {
+		return fmt.Errorf("FINITE_VECTOR column %q: %w", col.Path(), err)
+	}
+	return nil
+}
+
+func checkFiniteVectorValues(values arrow.Array, logical schema.LogicalType) error {
+	for values.DataType().ID() == arrow.EXTENSION {
+		values = values.(array.ExtensionArray).Storage()
+	}
+	if values.DataType().ID() == arrow.DICTIONARY {
+		return fmt.Errorf("%w: dictionary arrays are not supported for FINITE_VECTOR elements", arrow.ErrInvalid)
+	}
+	if values.NullN() > 0 {
+		return fmt.Errorf("%w: contains a null element", arrow.ErrInvalid)
+	}
+	finite := true
+	switch typed := values.(type) {
+	case *array.FixedSizeBinary:
+		// A custom extension can use binary storage with a FLOAT16 annotation.
+		if _, ok := logical.(schema.Float16LogicalType); !ok {
+			break
+		}
+		if typed.DataType().(*arrow.FixedSizeBinaryType).ByteWidth != arrow.Float16SizeBytes {
+			return fmt.Errorf("%w: FLOAT16 elements must be two bytes wide", arrow.ErrInvalid)
+		}
+		for i := range typed.Len() {
+			value := float16.FromBits(binary.LittleEndian.Uint16(typed.Value(i)))
+			if value.IsNaN() || value.IsInf() {
+				finite = false
+				break
+			}
+		}
+	case *array.Float16:
+		for _, value := range typed.Values() {
+			if value.IsNaN() || value.IsInf() {
+				finite = false
+				break
+			}
+		}
+	case *array.Float32:
+		finite = allFinite(typed.Values())
+	case *array.Float64:
+		finite = allFinite(typed.Values())
+	}
+	if !finite {
+		return fmt.Errorf("%w: contains a non-finite element", arrow.ErrInvalid)
+	}
+	return nil
+}
+
+func allFinite[T float32 | float64](values []T) bool {
+	for _, value := range values {
+		f := float64(value)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return false
+		}
+	}
+	return true
 }
 
 type binaryarr interface {
