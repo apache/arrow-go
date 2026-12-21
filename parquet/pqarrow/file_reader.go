@@ -108,8 +108,48 @@ func NewFileReader(rdr *file.Reader, props ArrowReadProperties, mem memory.Alloc
 	}, nil
 }
 
-// Schema returns the arrow schema representation of the underlying file's schema.
+// NewFileReaderWithManifest constructs a FileReader using a pre-built
+// SchemaManifest, avoiding repeated schema conversion and ARROW:schema IPC
+// deserialization when reopening files with cached metadata.
+//
+// The manifest must match the Parquet schema of rdr. Callers must not mutate
+// a shared SchemaManifest while any FileReader is using it, and must treat
+// nested DataTypes and field metadata returned by Schema as read-only while
+// the manifest is shared. Arrow field types and dictionary-read or force-large
+// settings follow manifest; props controls read execution options such as
+// Parallel, MaxConcurrency, BatchSize, PreAllocBinaryData, and PreBuffer.
+func NewFileReaderWithManifest(rdr *file.Reader, manifest *SchemaManifest, props ArrowReadProperties, mem memory.Allocator) (*FileReader, error) {
+	if rdr == nil || rdr.MetaData() == nil || rdr.MetaData().Schema == nil {
+		return nil, fmt.Errorf("%w: parquet file reader and schema metadata must be non-nil", arrow.ErrInvalid)
+	}
+	if manifest == nil || manifest.descr == nil {
+		return nil, fmt.Errorf("%w: schema manifest must be non-nil", arrow.ErrInvalid)
+	}
+
+	fileSchema := rdr.MetaData().Schema
+	if manifest.descr != fileSchema && !manifest.descr.Root().Equals(fileSchema.Root()) {
+		return nil, fmt.Errorf("%w: schema manifest does not match parquet file schema", arrow.ErrInvalid)
+	}
+
+	if mem == nil {
+		mem = memory.DefaultAllocator
+	}
+
+	return &FileReader{
+		mem:      mem,
+		rdr:      rdr,
+		Props:    props,
+		Manifest: manifest,
+	}, nil
+}
+
+// Schema returns the Arrow schema built from fr.Manifest at reader
+// construction. Callers should treat returned nested DataTypes and field
+// metadata as read-only.
 func (fr *FileReader) Schema() (*arrow.Schema, error) {
+	if sc := fr.Manifest.Schema(); sc != nil {
+		return sc, nil
+	}
 	return FromParquet(fr.rdr.MetaData().Schema, &fr.Props, fr.rdr.MetaData().KeyValueMetadata())
 }
 
