@@ -18,18 +18,23 @@ package metadata_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/file"
+	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
+	"github.com/apache/arrow-go/v18/parquet/internal/thrift"
 	"github.com/apache/arrow-go/v18/parquet/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 	"github.com/apache/arrow-go/v18/parquet/schema"
@@ -799,4 +804,284 @@ func TestReadFileWithoutPageIndex(t *testing.T) {
 	rgIdxReader, err := pageIdxReader.RowGroup(0)
 	assert.NoError(t, err)
 	assert.Nil(t, rgIdxReader)
+}
+
+type countingReaderAtSeeker struct {
+	*bytes.Reader
+	reads       atomic.Int64
+	failNext    atomic.Bool
+	failErr     error
+	corruptNext atomic.Bool
+}
+
+func (c *countingReaderAtSeeker) ReadAt(p []byte, off int64) (int, error) {
+	c.reads.Add(1)
+	if c.failNext.Swap(false) {
+		return 0, c.failErr
+	}
+	if c.corruptNext.Swap(false) {
+		for i := range p {
+			p[i] = 0xff
+		}
+		return len(p), nil
+	}
+	return c.Reader.ReadAt(p, off)
+}
+
+func newTestPageIndexReader(tb testing.TB, numRowGroups, rowsPerRG int, cache *metadata.PageIndexCache) (*countingReaderAtSeeker, *metadata.PageIndexReader) {
+	tb.Helper()
+	root := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Repeated, schema.FieldList{
+		schema.NewInt64Node("c0", parquet.Repetitions.Required, -1),
+		schema.NewInt64Node("c1", parquet.Repetitions.Required, -1),
+	}, -1))
+	var buf bytes.Buffer
+	pw := file.NewParquetWriter(&buf, root, file.WithWriterProps(parquet.NewWriterProperties(
+		parquet.WithDictionaryDefault(false),
+		parquet.WithDataPageSize(64),
+		parquet.WithPageIndexEnabled(true),
+	)))
+	vals := make([]int64, rowsPerRG)
+	for rg := range numRowGroups {
+		rgw, err := pw.AppendRowGroupChecked()
+		require.NoError(tb, err)
+		for col := range 2 {
+			cw, err := rgw.NextColumn()
+			require.NoError(tb, err)
+			for i := range rowsPerRG {
+				vals[i] = int64((rg*rowsPerRG + i) * (col + 1))
+			}
+			_, err = cw.(*file.Int64ColumnChunkWriter).WriteBatch(vals, nil, nil)
+			require.NoError(tb, err)
+			require.NoError(tb, cw.Close())
+		}
+		require.NoError(tb, rgw.Close())
+	}
+	require.NoError(tb, pw.Close())
+
+	raw := buf.Bytes()
+	metaRdr, err := file.NewParquetReader(bytes.NewReader(raw))
+	require.NoError(tb, err)
+	fileMeta := metaRdr.MetaData()
+	require.NoError(tb, metaRdr.Close())
+
+	src := &countingReaderAtSeeker{Reader: bytes.NewReader(raw)}
+	return src, &metadata.PageIndexReader{
+		Input:        src,
+		FileMetadata: fileMeta,
+		Props:        parquet.NewReaderProperties(nil),
+		Cache:        cache,
+	}
+}
+
+func TestPageIndexReaderCachesAcrossRowGroupCallsAndWillNeed(t *testing.T) {
+	mustOI := func(rg *metadata.RowGroupPageIndexReader, col int) metadata.OffsetIndex {
+		oi, err := rg.GetOffsetIndex(col)
+		require.NoError(t, err)
+		require.NotNil(t, oi)
+		return oi
+	}
+	mustCI := func(rg *metadata.RowGroupPageIndexReader, col int) metadata.ColumnIndex {
+		ci, err := rg.GetColumnIndex(col)
+		require.NoError(t, err)
+		require.NotNil(t, ci)
+		return ci
+	}
+
+	src, pir := newTestPageIndexReader(t, 2, 128, nil)
+	mustRG := func(rgIdx int) *metadata.RowGroupPageIndexReader {
+		rg, err := pir.RowGroup(rgIdx)
+		require.NoError(t, err)
+		require.NotNil(t, rg)
+		return rg
+	}
+
+	rg0First := mustRG(0)
+	oi1 := mustOI(rg0First, 0)
+	assert.Equal(t, int64(1), src.reads.Load())
+	ci1 := mustCI(rg0First, 0)
+	assert.Equal(t, int64(2), src.reads.Load())
+	// Column 1 on the same RowGroupPageIndexReader reuses its coalesced buffers.
+	oiCol1 := mustOI(rg0First, 1)
+	ciCol1 := mustCI(rg0First, 1)
+	assert.Equal(t, int64(2), src.reads.Load())
+
+	// Warm RG 1 into localCache as well.
+	oiRG1 := mustOI(mustRG(1), 0)
+	assert.Equal(t, int64(3), src.reads.Load())
+
+	rg0Second := mustRG(0)
+	assert.NotSame(t, rg0First, rg0Second)
+	assert.Same(t, oi1, mustOI(rg0Second, 0))
+	assert.Same(t, ci1, mustCI(rg0Second, 0))
+	assert.Same(t, oiCol1, mustOI(rg0Second, 1))
+	assert.Same(t, ciCol1, mustCI(rg0Second, 1))
+	assert.Equal(t, int64(3), src.reads.Load())
+
+	// WillNeed narrows allowed columns: excluded col/index errors while included hits parsed cache.
+	require.NoError(t, pir.WillNeed([]int32{0}, []int32{0}, metadata.PageIndexSelection{OffsetIndex: true}))
+	rg0Narrow := mustRG(0)
+	assert.NotSame(t, rg0First, rg0Narrow)
+	assert.Same(t, oi1, mustOI(rg0Narrow, 0))
+	assert.Equal(t, int64(3), src.reads.Load())
+	_, err := rg0Narrow.GetColumnIndex(0)
+	assert.Error(t, err)
+	_, err = rg0Narrow.GetOffsetIndex(1)
+	assert.Error(t, err)
+
+	// WillNotNeed clears WillNeed narrowing and evicts localCache entries for RG 0 only.
+	pir.WillNotNeed([]int32{0})
+	assert.Same(t, oiRG1, mustOI(mustRG(1), 0))
+	assert.Equal(t, int64(3), src.reads.Load())
+	ci1AfterEvict := mustCI(mustRG(0), 0)
+	assert.NotSame(t, ci1, ci1AfterEvict)
+	assert.Equal(t, int64(4), src.reads.Load())
+
+	// With an explicit external Cache, WillNotNeed resets selection while keeping external cache entries.
+	extSrc, extPir := newTestPageIndexReader(t, 2, 128, metadata.NewPageIndexCache())
+	extRG0, err := extPir.RowGroup(0)
+	require.NoError(t, err)
+	extCI := mustCI(extRG0, 0)
+	extReads := extSrc.reads.Load()
+	require.NoError(t, extPir.WillNeed([]int32{0}, []int32{0}, metadata.PageIndexSelection{OffsetIndex: true}))
+	extNarrow, err := extPir.RowGroup(0)
+	require.NoError(t, err)
+	_, err = extNarrow.GetColumnIndex(0)
+	assert.Error(t, err)
+	extPir.WillNotNeed([]int32{0})
+	extAfter, err := extPir.RowGroup(0)
+	require.NoError(t, err)
+	assert.Same(t, extCI, mustCI(extAfter, 0))
+	assert.Equal(t, extReads, extSrc.reads.Load())
+}
+
+func TestPageIndexCacheZeroAllocsOnHit(t *testing.T) {
+	src, pir := newTestPageIndexReader(t, 1, 128, metadata.NewPageIndexCache())
+	rg, err := pir.RowGroup(0)
+	require.NoError(t, err)
+	_, err = rg.GetOffsetIndex(0)
+	require.NoError(t, err)
+	_, err = rg.GetColumnIndex(0)
+	require.NoError(t, err)
+
+	readsAfterWarmup := src.reads.Load()
+	assert.Zero(t, testing.AllocsPerRun(100, func() {
+		if _, err := rg.GetOffsetIndex(0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rg.GetColumnIndex(0); err != nil {
+			t.Fatal(err)
+		}
+	}))
+
+	rgHit, err := pir.RowGroup(0)
+	require.NoError(t, err)
+	require.NotNil(t, rgHit)
+	_, err = rgHit.GetOffsetIndex(0)
+	require.NoError(t, err)
+	_, err = rgHit.GetColumnIndex(0)
+	require.NoError(t, err)
+	assert.Equal(t, readsAfterWarmup, src.reads.Load())
+}
+
+func TestPageIndexReaderRetriesTransientAndCorruptReads(t *testing.T) {
+	transientErr := errors.New("transient read failure")
+	for _, tc := range []struct {
+		name    string
+		inject  func(*countingReaderAtSeeker)
+		wantErr error
+	}{
+		{"transient ReadAt error", func(s *countingReaderAtSeeker) { s.failNext.Store(true) }, transientErr},
+		{"corrupt first read", func(s *countingReaderAtSeeker) { s.corruptNext.Store(true) }, arrow.ErrInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, pir := newTestPageIndexReader(t, 1, 128, metadata.NewPageIndexCache())
+			src.failErr = transientErr
+
+			rg, err := pir.RowGroup(0)
+			require.NoError(t, err)
+
+			tc.inject(src)
+			_, err = rg.GetOffsetIndex(0)
+			require.ErrorIs(t, err, tc.wantErr)
+
+			oi, err := rg.GetOffsetIndex(0)
+			require.NoError(t, err)
+			require.NotNil(t, oi)
+
+			tc.inject(src)
+			_, err = rg.GetColumnIndex(0)
+			require.ErrorIs(t, err, tc.wantErr)
+
+			ci, err := rg.GetColumnIndex(0)
+			require.NoError(t, err)
+			require.NotNil(t, ci)
+
+			readsAfterRecovery := src.reads.Load()
+			rgFresh, err := pir.RowGroup(0)
+			require.NoError(t, err)
+			oi2, err := rgFresh.GetOffsetIndex(0)
+			require.NoError(t, err)
+			assert.Same(t, oi, oi2)
+			ci2, err := rgFresh.GetColumnIndex(0)
+			require.NoError(t, err)
+			assert.Same(t, ci, ci2)
+			assert.Equal(t, readsAfterRecovery, src.reads.Load())
+		})
+	}
+}
+
+func TestPageIndexCacheKeyDistinguishesPhysicalType(t *testing.T) {
+	int32Node := schema.NewInt32Node("c0", parquet.Repetitions.Required, -1)
+	bldr := metadata.NewColumnIndexBuilder(schema.NewColumn(int32Node, 0, 0))
+	require.NoError(t, bldr.AddPage((&metadata.EncodedStatistics{}).
+		SetMin(simpleEncode(int32(1))).SetMax(simpleEncode(int32(2)))))
+	require.NoError(t, bldr.Finish())
+
+	var colIdxBytes bytes.Buffer
+	n, err := bldr.WriteTo(&colIdxBytes, nil)
+	require.NoError(t, err)
+
+	cache := metadata.NewPageIndexCache()
+	src := &countingReaderAtSeeker{Reader: bytes.NewReader(colIdxBytes.Bytes())}
+	newReader := func(node schema.Node) *metadata.RowGroupPageIndexReader {
+		offset, length := int64(0), int32(n)
+		root := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Repeated, schema.FieldList{node}, -1))
+		var metaBuf bytes.Buffer
+		_, err := thrift.NewThriftSerializer().Serialize(&format.FileMetaData{
+			Schema: schema.ToThrift(root),
+			RowGroups: []*format.RowGroup{{Columns: []*format.ColumnChunk{{
+				MetaData:          &format.ColumnMetaData{},
+				ColumnIndexOffset: &offset,
+				ColumnIndexLength: &length,
+			}}}},
+		}, &metaBuf, nil)
+		require.NoError(t, err)
+		fm, err := metadata.NewFileMetaData(metaBuf.Bytes(), nil)
+		require.NoError(t, err)
+		rg, err := (&metadata.PageIndexReader{
+			Input: src, FileMetadata: fm, Props: parquet.NewReaderProperties(nil), Cache: cache,
+		}).RowGroup(0)
+		require.NoError(t, err)
+		return rg
+	}
+
+	rgInt32 := newReader(int32Node)
+	rgFloat32 := newReader(schema.NewFloat32Node("c0", parquet.Repetitions.Required, -1))
+
+	ciInt32, err := rgInt32.GetColumnIndex(0)
+	require.NoError(t, err)
+	assert.IsType(t, (*metadata.TypedColumnIndex[int32])(nil), ciInt32)
+
+	ciFloat32, err := rgFloat32.GetColumnIndex(0)
+	require.NoError(t, err)
+	assert.IsType(t, (*metadata.TypedColumnIndex[float32])(nil), ciFloat32)
+	assert.Equal(t, int64(2), src.reads.Load())
+
+	ciInt32Again, err := rgInt32.GetColumnIndex(0)
+	require.NoError(t, err)
+	assert.Same(t, ciInt32, ciInt32Again)
+	ciFloat32Again, err := rgFloat32.GetColumnIndex(0)
+	require.NoError(t, err)
+	assert.Same(t, ciFloat32, ciFloat32Again)
+	assert.Equal(t, int64(2), src.reads.Load())
 }
