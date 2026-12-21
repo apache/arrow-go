@@ -88,6 +88,24 @@ func TestMatchLikeOptions(t *testing.T) {
 		{[]byte{0xff, 'A'}, "\xff_", false, true},
 		{[]byte{0xff, 'A'}, "_a", true, true},
 		{[]byte{0xe0}, "\xc0", true, false},
+		{"x\xff", "%%%%", false, true},
+		{"x\xff", "%", true, true},
+		{"x\xff", "x%", false, false},
+		{"\xff", "�", true, false},
+		{"�", "�", true, true},
+		{"x\xff", "%x%", true, false},
+		{"x\xff", "%\\", false, false},
+		{[]byte{0xff}, "%%", true, true},
+		{[]byte{0xff, 'A'}, "\xffa", true, true},
+		{[]byte{0xff, 'A'}, "\xff%", false, true},
+		{[]byte{'a', 0xff}, "%A\xff", true, true},
+		{[]byte{'A', 0xff, 'B'}, "%\xffb%", true, true},
+		{"K", "k", true, true},
+		{"Kx", "k", true, false},
+		{"K%", "k\\%%", true, true},
+		{"xK_", "%k\\_", true, true},
+		{"xK%y", "%k\\%%", true, true},
+		{"a%b", "a\\%b", false, true},
 		{[]byte("é"), "__", false, true},
 		{"é", "__", false, false},
 		{"ab", "ab\\", false, true},
@@ -131,4 +149,66 @@ func TestMatchLikeSlicedView(t *testing.T) {
 	require.NoError(t, err)
 	defer want.Release()
 	assert.Truef(t, got.Equals(compute.NewDatumWithoutOwning(want)), "got %s, want %s", got, want)
+}
+
+func BenchmarkMatchLikeSimple(b *testing.B) {
+	ctx := context.Background()
+	for _, typ := range []string{"string", "binary"} {
+		builder := array.NewStringBuilder(memory.DefaultAllocator)
+		value := "prefix-" + strings.Repeat("x", 40) + "-suffix"
+		for i := 0; i < 1024; i++ {
+			builder.Append(value)
+		}
+		a := builder.NewStringArray()
+		builder.Release()
+		var in compute.Datum
+		if typ == "string" {
+			in = compute.NewDatum(a)
+		} else {
+			data := array.NewData(arrow.BinaryTypes.Binary, a.Len(), a.Data().Buffers(), nil, 0, 0)
+			bin := array.NewBinaryData(data)
+			data.Release()
+			in = compute.NewDatum(bin)
+			bin.Release()
+		}
+		a.Release()
+		for _, tc := range []struct{ name, pattern string }{{"all", "%%"}, {"exact", value}, {"prefix", "prefix%"}, {"suffix", "%suffix"}, {"contains", "%xxx%"}} {
+			b.Run(typ+"/"+tc.name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					out, err := compute.MatchLike(ctx, compute.MatchSubstringOptions{Pattern: tc.pattern}, in)
+					if err != nil {
+						b.Fatal(err)
+					}
+					out.Release()
+				}
+			})
+		}
+		in.Release()
+	}
+}
+
+func BenchmarkMatchLikeRejectLong(b *testing.B) {
+	builder := array.NewStringBuilder(memory.DefaultAllocator)
+	value := strings.Repeat("x", 64*1024)
+	for i := 0; i < 32; i++ {
+		builder.Append(value)
+	}
+	a := builder.NewStringArray()
+	builder.Release()
+	in := compute.NewDatum(a)
+	a.Release()
+	defer in.Release()
+	for _, pattern := range []string{"too-short", "wrong-prefix%", "%wrong-suffix"} {
+		b.Run(pattern, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				out, err := compute.MatchLike(context.Background(), compute.MatchSubstringOptions{Pattern: pattern}, in)
+				if err != nil {
+					b.Fatal(err)
+				}
+				out.Release()
+			}
+		})
+	}
 }

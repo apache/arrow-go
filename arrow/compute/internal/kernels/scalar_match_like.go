@@ -17,6 +17,7 @@
 package kernels
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"regexp"
@@ -28,15 +29,80 @@ import (
 )
 
 type likePattern struct {
+	all        bool
+	fast       substringMatchFunc
+	fastCtx    exec.KernelCtx
 	re         *regexp.Regexp
 	utf8Input  bool
 	foldBinary bool
+}
+
+// simpleLike recognizes a single literal with optional surrounding percent runs.
+// Scanning bytes preserves both Unicode literals and arbitrary binary patterns.
+func simpleLike(pattern string) (literal string, mode SubstringMatch, simple bool) {
+	var b strings.Builder
+	leading, trailing := false, false
+	for i := 0; i < len(pattern); i++ {
+		switch pattern[i] {
+		case '%':
+			if b.Len() == 0 {
+				leading = true
+			} else {
+				trailing = true
+			}
+			continue
+		case '_':
+			return "", 0, false
+		case '\\':
+			i++
+			if i == len(pattern) {
+				continue
+			}
+		}
+		if trailing {
+			return "", 0, false
+		}
+		b.WriteByte(pattern[i])
+	}
+	switch {
+	case leading && trailing:
+		mode = MatchContains
+	case leading:
+		mode = MatchSuffix
+	case trailing:
+		mode = MatchPrefix
+	default:
+		mode = matchExact
+	}
+	return b.String(), mode, true
 }
 
 // Compile once per kernel invocation, keeping user literals out of regexp syntax.
 func compileLike(opts MatchSubstringOptions, utf8Input bool) (*likePattern, error) {
 	if utf8Input && !utf8.ValidString(opts.Pattern) {
 		return nil, fmt.Errorf("%w: LIKE pattern must be valid UTF-8 for string input", arrow.ErrInvalid)
+	}
+	if opts.Pattern != "" && strings.Trim(opts.Pattern, "%") == "" {
+		return &likePattern{all: true}, nil
+	}
+	if lit, mode, ok := simpleLike(opts.Pattern); ok {
+		opts.Pattern = lit
+		p := &likePattern{utf8Input: utf8Input}
+		state, err := initMatchSubstring(utf8Input, mode)(nil, exec.KernelInitArgs{Options: opts})
+		if err != nil {
+			return nil, err
+		}
+		p.fastCtx.State = state
+		a, b, c := mode.matchers()
+		switch {
+		case !opts.IgnoreCase:
+			p.fast = a
+		case utf8Input:
+			p.fast = b
+		default:
+			p.fast = c
+		}
+		return p, nil
 	}
 	var expr strings.Builder
 	expr.WriteString("(?s)\\A")
@@ -101,9 +167,34 @@ func (r *likeByteReader) ReadRune() (rune, int, error) {
 
 func matchLike(ctx *exec.KernelCtx, value []byte, _ *error) bool {
 	p := ctx.State.(*likePattern)
+	if p.all {
+		return true
+	}
+	if p.fast != nil {
+		// Reject cheap mismatches before scanning the whole value. Successful
+		// non-exact matches still require valid UTF-8 outside the literal.
+		return p.fast(&p.fastCtx, value, nil) && (!p.utf8Input || utf8.Valid(value))
+	}
 	if p.utf8Input {
 		// regexp would otherwise interpret a malformed byte as a literal U+FFFD.
 		return utf8.Valid(value) && p.re.Match(value)
 	}
 	return p.re.MatchReader(&likeByteReader{value, p.foldBinary})
+}
+
+func exactLike(ctx *exec.KernelCtx, v []byte, _ *error) bool {
+	return bytes.Equal(v, ctx.State.(matchSubstringState).pattern)
+}
+func exactLikeFoldUTF8(ctx *exec.KernelCtx, v []byte, _ *error) bool {
+	for _, p := range ctx.State.(foldUTF8State).pattern {
+		r, n := utf8.DecodeRune(v)
+		if n == 0 || !equalSimpleFold(r, p) {
+			return false
+		}
+		v = v[n:]
+	}
+	return len(v) == 0
+}
+func exactLikeFoldASCII(ctx *exec.KernelCtx, v []byte, err *error) bool {
+	return len(v) == len(ctx.State.(foldASCIIState).pattern) && startsWithFoldASCII(ctx, v, err)
 }

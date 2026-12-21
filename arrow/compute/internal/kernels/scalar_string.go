@@ -64,6 +64,7 @@ const (
 	MatchSuffix
 	MatchContains
 	MatchLike
+	matchExact // internal literal LIKE path
 )
 
 func initMatchSubstring(utf8Input bool, mode SubstringMatch) exec.KernelInitFn {
@@ -347,6 +348,8 @@ func (mode SubstringMatch) matchers() (literal, foldedUTF8, foldedASCII substrin
 		return endsWith, endsWithFoldUTF8, endsWithFoldASCII
 	case MatchContains:
 		return containsSubstring, containsFoldUTF8, containsFoldASCII
+	case matchExact:
+		return exactLike, exactLikeFoldUTF8, exactLikeFoldASCII
 	case MatchLike:
 		// The compiled LIKE pattern already incorporates the case-folding mode.
 		return matchLike, matchLike, matchLike
