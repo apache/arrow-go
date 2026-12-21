@@ -202,15 +202,16 @@ func (enc *DictByteArrayEncoder) PutDictionary(values arrow.Array) error {
 	}
 
 	arr := values.(array.BinaryLike)
+	// ValueBytes starts at the first value of a sliced array, while
+	// ValueOffset64 is relative to the start of the whole value buffer.
 	data := arr.ValueBytes()
+	var base int64
+	if arr.Len() > 0 {
+		base = arr.ValueOffset64(0)
+	}
 	for i := 0; i < arr.Len(); i++ {
-		curOffset := arr.ValueOffset64(i)
-		var v []byte
-		if i == arr.Len()-1 {
-			v = data[curOffset:]
-		} else {
-			v = data[curOffset:arr.ValueOffset64(i+1)]
-		}
+		start := arr.ValueOffset64(i) - base
+		v := data[start : start+int64(arr.ValueLen(i))]
 		enc.dictEncodedSize += len(v) + arrow.Uint32SizeBytes
 		if _, _, err := enc.memo.GetOrInsert(v); err != nil {
 			return err
