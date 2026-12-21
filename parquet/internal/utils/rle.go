@@ -326,11 +326,38 @@ func (r *RleDecoder) GetBatchLevels(values []int16, maxLevel int16) (int, int64,
 			if n != litbatch {
 				return read, maxCount, nil
 			}
-		} else if !r.Next() {
+		} else if !r.nextBufferedLevelRun() && !r.Next() {
 			return read, maxCount, nil
 		}
 	}
 	return read, maxCount, nil
+}
+
+// nextBufferedLevelRun handles short runs whose one-byte header and
+// repeated value (if any) are already in the bit reader's window.
+func (r *RleDecoder) nextBufferedLevelRun() bool {
+	b := r.r
+	if r.bitWidth < 1 || r.bitWidth > 8 || b.bitoffset%8 != 0 || b.bitoffset+16 > b.validBits {
+		return false
+	}
+	word := b.buffer >> b.bitoffset
+	header := byte(word)
+	if header < 2 || header >= 128 {
+		return false
+	}
+	if header&1 == 0 {
+		r.repCount = int32(header >> 1)
+		r.curVal = uint64(byte(word >> 8))
+		b.bitoffset += 16
+	} else {
+		// Keep partial runs on the regular path to preserve short-read counts.
+		if b.bitoffset+8+uint(header>>1)*8*uint(r.bitWidth) > b.validBits {
+			return false
+		}
+		r.litCount = int32(header>>1) * 8
+		b.bitoffset += 8
+	}
+	return true
 }
 
 // GetBatchBitmap decodes one-bit values directly into a bitmap.
