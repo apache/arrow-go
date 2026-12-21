@@ -782,10 +782,10 @@ func getHashInit(typeID arrow.Type, actionInit initAction) exec.KernelInitFn {
 		return regularHashInit(arrow.PrimitiveTypes.Uint8, actionInit, doAppendNumeric[uint8])
 	case arrow.INT16, arrow.UINT16:
 		return regularHashInit(arrow.PrimitiveTypes.Uint16, actionInit, doAppendNumeric[uint16])
-	case arrow.INT32, arrow.UINT32, arrow.FLOAT32,
+	case arrow.INT32, arrow.UINT32, arrow.FLOAT32, arrow.DECIMAL32,
 		arrow.DATE32, arrow.TIME32, arrow.INTERVAL_MONTHS:
 		return regularHashInit(arrow.PrimitiveTypes.Uint32, actionInit, doAppendNumeric[uint32])
-	case arrow.INT64, arrow.UINT64, arrow.FLOAT64,
+	case arrow.INT64, arrow.UINT64, arrow.FLOAT64, arrow.DECIMAL64,
 		arrow.DATE64, arrow.TIME64, arrow.TIMESTAMP,
 		arrow.DURATION, arrow.INTERVAL_DAY_TIME:
 		return regularHashInit(arrow.PrimitiveTypes.Uint64, actionInit, doAppendNumeric[uint64])
@@ -902,7 +902,8 @@ func addHashKernels(base exec.VectorKernel, actionInit initAction, outTy exec.Ou
 	}
 
 	parametricTypes := []arrow.Type{arrow.TIME32, arrow.TIME64, arrow.TIMESTAMP,
-		arrow.DURATION, arrow.FIXED_SIZE_BINARY, arrow.DECIMAL128, arrow.DECIMAL256,
+		arrow.DURATION, arrow.FIXED_SIZE_BINARY, arrow.DECIMAL32, arrow.DECIMAL64,
+		arrow.DECIMAL128, arrow.DECIMAL256,
 		arrow.INTERVAL_DAY_TIME, arrow.INTERVAL_MONTHS, arrow.INTERVAL_MONTH_DAY_NANO}
 	for _, ty := range parametricTypes {
 		base.Init = getHashInit(ty, actionInit)
