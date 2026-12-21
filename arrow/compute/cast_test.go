@@ -1937,7 +1937,12 @@ func (c *CastSuite) TestDecimalUnsafeUpscaleOverflow() {
 func (c *CastSuite) TestFloatingToDecimal() {
 	for _, fltType := range []arrow.DataType{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64} {
 		c.Run("from "+fltType.String(), func() {
-			for _, decType := range []arrow.DataType{&arrow.Decimal128Type{Precision: 5, Scale: 2}, &arrow.Decimal256Type{Precision: 5, Scale: 2}} {
+			for _, decType := range []arrow.DataType{
+				&arrow.Decimal32Type{Precision: 5, Scale: 2},
+				&arrow.Decimal64Type{Precision: 5, Scale: 2},
+				&arrow.Decimal128Type{Precision: 5, Scale: 2},
+				&arrow.Decimal256Type{Precision: 5, Scale: 2},
+			} {
 				c.Run("to "+decType.String(), func() {
 					c.checkCast(fltType, decType,
 						`[0.0, null, 123.45, 123.456, 999.994]`, `["0.00", null, "123.45", "123.46", "999.99"]`)
@@ -2009,7 +2014,12 @@ func (c *CastSuite) TestFloatingToDecimal() {
 		}
 
 		for _, scale := range []int32{2, -2} {
-			for _, decType := range []arrow.DataType{dec128(5, scale), dec256(5, scale)} {
+			for _, decType := range []arrow.DataType{
+				&arrow.Decimal32Type{Precision: 5, Scale: scale},
+				&arrow.Decimal64Type{Precision: 5, Scale: scale},
+				dec128(5, scale),
+				dec256(5, scale),
+			} {
 				opts := *compute.SafeCastOptions(decType)
 				for _, arr := range inputs {
 					checkCastFails(c.T(), arr, opts)
@@ -2022,7 +2032,12 @@ func (c *CastSuite) TestFloatingToDecimal() {
 func (c *CastSuite) TestDecimalToFloating() {
 	for _, flt := range []arrow.DataType{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64} {
 		c.Run(flt.String(), func() {
-			for _, dec := range []arrow.DataType{&arrow.Decimal128Type{Precision: 5, Scale: 2}, &arrow.Decimal256Type{Precision: 5, Scale: 2}} {
+			for _, dec := range []arrow.DataType{
+				&arrow.Decimal32Type{Precision: 5, Scale: 2},
+				&arrow.Decimal64Type{Precision: 5, Scale: 2},
+				&arrow.Decimal128Type{Precision: 5, Scale: 2},
+				&arrow.Decimal256Type{Precision: 5, Scale: 2},
+			} {
 				c.Run(dec.String(), func() {
 					c.checkCast(dec, flt, `["0.00", null, "123.45", "999.99"]`,
 						`[0.0, null, 123.45, 999.99]`)
