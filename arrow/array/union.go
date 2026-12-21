@@ -757,10 +757,10 @@ func arrayDenseUnionApproxEqual(l, r *DenseUnion, opt equalOption) bool {
 // A child can claim zero nulls even though its bitmap contains unset bits.
 // In that case scalar and bulk comparisons can disagree, so preserve the
 // original run boundaries. Check only the referenced portion of the child.
-func inconsistentUnionValidity(a arrow.Array, start int64, n int) bool {
+func inconsistentUnionValidity(a arrow.Array, start, n int64) bool {
 	bitmap := a.NullBitmapBytes()
 	return len(bitmap) != 0 && a.Data().NullN() == 0 &&
-		!bitutil.BitmapAllSet(bitmap, a.Data().Offset()+int(start), n)
+		!bitutil.BitmapAllSet(bitmap, a.Data().Offset()+int(start), int(n))
 }
 
 // Consecutive values of a dense child can be separated by arbitrary runs
@@ -777,8 +777,17 @@ func denseUnionCompare(l, r *DenseUnion, opt *equalOption) bool {
 		pending = make([]span, len(l.children))
 	}
 	pending = pending[:len(l.children)]
+	malformed := false
 	equal := func(id int, s span) bool {
-		return s.n == 0 || unionRangeEqual(l.children[id], r.children[id], s.left, s.right, s.n, opt)
+		if s.n == 0 {
+			return true
+		}
+		if inconsistentUnionValidity(l.children[id], s.left, s.n) ||
+			inconsistentUnionValidity(r.children[id], s.right, s.n) {
+			malformed = true
+			return false
+		}
+		return unionRangeEqual(l.children[id], r.children[id], s.left, s.right, s.n, opt)
 	}
 	for i := 0; i < l.data.length; {
 		code := leftCodes[i]
@@ -789,18 +798,9 @@ func denseUnionCompare(l, r *DenseUnion, opt *equalOption) bool {
 		id := childIDs[code]
 		s := &pending[id]
 		a, b := int64(leftOffsets[i]), int64(rightOffsets[i])
-		if inconsistentUnionValidity(l.children[id], a, end-i) ||
-			inconsistentUnionValidity(r.children[id], b, end-i) {
-			if !equal(id, *s) || !equal(id, span{left: a, right: b, n: int64(end - i)}) {
-				return false
-			}
-			*s = span{}
-			i = end
-			continue
-		}
 		if s.left+s.n != a || s.right+s.n != b {
 			if !equal(id, *s) {
-				return false
+				return malformed && denseUnionCompareRuns(l, r, opt)
 			}
 			*s = span{left: a, right: b}
 		}
@@ -809,8 +809,28 @@ func denseUnionCompare(l, r *DenseUnion, opt *equalOption) bool {
 	}
 	for id, s := range pending {
 		if !equal(id, s) {
+			return malformed && denseUnionCompareRuns(l, r, opt)
+		}
+	}
+	return true
+}
+
+// denseUnionCompareRuns compares each run separately, without coalescing.
+func denseUnionCompareRuns(l, r *DenseUnion, opt *equalOption) bool {
+	childIDs := l.unionType.ChildIDs()
+	leftCodes, rightCodes := l.RawTypeCodes(), r.RawTypeCodes()
+	leftOffsets, rightOffsets := l.RawValueOffsets(), r.RawValueOffsets()
+	for i := 0; i < l.data.length; {
+		code := leftCodes[i]
+		if code != rightCodes[i] {
 			return false
 		}
+		end := denseUnionRunEnd(leftCodes, rightCodes, leftOffsets, rightOffsets, code, i, l.data.length)
+		id := childIDs[code]
+		if !unionRangeEqual(l.children[id], r.children[id], int64(leftOffsets[i]), int64(rightOffsets[i]), int64(end-i), opt) {
+			return false
+		}
+		i = end
 	}
 	return true
 }
