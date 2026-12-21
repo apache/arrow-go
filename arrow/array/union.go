@@ -484,8 +484,8 @@ func sparseUnionCompare(l, r *SparseUnion, opt *equalOption) bool {
 		end := sparseUnionRunEnd(leftCodes, rightCodes, code, i, l.data.length)
 		id := childIDs[code]
 		left, right := l.children[id], r.children[id]
-		// Amortize slice construction on longer runs.
-		if end-i <= 64 {
+		// Beyond this, one bulk slice comparison is faster than going value by value.
+		if end-i <= 16 {
 			c := &cache[id]
 			if !c.initialized {
 				c.initialized = true
