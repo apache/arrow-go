@@ -839,7 +839,7 @@ func TestPreBufferGCRelease(t *testing.T) {
 		rg0Ptrs := src.snapshot()
 		require.NotEmpty(t, rg0Ptrs)
 
-		cache := rdr.chunkCache
+		cache := &rdr.chunkCache
 		require.NoError(t, rdr.Close())
 		assert.Nil(t, cache.rgs, "Close() should drop the pre-buffer plans")
 

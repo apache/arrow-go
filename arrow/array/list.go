@@ -784,22 +784,11 @@ func (a *ListView) MarshalJSON() ([]byte, error) {
 }
 
 func arrayEqualListView(left, right *ListView) bool {
-	for i := 0; i < left.Len(); i++ {
-		if left.IsNull(i) {
-			continue
-		}
-		o := func() bool {
-			l := left.newListValue(i)
-			defer l.Release()
-			r := right.newListValue(i)
-			defer r.Release()
-			return Equal(l, r)
-		}()
-		if !o {
-			return false
-		}
-	}
-	return true
+	return compareListViewRanges(left.offsets, right.offsets,
+		left.sizes, right.sizes, left.NullBitmapBytes(), left.data.offset, right.data.offset, left.Len(),
+		func(lbeg, lend, rbeg, rend int64) bool {
+			return SliceEqual(left.values, lbeg, lend, right.values, rbeg, rend)
+		})
 }
 
 // Len returns the number of elements in the array.
@@ -935,22 +924,11 @@ func (a *LargeListView) MarshalJSON() ([]byte, error) {
 }
 
 func arrayEqualLargeListView(left, right *LargeListView) bool {
-	for i := 0; i < left.Len(); i++ {
-		if left.IsNull(i) {
-			continue
-		}
-		o := func() bool {
-			l := left.newListValue(i)
-			defer l.Release()
-			r := right.newListValue(i)
-			defer r.Release()
-			return Equal(l, r)
-		}()
-		if !o {
-			return false
-		}
-	}
-	return true
+	return compareListViewRanges(left.offsets, right.offsets,
+		left.sizes, right.sizes, left.NullBitmapBytes(), left.data.offset, right.data.offset, left.Len(),
+		func(lbeg, lend, rbeg, rend int64) bool {
+			return SliceEqual(left.values, lbeg, lend, right.values, rbeg, rend)
+		})
 }
 
 // Len returns the number of elements in the array.

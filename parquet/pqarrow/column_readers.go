@@ -30,8 +30,9 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
+	"github.com/apache/arrow-go/v18/arrow/endian"
+	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
-	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/file"
 	"github.com/apache/arrow-go/v18/parquet/schema"
@@ -871,9 +872,25 @@ func transferBinary(rdr file.RecordReader, dt arrow.DataType, mem memory.Allocat
 	case *arrow.Float16Type:
 		for idx, chunk := range chunks {
 			data := chunk.Data()
-			f16_data := array.NewData(dt, data.Len(), data.Buffers(), nil, data.NullN(), data.Offset())
-			defer f16_data.Release()
-			chunks[idx] = array.NewFloat16Data(f16_data)
+			bufs := data.Buffers()
+			var swappedBuf *memory.Buffer
+			if endian.IsBigEndian && len(bufs) >= 2 && bufs[1] != nil && data.Len() > 0 {
+				src := bufs[1].Bytes()
+				swappedBuf = memory.NewResizableBuffer(mem)
+				swappedBuf.Resize(len(src))
+				dst := arrow.Float16Traits.CastFromBytes(swappedBuf.Bytes())
+				for i := data.Offset(); i < data.Offset()+data.Len(); i++ {
+					off := i * arrow.Float16SizeBytes
+					dst[i] = float16.FromLEBytes(src[off : off+arrow.Float16SizeBytes])
+				}
+				bufs = []*memory.Buffer{bufs[0], swappedBuf}
+			}
+			f16Data := array.NewData(dt, data.Len(), bufs, nil, data.NullN(), data.Offset())
+			if swappedBuf != nil {
+				swappedBuf.Release()
+			}
+			chunks[idx] = array.NewFloat16Data(f16Data)
+			f16Data.Release()
 			chunk.Release()
 		}
 	}
@@ -1065,196 +1082,255 @@ func transferDecimalInteger(rdr file.RecordReader, dt arrow.DataType) arrow.Arra
 	}, nil, int(rdr.NullCount()), 0)
 }
 
-func uint64FromBigEndianShifted(buf []byte) uint64 {
-	var bytes [8]byte
-	copy(bytes[8-len(buf):], buf)
-	return binary.BigEndian.Uint64(bytes[:])
+// signExtendBigEndian decodes 1..8 big-endian two's-complement bytes into a sign-extended int64.
+func signExtendBigEndian(b []byte) int64 {
+	switch len(b) {
+	case 1:
+		return int64(int8(b[0]))
+	case 2:
+		return int64(int16(binary.BigEndian.Uint16(b)))
+	case 3:
+		return int64(int8(b[0]))<<16 | int64(binary.BigEndian.Uint16(b[1:]))
+	case 4:
+		return int64(int32(binary.BigEndian.Uint32(b)))
+	case 5:
+		return int64(int8(b[0]))<<32 | int64(binary.BigEndian.Uint32(b[1:]))
+	case 6:
+		return int64(int16(binary.BigEndian.Uint16(b)))<<32 | int64(binary.BigEndian.Uint32(b[2:]))
+	case 7:
+		return int64(int8(b[0]))<<48 | int64(binary.BigEndian.Uint16(b[1:]))<<32 | int64(binary.BigEndian.Uint32(b[3:]))
+	default:
+		return int64(binary.BigEndian.Uint64(b))
+	}
 }
 
-// parquet's defined encoding for decimal data is for it to be written as big
-// endian bytes, so convert a bit endian byte order to a decimal128
-func bigEndianToDecimal128(buf []byte) (decimal.Decimal128, error) {
-	const (
-		minDecimalBytes = 1
-		maxDecimalBytes = 16
-	)
+func decodeBigEndianDecimal128(buf []byte) decimal.Decimal128 {
+	switch n := len(buf); {
+	case n == 16:
+		return decimal.NewDecimal128(
+			int64(binary.BigEndian.Uint64(buf[:8])),
+			binary.BigEndian.Uint64(buf[8:16]),
+		)
+	case n <= 8:
+		return decimal.Decimal128FromI64(signExtendBigEndian(buf))
+	default:
+		split := n - 8
+		return decimal.NewDecimal128(
+			signExtendBigEndian(buf[:split]),
+			binary.BigEndian.Uint64(buf[split:]),
+		)
+	}
+}
 
-	if len(buf) < minDecimalBytes || len(buf) > maxDecimalBytes {
-		return decimal.Decimal128{}, fmt.Errorf("length of byte array passed to bigEndianToDecimal128 was %d but must be between %d and %d",
-			len(buf), minDecimalBytes, maxDecimalBytes)
+func decodeBigEndianDecimal256(buf []byte) decimal.Decimal256 {
+	switch n := len(buf); {
+	case n == 32:
+		return decimal.NewDecimal256(
+			binary.BigEndian.Uint64(buf[0:8]),
+			binary.BigEndian.Uint64(buf[8:16]),
+			binary.BigEndian.Uint64(buf[16:24]),
+			binary.BigEndian.Uint64(buf[24:32]),
+		)
+	case n <= 8:
+		return decimal.Decimal256FromI64(signExtendBigEndian(buf))
+	case n <= 16:
+		hi := signExtendBigEndian(buf[:n-8])
+		s := uint64(hi >> 63)
+		return decimal.NewDecimal256(s, s, uint64(hi), binary.BigEndian.Uint64(buf[n-8:]))
+	case n <= 24:
+		w2 := signExtendBigEndian(buf[:n-16])
+		s := uint64(w2 >> 63)
+		return decimal.NewDecimal256(s, uint64(w2), binary.BigEndian.Uint64(buf[n-16:n-8]), binary.BigEndian.Uint64(buf[n-8:]))
+	default:
+		w3 := signExtendBigEndian(buf[:n-24])
+		return decimal.NewDecimal256(uint64(w3), binary.BigEndian.Uint64(buf[n-24:n-16]), binary.BigEndian.Uint64(buf[n-16:n-8]), binary.BigEndian.Uint64(buf[n-8:]))
+	}
+}
+
+func decimalByteLenErr(dt arrow.DataType, n int) error {
+	if n <= 0 {
+		return fmt.Errorf("invalid BYTEARRAY length for type: %s", dt)
+	}
+	if dt.ID() == arrow.DECIMAL256 {
+		return fmt.Errorf("%w: length of byte array for bigEndianToDecimal256 was %d but must be between 1 and 32",
+			arrow.ErrInvalid, n)
+	}
+	return fmt.Errorf("length of byte array passed to bigEndianToDecimal128 was %d but must be between 1 and 16", n)
+}
+
+func transferDecimalNullBitmap(in arrow.Array, length, nullCount int) *memory.Buffer {
+	if nullCount == 0 {
+		return nil
+	}
+	nullBuf := in.Data().Buffers()[0]
+	if nullBuf == nil || in.Data().Offset() == 0 {
+		return nullBuf
+	}
+	shifted := make([]byte, bitutil.BytesForBits(int64(length)))
+	bitutil.CopyBitmap(nullBuf.Bytes(), in.Data().Offset(), length, shifted, 0)
+	return memory.NewBufferBytes(shifted)
+}
+
+func decodeFixedSizeBinaryDecimal128(in *array.FixedSizeBinary, dt arrow.DataType, out []decimal.Decimal128) error {
+	byteWidth := in.DataType().(*arrow.FixedSizeBinaryType).ByteWidth
+	if byteWidth <= 0 || byteWidth > 16 {
+		return decimalByteLenErr(dt, byteWidth)
 	}
 
-	// bytes are big endian so first byte is MSB and holds the sign bit
-	isNeg := int8(buf[0]) < 0
-
-	// 1. extract high bits
-	highBitsOffset := utils.Max(0, len(buf)-8)
-	var (
-		highBits uint64
-		lowBits  uint64
-		hi       int64
-		lo       int64
-	)
-	highBits = uint64FromBigEndianShifted(buf[:highBitsOffset])
-
-	if highBitsOffset == 8 {
-		hi = int64(highBits)
-	} else {
-		if isNeg && len(buf) < maxDecimalBytes {
-			hi = -1
+	start := in.Data().Offset() * byteWidth
+	raw := in.Data().Buffers()[1].Bytes()[start : start+len(out)*byteWidth]
+	switch byteWidth {
+	case 16:
+		for i := range out {
+			b := raw[i*16 : i*16+16]
+			out[i] = decimal.NewDecimal128(
+				int64(binary.BigEndian.Uint64(b[:8])),
+				binary.BigEndian.Uint64(b[8:16]),
+			)
 		}
-
-		hi = int64(uint64(hi) << (uint64(highBitsOffset) * 8))
-		hi |= int64(highBits)
-	}
-
-	// 2. extract lower bits
-	lowBitsOffset := utils.Min(len(buf), 8)
-	lowBits = uint64FromBigEndianShifted(buf[highBitsOffset:])
-
-	if lowBitsOffset == 8 {
-		lo = int64(lowBits)
-	} else {
-		if isNeg && len(buf) < 8 {
-			lo = -1
+	case 8:
+		for i := range out {
+			off := i * 8
+			out[i] = decimal.Decimal128FromI64(int64(binary.BigEndian.Uint64(raw[off : off+8])))
 		}
-
-		lo = int64(uint64(lo) << (uint64(lowBitsOffset) * 8))
-		lo |= int64(lowBits)
-	}
-
-	return decimal.NewDecimal128(hi, uint64(lo)), nil
-}
-
-func bigEndianToDecimal256(buf []byte) (decimal.Decimal256, error) {
-	const (
-		minDecimalBytes = 1
-		maxDecimalBytes = 32
-	)
-
-	if len(buf) < minDecimalBytes || len(buf) > maxDecimalBytes {
-		return decimal.Decimal256{},
-			fmt.Errorf("%w: length of byte array for bigEndianToDecimal256 was %d but must be between %d and %d",
-				arrow.ErrInvalid, len(buf), minDecimalBytes, maxDecimalBytes)
-	}
-
-	var littleEndian [4]uint64
-	// bytes are coming in big-endian, so the first byte is the MSB and
-	// therefore holds the sign bit
-	initWord, isNeg := uint64(0), int8(buf[0]) < 0
-	if isNeg {
-		// sign extend if necessary
-		initWord = uint64(0xFFFFFFFFFFFFFFFF)
-	}
-
-	for wordIdx := 0; wordIdx < 4; wordIdx++ {
-		wordLen := utils.Min(len(buf), arrow.Uint64SizeBytes)
-		word := buf[len(buf)-wordLen:]
-
-		if wordLen == 8 {
-			// full words can be assigned as-is
-			littleEndian[wordIdx] = binary.BigEndian.Uint64(word)
-		} else {
-			result := initWord
-			if len(buf) > 0 {
-				// incorporate the actual values if present
-				// shift left enough bits to make room for the incoming bytes
-				result = result << uint64(wordLen*8)
-				// preserve the upper bits by inplace OR-ing the int64
-				result |= uint64FromBigEndianShifted(word)
-			}
-			littleEndian[wordIdx] = result
+	default:
+		for i, off := 0, 0; i < len(out); i, off = i+1, off+byteWidth {
+			out[i] = decodeBigEndianDecimal128(raw[off : off+byteWidth])
 		}
+	}
+	return nil
+}
 
-		buf = buf[:len(buf)-wordLen]
+func decodeFixedSizeBinaryDecimal256(in *array.FixedSizeBinary, dt arrow.DataType, out []decimal.Decimal256) error {
+	byteWidth := in.DataType().(*arrow.FixedSizeBinaryType).ByteWidth
+	if byteWidth <= 0 || byteWidth > 32 {
+		return decimalByteLenErr(dt, byteWidth)
 	}
 
-	return decimal.NewDecimal256(littleEndian[3], littleEndian[2], littleEndian[1], littleEndian[0]), nil
+	start := in.Data().Offset() * byteWidth
+	raw := in.Data().Buffers()[1].Bytes()[start : start+len(out)*byteWidth]
+	if byteWidth == 32 {
+		for i := range out {
+			b := raw[i*32 : i*32+32]
+			out[i] = decimal.NewDecimal256(
+				binary.BigEndian.Uint64(b[0:8]),
+				binary.BigEndian.Uint64(b[8:16]),
+				binary.BigEndian.Uint64(b[16:24]),
+				binary.BigEndian.Uint64(b[24:32]),
+			)
+		}
+		return nil
+	}
+	for i, off := 0, 0; i < len(out); i, off = i+1, off+byteWidth {
+		out[i] = decodeBigEndianDecimal256(raw[off : off+byteWidth])
+	}
+	return nil
 }
 
-type varOrFixedBin interface {
-	arrow.Array
-	Value(i int) []byte
+func decodeBinaryDecimal128[O ~int32 | ~int64](offsets []O, raw, validBits []byte, bitOffset, nullCount int, dt arrow.DataType, out []decimal.Decimal128) error {
+	base := offsets[0]
+	hasNulls := nullCount > 0 && len(validBits) > 0
+	for i := range out {
+		if hasNulls && !bitutil.BitIsSet(validBits, bitOffset+i) {
+			continue
+		}
+		rec := raw[offsets[i]-base : offsets[i+1]-base]
+		if len(rec) <= 0 || len(rec) > 16 {
+			return decimalByteLenErr(dt, len(rec))
+		}
+		out[i] = decodeBigEndianDecimal128(rec)
+	}
+	return nil
 }
 
-// convert physical byte storage, instead of integers, to decimal128
-func transferDecimalBytes(rdr file.BinaryRecordReader, dt arrow.DataType) (*arrow.Chunked, error) {
-	convert128 := func(in varOrFixedBin) (arrow.Array, error) {
-		length := in.Len()
-		data := make([]byte, arrow.Decimal128Traits.BytesRequired(length))
-		out := arrow.Decimal128Traits.CastFromBytes(data)
+func decodeBinaryDecimal256[O ~int32 | ~int64](offsets []O, raw, validBits []byte, bitOffset, nullCount int, dt arrow.DataType, out []decimal.Decimal256) error {
+	base := offsets[0]
+	hasNulls := nullCount > 0 && len(validBits) > 0
+	for i := range out {
+		if hasNulls && !bitutil.BitIsSet(validBits, bitOffset+i) {
+			continue
+		}
+		rec := raw[offsets[i]-base : offsets[i+1]-base]
+		if len(rec) <= 0 || len(rec) > 32 {
+			return decimalByteLenErr(dt, len(rec))
+		}
+		out[i] = decodeBigEndianDecimal256(rec)
+	}
+	return nil
+}
 
-		nullCount := in.NullN()
-		var err error
-		for i := 0; i < length; i++ {
-			if nullCount > 0 && in.IsNull(i) {
-				continue
-			}
+func convertDecimalBytesChunk(chunk arrow.Array, dt arrow.DataType) (arrow.Array, error) {
+	switch chunk.(type) {
+	case *array.FixedSizeBinary, *array.Binary, *array.LargeBinary:
+	default:
+		return nil, fmt.Errorf("%w: unsupported array type %T for %s", arrow.ErrInvalid, chunk, dt)
+	}
 
-			rec := in.Value(i)
-			if len(rec) <= 0 {
-				return nil, fmt.Errorf("invalid BYTEARRAY length for type: %s", dt)
+	length := chunk.Len()
+	nullCount := chunk.NullN()
+	var data []byte
+	switch dt.ID() {
+	case arrow.DECIMAL128:
+		data = make([]byte, arrow.Decimal128Traits.BytesRequired(length))
+		if length > 0 && nullCount < length {
+			out := arrow.Decimal128Traits.CastFromBytes(data)
+			var err error
+			switch in := chunk.(type) {
+			case *array.FixedSizeBinary:
+				err = decodeFixedSizeBinaryDecimal128(in, dt, out)
+			case *array.Binary:
+				err = decodeBinaryDecimal128(in.ValueOffsets(), in.ValueBytes(), in.NullBitmapBytes(), in.Data().Offset(), nullCount, dt, out)
+			case *array.LargeBinary:
+				err = decodeBinaryDecimal128(in.ValueOffsets(), in.ValueBytes(), in.NullBitmapBytes(), in.Data().Offset(), nullCount, dt, out)
 			}
-			out[i], err = bigEndianToDecimal128(rec)
 			if err != nil {
 				return nil, err
 			}
 		}
-
-		ret := array.NewData(dt, length, []*memory.Buffer{
-			in.Data().Buffers()[0], memory.NewBufferBytes(data),
-		}, nil, nullCount, 0)
-		defer ret.Release()
-		return array.MakeFromData(ret), nil
-	}
-
-	convert256 := func(in varOrFixedBin) (arrow.Array, error) {
-		length := in.Len()
-		data := make([]byte, arrow.Decimal256Traits.BytesRequired(length))
-		out := arrow.Decimal256Traits.CastFromBytes(data)
-
-		nullCount := in.NullN()
-		var err error
-		for i := 0; i < length; i++ {
-			if nullCount > 0 && in.IsNull(i) {
-				continue
+	case arrow.DECIMAL256:
+		data = make([]byte, arrow.Decimal256Traits.BytesRequired(length))
+		if length > 0 && nullCount < length {
+			out := arrow.Decimal256Traits.CastFromBytes(data)
+			var err error
+			switch in := chunk.(type) {
+			case *array.FixedSizeBinary:
+				err = decodeFixedSizeBinaryDecimal256(in, dt, out)
+			case *array.Binary:
+				err = decodeBinaryDecimal256(in.ValueOffsets(), in.ValueBytes(), in.NullBitmapBytes(), in.Data().Offset(), nullCount, dt, out)
+			case *array.LargeBinary:
+				err = decodeBinaryDecimal256(in.ValueOffsets(), in.ValueBytes(), in.NullBitmapBytes(), in.Data().Offset(), nullCount, dt, out)
 			}
-
-			rec := in.Value(i)
-			if len(rec) <= 0 {
-				return nil, fmt.Errorf("invalid BYTEARRAY length for type: %s", dt)
-			}
-			out[i], err = bigEndianToDecimal256(rec)
 			if err != nil {
 				return nil, err
 			}
 		}
-
-		ret := array.NewData(dt, length, []*memory.Buffer{
-			in.Data().Buffers()[0], memory.NewBufferBytes(data),
-		}, nil, nullCount, 0)
-		defer ret.Release()
-		return array.MakeFromData(ret), nil
-	}
-
-	convert := func(arr arrow.Array) (arrow.Array, error) {
-		switch dt.ID() {
-		case arrow.DECIMAL128:
-			return convert128(arr.(varOrFixedBin))
-		case arrow.DECIMAL256:
-			return convert256(arr.(varOrFixedBin))
-		}
+	default:
 		return nil, arrow.ErrNotImplemented
 	}
 
+	ret := array.NewData(dt, length, []*memory.Buffer{
+		transferDecimalNullBitmap(chunk, length, nullCount),
+		memory.NewBufferBytes(data),
+	}, nil, nullCount, 0)
+	defer ret.Release()
+	return array.MakeFromData(ret), nil
+}
+
+// convert physical byte storage, instead of integers, to decimal128 or decimal256
+func transferDecimalBytes(rdr file.BinaryRecordReader, dt arrow.DataType) (*arrow.Chunked, error) {
 	chunks := rdr.GetBuilderChunks()
-	var err error
+	defer releaseArrays(chunks)
+
+	if dt.ID() != arrow.DECIMAL128 && dt.ID() != arrow.DECIMAL256 {
+		return nil, arrow.ErrNotImplemented
+	}
 	for idx, chunk := range chunks {
-		defer chunk.Release()
-		if chunks[idx], err = convert(chunk); err != nil {
+		converted, err := convertDecimalBytesChunk(chunk, dt)
+		if err != nil {
 			return nil, err
 		}
-		defer chunks[idx].Release()
+		chunk.Release()
+		chunks[idx] = converted
 	}
 	return arrow.NewChunked(dt, chunks), nil
 }

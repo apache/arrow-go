@@ -900,7 +900,8 @@ type columnIterator struct {
 	schema    *schema.Schema
 	rowGroups []int
 
-	rgIdx int
+	rgIdx  int
+	rgEnds []int64 // cumulative ends of groups already traversed by seeks
 }
 
 func (c *columnIterator) FindChunkForRow(rowIdx int64) (file.PageReader, int64, error) {
@@ -912,23 +913,30 @@ func (c *columnIterator) FindChunkForRow(rowIdx int64) (file.PageReader, int64, 
 		return nil, 0, fmt.Errorf("%w: negative row index %d", arrow.ErrInvalid, rowIdx)
 	}
 
-	idx := int64(0)
-	for i, rg := range c.rowGroups {
-		rgr := c.rdr.RowGroup(rg)
-		if idx+rgr.NumRows() > rowIdx {
+	// Search the known prefix, extending it only as far as this seek needs.
+	// Empty row groups share the previous end and must be skipped.
+	i := sort.Search(len(c.rgEnds), func(i int) bool { return c.rgEnds[i] > rowIdx })
+	var start int64
+	if i > 0 {
+		start = c.rgEnds[i-1]
+	}
+	groups := c.rdr.MetaData().RowGroups
+	for i < len(c.rowGroups) {
+		rg := c.rowGroups[i]
+		end := start + groups[rg].GetNumRows()
+		if rowIdx < end {
 			c.rgIdx = i + 1
-			pr, err := rgr.GetColumnPageReader(c.index)
+			pr, err := c.rdr.RowGroup(rg).GetColumnPageReader(c.index)
 			if err != nil {
 				return nil, 0, err
 			}
-
-			return pr, rowIdx - idx, nil
+			return pr, rowIdx - start, nil
 		}
-		idx += rgr.NumRows()
+		c.rgEnds = append(c.rgEnds, end)
+		start = end
+		i++
 	}
-
-	return nil, 0, fmt.Errorf("%w: invalid row index %d, row group subset only has %d total rows",
-		arrow.ErrInvalid, rowIdx, idx)
+	return nil, 0, fmt.Errorf("%w: invalid row index %d, row group subset only has %d total rows", arrow.ErrInvalid, rowIdx, start)
 }
 
 func (c *columnIterator) NextChunk() (file.PageReader, int64, int64, error) {

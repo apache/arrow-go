@@ -37,6 +37,7 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/thrift"
+	"github.com/apache/arrow-go/v18/parquet/internal/zstdscope"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 )
 
@@ -453,6 +454,7 @@ type serializedPageReader struct {
 	rowsSeen int64
 	mem      memory.Allocator
 	codec    compress.Codec
+	zstd     *zstdscope.Scope
 
 	// Streaming (PageStreamingEnabled) inputs from schema/properties.
 	columnCanStream bool
@@ -622,7 +624,7 @@ func (p *serializedPageReader) init(compressType compress.Compression, ctx *Cryp
 	if p.mem == nil {
 		p.mem = memory.NewGoAllocator()
 	}
-	codec, err := compress.GetCodec(compressType)
+	codec, err := getCodec(compressType, p.zstd)
 	if err != nil {
 		return err
 	}
@@ -692,7 +694,7 @@ func (p *serializedPageReader) Reset(r parquet.BufferedReader, nrows int64, comp
 	p.columnCanStream = false
 	p.closed = false
 
-	p.codec, p.err = compress.GetCodec(compressType)
+	p.codec, p.err = getCodec(compressType, p.zstd)
 	if p.err != nil {
 		return
 	}

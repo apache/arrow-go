@@ -73,21 +73,36 @@ func (b *Builder) SetAllowDuplicates(allow bool) {
 // AddKey adds a key to the builder's dictionary and returns its ID.
 // If the key already exists in the dictionary, its existing ID is returned.
 func (b *Builder) AddKey(key string) (id uint32) {
+	if id, ok := b.dict[key]; ok {
+		return id
+	}
+	return b.insertKey(key)
+}
+
+func (b *Builder) addKeyBytes(raw []byte, zeroCopy bool) (string, uint32) {
+	if id, ok := b.dict[string(raw)]; ok {
+		k := b.dictKeys[id]
+		return unsafe.String(unsafe.SliceData(k), len(k)), id
+	}
+
+	var key string
+	if zeroCopy {
+		key = unsafe.String(unsafe.SliceData(raw), len(raw))
+	} else {
+		key = string(raw)
+	}
+	return key, b.insertKey(key)
+}
+
+func (b *Builder) insertKey(key string) uint32 {
 	if b.dict == nil {
 		b.dict = make(map[string]uint32)
 		b.dictKeys = make([][]byte, 0, 16)
 	}
-
-	var ok bool
-	if id, ok = b.dict[key]; ok {
-		return id
-	}
-
-	id = uint32(len(b.dictKeys))
+	id := uint32(len(b.dictKeys))
 	b.dict[key] = id
 	b.dictKeys = append(b.dictKeys, unsafe.Slice(unsafe.StringData(key), len(key)))
 	b.totalDictSize += len(key)
-
 	return id
 }
 
@@ -367,110 +382,74 @@ func (b *Builder) AppendBool(v bool) error {
 	return b.buf.WriteByte(primitiveHeader(t))
 }
 
-type primitiveNumeric interface {
-	int8 | int16 | int32 | int64 | float32 | float64 |
-		arrow.Date32 | arrow.Time64
-}
-
-type buffer interface {
-	io.Writer
-	io.ByteWriter
-}
-
-func writeBinary[T string | []byte](w buffer, v T) error {
-	var t PrimitiveType
-	switch any(v).(type) {
-	case string:
-		t = PrimitiveString
-	case []byte:
-		t = PrimitiveBinary
-	}
-
-	if err := w.WriteByte(primitiveHeader(t)); err != nil {
-		return err
-	}
-
-	if err := binary.Write(w, binary.LittleEndian, uint32(len(v))); err != nil {
-		return err
-	}
-
-	_, err := w.Write([]byte(v))
-	return err
-}
-
-func writeNumeric[T primitiveNumeric](w buffer, v T) error {
-	var t PrimitiveType
-	switch any(v).(type) {
-	case int8:
-		t = PrimitiveInt8
-	case int16:
-		t = PrimitiveInt16
-	case int32:
-		t = PrimitiveInt32
-	case int64:
-		t = PrimitiveInt64
-	case float32:
-		t = PrimitiveFloat
-	case float64:
-		t = PrimitiveDouble
-	case arrow.Date32:
-		t = PrimitiveDate
-	case arrow.Time64:
-		t = PrimitiveTimeMicrosNTZ
-	}
-
-	if err := w.WriteByte(primitiveHeader(t)); err != nil {
-		return err
-	}
-
-	return binary.Write(w, binary.LittleEndian, v)
-}
-
 // AppendInt appends an integer value to the builder, using the smallest
 // possible integer representation based on the value's range.
 func (b *Builder) AppendInt(v int64) error {
-	b.buf.Grow(9)
+	var buf [9]byte
 	switch {
 	case v >= math.MinInt8 && v <= math.MaxInt8:
-		return writeNumeric(&b.buf, int8(v))
+		buf[0] = primitiveHeader(PrimitiveInt8)
+		buf[1] = byte(v)
+		_, err := b.buf.Write(buf[:2])
+		return err
 	case v >= math.MinInt16 && v <= math.MaxInt16:
-		return writeNumeric(&b.buf, int16(v))
+		buf[0] = primitiveHeader(PrimitiveInt16)
+		binary.LittleEndian.PutUint16(buf[1:], uint16(v))
+		_, err := b.buf.Write(buf[:3])
+		return err
 	case v >= math.MinInt32 && v <= math.MaxInt32:
-		return writeNumeric(&b.buf, int32(v))
+		buf[0] = primitiveHeader(PrimitiveInt32)
+		binary.LittleEndian.PutUint32(buf[1:], uint32(v))
+		_, err := b.buf.Write(buf[:5])
+		return err
 	default:
-		return writeNumeric(&b.buf, v)
+		buf[0] = primitiveHeader(PrimitiveInt64)
+		binary.LittleEndian.PutUint64(buf[1:], uint64(v))
+		_, err := b.buf.Write(buf[:9])
+		return err
 	}
 }
 
 // AppendFloat32 appends a 32-bit floating point value to the builder.
 func (b *Builder) AppendFloat32(v float32) error {
-	b.buf.Grow(5)
-	return writeNumeric(&b.buf, v)
+	var buf [5]byte
+	buf[0] = primitiveHeader(PrimitiveFloat)
+	binary.LittleEndian.PutUint32(buf[1:], math.Float32bits(v))
+	_, err := b.buf.Write(buf[:])
+	return err
 }
 
 // AppendFloat64 appends a 64-bit floating point value to the builder.
 func (b *Builder) AppendFloat64(v float64) error {
-	b.buf.Grow(9)
-	return writeNumeric(&b.buf, v)
+	var buf [9]byte
+	buf[0] = primitiveHeader(PrimitiveDouble)
+	binary.LittleEndian.PutUint64(buf[1:], math.Float64bits(v))
+	_, err := b.buf.Write(buf[:])
+	return err
 }
 
 // AppendDate appends a date value to the builder.
 func (b *Builder) AppendDate(v arrow.Date32) error {
-	b.buf.Grow(5)
-	return writeNumeric(&b.buf, v)
+	var buf [5]byte
+	buf[0] = primitiveHeader(PrimitiveDate)
+	binary.LittleEndian.PutUint32(buf[1:], uint32(v))
+	_, err := b.buf.Write(buf[:])
+	return err
 }
 
 // AppendTimeMicro appends a time value with microsecond precision to the builder.
 func (b *Builder) AppendTimeMicro(v arrow.Time64) error {
-	b.buf.Grow(9)
-	return writeNumeric(&b.buf, v)
+	var buf [9]byte
+	buf[0] = primitiveHeader(PrimitiveTimeMicrosNTZ)
+	binary.LittleEndian.PutUint64(buf[1:], uint64(v))
+	_, err := b.buf.Write(buf[:])
+	return err
 }
 
 // AppendTimestamp appends a timestamp value to the builder.
 // The useMicros parameter controls whether microsecond or nanosecond precision is used.
 // The useUTC parameter controls whether the timestamp is in UTC timezone or has no time zone (NTZ).
 func (b *Builder) AppendTimestamp(v arrow.Timestamp, useMicros, useUTC bool) error {
-	b.buf.Grow(9)
 	var t PrimitiveType
 	if useMicros {
 		t = PrimitiveTimestampMicrosNTZ
@@ -482,25 +461,35 @@ func (b *Builder) AppendTimestamp(v arrow.Timestamp, useMicros, useUTC bool) err
 		t--
 	}
 
-	if err := b.buf.WriteByte(primitiveHeader(t)); err != nil {
-		return err
-	}
-
-	return binary.Write(&b.buf, binary.LittleEndian, v)
+	var buf [9]byte
+	buf[0] = primitiveHeader(t)
+	binary.LittleEndian.PutUint64(buf[1:], uint64(v))
+	_, err := b.buf.Write(buf[:])
+	return err
 }
 
 // AppendBinary appends a binary value to the builder.
 func (b *Builder) AppendBinary(v []byte) error {
+	var hdr [5]byte
+	hdr[0] = primitiveHeader(PrimitiveBinary)
+	binary.LittleEndian.PutUint32(hdr[1:], uint32(len(v)))
 	b.buf.Grow(5 + len(v))
-	return writeBinary(&b.buf, v)
+	_, _ = b.buf.Write(hdr[:])
+	_, err := b.buf.Write(v)
+	return err
 }
 
 // AppendString appends a string value to the builder.
 // Small strings are encoded using the short string representation if small enough.
 func (b *Builder) AppendString(v string) error {
 	if len(v) > maxShortStringSize {
+		var hdr [5]byte
+		hdr[0] = primitiveHeader(PrimitiveString)
+		binary.LittleEndian.PutUint32(hdr[1:], uint32(len(v)))
 		b.buf.Grow(5 + len(v))
-		return writeBinary(&b.buf, v)
+		_, _ = b.buf.Write(hdr[:])
+		_, err := b.buf.WriteString(v)
+		return err
 	}
 
 	b.buf.Grow(1 + len(v))
@@ -514,49 +503,42 @@ func (b *Builder) AppendString(v string) error {
 
 // AppendUUID appends a UUID value to the builder.
 func (b *Builder) AppendUUID(v uuid.UUID) error {
-	b.buf.Grow(17)
-	if err := b.buf.WriteByte(primitiveHeader(PrimitiveUUID)); err != nil {
-		return err
-	}
-
-	m, _ := v.MarshalBinary()
-	_, err := b.buf.Write(m)
+	var buf [17]byte
+	buf[0] = primitiveHeader(PrimitiveUUID)
+	copy(buf[1:], v[:])
+	_, err := b.buf.Write(buf[:])
 	return err
 }
 
 // AppendDecimal4 appends a 4-byte decimal value with the specified scale to the builder.
 func (b *Builder) AppendDecimal4(scale uint8, v decimal.Decimal32) error {
-	b.buf.Grow(6)
-	if err := b.buf.WriteByte(primitiveHeader(PrimitiveDecimal4)); err != nil {
-		return err
-	}
-
-	if err := b.buf.WriteByte(scale); err != nil {
-		return err
-	}
-
-	return binary.Write(&b.buf, binary.LittleEndian, int32(v))
+	var buf [6]byte
+	buf[0] = primitiveHeader(PrimitiveDecimal4)
+	buf[1] = scale
+	binary.LittleEndian.PutUint32(buf[2:], uint32(v))
+	_, err := b.buf.Write(buf[:])
+	return err
 }
 
 // AppendDecimal8 appends a 8-byte decimal value with the specified scale to the builder.
 func (b *Builder) AppendDecimal8(scale uint8, v decimal.Decimal64) error {
-	b.buf.Grow(10)
-	return errors.Join(
-		b.buf.WriteByte(primitiveHeader(PrimitiveDecimal8)),
-		b.buf.WriteByte(scale),
-		binary.Write(&b.buf, binary.LittleEndian, int64(v)),
-	)
+	var buf [10]byte
+	buf[0] = primitiveHeader(PrimitiveDecimal8)
+	buf[1] = scale
+	binary.LittleEndian.PutUint64(buf[2:], uint64(v))
+	_, err := b.buf.Write(buf[:])
+	return err
 }
 
 // AppendDecimal16 appends a 16-byte decimal value with the specified scale to the builder.
 func (b *Builder) AppendDecimal16(scale uint8, v decimal.Decimal128) error {
-	b.buf.Grow(18)
-	return errors.Join(
-		b.buf.WriteByte(primitiveHeader(PrimitiveDecimal16)),
-		b.buf.WriteByte(scale),
-		binary.Write(&b.buf, binary.LittleEndian, v.LowBits()),
-		binary.Write(&b.buf, binary.LittleEndian, v.HighBits()),
-	)
+	var buf [18]byte
+	buf[0] = primitiveHeader(PrimitiveDecimal16)
+	buf[1] = scale
+	binary.LittleEndian.PutUint64(buf[2:], v.LowBits())
+	binary.LittleEndian.PutUint64(buf[10:], uint64(v.HighBits()))
+	_, err := b.buf.Write(buf[:])
+	return err
 }
 
 // Offset returns the current offset in the builder's buffer. Generally used for
@@ -952,31 +934,11 @@ func Of[T variantPrimitiveType](v T, opt ...AppendOpt) (Value, error) {
 }
 
 func ParseJSON(data string, allowDuplicateKeys bool) (Value, error) {
-	var b Builder
-	b.SetAllowDuplicates(allowDuplicateKeys)
-
-	dec := json.NewDecoder(strings.NewReader(data))
-	dec.UseNumber() // to handle JSON numbers as json.Number
-
-	if err := b.buildJSON(dec); err != nil {
-		return Value{}, fmt.Errorf("failed to parse JSON: %w", err)
-	}
-
-	return b.Build()
+	return parseJSON(unsafe.Slice(unsafe.StringData(data), len(data)), allowDuplicateKeys)
 }
 
 func ParseJSONBytes(data []byte, allowDuplicateKeys bool) (Value, error) {
-	var b Builder
-	b.SetAllowDuplicates(allowDuplicateKeys)
-
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber() // to handle JSON numbers as json.Number
-
-	if err := b.buildJSON(dec); err != nil {
-		return Value{}, fmt.Errorf("failed to parse JSON: %w", err)
-	}
-
-	return b.Build()
+	return parseJSON(data, allowDuplicateKeys)
 }
 
 func Unmarshal(dec *json.Decoder, allowDuplicateKeys bool) (Value, error) {
