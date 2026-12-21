@@ -172,6 +172,12 @@ func (md Metadata) Equal(rhs Metadata) bool {
 	if md.Len() != rhs.Len() {
 		return false
 	}
+	if md.Len() == 0 {
+		return true
+	}
+	if slices.Equal(md.keys, rhs.keys) {
+		return slices.Equal(md.values, rhs.values)
+	}
 	if md.Len() <= smallMetadataLimit {
 		return smallMetadataEqual(md, rhs)
 	}
@@ -303,7 +309,7 @@ func (sc *Schema) Equal(o *Schema) bool {
 	}
 
 	for i := range sc.fields {
-		if !sc.fields[i].Equal(o.fields[i]) {
+		if !fieldEqual(&sc.fields[i], &o.fields[i], true) {
 			return false
 		}
 	}
