@@ -76,20 +76,18 @@ func NewInt32StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator, n
 		ret.IncDistinct(encoded.GetDistinctCount())
 	}
 
-	encodedMin := encoded.GetMin()
-	encodedMax := encoded.GetMax()
-	if (encoded.IsSetMin() && !validEncodedStat(descr, encodedMin)) ||
-		(encoded.IsSetMax() && !validEncodedStat(descr, encodedMax)) {
+	if !encoded.IsSetMin() || !encoded.IsSetMax() {
 		return ret
 	}
-
-	if encoded.IsSetMin() {
-		ret.min = ret.plainDecode(encodedMin)
+	encodedMin := encoded.GetMin()
+	encodedMax := encoded.GetMax()
+	if !validEncodedStat(descr, encodedMin) || !validEncodedStat(descr, encodedMax) {
+		return ret
 	}
-	if encoded.IsSetMax() {
-		ret.max = ret.plainDecode(encodedMax)
-	}
-	ret.hasMinMax = encoded.IsSetMax() || encoded.IsSetMin()
+	ret.min = ret.plainDecode(encodedMin)
+	ret.max = ret.plainDecode(encodedMax)
+	ret.hasMinMax = true
+	ret.setExactness(encoded)
 	return ret
 }
 
@@ -187,7 +185,7 @@ func (s *Int32Statistics) Merge(other TypedStatistics) {
 
 	s.statistics.merge(rhs)
 	if rhs.HasMinMax() {
-		s.SetMinMax(rhs.Min(), rhs.Max())
+		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
 }
 
@@ -247,6 +245,10 @@ func (s *Int32Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool)
 // SetMinMax updates the min and max values only if they are not currently set
 // or if argMin is less than the current min / argMax is greater than the current max
 func (s *Int32Statistics) SetMinMax(argMin, argMax int32) {
+	s.mergeMinMax(argMin, argMax, nil)
+}
+
+func (s *Int32Statistics) mergeMinMax(argMin, argMax int32, rhs *statistics) {
 	minMax, ok := s.cleanStat([2]int32{argMin, argMax})
 	if !ok {
 		return
@@ -259,13 +261,34 @@ func (s *Int32Statistics) SetMinMax(argMin, argMax int32) {
 		s.hasMinMax = true
 		s.min = min
 		s.max = max
-	} else {
-		if !s.less(s.min, min) {
-			s.min = min
+		if rhs != nil {
+			s.mergeExactness(rhs, -1, 1)
 		}
-		if s.less(s.max, max) {
-			s.max = max
+		return
+	}
+
+	minCmp := 1
+	if !s.less(s.min, min) {
+		if rhs != nil {
+			if s.less(min, s.min) {
+				minCmp = -1
+			} else {
+				minCmp = 0
+			}
 		}
+		s.min = min
+	}
+
+	maxCmp := -1
+	if s.less(s.max, max) {
+		maxCmp = 1
+		s.max = max
+	} else if rhs != nil && !s.less(max, s.max) {
+		maxCmp = 0
+	}
+
+	if rhs != nil {
+		s.mergeExactness(rhs, minCmp, maxCmp)
 	}
 }
 
@@ -299,6 +322,12 @@ func (s *Int32Statistics) Encode() (enc EncodedStatistics, err error) {
 	if s.HasMinMax() {
 		enc.SetMax(s.EncodeMax())
 		enc.SetMin(s.EncodeMin())
+		if s.stats.HasIsMinValueExact {
+			enc.SetIsMinValueExact(s.stats.IsMinValueExact)
+		}
+		if s.stats.HasIsMaxValueExact {
+			enc.SetIsMaxValueExact(s.stats.IsMaxValueExact)
+		}
 	}
 	if s.HasNullCount() {
 		enc.SetNullCount(s.NullCount())
@@ -352,20 +381,18 @@ func NewInt64StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator, n
 		ret.IncDistinct(encoded.GetDistinctCount())
 	}
 
-	encodedMin := encoded.GetMin()
-	encodedMax := encoded.GetMax()
-	if (encoded.IsSetMin() && !validEncodedStat(descr, encodedMin)) ||
-		(encoded.IsSetMax() && !validEncodedStat(descr, encodedMax)) {
+	if !encoded.IsSetMin() || !encoded.IsSetMax() {
 		return ret
 	}
-
-	if encoded.IsSetMin() {
-		ret.min = ret.plainDecode(encodedMin)
+	encodedMin := encoded.GetMin()
+	encodedMax := encoded.GetMax()
+	if !validEncodedStat(descr, encodedMin) || !validEncodedStat(descr, encodedMax) {
+		return ret
 	}
-	if encoded.IsSetMax() {
-		ret.max = ret.plainDecode(encodedMax)
-	}
-	ret.hasMinMax = encoded.IsSetMax() || encoded.IsSetMin()
+	ret.min = ret.plainDecode(encodedMin)
+	ret.max = ret.plainDecode(encodedMax)
+	ret.hasMinMax = true
+	ret.setExactness(encoded)
 	return ret
 }
 
@@ -463,7 +490,7 @@ func (s *Int64Statistics) Merge(other TypedStatistics) {
 
 	s.statistics.merge(rhs)
 	if rhs.HasMinMax() {
-		s.SetMinMax(rhs.Min(), rhs.Max())
+		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
 }
 
@@ -523,6 +550,10 @@ func (s *Int64Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool)
 // SetMinMax updates the min and max values only if they are not currently set
 // or if argMin is less than the current min / argMax is greater than the current max
 func (s *Int64Statistics) SetMinMax(argMin, argMax int64) {
+	s.mergeMinMax(argMin, argMax, nil)
+}
+
+func (s *Int64Statistics) mergeMinMax(argMin, argMax int64, rhs *statistics) {
 	minMax, ok := s.cleanStat([2]int64{argMin, argMax})
 	if !ok {
 		return
@@ -535,13 +566,34 @@ func (s *Int64Statistics) SetMinMax(argMin, argMax int64) {
 		s.hasMinMax = true
 		s.min = min
 		s.max = max
-	} else {
-		if !s.less(s.min, min) {
-			s.min = min
+		if rhs != nil {
+			s.mergeExactness(rhs, -1, 1)
 		}
-		if s.less(s.max, max) {
-			s.max = max
+		return
+	}
+
+	minCmp := 1
+	if !s.less(s.min, min) {
+		if rhs != nil {
+			if s.less(min, s.min) {
+				minCmp = -1
+			} else {
+				minCmp = 0
+			}
 		}
+		s.min = min
+	}
+
+	maxCmp := -1
+	if s.less(s.max, max) {
+		maxCmp = 1
+		s.max = max
+	} else if rhs != nil && !s.less(max, s.max) {
+		maxCmp = 0
+	}
+
+	if rhs != nil {
+		s.mergeExactness(rhs, minCmp, maxCmp)
 	}
 }
 
@@ -575,6 +627,12 @@ func (s *Int64Statistics) Encode() (enc EncodedStatistics, err error) {
 	if s.HasMinMax() {
 		enc.SetMax(s.EncodeMax())
 		enc.SetMin(s.EncodeMin())
+		if s.stats.HasIsMinValueExact {
+			enc.SetIsMinValueExact(s.stats.IsMinValueExact)
+		}
+		if s.stats.HasIsMaxValueExact {
+			enc.SetIsMaxValueExact(s.stats.IsMaxValueExact)
+		}
 	}
 	if s.HasNullCount() {
 		enc.SetNullCount(s.NullCount())
@@ -630,20 +688,18 @@ func NewInt96StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator, n
 		ret.IncDistinct(encoded.GetDistinctCount())
 	}
 
-	encodedMin := encoded.GetMin()
-	encodedMax := encoded.GetMax()
-	if (encoded.IsSetMin() && !validEncodedStat(descr, encodedMin)) ||
-		(encoded.IsSetMax() && !validEncodedStat(descr, encodedMax)) {
+	if !encoded.IsSetMin() || !encoded.IsSetMax() {
 		return ret
 	}
-
-	if encoded.IsSetMin() {
-		ret.min = ret.plainDecode(encodedMin)
+	encodedMin := encoded.GetMin()
+	encodedMax := encoded.GetMax()
+	if !validEncodedStat(descr, encodedMin) || !validEncodedStat(descr, encodedMax) {
+		return ret
 	}
-	if encoded.IsSetMax() {
-		ret.max = ret.plainDecode(encodedMax)
-	}
-	ret.hasMinMax = encoded.IsSetMax() || encoded.IsSetMin()
+	ret.min = ret.plainDecode(encodedMin)
+	ret.max = ret.plainDecode(encodedMax)
+	ret.hasMinMax = true
+	ret.setExactness(encoded)
 	return ret
 }
 
@@ -758,7 +814,7 @@ func (s *Int96Statistics) Merge(other TypedStatistics) {
 
 	s.statistics.merge(rhs)
 	if rhs.HasMinMax() {
-		s.SetMinMax(rhs.Min(), rhs.Max())
+		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
 }
 
@@ -806,6 +862,10 @@ func (s *Int96Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool)
 // SetMinMax updates the min and max values only if they are not currently set
 // or if argMin is less than the current min / argMax is greater than the current max
 func (s *Int96Statistics) SetMinMax(argMin, argMax parquet.Int96) {
+	s.mergeMinMax(argMin, argMax, nil)
+}
+
+func (s *Int96Statistics) mergeMinMax(argMin, argMax parquet.Int96, rhs *statistics) {
 	minMax, ok := s.cleanStat([2]parquet.Int96{argMin, argMax})
 	if !ok {
 		return
@@ -818,13 +878,34 @@ func (s *Int96Statistics) SetMinMax(argMin, argMax parquet.Int96) {
 		s.hasMinMax = true
 		s.min = min
 		s.max = max
-	} else {
-		if !s.less(s.min, min) {
-			s.min = min
+		if rhs != nil {
+			s.mergeExactness(rhs, -1, 1)
 		}
-		if s.less(s.max, max) {
-			s.max = max
+		return
+	}
+
+	minCmp := 1
+	if !s.less(s.min, min) {
+		if rhs != nil {
+			if s.less(min, s.min) {
+				minCmp = -1
+			} else {
+				minCmp = 0
+			}
 		}
+		s.min = min
+	}
+
+	maxCmp := -1
+	if s.less(s.max, max) {
+		maxCmp = 1
+		s.max = max
+	} else if rhs != nil && !s.less(max, s.max) {
+		maxCmp = 0
+	}
+
+	if rhs != nil {
+		s.mergeExactness(rhs, minCmp, maxCmp)
 	}
 }
 
@@ -858,6 +939,12 @@ func (s *Int96Statistics) Encode() (enc EncodedStatistics, err error) {
 	if s.HasMinMax() {
 		enc.SetMax(s.EncodeMax())
 		enc.SetMin(s.EncodeMin())
+		if s.stats.HasIsMinValueExact {
+			enc.SetIsMinValueExact(s.stats.IsMinValueExact)
+		}
+		if s.stats.HasIsMaxValueExact {
+			enc.SetIsMaxValueExact(s.stats.IsMaxValueExact)
+		}
 	}
 	if s.HasNullCount() {
 		enc.SetNullCount(s.NullCount())
@@ -913,20 +1000,18 @@ func NewFloat32StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator,
 		ret.IncDistinct(encoded.GetDistinctCount())
 	}
 
-	encodedMin := encoded.GetMin()
-	encodedMax := encoded.GetMax()
-	if (encoded.IsSetMin() && !validEncodedStat(descr, encodedMin)) ||
-		(encoded.IsSetMax() && !validEncodedStat(descr, encodedMax)) {
+	if !encoded.IsSetMin() || !encoded.IsSetMax() {
 		return ret
 	}
-
-	if encoded.IsSetMin() {
-		ret.min = ret.plainDecode(encodedMin)
+	encodedMin := encoded.GetMin()
+	encodedMax := encoded.GetMax()
+	if !validEncodedStat(descr, encodedMin) || !validEncodedStat(descr, encodedMax) {
+		return ret
 	}
-	if encoded.IsSetMax() {
-		ret.max = ret.plainDecode(encodedMax)
-	}
-	ret.hasMinMax = encoded.IsSetMax() || encoded.IsSetMin()
+	ret.min = ret.plainDecode(encodedMin)
+	ret.max = ret.plainDecode(encodedMax)
+	ret.hasMinMax = true
+	ret.setExactness(encoded)
 	return ret
 }
 
@@ -1050,7 +1135,7 @@ func (s *Float32Statistics) Merge(other TypedStatistics) {
 
 	s.statistics.merge(rhs)
 	if rhs.HasMinMax() {
-		s.SetMinMax(rhs.Min(), rhs.Max())
+		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
 }
 
@@ -1110,6 +1195,10 @@ func (s *Float32Statistics) UpdateFromArrow(values arrow.Array, updateCounts boo
 // SetMinMax updates the min and max values only if they are not currently set
 // or if argMin is less than the current min / argMax is greater than the current max
 func (s *Float32Statistics) SetMinMax(argMin, argMax float32) {
+	s.mergeMinMax(argMin, argMax, nil)
+}
+
+func (s *Float32Statistics) mergeMinMax(argMin, argMax float32, rhs *statistics) {
 	minMax, ok := s.cleanStat([2]float32{argMin, argMax})
 	if !ok {
 		return
@@ -1122,13 +1211,34 @@ func (s *Float32Statistics) SetMinMax(argMin, argMax float32) {
 		s.hasMinMax = true
 		s.min = min
 		s.max = max
-	} else {
-		if !s.less(s.min, min) {
-			s.min = min
+		if rhs != nil {
+			s.mergeExactness(rhs, -1, 1)
 		}
-		if s.less(s.max, max) {
-			s.max = max
+		return
+	}
+
+	minCmp := 1
+	if !s.less(s.min, min) {
+		if rhs != nil {
+			if s.less(min, s.min) {
+				minCmp = -1
+			} else {
+				minCmp = 0
+			}
 		}
+		s.min = min
+	}
+
+	maxCmp := -1
+	if s.less(s.max, max) {
+		maxCmp = 1
+		s.max = max
+	} else if rhs != nil && !s.less(max, s.max) {
+		maxCmp = 0
+	}
+
+	if rhs != nil {
+		s.mergeExactness(rhs, minCmp, maxCmp)
 	}
 }
 
@@ -1162,6 +1272,12 @@ func (s *Float32Statistics) Encode() (enc EncodedStatistics, err error) {
 	if s.HasMinMax() {
 		enc.SetMax(s.EncodeMax())
 		enc.SetMin(s.EncodeMin())
+		if s.stats.HasIsMinValueExact {
+			enc.SetIsMinValueExact(s.stats.IsMinValueExact)
+		}
+		if s.stats.HasIsMaxValueExact {
+			enc.SetIsMaxValueExact(s.stats.IsMaxValueExact)
+		}
 	}
 	if s.HasNullCount() {
 		enc.SetNullCount(s.NullCount())
@@ -1217,20 +1333,18 @@ func NewFloat64StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator,
 		ret.IncDistinct(encoded.GetDistinctCount())
 	}
 
-	encodedMin := encoded.GetMin()
-	encodedMax := encoded.GetMax()
-	if (encoded.IsSetMin() && !validEncodedStat(descr, encodedMin)) ||
-		(encoded.IsSetMax() && !validEncodedStat(descr, encodedMax)) {
+	if !encoded.IsSetMin() || !encoded.IsSetMax() {
 		return ret
 	}
-
-	if encoded.IsSetMin() {
-		ret.min = ret.plainDecode(encodedMin)
+	encodedMin := encoded.GetMin()
+	encodedMax := encoded.GetMax()
+	if !validEncodedStat(descr, encodedMin) || !validEncodedStat(descr, encodedMax) {
+		return ret
 	}
-	if encoded.IsSetMax() {
-		ret.max = ret.plainDecode(encodedMax)
-	}
-	ret.hasMinMax = encoded.IsSetMax() || encoded.IsSetMin()
+	ret.min = ret.plainDecode(encodedMin)
+	ret.max = ret.plainDecode(encodedMax)
+	ret.hasMinMax = true
+	ret.setExactness(encoded)
 	return ret
 }
 
@@ -1354,7 +1468,7 @@ func (s *Float64Statistics) Merge(other TypedStatistics) {
 
 	s.statistics.merge(rhs)
 	if rhs.HasMinMax() {
-		s.SetMinMax(rhs.Min(), rhs.Max())
+		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
 }
 
@@ -1414,6 +1528,10 @@ func (s *Float64Statistics) UpdateFromArrow(values arrow.Array, updateCounts boo
 // SetMinMax updates the min and max values only if they are not currently set
 // or if argMin is less than the current min / argMax is greater than the current max
 func (s *Float64Statistics) SetMinMax(argMin, argMax float64) {
+	s.mergeMinMax(argMin, argMax, nil)
+}
+
+func (s *Float64Statistics) mergeMinMax(argMin, argMax float64, rhs *statistics) {
 	minMax, ok := s.cleanStat([2]float64{argMin, argMax})
 	if !ok {
 		return
@@ -1426,13 +1544,34 @@ func (s *Float64Statistics) SetMinMax(argMin, argMax float64) {
 		s.hasMinMax = true
 		s.min = min
 		s.max = max
-	} else {
-		if !s.less(s.min, min) {
-			s.min = min
+		if rhs != nil {
+			s.mergeExactness(rhs, -1, 1)
 		}
-		if s.less(s.max, max) {
-			s.max = max
+		return
+	}
+
+	minCmp := 1
+	if !s.less(s.min, min) {
+		if rhs != nil {
+			if s.less(min, s.min) {
+				minCmp = -1
+			} else {
+				minCmp = 0
+			}
 		}
+		s.min = min
+	}
+
+	maxCmp := -1
+	if s.less(s.max, max) {
+		maxCmp = 1
+		s.max = max
+	} else if rhs != nil && !s.less(max, s.max) {
+		maxCmp = 0
+	}
+
+	if rhs != nil {
+		s.mergeExactness(rhs, minCmp, maxCmp)
 	}
 }
 
@@ -1466,6 +1605,12 @@ func (s *Float64Statistics) Encode() (enc EncodedStatistics, err error) {
 	if s.HasMinMax() {
 		enc.SetMax(s.EncodeMax())
 		enc.SetMin(s.EncodeMin())
+		if s.stats.HasIsMinValueExact {
+			enc.SetIsMinValueExact(s.stats.IsMinValueExact)
+		}
+		if s.stats.HasIsMaxValueExact {
+			enc.SetIsMaxValueExact(s.stats.IsMaxValueExact)
+		}
 	}
 	if s.HasNullCount() {
 		enc.SetNullCount(s.NullCount())
@@ -1521,20 +1666,18 @@ func NewBooleanStatisticsFromEncoded(descr *schema.Column, mem memory.Allocator,
 		ret.IncDistinct(encoded.GetDistinctCount())
 	}
 
-	encodedMin := encoded.GetMin()
-	encodedMax := encoded.GetMax()
-	if (encoded.IsSetMin() && !validEncodedStat(descr, encodedMin)) ||
-		(encoded.IsSetMax() && !validEncodedStat(descr, encodedMax)) {
+	if !encoded.IsSetMin() || !encoded.IsSetMax() {
 		return ret
 	}
-
-	if encoded.IsSetMin() {
-		ret.min = ret.plainDecode(encodedMin)
+	encodedMin := encoded.GetMin()
+	encodedMax := encoded.GetMax()
+	if !validEncodedStat(descr, encodedMin) || !validEncodedStat(descr, encodedMax) {
+		return ret
 	}
-	if encoded.IsSetMax() {
-		ret.max = ret.plainDecode(encodedMax)
-	}
-	ret.hasMinMax = encoded.IsSetMax() || encoded.IsSetMin()
+	ret.min = ret.plainDecode(encodedMin)
+	ret.max = ret.plainDecode(encodedMax)
+	ret.hasMinMax = true
+	ret.setExactness(encoded)
 	return ret
 }
 
@@ -1649,7 +1792,7 @@ func (s *BooleanStatistics) Merge(other TypedStatistics) {
 
 	s.statistics.merge(rhs)
 	if rhs.HasMinMax() {
-		s.SetMinMax(rhs.Min(), rhs.Max())
+		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
 }
 
@@ -1773,6 +1916,10 @@ func (s *BooleanStatistics) getMinMaxFromBitmap(bitmap []byte, bitmapOffset int6
 // SetMinMax updates the min and max values only if they are not currently set
 // or if argMin is less than the current min / argMax is greater than the current max
 func (s *BooleanStatistics) SetMinMax(argMin, argMax bool) {
+	s.mergeMinMax(argMin, argMax, nil)
+}
+
+func (s *BooleanStatistics) mergeMinMax(argMin, argMax bool, rhs *statistics) {
 	minMax, ok := s.cleanStat([2]bool{argMin, argMax})
 	if !ok {
 		return
@@ -1785,13 +1932,34 @@ func (s *BooleanStatistics) SetMinMax(argMin, argMax bool) {
 		s.hasMinMax = true
 		s.min = min
 		s.max = max
-	} else {
-		if !s.less(s.min, min) {
-			s.min = min
+		if rhs != nil {
+			s.mergeExactness(rhs, -1, 1)
 		}
-		if s.less(s.max, max) {
-			s.max = max
+		return
+	}
+
+	minCmp := 1
+	if !s.less(s.min, min) {
+		if rhs != nil {
+			if s.less(min, s.min) {
+				minCmp = -1
+			} else {
+				minCmp = 0
+			}
 		}
+		s.min = min
+	}
+
+	maxCmp := -1
+	if s.less(s.max, max) {
+		maxCmp = 1
+		s.max = max
+	} else if rhs != nil && !s.less(max, s.max) {
+		maxCmp = 0
+	}
+
+	if rhs != nil {
+		s.mergeExactness(rhs, minCmp, maxCmp)
 	}
 }
 
@@ -1825,6 +1993,12 @@ func (s *BooleanStatistics) Encode() (enc EncodedStatistics, err error) {
 	if s.HasMinMax() {
 		enc.SetMax(s.EncodeMax())
 		enc.SetMin(s.EncodeMin())
+		if s.stats.HasIsMinValueExact {
+			enc.SetIsMinValueExact(s.stats.IsMinValueExact)
+		}
+		if s.stats.HasIsMaxValueExact {
+			enc.SetIsMaxValueExact(s.stats.IsMaxValueExact)
+		}
 	}
 	if s.HasNullCount() {
 		enc.SetNullCount(s.NullCount())
@@ -1883,22 +2057,20 @@ func NewByteArrayStatisticsFromEncoded(descr *schema.Column, mem memory.Allocato
 		ret.IncDistinct(encoded.GetDistinctCount())
 	}
 
-	encodedMin := encoded.GetMin()
-	encodedMax := encoded.GetMax()
-	if (encoded.IsSetMin() && !validEncodedStat(descr, encodedMin)) ||
-		(encoded.IsSetMax() && !validEncodedStat(descr, encodedMax)) {
+	if !encoded.IsSetMin() || !encoded.IsSetMax() {
 		return ret
 	}
-
-	if encoded.IsSetMin() {
-		// Copy into a statistics-owned buffer so the stored min does not alias the
-		// encoded metadata buffer; SetMinMax reuses this buffer on later updates.
-		ret.min = append(ret.min[:0], ret.plainDecode(encodedMin)...)
+	encodedMin := encoded.GetMin()
+	encodedMax := encoded.GetMax()
+	if !validEncodedStat(descr, encodedMin) || !validEncodedStat(descr, encodedMax) {
+		return ret
 	}
-	if encoded.IsSetMax() {
-		ret.max = append(ret.max[:0], ret.plainDecode(encodedMax)...)
-	}
-	ret.hasMinMax = encoded.IsSetMax() || encoded.IsSetMin()
+	// Copy into a statistics-owned buffer so the stored min/max do not alias the
+	// encoded metadata buffer; SetMinMax reuses this buffer on later updates.
+	ret.min = append(ret.min[:0], ret.plainDecode(encodedMin)...)
+	ret.max = append(ret.max[:0], ret.plainDecode(encodedMax)...)
+	ret.hasMinMax = true
+	ret.setExactness(encoded)
 	return ret
 }
 
@@ -1997,7 +2169,7 @@ func (s *ByteArrayStatistics) Merge(other TypedStatistics) {
 
 	s.statistics.merge(rhs)
 	if rhs.HasMinMax() {
-		s.SetMinMax(rhs.Min(), rhs.Max())
+		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
 }
 
@@ -2080,6 +2252,10 @@ func (s *ByteArrayStatistics) UpdateFromArrow(values arrow.Array, updateCounts b
 // an Arrow value buffer) which may be released before the statistics are
 // serialized during Close, so aliasing them would leave dangling references.
 func (s *ByteArrayStatistics) SetMinMax(argMin, argMax parquet.ByteArray) {
+	s.mergeMinMax(argMin, argMax, nil)
+}
+
+func (s *ByteArrayStatistics) mergeMinMax(argMin, argMax parquet.ByteArray, rhs *statistics) {
 	minMax, ok := s.cleanStat([2]parquet.ByteArray{argMin, argMax})
 	if !ok {
 		return
@@ -2092,13 +2268,34 @@ func (s *ByteArrayStatistics) SetMinMax(argMin, argMax parquet.ByteArray) {
 		s.hasMinMax = true
 		s.min = append(s.min[:0], min...)
 		s.max = append(s.max[:0], max...)
-	} else {
-		if !s.less(s.min, min) {
-			s.min = append(s.min[:0], min...)
+		if rhs != nil {
+			s.mergeExactness(rhs, -1, 1)
 		}
-		if s.less(s.max, max) {
-			s.max = append(s.max[:0], max...)
+		return
+	}
+
+	minCmp := 1
+	if !s.less(s.min, min) {
+		if rhs != nil {
+			if s.less(min, s.min) {
+				minCmp = -1
+			} else {
+				minCmp = 0
+			}
 		}
+		s.min = append(s.min[:0], min...)
+	}
+
+	maxCmp := -1
+	if s.less(s.max, max) {
+		maxCmp = 1
+		s.max = append(s.max[:0], max...)
+	} else if rhs != nil && !s.less(max, s.max) {
+		maxCmp = 0
+	}
+
+	if rhs != nil {
+		s.mergeExactness(rhs, minCmp, maxCmp)
 	}
 }
 
@@ -2132,6 +2329,12 @@ func (s *ByteArrayStatistics) Encode() (enc EncodedStatistics, err error) {
 	if s.HasMinMax() {
 		enc.SetMax(s.EncodeMax())
 		enc.SetMin(s.EncodeMin())
+		if s.stats.HasIsMinValueExact {
+			enc.SetIsMinValueExact(s.stats.IsMinValueExact)
+		}
+		if s.stats.HasIsMaxValueExact {
+			enc.SetIsMaxValueExact(s.stats.IsMaxValueExact)
+		}
 	}
 	if s.HasNullCount() {
 		enc.SetNullCount(s.NullCount())
@@ -2187,22 +2390,20 @@ func NewFixedLenByteArrayStatisticsFromEncoded(descr *schema.Column, mem memory.
 		ret.IncDistinct(encoded.GetDistinctCount())
 	}
 
-	encodedMin := encoded.GetMin()
-	encodedMax := encoded.GetMax()
-	if (encoded.IsSetMin() && !validEncodedStat(descr, encodedMin)) ||
-		(encoded.IsSetMax() && !validEncodedStat(descr, encodedMax)) {
+	if !encoded.IsSetMin() || !encoded.IsSetMax() {
 		return ret
 	}
-
-	if encoded.IsSetMin() {
-		// Copy into a statistics-owned buffer so the stored min does not alias the
-		// encoded metadata buffer; SetMinMax reuses this buffer on later updates.
-		ret.min = append(ret.min[:0], ret.plainDecode(encodedMin)...)
+	encodedMin := encoded.GetMin()
+	encodedMax := encoded.GetMax()
+	if !validEncodedStat(descr, encodedMin) || !validEncodedStat(descr, encodedMax) {
+		return ret
 	}
-	if encoded.IsSetMax() {
-		ret.max = append(ret.max[:0], ret.plainDecode(encodedMax)...)
-	}
-	ret.hasMinMax = encoded.IsSetMax() || encoded.IsSetMin()
+	// Copy into a statistics-owned buffer so the stored min/max do not alias the
+	// encoded metadata buffer; SetMinMax reuses this buffer on later updates.
+	ret.min = append(ret.min[:0], ret.plainDecode(encodedMin)...)
+	ret.max = append(ret.max[:0], ret.plainDecode(encodedMax)...)
+	ret.hasMinMax = true
+	ret.setExactness(encoded)
 	return ret
 }
 
@@ -2336,7 +2537,7 @@ func (s *FixedLenByteArrayStatistics) Merge(other TypedStatistics) {
 
 	s.statistics.merge(rhs)
 	if rhs.HasMinMax() {
-		s.SetMinMax(rhs.Min(), rhs.Max())
+		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
 }
 
@@ -2379,6 +2580,10 @@ func (s *FixedLenByteArrayStatistics) UpdateFromArrow(values arrow.Array, update
 // an Arrow value buffer) which may be released before the statistics are
 // serialized during Close, so aliasing them would leave dangling references.
 func (s *FixedLenByteArrayStatistics) SetMinMax(argMin, argMax parquet.FixedLenByteArray) {
+	s.mergeMinMax(argMin, argMax, nil)
+}
+
+func (s *FixedLenByteArrayStatistics) mergeMinMax(argMin, argMax parquet.FixedLenByteArray, rhs *statistics) {
 	minMax, ok := s.cleanStat([2]parquet.FixedLenByteArray{argMin, argMax})
 	if !ok {
 		return
@@ -2391,13 +2596,34 @@ func (s *FixedLenByteArrayStatistics) SetMinMax(argMin, argMax parquet.FixedLenB
 		s.hasMinMax = true
 		s.min = append(s.min[:0], min...)
 		s.max = append(s.max[:0], max...)
-	} else {
-		if !s.less(s.min, min) {
-			s.min = append(s.min[:0], min...)
+		if rhs != nil {
+			s.mergeExactness(rhs, -1, 1)
 		}
-		if s.less(s.max, max) {
-			s.max = append(s.max[:0], max...)
+		return
+	}
+
+	minCmp := 1
+	if !s.less(s.min, min) {
+		if rhs != nil {
+			if s.less(min, s.min) {
+				minCmp = -1
+			} else {
+				minCmp = 0
+			}
 		}
+		s.min = append(s.min[:0], min...)
+	}
+
+	maxCmp := -1
+	if s.less(s.max, max) {
+		maxCmp = 1
+		s.max = append(s.max[:0], max...)
+	} else if rhs != nil && !s.less(max, s.max) {
+		maxCmp = 0
+	}
+
+	if rhs != nil {
+		s.mergeExactness(rhs, minCmp, maxCmp)
 	}
 }
 
@@ -2431,6 +2657,12 @@ func (s *FixedLenByteArrayStatistics) Encode() (enc EncodedStatistics, err error
 	if s.HasMinMax() {
 		enc.SetMax(s.EncodeMax())
 		enc.SetMin(s.EncodeMin())
+		if s.stats.HasIsMinValueExact {
+			enc.SetIsMinValueExact(s.stats.IsMinValueExact)
+		}
+		if s.stats.HasIsMaxValueExact {
+			enc.SetIsMaxValueExact(s.stats.IsMaxValueExact)
+		}
 	}
 	if s.HasNullCount() {
 		enc.SetNullCount(s.NullCount())
@@ -2490,22 +2722,20 @@ func NewFloat16StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator,
 		ret.IncDistinct(encoded.GetDistinctCount())
 	}
 
-	encodedMin := encoded.GetMin()
-	encodedMax := encoded.GetMax()
-	if (encoded.IsSetMin() && !validEncodedStat(descr, encodedMin)) ||
-		(encoded.IsSetMax() && !validEncodedStat(descr, encodedMax)) {
+	if !encoded.IsSetMin() || !encoded.IsSetMax() {
 		return ret
 	}
-
-	if encoded.IsSetMin() {
-		// Copy into a statistics-owned buffer so the stored min does not alias the
-		// encoded metadata buffer; SetMinMax reuses this buffer on later updates.
-		ret.min = append(ret.min[:0], ret.plainDecode(encodedMin)...)
+	encodedMin := encoded.GetMin()
+	encodedMax := encoded.GetMax()
+	if !validEncodedStat(descr, encodedMin) || !validEncodedStat(descr, encodedMax) {
+		return ret
 	}
-	if encoded.IsSetMax() {
-		ret.max = append(ret.max[:0], ret.plainDecode(encodedMax)...)
-	}
-	ret.hasMinMax = encoded.IsSetMax() || encoded.IsSetMin()
+	// Copy into a statistics-owned buffer so the stored min/max do not alias the
+	// encoded metadata buffer; SetMinMax reuses this buffer on later updates.
+	ret.min = append(ret.min[:0], ret.plainDecode(encodedMin)...)
+	ret.max = append(ret.max[:0], ret.plainDecode(encodedMax)...)
+	ret.hasMinMax = true
+	ret.setExactness(encoded)
 	return ret
 }
 
@@ -2652,7 +2882,7 @@ func (s *Float16Statistics) Merge(other TypedStatistics) {
 
 	s.statistics.merge(rhs)
 	if rhs.HasMinMax() {
-		s.SetMinMax(rhs.Min(), rhs.Max())
+		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
 }
 
@@ -2705,6 +2935,10 @@ func (s *Float16Statistics) UpdateFromArrow(values arrow.Array, updateCounts boo
 // an Arrow value buffer) which may be released before the statistics are
 // serialized during Close, so aliasing them would leave dangling references.
 func (s *Float16Statistics) SetMinMax(argMin, argMax parquet.FixedLenByteArray) {
+	s.mergeMinMax(argMin, argMax, nil)
+}
+
+func (s *Float16Statistics) mergeMinMax(argMin, argMax parquet.FixedLenByteArray, rhs *statistics) {
 	minMax, ok := s.cleanStat([2]parquet.FixedLenByteArray{argMin, argMax})
 	if !ok {
 		return
@@ -2717,13 +2951,34 @@ func (s *Float16Statistics) SetMinMax(argMin, argMax parquet.FixedLenByteArray) 
 		s.hasMinMax = true
 		s.min = append(s.min[:0], min...)
 		s.max = append(s.max[:0], max...)
-	} else {
-		if !s.less(s.min, min) {
-			s.min = append(s.min[:0], min...)
+		if rhs != nil {
+			s.mergeExactness(rhs, -1, 1)
 		}
-		if s.less(s.max, max) {
-			s.max = append(s.max[:0], max...)
+		return
+	}
+
+	minCmp := 1
+	if !s.less(s.min, min) {
+		if rhs != nil {
+			if s.less(min, s.min) {
+				minCmp = -1
+			} else {
+				minCmp = 0
+			}
 		}
+		s.min = append(s.min[:0], min...)
+	}
+
+	maxCmp := -1
+	if s.less(s.max, max) {
+		maxCmp = 1
+		s.max = append(s.max[:0], max...)
+	} else if rhs != nil && !s.less(max, s.max) {
+		maxCmp = 0
+	}
+
+	if rhs != nil {
+		s.mergeExactness(rhs, minCmp, maxCmp)
 	}
 }
 
@@ -2757,6 +3012,12 @@ func (s *Float16Statistics) Encode() (enc EncodedStatistics, err error) {
 	if s.HasMinMax() {
 		enc.SetMax(s.EncodeMax())
 		enc.SetMin(s.EncodeMin())
+		if s.stats.HasIsMinValueExact {
+			enc.SetIsMinValueExact(s.stats.IsMinValueExact)
+		}
+		if s.stats.HasIsMaxValueExact {
+			enc.SetIsMaxValueExact(s.stats.IsMaxValueExact)
+		}
 	}
 	if s.HasNullCount() {
 		enc.SetNullCount(s.NullCount())
