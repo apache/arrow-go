@@ -754,6 +754,15 @@ func arrayDenseUnionApproxEqual(l, r *DenseUnion, opt equalOption) bool {
 	return denseUnionCompare(l, r, &opt)
 }
 
+// A child can claim zero nulls even though its bitmap contains unset bits.
+// In that case scalar and bulk comparisons can disagree, so preserve the
+// original run boundaries. Check only the referenced portion of the child.
+func inconsistentUnionValidity(a arrow.Array, start int64, n int) bool {
+	bitmap := a.NullBitmapBytes()
+	return len(bitmap) != 0 && a.Data().NullN() == 0 &&
+		!bitutil.BitmapAllSet(bitmap, a.Data().Offset()+int(start), n)
+}
+
 // Consecutive values of a dense child can be separated by arbitrary runs
 // of other children. Keep one pending range per child and flush it only
 // when either side has a gap or we reach the end of the union.
@@ -780,6 +789,15 @@ func denseUnionCompare(l, r *DenseUnion, opt *equalOption) bool {
 		id := childIDs[code]
 		s := &pending[id]
 		a, b := int64(leftOffsets[i]), int64(rightOffsets[i])
+		if inconsistentUnionValidity(l.children[id], a, end-i) ||
+			inconsistentUnionValidity(r.children[id], b, end-i) {
+			if !equal(id, *s) || !equal(id, span{left: a, right: b, n: int64(end - i)}) {
+				return false
+			}
+			*s = span{}
+			i = end
+			continue
+		}
 		if s.left+s.n != a || s.right+s.n != b {
 			if !equal(id, *s) {
 				return false

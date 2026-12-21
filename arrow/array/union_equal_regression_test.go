@@ -266,3 +266,50 @@ func TestSparseUnionEqualWideActivePositions(t *testing.T) {
 	require.False(t, array.Equal(left, changed))
 	require.False(t, array.ApproxEqual(left, changed))
 }
+
+func TestUnionEqualDenseCoalescedMalformedPartialValidity(t *testing.T) {
+	const rows = 16
+	mem := memory.NewGoAllocator()
+	makePartial := func(vals []int32) arrow.Array {
+		vb := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(vals))
+		defer vb.Release()
+		bb := memory.NewBufferBytes([]byte{0b10101010})
+		defer bb.Release()
+		d := array.NewData(arrow.PrimitiveTypes.Int32, len(vals), []*memory.Buffer{bb, vb}, nil, 0, 0)
+		defer d.Release()
+		return array.NewInt32Data(d)
+	}
+	leftChild := makePartial([]int32{0, 1, 0, 2, 0, 3, 0, 4})
+	defer leftChild.Release()
+	rightChild := makePartial([]int32{9, 1, 9, 2, 9, 3, 9, 4})
+	defer rightChild.Release()
+	otherLeft := newUnionRegressionInt32(t, mem, []int32{7, 7, 7, 7, 7, 7, 7, 7}, nil)
+	defer otherLeft.Release()
+	otherRight := newUnionRegressionInt32(t, mem, []int32{7, 7, 7, 7, 7, 7, 7, 7}, nil)
+	defer otherRight.Release()
+
+	ids := make([]int8, rows)
+	offsets := make([]int32, rows)
+	var next [2]int32
+	for i := range rows {
+		c := (i / 2) % 2
+		ids[i] = int8(c)
+		offsets[i] = next[c]
+		next[c]++
+	}
+	idsArr := newUnionRegressionInt8(t, mem, ids)
+	defer idsArr.Release()
+	offsetsArr := newUnionRegressionInt32Offsets(t, mem, offsets)
+	defer offsetsArr.Release()
+	left, err := array.NewDenseUnionFromArrays(idsArr, offsetsArr, []arrow.Array{leftChild, otherLeft})
+	require.NoError(t, err)
+	defer left.Release()
+	right, err := array.NewDenseUnionFromArrays(idsArr, offsetsArr, []arrow.Array{rightChild, otherRight})
+	require.NoError(t, err)
+	defer right.Release()
+
+	// The malformed zero-null-count bitmap makes per-run comparisons skip
+	// invalid slots; coalescing runs must not change that behavior.
+	require.True(t, array.Equal(left, right))
+	require.True(t, array.ApproxEqual(left, right))
+}
