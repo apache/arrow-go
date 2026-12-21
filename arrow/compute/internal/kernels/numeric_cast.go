@@ -667,6 +667,32 @@ func CastFloat32ToDecimal(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 
 	allowTrunc = opts.AllowDecimalTruncate
 	switch dt := out.Type.(type) {
+	case *arrow.Decimal32Type:
+		prec, scale = dt.Precision, dt.Scale
+		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v float32, err *error) dec.Decimal32 {
+			out, e := dec.Decimal32FromFloat(v, prec, scale)
+			if e == nil {
+				return out
+			}
+
+			if !allowTrunc {
+				*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
+			}
+			return 0
+		})
+	case *arrow.Decimal64Type:
+		prec, scale = dt.Precision, dt.Scale
+		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v float32, err *error) dec.Decimal64 {
+			out, e := dec.Decimal64FromFloat(v, prec, scale)
+			if e == nil {
+				return out
+			}
+
+			if !allowTrunc {
+				*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
+			}
+			return 0
+		})
 	case *arrow.Decimal128Type:
 		prec, scale = dt.Precision, dt.Scale
 		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v float32, err *error) dec.Decimal128 {
@@ -708,6 +734,32 @@ func CastFloat64ToDecimal(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 
 	allowTrunc = opts.AllowDecimalTruncate
 	switch dt := out.Type.(type) {
+	case *arrow.Decimal32Type:
+		prec, scale = dt.Precision, dt.Scale
+		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v float64, err *error) dec.Decimal32 {
+			out, e := dec.Decimal32FromFloat(v, prec, scale)
+			if e == nil {
+				return out
+			}
+
+			if !allowTrunc {
+				*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
+			}
+			return 0
+		})
+	case *arrow.Decimal64Type:
+		prec, scale = dt.Precision, dt.Scale
+		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v float64, err *error) dec.Decimal64 {
+			out, e := dec.Decimal64FromFloat(v, prec, scale)
+			if e == nil {
+				return out
+			}
+
+			if !allowTrunc {
+				*err = fmt.Errorf("%w: %s", arrow.ErrInvalid, e)
+			}
+			return 0
+		})
 	case *arrow.Decimal128Type:
 		prec, scale = dt.Precision, dt.Scale
 		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v float64, err *error) dec.Decimal128 {
@@ -1167,6 +1219,14 @@ func GetCastToDecimal32() []exec.ScalarKernel {
 	kernels := make([]exec.ScalarKernel, 0)
 	kernels = append(kernels, GetCommonCastKernels(arrow.DECIMAL32, outputType)...)
 
+	// cast from floating point
+	kernels = append(kernels, exec.NewScalarKernel(
+		[]exec.InputType{exec.NewExactInput(arrow.PrimitiveTypes.Float32)},
+		outputType, CastFloat32ToDecimal, nil))
+	kernels = append(kernels, exec.NewScalarKernel(
+		[]exec.InputType{exec.NewExactInput(arrow.PrimitiveTypes.Float64)},
+		outputType, CastFloat64ToDecimal, nil))
+
 	for _, inID := range []arrow.Type{arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256} {
 		kernels = append(kernels, exec.NewScalarKernel(
 			[]exec.InputType{exec.NewIDInput(inID)}, outputType,
@@ -1180,6 +1240,14 @@ func GetCastToDecimal64() []exec.ScalarKernel {
 
 	kernels := make([]exec.ScalarKernel, 0)
 	kernels = append(kernels, GetCommonCastKernels(arrow.DECIMAL64, outputType)...)
+
+	// cast from floating point
+	kernels = append(kernels, exec.NewScalarKernel(
+		[]exec.InputType{exec.NewExactInput(arrow.PrimitiveTypes.Float32)},
+		outputType, CastFloat32ToDecimal, nil))
+	kernels = append(kernels, exec.NewScalarKernel(
+		[]exec.InputType{exec.NewExactInput(arrow.PrimitiveTypes.Float64)},
+		outputType, CastFloat64ToDecimal, nil))
 
 	for _, inID := range []arrow.Type{arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256} {
 		kernels = append(kernels, exec.NewScalarKernel(
