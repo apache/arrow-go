@@ -1247,6 +1247,55 @@ func TestConcatRunEndEncodedMidRunSlice(t *testing.T) {
 	assert.Equal(t, []int64{100, 100, 200, 700, 700}, got)
 }
 
+func TestConcatRunEndEncodedEmptyInputs(t *testing.T) {
+	for _, runEnds := range []arrow.DataType{
+		arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64,
+	} {
+		t.Run(runEnds.String(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			dt := arrow.RunEndEncodedOf(runEnds, arrow.BinaryTypes.String)
+			fromJSON := func(js string) arrow.Array {
+				arr, _, err := array.FromJSON(mem, dt, strings.NewReader(js))
+				require.NoError(t, err)
+				return arr
+			}
+
+			empty := fromJSON(`[]`)
+			defer empty.Release()
+			first := fromJSON(`["a", "a", "b", "b", "b"]`)
+			defer first.Release()
+			second := fromJSON(`["x", "c", "c", null]`)
+			defer second.Release()
+			sliced := array.NewSlice(second, 1, 4)
+			defer sliced.Release()
+
+			for _, tt := range []struct {
+				name     string
+				in       []arrow.Array
+				expected string
+			}{
+				{"leading", []arrow.Array{empty, first}, `["a", "a", "b", "b", "b"]`},
+				{"middle", []arrow.Array{first, empty, sliced}, `["a", "a", "b", "b", "b", "c", "c", null]`},
+				{"trailing", []arrow.Array{sliced, empty}, `["c", "c", null]`},
+				{"all empty", []arrow.Array{empty, empty}, `[]`},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					expected := fromJSON(tt.expected)
+					defer expected.Release()
+
+					result, err := array.Concatenate(tt.in, mem)
+					require.NoError(t, err)
+					defer result.Release()
+
+					assert.Truef(t, array.Equal(expected, result), "expected: %s\ngot: %s", expected, result)
+				})
+			}
+		})
+	}
+}
+
 func TestConcatRunEndEncodedNearTypeLimitSlice(t *testing.T) {
 	// A sliced input whose physical final run end is near the run-end type limit must
 	// not trip a false overflow: the overflow check has to use the clamped logical end,
