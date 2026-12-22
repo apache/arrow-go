@@ -144,9 +144,16 @@ func (n Decimal128) Mul(rhs Decimal128) Decimal128 {
 }
 
 func (n Decimal128) Div(rhs Decimal128) (res, rem Decimal128) {
-	b := n.BigInt()
-	out, remainder := b.QuoRem(b, rhs.BigInt(), &big.Int{})
-	return Decimal128FromBigInt(out), Decimal128FromBigInt(remainder)
+	if rhs == (Decimal128{}) {
+		panic("division by zero")
+	}
+	nmag, nsign := dec128Magnitude(n)
+	dmag, dsign := dec128Magnitude(rhs)
+	q, r := divModU256(u256{nmag.lo, nmag.hi}, u256{dmag.lo, dmag.hi})
+	if q[1]>>63 != 0 {
+		panic(errMsgOverflow128)
+	}
+	return dec128FromMagnitude(u128{q[0], q[1]}, nsign^dsign), dec128FromMagnitude(u128{r[0], r[1]}, nsign)
 }
 
 func (n Decimal128) Pow(rhs Decimal128) Decimal128 {
@@ -530,8 +537,12 @@ func (n Decimal128) IncreaseScaleBy(increase int32) Decimal128 {
 	debug.Assert(increase >= 0, "invalid increase scale for decimal128")
 	debug.Assert(increase <= 38, "invalid increase scale for decimal128")
 
-	v := scaleMultipliers128[increase].BigInt()
-	return Decimal128FromBigInt(v.Mul(n.BigInt(), v))
+	mag, sign := dec128Magnitude(n)
+	p, fit := mulPow10U128(mag, int(increase))
+	if !fit {
+		panic(errMsgOverflow128)
+	}
+	return dec128FromMagnitude(p, sign)
 }
 
 // ReduceScaleBy returns a new Decimal128 with the value scaled down by
@@ -547,33 +558,15 @@ func (n Decimal128) ReduceScaleBy(reduce int32, round bool) Decimal128 {
 		return n
 	}
 
-	divisor := scaleMultipliers128[reduce].BigInt()
-	result, remainder := divisor.QuoRem(n.BigInt(), divisor, (&big.Int{}))
+	mag, sign := dec128Magnitude(n)
+	q, r := divModPow10U128(mag, int(reduce))
 	if round {
-		divisorHalf := scaleMultipliersHalf128[reduce]
-		if remainder.Abs(remainder).Cmp(divisorHalf.BigInt()) != -1 {
-			result.Add(result, big.NewInt(int64(n.Sign())))
+		half := scaleMultipliersHalf128[reduce]
+		if cmpU128(r, u128{half.lo, uint64(half.hi)}) >= 0 {
+			q = incU128(q)
 		}
 	}
-	return Decimal128FromBigInt(result)
-}
-
-func (n Decimal128) rescaleWouldCauseDataLoss(deltaScale int64, multiplier Decimal128) (out Decimal128, loss bool) {
-	var (
-		value, result, remainder *big.Int
-	)
-	value = n.BigInt()
-	if deltaScale < 0 {
-		debug.Assert(multiplier.lo != 0 || multiplier.hi != 0, "multiplier needs to not be zero")
-		result, remainder = (&big.Int{}).QuoRem(value, multiplier.BigInt(), (&big.Int{}))
-		return Decimal128FromBigInt(result), remainder.Cmp(big.NewInt(0)) != 0
-	}
-
-	result = (&big.Int{}).Mul(value, multiplier.BigInt())
-	if result.BitLen() > 127 {
-		return Decimal128{}, true
-	}
-	return Decimal128FromBigInt(result), false
+	return dec128FromMagnitude(q, sign)
 }
 
 // Rescale returns a new Decimal128 with the value updated assuming
@@ -595,13 +588,20 @@ func (n Decimal128) Rescale(originalScale, newScale int32) (out Decimal128, err 
 		return Decimal128{}, errors.New("rescale data loss")
 	}
 
-	multiplier := scaleMultipliers128[absDeltaScale]
-	var wouldHaveLoss bool
-	out, wouldHaveLoss = n.rescaleWouldCauseDataLoss(deltaScale, multiplier)
-	if wouldHaveLoss {
-		err = errors.New("rescale data loss")
+	mag, sign := dec128Magnitude(n)
+	if deltaScale < 0 {
+		q, r := divModPow10U128(mag, int(absDeltaScale))
+		if r != (u128{}) {
+			err = errors.New("rescale data loss")
+		}
+		return dec128FromMagnitude(q, sign), err
 	}
-	return
+
+	p, fit := mulPow10U128(mag, int(absDeltaScale))
+	if !fit {
+		return Decimal128{}, errors.New("rescale data loss")
+	}
+	return dec128FromMagnitude(p, sign), nil
 }
 
 // Abs returns a new Decimal128 that contains the absolute value of n

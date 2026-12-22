@@ -97,14 +97,26 @@ func (n Decimal256) Sub(rhs Decimal256) Decimal256 {
 }
 
 func (n Decimal256) Mul(rhs Decimal256) Decimal256 {
-	b := n.BigInt()
-	return Decimal256FromBigInt(b.Mul(b, rhs.BigInt()))
+	amag, asign := dec256Magnitude(n)
+	bmag, bsign := dec256Magnitude(rhs)
+	p, fit := mulU256(amag, bmag)
+	if !fit {
+		panic(errMsgOverflow256)
+	}
+	return dec256FromMagnitude(p, asign^bsign)
 }
 
 func (n Decimal256) Div(rhs Decimal256) (res, rem Decimal256) {
-	b := n.BigInt()
-	out, remainder := b.QuoRem(b, rhs.BigInt(), &big.Int{})
-	return Decimal256FromBigInt(out), Decimal256FromBigInt(remainder)
+	if rhs == (Decimal256{}) {
+		panic("division by zero")
+	}
+	nmag, nsign := dec256Magnitude(n)
+	dmag, dsign := dec256Magnitude(rhs)
+	qmag, rmag := divModU256(nmag, dmag)
+	if qmag[3]>>63 != 0 {
+		panic(errMsgOverflow256)
+	}
+	return dec256FromMagnitude(qmag, nsign^dsign), dec256FromMagnitude(rmag, nsign)
 }
 
 func (n Decimal256) Pow(rhs Decimal256) Decimal256 {
@@ -571,8 +583,12 @@ func (n Decimal256) IncreaseScaleBy(increase int32) Decimal256 {
 	debug.Assert(increase >= 0, "invalid amount to increase scale by")
 	debug.Assert(increase <= 76, "invalid amount to increase scale by")
 
-	v := scaleMultipliers256[increase].BigInt()
-	return Decimal256FromBigInt(v.Mul(n.BigInt(), v))
+	mag, sign := dec256Magnitude(n)
+	p, fit := mulU256(mag, scaleMultipliers256[increase].arr)
+	if !fit {
+		panic(errMsgOverflow256)
+	}
+	return dec256FromMagnitude(p, sign)
 }
 
 func (n Decimal256) ReduceScaleBy(reduce int32, round bool) Decimal256 {
@@ -583,30 +599,14 @@ func (n Decimal256) ReduceScaleBy(reduce int32, round bool) Decimal256 {
 		return n
 	}
 
-	divisor := scaleMultipliers256[reduce].BigInt()
-	result, remainder := divisor.QuoRem(n.BigInt(), divisor, new(big.Int))
+	mag, sign := dec256Magnitude(n)
+	q, r := divModU256(mag, scaleMultipliers256[reduce].arr)
 	if round {
-		divisorHalf := scaleMultipliersHalf256[reduce]
-		if remainder.Abs(remainder).Cmp(divisorHalf.BigInt()) != -1 {
-			result.Add(result, big.NewInt(int64(n.Sign())))
+		if cmpU256(r, scaleMultipliersHalf256[reduce].arr) >= 0 {
+			q = incU256(q)
 		}
 	}
-	return Decimal256FromBigInt(result)
-}
-
-func (n Decimal256) rescaleWouldCauseDataLoss(deltaScale int64, multiplier Decimal256) (out Decimal256, loss bool) {
-	if deltaScale < 0 {
-		var remainder Decimal256
-		out, remainder = n.Div(multiplier)
-		return out, remainder != Decimal256{}
-	}
-
-	result := n.BigInt()
-	result.Mul(result, multiplier.BigInt())
-	if result.BitLen() > 255 {
-		return Decimal256{}, true
-	}
-	return Decimal256FromBigInt(result), false
+	return dec256FromMagnitude(q, sign)
 }
 
 func (n Decimal256) Rescale(original, newscale int32) (out Decimal256, err error) {
@@ -624,13 +624,20 @@ func (n Decimal256) Rescale(original, newscale int32) (out Decimal256, err error
 		return Decimal256{}, errors.New("rescale data loss")
 	}
 
-	multiplier := scaleMultipliers256[absDeltaScale]
-	var wouldHaveLoss bool
-	out, wouldHaveLoss = n.rescaleWouldCauseDataLoss(deltaScale, multiplier)
-	if wouldHaveLoss {
-		err = errors.New("rescale data loss")
+	mag, sign := dec256Magnitude(n)
+	if deltaScale < 0 {
+		q, r := divModU256(mag, scaleMultipliers256[absDeltaScale].arr)
+		if r != (u256{}) {
+			err = errors.New("rescale data loss")
+		}
+		return dec256FromMagnitude(q, sign), err
 	}
-	return
+
+	p, fit := mulU256(mag, scaleMultipliers256[absDeltaScale].arr)
+	if !fit {
+		return Decimal256{}, errors.New("rescale data loss")
+	}
+	return dec256FromMagnitude(p, sign), nil
 }
 
 func (n Decimal256) Abs() Decimal256 {
