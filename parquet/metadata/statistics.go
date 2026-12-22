@@ -372,6 +372,46 @@ type statistics struct {
 	encoder encoding.TypedEncoder
 }
 
+// StatisticsCollectionLimit returns the collection limit for statistics that
+// will be truncated before applying maxSize. Use the larger truncation length
+// when page and column chunk statistics share the same extrema.
+func StatisticsCollectionLimit(descr *schema.Column, maxSize, truncateLength int64) int64 {
+	if truncateLength > 0 {
+		switch byteArrayTruncateMode(descr) {
+		case truncateUTF8:
+			// Truncation validates the entire string, including the discarded suffix.
+			return -1
+		case truncateBinary:
+			return max(maxSize, truncateLength)
+		}
+	}
+	return maxSize
+}
+
+// EncodeStatisticsWithTruncation encodes statistics with the same truncation
+// rules as EncodedStatistics.Truncate. For bounded binary statistics it can
+// also derive inexact bounds from a retained prefix of at least maxBytes.
+func EncodeStatisticsWithTruncation(stats TypedStatistics, maxBytes int) (EncodedStatistics, error) {
+	enc, err := stats.Encode()
+	if err != nil || maxBytes <= 0 {
+		return enc, err
+	}
+	enc.Truncate(stats.Descr(), maxBytes)
+	s, ok := stats.(*ByteArrayStatistics)
+	if !ok || s.sizeLimit < int64(maxBytes) || byteArrayTruncateMode(s.descr) != truncateBinary {
+		return enc, nil
+	}
+	if s.minClipped {
+		enc.SetMin(bytes.Clone(s.min[:maxBytes])).SetIsMinValueExact(false)
+	}
+	if s.maxClipped {
+		if upper, ok := truncateMaxBinary(s.max, maxBytes); ok {
+			enc.SetMax(upper).SetIsMaxValueExact(false)
+		}
+	}
+	return enc, nil
+}
+
 // NewStatisticsWithSizeLimit constructs statistics like NewStatistics, but bounds
 // the extrema retained for unsigned byte arrays to maxSize bytes. Oversized
 // extrema retain only a comparison prefix and are omitted from Encode, EncodeMin,

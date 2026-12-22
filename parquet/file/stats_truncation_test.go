@@ -310,6 +310,30 @@ func TestColumnIndexBoundaryOrderAfterTruncation(t *testing.T) {
 	assert.Equal(t, metadata.Unordered, unordIdx.GetBoundaryOrder())
 }
 
+func TestBinaryIndexAndChunkTruncationAcrossPages(t *testing.T) {
+	fields := schema.FieldList{schema.NewByteArrayNode("bin", parquet.Repetitions.Optional, -1)}
+	props := parquet.NewWriterProperties(
+		parquet.WithDictionaryDefault(false), parquet.WithDataPageSize(1),
+		parquet.WithPageIndexEnabled(true), parquet.WithColumnIndexTruncateLength(2),
+		parquet.WithStatsTruncateLength(4), parquet.WithMaxStatsSize(4),
+	)
+	data := writeByteArrayBatches(t, fields, props, [][][]parquet.ByteArray{{
+		{[]byte("abcu1")}, {[]byte("abcd2")},
+	}})
+	rdr, err := file.NewParquetReader(bytes.NewReader(data))
+	require.NoError(t, err)
+	defer rdr.Close()
+
+	idx := readColumnIndex(t, rdr, 0)
+	require.Equal(t, [][]byte{[]byte("ab"), []byte("ab")}, idx.GetMinValues())
+	require.Equal(t, [][]byte{[]byte("ac"), []byte("ac")}, idx.GetMaxValues())
+	_, chunk := readColumnChunkStats(t, rdr, 0)
+	require.Equal(t, []byte("abcd"), chunk.Min)
+	require.Equal(t, []byte("abcv"), chunk.Max)
+	require.True(t, chunk.HasIsMinValueExact && !chunk.IsMinValueExact)
+	require.True(t, chunk.HasIsMaxValueExact && !chunk.IsMaxValueExact)
+}
+
 func TestStatsTruncationRawBinaryAllFFMax(t *testing.T) {
 	fields := schema.FieldList{
 		schema.MustPrimitive(schema.NewPrimitiveNodeLogical("bin", parquet.Repetitions.Optional, schema.NoLogicalType{}, parquet.Types.ByteArray, -1, -1)),

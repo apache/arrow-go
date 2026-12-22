@@ -204,12 +204,13 @@ func newColumnWriterBase(metaData *metadata.ColumnChunkMetaDataBuilder, pager Pa
 	}
 	if props.StatisticsEnabledFor(ret.descr.Path()) && ret.descr.SortOrder() != schema.SortUNKNOWN {
 		path := ret.descr.Path()
-		maxStatsSize := props.MaxStatsSizeFor(path)
-		// The observer and truncation need complete bounds before the size limit is applied.
-		// Page statistics also supply the bounds merged into the column chunk.
-		if props.ColumnChunkBoundsObserver() != nil || props.StatsTruncateLengthFor(path) > 0 ||
-			(ret.hasColumnIndex() && props.ColumnIndexTruncateLengthFor(path) > 0) {
-			maxStatsSize = -1
+		maxStatsSize := int64(-1)
+		if props.ColumnChunkBoundsObserver() == nil {
+			truncateLen := props.StatsTruncateLengthFor(path)
+			if ret.hasColumnIndex() {
+				truncateLen = max(truncateLen, props.ColumnIndexTruncateLengthFor(path))
+			}
+			maxStatsSize = metadata.StatisticsCollectionLimit(ret.descr, props.MaxStatsSizeFor(path), truncateLen)
 		}
 		ret.pageStatistics = metadata.NewStatisticsWithSizeLimit(ret.descr, props.Allocator(), maxStatsSize)
 		ret.chunkStatistics = metadata.NewStatisticsWithSizeLimit(ret.descr, props.Allocator(), maxStatsSize)
@@ -852,34 +853,47 @@ func clampInt64ToInt(n int64) int {
 }
 
 func (w *columnWriter) finalizePageStatistics() (metadata.EncodedStatistics, error) {
-	pageStats, err := w.getPageStatistics()
-	if err != nil {
-		return pageStats, err
+	if w.pageStatistics == nil {
+		return metadata.EncodedStatistics{}, nil
 	}
 	path := w.descr.Path()
 	truncateLen := w.props.StatsTruncateLengthFor(path)
 	if w.hasColumnIndex() {
 		truncateLen = w.props.ColumnIndexTruncateLengthFor(path)
 	}
-	pageStats.Truncate(w.descr, clampInt64ToInt(truncateLen))
+	pageStats, err := metadata.EncodeStatisticsWithTruncation(w.pageStatistics, clampInt64ToInt(truncateLen))
+	if err != nil {
+		return pageStats, err
+	}
 	pageStats.ApplyStatSizeLimits(clampInt64ToInt(w.props.MaxStatsSizeFor(path)))
 	pageStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
 	w.resetPageStatistics()
 	return pageStats, nil
 }
 
-func (w *columnWriter) getPageStatistics() (enc metadata.EncodedStatistics, err error) {
-	if w.pageStatistics != nil {
-		enc, err = w.pageStatistics.Encode()
+func (w *columnWriter) getChunkStatistics() (metadata.EncodedStatistics, error) {
+	if w.chunkStatistics == nil {
+		return metadata.EncodedStatistics{}, nil
 	}
-	return
-}
+	truncateLen := clampInt64ToInt(w.props.StatsTruncateLengthFor(w.descr.Path()))
+	observe := w.props.ColumnChunkBoundsObserver()
+	if observe == nil || w.rowsWritten == 0 {
+		return metadata.EncodeStatisticsWithTruncation(w.chunkStatistics, truncateLen)
+	}
 
-func (w *columnWriter) getChunkStatistics() (enc metadata.EncodedStatistics, err error) {
-	if w.chunkStatistics != nil {
-		enc, err = w.chunkStatistics.Encode()
+	// Observers receive the complete extrema before any truncation.
+	enc, err := w.chunkStatistics.Encode()
+	if err != nil {
+		return enc, err
 	}
-	return
+	if enc.HasMin && enc.HasMax {
+		observe(parquet.ColumnChunkBounds{
+			Path: w.descr.ColumnPath(), RowGroup: w.rowGroupOrdinal, Column: w.columnOrdinal,
+			Min: enc.Min, Max: enc.Max,
+		})
+	}
+	enc.Truncate(w.descr, truncateLen)
+	return enc, nil
 }
 
 func (w *columnWriter) resetPageStatistics() {
@@ -939,17 +953,7 @@ func (w *columnWriter) Close() (err error) {
 			return err
 		}
 
-		if observe := w.props.ColumnChunkBoundsObserver(); observe != nil && w.rowsWritten > 0 && chunkStats.HasMin && chunkStats.HasMax {
-			observe(parquet.ColumnChunkBounds{
-				Path:     w.descr.ColumnPath(),
-				RowGroup: w.rowGroupOrdinal,
-				Column:   w.columnOrdinal,
-				Min:      chunkStats.Min,
-				Max:      chunkStats.Max,
-			})
-		}
 		path := w.descr.Path()
-		chunkStats.Truncate(w.descr, clampInt64ToInt(w.props.StatsTruncateLengthFor(path)))
 		chunkStats.ApplyStatSizeLimits(clampInt64ToInt(w.props.MaxStatsSizeFor(path)))
 		chunkStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
 
