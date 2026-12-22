@@ -384,6 +384,21 @@ func TestDecimalFromFloat32FitsInPrecision(t *testing.T) {
 	})
 }
 
+func testMinimumDoesNotFit[T interface{ FitsInPrecision(int32) bool }](t *testing.T, minimum T, maxPrec int32) {
+	for prec := int32(1); prec <= maxPrec; prec++ {
+		assert.False(t, minimum.FitsInPrecision(prec), "%T with precision %d", minimum, prec)
+	}
+}
+
+// The minimum has more digits than any precision allows, and no positive
+// counterpart for Abs to return.
+func TestMinimumDoesNotFitInPrecision(t *testing.T) {
+	testMinimumDoesNotFit(t, decimal.Decimal32(math.MinInt32), 9)
+	testMinimumDoesNotFit(t, decimal.Decimal64(math.MinInt64), 18)
+	testMinimumDoesNotFit(t, decimal.NewDecimal128(math.MinInt64, 0), 38)
+	testMinimumDoesNotFit(t, decimal.NewDecimal256(1<<63, 0, 0, 0), 76)
+}
+
 // roundScaledRef is v*10^scale rounded half to even, computed with big.Rat.
 func roundScaledRef(v float64, scale int32) *big.Int {
 	r := new(big.Rat).SetFloat64(v)

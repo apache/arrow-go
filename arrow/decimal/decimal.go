@@ -164,13 +164,17 @@ func (n Decimal64) Abs() Decimal64 {
 func (n Decimal32) FitsInPrecision(prec int32) bool {
 	debug.Assert(prec > 0, "precision must be > 0")
 	debug.Assert(prec <= 9, "precision must be <= 9")
-	return n.Abs() < Decimal32(math.Pow10(int(prec)))
+	abs := n.Abs()
+	// the minimum has no positive counterpart and stays negative
+	return abs >= 0 && abs < Decimal32(math.Pow10(int(prec)))
 }
 
 func (n Decimal64) FitsInPrecision(prec int32) bool {
 	debug.Assert(prec > 0, "precision must be > 0")
 	debug.Assert(prec <= 18, "precision must be <= 18")
-	return n.Abs() < Decimal64(math.Pow10(int(prec)))
+	abs := n.Abs()
+	// the minimum has no positive counterpart and stays negative
+	return abs >= 0 && abs < Decimal64(math.Pow10(int(prec)))
 }
 
 func (n Decimal32) ToString(scale int32) string {

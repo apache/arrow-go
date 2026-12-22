@@ -656,7 +656,9 @@ func (n Decimal256) Abs() Decimal256 {
 func (n Decimal256) FitsInPrecision(prec int32) bool {
 	debug.Assert(prec > 0, "precision must be > 0")
 	debug.Assert(prec <= 76, "precision must be <= 76")
-	return n.Abs().Less(scaleMultipliers256[prec])
+	abs := n.Abs()
+	// the minimum has no positive counterpart and stays negative
+	return abs.Sign() >= 0 && abs.Less(scaleMultipliers256[prec])
 }
 
 func (n Decimal256) ToString(scale int32) string {

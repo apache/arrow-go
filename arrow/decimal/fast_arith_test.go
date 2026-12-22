@@ -233,3 +233,31 @@ func BenchmarkRescale(b *testing.B) {
 	b.Run("Decimal128", func(b *testing.B) { benchmarkRescale(b, decimal.Decimal128FromI64) })
 	b.Run("Decimal256", func(b *testing.B) { benchmarkRescale(b, decimal.Decimal256FromI64) })
 }
+
+func BenchmarkDecimal128Div(b *testing.B) {
+	for _, bm := range []struct{ name, num, div string }{
+		{"64by64", "123456789012345678", "9876543"},
+		{"128by64", "12345678901234567890123456789012345678", "9876543210987"},
+		{"128by128", "12345678901234567890123456789012345678", "98765432109876543210987"},
+	} {
+		b.Run(bm.name, func(b *testing.B) {
+			num, _ := new(big.Int).SetString(bm.num, 10)
+			div, _ := new(big.Int).SetString(bm.div, 10)
+			d := decimal.Decimal128FromBigInt(div)
+			vals := make([]decimal.Decimal128, 1024)
+			for i := range vals {
+				v := new(big.Int).Sub(num, big.NewInt(int64(i)*7919))
+				if i%2 == 1 {
+					v.Neg(v)
+				}
+				vals[i] = decimal.Decimal128FromBigInt(v)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				for _, v := range vals {
+					v.Div(d)
+				}
+			}
+		})
+	}
+}

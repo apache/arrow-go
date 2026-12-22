@@ -149,11 +149,11 @@ func (n Decimal128) Div(rhs Decimal128) (res, rem Decimal128) {
 	}
 	nmag, nsign := dec128Magnitude(n)
 	dmag, dsign := dec128Magnitude(rhs)
-	q, r := divModU256(u256{nmag.lo, nmag.hi}, u256{dmag.lo, dmag.hi})
-	if q[1]>>63 != 0 {
+	q, r := divModU128(nmag, dmag)
+	if q.hi>>63 != 0 {
 		panic(errMsgOverflow128)
 	}
-	return dec128FromMagnitude(u128{q[0], q[1]}, nsign^dsign), dec128FromMagnitude(u128{r[0], r[1]}, nsign)
+	return dec128FromMagnitude(q, nsign^dsign), dec128FromMagnitude(r, nsign)
 }
 
 func (n Decimal128) Pow(rhs Decimal128) Decimal128 {
@@ -623,7 +623,9 @@ func (n Decimal128) Abs() Decimal128 {
 func (n Decimal128) FitsInPrecision(prec int32) bool {
 	debug.Assert(prec > 0, "precision must be > 0")
 	debug.Assert(prec <= 38, "precision must be <= 38")
-	return n.Abs().Less(scaleMultipliers128[prec])
+	abs := n.Abs()
+	// the minimum has no positive counterpart and stays negative
+	return abs.Sign() >= 0 && abs.Less(scaleMultipliers128[prec])
 }
 
 func (n Decimal128) ToString(scale int32) string {
