@@ -316,6 +316,74 @@ func TestDecimalFromFloatValidation(t *testing.T) {
 	})
 }
 
+func testFloat32FitsInPrecision[T interface {
+	FitsInPrecision(int32) bool
+	Negate() T
+	comparable
+}](t *testing.T, maxPrec int32, fromFloat func(float32, int32, int32) (T, error), fromI64 func(int64) T) {
+	// The coefficients fit, but the nearest float32 is 10^prec.
+	for _, tt := range []struct {
+		v           float32
+		prec, scale int32
+		want        int64
+	}{
+		{1e11, 9, -2, 999999980},
+		{1e10, 9, -1, 1000000000},
+		{1e11, 14, 3, 99999997952000},
+	} {
+		if tt.prec > maxPrec || tt.want >= int64(math.Pow10(int(tt.prec))) {
+			_, err := fromFloat(tt.v, tt.prec, tt.scale)
+			assert.Error(t, err)
+			continue
+		}
+		want := fromI64(tt.want)
+		got, err := fromFloat(tt.v, tt.prec, tt.scale)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, "%v as decimal(%d, %d)", tt.v, tt.prec, tt.scale)
+		got, err = fromFloat(-tt.v, tt.prec, tt.scale)
+		require.NoError(t, err)
+		assert.Equal(t, want.Negate(), got, "%v as decimal(%d, %d)", -tt.v, tt.prec, tt.scale)
+	}
+
+	// Values just below a power of ten are the ones that can carry.
+	for prec := int32(1); prec <= maxPrec; prec++ {
+		for exp := -20; exp <= 38; exp++ {
+			v := float32(math.Pow10(exp))
+			for i := 0; i < 4; i++ {
+				if got, err := fromFloat(v, prec, prec-int32(exp)); err == nil {
+					assert.True(t, got.FitsInPrecision(prec), "%v as decimal(%d, %d)", v, prec, prec-int32(exp))
+				}
+				v = math.Nextafter32(v, 0)
+			}
+		}
+	}
+}
+
+func TestDecimalFromFloat32FitsInPrecision(t *testing.T) {
+	t.Run("decimal32", func(t *testing.T) {
+		testFloat32FitsInPrecision(t, 9, decimal.Decimal32FromFloat[float32], func(v int64) decimal.Decimal32 { return decimal.Decimal32(v) })
+	})
+	t.Run("decimal64", func(t *testing.T) {
+		testFloat32FitsInPrecision(t, 18, decimal.Decimal64FromFloat[float32], func(v int64) decimal.Decimal64 { return decimal.Decimal64(v) })
+	})
+	t.Run("decimal128", func(t *testing.T) {
+		testFloat32FitsInPrecision(t, 38, decimal.Decimal128FromFloat32, decimal.Decimal128FromI64)
+		want, err := decimal.Decimal128FromString("99999997952", 24, 13)
+		require.NoError(t, err)
+		got, err := decimal.Decimal128FromFloat32(1e11, 24, 13)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+	t.Run("decimal256", func(t *testing.T) {
+		testFloat32FitsInPrecision(t, 76, decimal.Decimal256FromFloat32, decimal.Decimal256FromI64)
+		want, err := decimal.Decimal256FromString("99999997952", 24, 13)
+		require.NoError(t, err)
+		got, err := decimal.Decimal256FromFloat32(1e11, 24, 13)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+}
+
 func testMinimumDoesNotFit[T interface{ FitsInPrecision(int32) bool }](t *testing.T, minimum T, maxPrec int32) {
 	for prec := int32(1); prec <= maxPrec; prec++ {
 		assert.False(t, minimum.FitsInPrecision(prec), "%T with precision %d", minimum, prec)
