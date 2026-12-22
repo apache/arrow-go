@@ -1818,3 +1818,29 @@ func TestFieldRefNestedTypeIgnoresFieldNames(t *testing.T) {
 		})
 	}
 }
+
+func TestToSubstraitTypeDecimal(t *testing.T) {
+	cases := []struct {
+		name string
+		dt   arrow.DataType
+		prec int32
+		scl  int32
+	}{
+		{"decimal32", &arrow.Decimal32Type{Precision: 7, Scale: 2}, 7, 2},
+		{"decimal64", &arrow.Decimal64Type{Precision: 15, Scale: 4}, 15, 4},
+		{"decimal128", &arrow.Decimal128Type{Precision: 30, Scale: 6}, 30, 6},
+		{"decimal256", &arrow.Decimal256Type{Precision: 50, Scale: 8}, 50, 8},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := substrait.ToSubstraitType(tc.dt, true, extSet)
+			require.NoError(t, err)
+			dec, ok := st.(*types.DecimalType)
+			require.True(t, ok)
+			assert.Equal(t, tc.prec, dec.Precision)
+			assert.Equal(t, tc.scl, dec.Scale)
+			assert.Equal(t, types.NullabilityNullable, dec.Nullability)
+		})
+	}
+}
