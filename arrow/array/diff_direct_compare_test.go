@@ -21,6 +21,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
@@ -129,6 +130,63 @@ func TestDiff_DirectComparisonsWithOffsets(t *testing.T) {
 					[]byte("before"), []byte("one"), []byte("unused"), []byte("four"), []byte("five"), []byte("after"),
 				}, valid)
 				target := targetBuilder.NewLargeBinaryArray()
+				targetBuilder.Release()
+				return base, target
+			},
+		},
+		{
+			name: "float64",
+			build: func(mem memory.Allocator) (arrow.Array, arrow.Array) {
+				valid := []bool{true, true, false, true, true, true}
+				baseBuilder := array.NewFloat64Builder(mem)
+				baseBuilder.AppendValues([]float64{0, 1, 2, 3, 5, 6}, valid)
+				base := baseBuilder.NewFloat64Array()
+				baseBuilder.Release()
+
+				targetBuilder := array.NewFloat64Builder(mem)
+				targetBuilder.AppendValues([]float64{10, 1, 2, 4, 5, 60}, valid)
+				target := targetBuilder.NewFloat64Array()
+				targetBuilder.Release()
+				return base, target
+			},
+		},
+		{
+			name: "decimal128",
+			build: func(mem memory.Allocator) (arrow.Array, arrow.Array) {
+				typ := &arrow.Decimal128Type{Precision: 20, Scale: 2}
+				valid := []bool{true, true, false, true, true, true}
+				baseBuilder := array.NewDecimal128Builder(mem, typ)
+				baseBuilder.AppendValues([]decimal.Decimal128{
+					decimal.Decimal128FromI64(0), decimal.Decimal128FromI64(1),
+					decimal.Decimal128FromI64(2), decimal.Decimal128FromI64(3),
+					decimal.Decimal128FromI64(5), decimal.Decimal128FromI64(6),
+				}, valid)
+				base := baseBuilder.NewDecimal128Array()
+				baseBuilder.Release()
+
+				targetBuilder := array.NewDecimal128Builder(mem, typ)
+				targetBuilder.AppendValues([]decimal.Decimal128{
+					decimal.Decimal128FromI64(10), decimal.Decimal128FromI64(1),
+					decimal.Decimal128FromI64(2), decimal.Decimal128FromI64(4),
+					decimal.Decimal128FromI64(5), decimal.Decimal128FromI64(60),
+				}, valid)
+				target := targetBuilder.NewDecimal128Array()
+				targetBuilder.Release()
+				return base, target
+			},
+		},
+		{
+			name: "string_view",
+			build: func(mem memory.Allocator) (arrow.Array, arrow.Array) {
+				valid := []bool{true, true, false, true, true, true}
+				baseBuilder := array.NewStringViewBuilder(mem)
+				baseBuilder.AppendValues([]string{"before", "one", "ignored", "three", "five", "after"}, valid)
+				base := baseBuilder.NewStringViewArray()
+				baseBuilder.Release()
+
+				targetBuilder := array.NewStringViewBuilder(mem)
+				targetBuilder.AppendValues([]string{"before", "one", "unused", "four", "five", "after"}, valid)
+				target := targetBuilder.NewStringViewArray()
 				targetBuilder.Release()
 				return base, target
 			},

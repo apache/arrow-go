@@ -17,6 +17,7 @@
 package array
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
@@ -213,5 +214,50 @@ func TestBuilder_SetNull(t *testing.T) {
 		} else {
 			assert.False(t, b.IsNull(i))
 		}
+	}
+}
+
+func TestUnsafeSetValidBoundaries(t *testing.T) {
+	for offset := 0; offset < 8; offset++ {
+		for n := 0; n <= 32-offset; n++ {
+			b := &builder{mem: memory.NewGoAllocator()}
+			b.init(32)
+			want := []byte{0x5a, 0xa5, 0x5a, 0xa5}
+			copy(b.nullBitmap.Bytes(), want)
+			b.length = offset
+			for i := offset; i < offset+n; i++ {
+				bitutil.SetBit(want, i)
+			}
+			b.unsafeSetValid(n)
+			assert.Equal(t, offset+n, b.Len())
+			assert.Equal(t, want, b.nullBitmap.Bytes(), "offset=%d n=%d", offset, n)
+			b.nullBitmap.Release()
+		}
+	}
+}
+
+func BenchmarkAppendAllValid(b *testing.B) {
+	for _, n := range []int{8, 100, 10000} {
+		b.Run(fmt.Sprintf("Int64/AppendValues/%d", n), func(b *testing.B) {
+			builder := NewInt64Builder(memory.DefaultAllocator)
+			defer builder.Release()
+			builder.Reserve(n + 7)
+			values := make([]int64, n)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				builder.length = i % 8
+				builder.AppendValues(values, nil)
+			}
+		})
+		b.Run(fmt.Sprintf("Boolean/AppendEmptyValues/%d", n), func(b *testing.B) {
+			builder := NewBooleanBuilder(memory.DefaultAllocator)
+			defer builder.Release()
+			builder.Reserve(n + 7)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				builder.length = i % 8
+				builder.AppendEmptyValues(n)
+			}
+		})
 	}
 }

@@ -19,6 +19,8 @@ package file
 import (
 	"errors"
 	"fmt"
+	"math"
+	"math/bits"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -142,7 +144,7 @@ type binaryRecordReaderImpl interface {
 	ReserveData(int64)
 }
 
-// primitiveRecordReader is a record reader for primitive types, ie: not byte array or fixed len byte array
+// primitiveRecordReader is a record reader for primitive types, ie: not byte array
 type primitiveRecordReader struct {
 	ColumnChunkReader
 
@@ -168,7 +170,7 @@ func createPrimitiveRecordReader(descr *schema.Column, mem memory.Allocator, buf
 		values:    memory.NewResizableBuffer(mem),
 		validBits: memory.NewResizableBuffer(mem),
 		mem:       mem,
-		useValues: descr.PhysicalType() != parquet.Types.ByteArray && descr.PhysicalType() != parquet.Types.FixedLenByteArray,
+		useValues: descr.PhysicalType() != parquet.Types.ByteArray,
 	}
 
 	prr.refCount.Add(1)
@@ -294,16 +296,25 @@ func (pr *primitiveRecordReader) ResetValues() {
 }
 
 func (pr *primitiveRecordReader) numBytesForValues(nitems int64) (num int64, err error) {
-	if pr.Descriptor().PhysicalType() == parquet.Types.Boolean {
+	var typeSize int64
+	switch pr.Descriptor().PhysicalType() {
+	case parquet.Types.Boolean:
 		return bitutil.BytesForBits(nitems), nil
+	case parquet.Types.FixedLenByteArray:
+		typeSize = int64(pr.Descriptor().TypeLength())
+	default:
+		typeSize = int64(pr.Descriptor().PhysicalType().ByteSize())
 	}
-	typeSize := int64(pr.Descriptor().PhysicalType().ByteSize())
 	var ok bool
 	if num, ok = utils.Mul64(nitems, typeSize); !ok {
 		err = errors.New("total size of items too large")
 	}
 	return
 }
+
+// memory.Buffer rounds capacity up to a multiple of 64 and GoAllocator adds
+// 64 bytes of alignment padding, so sizes above MaxInt-127 overflow int.
+const maxResizedBufferBytes = int64(math.MaxInt - 127)
 
 func (pr *primitiveRecordReader) ReserveValues(extra int64, hasNullable bool) error {
 	newCap, err := updateCapacity(pr.valuesCap, pr.valuesWritten, extra)
@@ -314,6 +325,9 @@ func (pr *primitiveRecordReader) ReserveValues(extra int64, hasNullable bool) er
 		capBytes, err := pr.numBytesForValues(newCap)
 		if err != nil {
 			return err
+		}
+		if capBytes > maxResizedBufferBytes {
+			return errors.New("allocation size too large (corrupt file?)")
 		}
 		if pr.useValues {
 			pr.values.ResizeNoShrink(int(capBytes))
@@ -348,8 +362,13 @@ func (pr *primitiveRecordReader) ReadValuesDense(toRead int64) (err error) {
 		values := parquet.ByteArrayTraits.CastFromBytes(pr.values.Bytes())[int(pr.valuesWritten):]
 		n, err = cr.curDecoder.(encoding.ByteArrayDecoder).Decode(values[:toRead])
 	case *FixedLenByteArrayColumnChunkReader:
-		values := parquet.FixedLenByteArrayTraits.CastFromBytes(pr.values.Bytes())[int(pr.valuesWritten):]
-		n, err = cr.curDecoder.(encoding.FixedLenByteArrayDecoder).Decode(values[:toRead])
+		if toRead == 0 {
+			return nil
+		}
+		w := pr.Descriptor().TypeLength()
+		start := int(pr.valuesWritten) * w
+		end := start + int(toRead)*w
+		n, err = cr.curDecoder.(encoding.FixedLenByteArrayBytesDecoder).DecodeBytes(pr.values.Bytes()[start:end], int(toRead))
 	case *Float32ColumnChunkReader:
 		values := arrow.Float32Traits.CastFromBytes(pr.values.Bytes())[int(pr.valuesWritten):]
 		n, err = cr.curDecoder.(encoding.Float32Decoder).Decode(values[:toRead])
@@ -390,8 +409,16 @@ func (pr *primitiveRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int
 		values := parquet.ByteArrayTraits.CastFromBytes(pr.values.Bytes())[int(pr.valuesWritten):]
 		_, err = cr.curDecoder.(encoding.ByteArrayDecoder).DecodeSpaced(values[:int(valuesWithNulls)], int(nullCount), validBits, offset)
 	case *FixedLenByteArrayColumnChunkReader:
-		values := parquet.FixedLenByteArrayTraits.CastFromBytes(pr.values.Bytes())[int(pr.valuesWritten):]
-		_, err = cr.curDecoder.(encoding.FixedLenByteArrayDecoder).DecodeSpaced(values[:int(valuesWithNulls)], int(nullCount), validBits, offset)
+		if valuesWithNulls == 0 {
+			return nil
+		}
+		w := pr.Descriptor().TypeLength()
+		start := int(pr.valuesWritten) * w
+		end := start + int(valuesWithNulls)*w
+		var n int
+		n, err = cr.curDecoder.(encoding.FixedLenByteArrayBytesDecoder).DecodeSpacedBytes(
+			pr.values.Bytes()[start:end], int(valuesWithNulls), int(nullCount), validBits, offset)
+		err = checkDecoded(n, err, valuesWithNulls)
 	case *Float32ColumnChunkReader:
 		values := arrow.Float32Traits.CastFromBytes(pr.values.Bytes())[int(pr.valuesWritten):]
 		_, err = cr.curDecoder.(encoding.Float32Decoder).DecodeSpaced(values[:int(valuesWithNulls)], int(nullCount), validBits, offset)
@@ -499,6 +526,8 @@ func (rr *recordReader) SetPageReaderWithError(pr PageReader) error {
 	err := rr.recordReaderImpl.SetPageReaderWithError(pr)
 	if err != nil {
 		rr.levelsPos, rr.levelsWritten = 0, 0
+	} else {
+		rr.levelsWritten = rr.levelsPos
 	}
 	return err
 }
@@ -510,20 +539,21 @@ func (rr *recordReader) ValuesWritten() int {
 func (rr *recordReader) LevelsPos() int64 { return rr.levelsPos }
 
 func updateCapacity(cap, size, extra int64) (int64, error) {
-	if extra < 0 {
+	if cap < 0 || size < 0 || extra < 0 {
 		return 0, errors.New("negative size (corrupt file?)")
 	}
+	const maxCapacity = int64(1) << (bits.UintSize - 2)
 	target, ok := utils.Add(size, extra)
-	if !ok {
-		return 0, errors.New("allocation size too large (corrupt file?)")
-	}
-	if target >= (1 << 62) {
+	if !ok || target >= maxCapacity {
 		return 0, errors.New("allocation size too large (corrupt file?)")
 	}
 	if cap >= target {
 		return cap, nil
 	}
-	return int64(bitutil.NextPowerOf2(int(target))), nil
+	if cap == 0 {
+		return target, nil
+	}
+	return int64(bitutil.NextPowerOf2(int(target - 1))), nil
 }
 
 func (rr *recordReader) Reserve(cap int64) error {
@@ -544,13 +574,13 @@ func (rr *recordReader) reserveLevels(extra int64) error {
 		}
 
 		if newCap > rr.levelsCap {
-			capBytes, ok := utils.Mul(int(newCap), arrow.Int16SizeBytes)
-			if !ok {
+			capBytes, ok := utils.Mul64(newCap, int64(arrow.Int16SizeBytes))
+			if !ok || capBytes > maxResizedBufferBytes {
 				return fmt.Errorf("allocation size too large (corrupt file?)")
 			}
-			rr.defLevels.ResizeNoShrink(capBytes)
+			rr.defLevels.ResizeNoShrink(int(capBytes))
 			if rr.Descriptor().MaxRepetitionLevel() > 0 {
-				rr.repLevels.ResizeNoShrink(capBytes)
+				rr.repLevels.ResizeNoShrink(int(capBytes))
 			}
 			rr.levelsCap = newCap
 		}
@@ -656,11 +686,6 @@ func (rr *recordReader) delimitRecords(numRecords int64) (recordsRead, valsToRea
 }
 
 func (rr *recordReader) ReadRecordData(numRecords int64) (int64, error) {
-	possibleNum := utils.Max(numRecords, rr.levelsWritten-rr.levelsPos)
-	if err := rr.reserveValues(possibleNum); err != nil {
-		return 0, err
-	}
-
 	var (
 		startPos     = rr.levelsPos
 		valuesToRead int64
@@ -683,6 +708,16 @@ func (rr *recordReader) ReadRecordData(numRecords int64) (int64, error) {
 		rr.levelsPos += recordsRead
 	} else {
 		recordsRead, valuesToRead = numRecords, numRecords
+	}
+
+	var toReserve int64
+	if rr.Descriptor().MaxDefinitionLevel() > 0 {
+		toReserve = rr.levelsPos - startPos
+	} else {
+		toReserve = numRecords
+	}
+	if err := rr.reserveValues(toReserve); err != nil {
+		return 0, err
 	}
 
 	if rr.leafInfo.HasNullableValues() {
@@ -817,78 +852,41 @@ func (rr *recordReader) ReleaseValidBits() *memory.Buffer {
 	return nil
 }
 
-// flbaRecordReader is the specialization for optimizing reading fixed-length
-// byte array records.
+// flbaRecordReader is the specialization for reading fixed-length byte array
+// records directly into contiguous Arrow buffers via primitiveRecordReader.
 type flbaRecordReader struct {
 	primitiveRecordReader
 
-	bldr     *array.FixedSizeBinaryBuilder
-	valueBuf []parquet.FixedLenByteArray
-}
-
-func (fr *flbaRecordReader) ReserveValues(extra int64, hasNullable bool) error {
-	fr.bldr.Reserve(int(extra))
-	return fr.primitiveRecordReader.ReserveValues(extra, hasNullable)
-}
-
-func (fr *flbaRecordReader) Retain() {
-	fr.bldr.Retain()
-	fr.primitiveRecordReader.Retain()
-}
-
-func (fr *flbaRecordReader) Release() {
-	fr.bldr.Release()
-	fr.primitiveRecordReader.Release()
-}
-
-func (fr *flbaRecordReader) ReadValuesDense(toRead int64) error {
-	if int64(cap(fr.valueBuf)) < toRead {
-		fr.valueBuf = make([]parquet.FixedLenByteArray, 0, toRead)
-	}
-
-	values := fr.valueBuf[:toRead]
-	dec := fr.ColumnChunkReader.(*FixedLenByteArrayColumnChunkReader).curDecoder.(encoding.FixedLenByteArrayDecoder)
-
-	n, err := dec.Decode(values)
-	if err = checkDecoded(n, err, toRead); err != nil {
-		return err
-	}
-
-	for _, val := range values {
-		fr.bldr.Append(val)
-	}
-	fr.ResetValues()
-	return nil
-}
-
-func (fr *flbaRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int64) error {
-	validBits := fr.validBits.Bytes()
-	offset := fr.valuesWritten
-
-	if int64(cap(fr.valueBuf)) < valuesWithNulls {
-		fr.valueBuf = make([]parquet.FixedLenByteArray, 0, valuesWithNulls)
-	}
-
-	values := fr.valueBuf[:valuesWithNulls]
-	dec := fr.ColumnChunkReader.(*FixedLenByteArrayColumnChunkReader).curDecoder.(encoding.FixedLenByteArrayDecoder)
-	_, err := dec.DecodeSpaced(values, int(nullCount), validBits, offset)
-	if err != nil {
-		return err
-	}
-
-	for idx, val := range values {
-		if bitutil.BitIsSet(validBits, int(offset)+idx) {
-			fr.bldr.Append(val)
-		} else {
-			fr.bldr.AppendNull()
-		}
-	}
-	fr.ResetValues()
-	return nil
+	dtype *arrow.FixedSizeBinaryType
 }
 
 func (fr *flbaRecordReader) GetBuilderChunks() []arrow.Array {
-	return []arrow.Array{fr.bldr.NewArray()}
+	var (
+		n       int
+		nulls   int
+		valBuf  *memory.Buffer
+		nullBuf *memory.Buffer
+	)
+	if fr.valuesWritten == 0 {
+		valBuf = memory.NewBufferBytes([]byte{})
+	} else {
+		n = int(fr.valuesWritten)
+		nulls = int(fr.nullCount)
+		valBuf = fr.ReleaseValues()
+		if nulls > 0 {
+			nullBuf = fr.ReleaseValidBits()
+		}
+		fr.ResetValues()
+	}
+
+	data := array.NewData(fr.dtype, n, []*memory.Buffer{nullBuf, valBuf}, nil, nulls, 0)
+	arr := array.NewFixedSizeBinaryData(data)
+	valBuf.Release()
+	if nullBuf != nil {
+		nullBuf.Release()
+	}
+	data.Release()
+	return []arrow.Array{arr}
 }
 
 func (fr *flbaRecordReader) ReadDictionary() bool { return false }
@@ -904,9 +902,8 @@ func newFLBARecordReader(descr *schema.Column, info LevelInfo, mem memory.Alloca
 
 	brr := &binaryRecordReader{&recordReader{
 		recordReaderImpl: &flbaRecordReader{
-			*createPrimitiveRecordReader(descr, mem, bufferPool),
-			array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: byteWidth}),
-			nil,
+			primitiveRecordReader: *createPrimitiveRecordReader(descr, mem, bufferPool),
+			dtype:                 &arrow.FixedSizeBinaryType{ByteWidth: byteWidth},
 		},
 		leafInfo:  info,
 		defLevels: memory.NewResizableBuffer(mem),
@@ -972,6 +969,7 @@ func (br *byteArrayRecordReader) Retain() {
 }
 
 func (br *byteArrayRecordReader) Release() {
+	br.valueBuf = nil
 	br.bldr.Release()
 	br.primitiveRecordReader.Release()
 }
@@ -996,6 +994,7 @@ func (br *byteArrayRecordReader) ReadValuesDense(toRead int64) error {
 	values := br.valueBuf[:toRead]
 	n, err := dec.Decode(values)
 	if err = checkDecoded(n, err, toRead); err != nil {
+		clear(values)
 		return err
 	}
 
@@ -1006,6 +1005,7 @@ func (br *byteArrayRecordReader) ReadValuesDense(toRead int64) error {
 			requiredBytes += uint64(len(value))
 		}
 		if err := encoding.ReserveBinaryData(bldr, requiredBytes); err != nil {
+			clear(values)
 			return err
 		}
 		// ByteArray and []byte have the same representation. AppendValues
@@ -1014,11 +1014,13 @@ func (br *byteArrayRecordReader) ReadValuesDense(toRead int64) error {
 	case *array.BinaryDictionaryBuilder:
 		for _, val := range values {
 			if err := bldr.Append(val); err != nil {
+				clear(values)
 				return err
 			}
 		}
 	}
 
+	clear(values)
 	br.ResetValues()
 	return nil
 }
@@ -1043,11 +1045,13 @@ func (br *byteArrayRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int
 			return nil
 		}
 
+		var maxUsed int
 		err := encoding.AppendSpacedBinary(bldr, int(valuesWithNulls), int(nullCount), validBits, offset, func(remaining int) ([][]byte, error) {
 			if int64(cap(br.valueBuf)) < int64(remaining) {
 				br.valueBuf = make([]parquet.ByteArray, 0, remaining)
 			}
 			values := br.valueBuf[:remaining]
+			maxUsed = max(maxUsed, remaining)
 			n, err := dec.Decode(values)
 			if err = checkDecoded(n, err, int64(remaining)); err != nil {
 				return nil, err
@@ -1065,6 +1069,7 @@ func (br *byteArrayRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int
 			// copies the payloads while the decoded page is still live.
 			return unsafe.Slice((*[]byte)(unsafe.SliceData(values)), len(values)), nil
 		})
+		clear(br.valueBuf[:maxUsed])
 		if err != nil {
 			return err
 		}
@@ -1079,6 +1084,7 @@ func (br *byteArrayRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int
 	values := br.valueBuf[:valuesWithNulls]
 	_, err := dec.DecodeSpaced(values, int(nullCount), validBits, offset)
 	if err != nil {
+		clear(values)
 		return err
 	}
 
@@ -1086,6 +1092,7 @@ func (br *byteArrayRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int
 		for idx, val := range values {
 			if bitutil.BitIsSet(validBits, int(offset)+idx) {
 				if err := bldr.Append(val); err != nil {
+					clear(values)
 					return err
 				}
 			} else {
@@ -1094,6 +1101,7 @@ func (br *byteArrayRecordReader) ReadValuesSpaced(valuesWithNulls, nullCount int
 		}
 	}
 
+	clear(values)
 	br.ResetValues()
 	return nil
 }

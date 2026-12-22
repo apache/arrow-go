@@ -2160,6 +2160,58 @@ func TestReadBatchStopsAtDecodeError(t *testing.T) {
 	}
 }
 
+func TestColumnReaderSkipsZeroValueDataPage(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	descr := schema.NewColumn(schema.NewInt32Node("values", parquet.Repetitions.Required, -1), 0, 0)
+	want := []int32{10, 20, 30, 40}
+
+	makePages := func() []file.Page {
+		emptyPage := file.NewDataPageV1(memory.NewBufferBytes(nil), 0,
+			parquet.Encodings.Plain, parquet.Encodings.RLE, parquet.Encodings.RLE, 0)
+		populatedPage := testutils.MakeDataPage(parquet.DataPageV1, descr, want, len(want),
+			parquet.Encodings.Plain, memory.NewBufferBytes(nil), nil, nil, 0, 0, 0)
+		return []file.Page{emptyPage, populatedPage}
+	}
+
+	t.Run("column_chunk_reader", func(t *testing.T) {
+		pager := new(testutils.MockPageReader)
+		pager.Test(t)
+		pager.TestData().Set("pages", makePages())
+		pager.On("Err").Return((error)(nil))
+
+		r := file.NewColumnReader(descr, pager, mem, nil).(*file.Int32ColumnChunkReader)
+		defer r.Close()
+
+		require.True(t, r.HasNext())
+		got := make([]int32, len(want))
+		total, read, err := r.ReadBatch(int64(len(want)), got, nil, nil)
+		require.NoError(t, err)
+		require.EqualValues(t, len(want), total)
+		require.Equal(t, len(want), read)
+		require.Equal(t, want, got)
+		require.False(t, r.HasNext())
+		require.NoError(t, r.Err())
+	})
+
+	t.Run("record_reader", func(t *testing.T) {
+		pager := new(testutils.MockPageReader)
+		pager.Test(t)
+		pager.TestData().Set("pages", makePages())
+		pager.On("Err").Return((error)(nil))
+
+		rr := file.NewRecordReader(descr, file.LevelInfo{}, arrow.PrimitiveTypes.Int32, mem, nil)
+		defer rr.Release()
+		rr.SetPageReader(pager)
+
+		n, err := rr.ReadRecords(int64(len(want)))
+		require.NoError(t, err)
+		require.EqualValues(t, len(want), n)
+		require.Equal(t, want, arrow.Int32Traits.CastFromBytes(rr.Values()))
+	})
+}
+
 func BenchmarkReadInt32Column(b *testing.B) {
 	// generate parquet with RLE-dictionary encoded int32 column
 	tempdir := b.TempDir()

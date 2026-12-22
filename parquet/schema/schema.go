@@ -61,6 +61,11 @@ type Schema struct {
 	leafToIndex strIntMultimap
 }
 
+// maxNestingDepth is the deepest group nesting FromParquet accepts. Schema
+// conversion and the readers recurse once per level, so the limit keeps a
+// malformed schema from exhausting the stack; real schemas are far shallower.
+const maxNestingDepth = 1024
+
 // FromParquet converts a slice of thrift Schema Elements to the correct node type
 func FromParquet(elems []*format.SchemaElement) (Node, error) {
 	if len(elems) == 0 {
@@ -79,10 +84,10 @@ func FromParquet(elems []*format.SchemaElement) (Node, error) {
 	// consistently set by implementations
 	var (
 		pos      = 0
-		nextNode func() (Node, error)
+		nextNode func(depth int) (Node, error)
 	)
 
-	nextNode = func() (Node, error) {
+	nextNode = func(depth int) (Node, error) {
 		if pos == len(elems) {
 			return nil, errors.New("parquet: malformed schema: not enough elements")
 		}
@@ -90,13 +95,23 @@ func FromParquet(elems []*format.SchemaElement) (Node, error) {
 		elem := elems[pos]
 		pos++
 
-		if elem.GetNumChildren() == 0 {
+		numChildren := int(elem.GetNumChildren())
+		if numChildren == 0 {
 			return PrimitiveNodeFromThrift(elem)
 		}
+		if depth > maxNestingDepth {
+			return nil, fmt.Errorf("parquet: malformed schema: nesting exceeds maximum depth %d", maxNestingDepth)
+		}
+		if numChildren < 0 || numChildren > len(elems)-pos {
+			return nil, fmt.Errorf("parquet: malformed schema: element %q claims %d children but only %d elements follow", elem.GetName(), numChildren, len(elems)-pos)
+		}
 
-		fields := make([]Node, 0, elem.GetNumChildren())
-		for i := 0; i < int(elem.GetNumChildren()); i++ {
-			n, err := nextNode()
+		// Grow fields as children are read rather than by the claimed count:
+		// nested groups can each claim every element after them, so sizing
+		// each group up front would allocate quadratically in the elements.
+		var fields []Node
+		for range numChildren {
+			n, err := nextNode(depth + 1)
 			if err != nil {
 				return nil, err
 			}
@@ -106,7 +121,7 @@ func FromParquet(elems []*format.SchemaElement) (Node, error) {
 		return GroupNodeFromThrift(elem, fields)
 	}
 
-	return nextNode()
+	return nextNode(0)
 }
 
 // Root returns the group node that is the root of this schema

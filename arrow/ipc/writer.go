@@ -682,8 +682,8 @@ func (w *recordEncoder) visit(p *Payload, arr arrow.Array) error {
 			// non-zero offset: slice the buffer
 			offset := int64(data.Offset()) * typeWidth
 			// send padding if available
-			len := min(bitutil.CeilByte64(arrLen*typeWidth), int64(values.Len())-offset)
-			values = memory.NewBufferBytes(values.Bytes()[offset : offset+len])
+			length := min(bitutil.CeilByte64(arrLen*typeWidth), int64(values.Len())-offset)
+			values = memory.SliceBuffer(values, int(offset), int(length))
 		default:
 			if values != nil {
 				values.Retain()
@@ -706,14 +706,14 @@ func (w *recordEncoder) visit(p *Payload, arr arrow.Array) error {
 		case needTruncate(int64(data.Offset()), values, totalDataBytes):
 			// slice data buffer to include the range we need now.
 			var (
-				beg int64 = 0
-				len       = min(paddedLength(totalDataBytes, kArrowAlignment), int64(totalDataBytes))
+				beg    int64 = 0
+				length       = totalDataBytes
 			)
 			if arr.Len() > 0 {
 				beg = arr.ValueOffset64(0)
 			}
 
-			values = memory.NewBufferBytes(data.Buffers()[2].Bytes()[beg : beg+len])
+			values = memory.SliceBuffer(values, int(beg), int(length))
 		default:
 			if values != nil {
 				values.Retain()
@@ -1127,7 +1127,12 @@ func newTruncatedBitmap(mem memory.Allocator, offset, length int64, input *memor
 	minLength := paddedLength(bitutil.BytesForBits(length), kArrowAlignment)
 	switch {
 	case offset != 0 || minLength < int64(input.Len()):
-		// with a sliced array / non-zero offset, we must copy the bitmap
+		if offset >= 0 && length > 0 && offset%8 == 0 && length%(kArrowAlignment*8) == 0 {
+			start := offset / 8
+			if start+minLength <= int64(input.Len()) {
+				return memory.SliceBuffer(input, int(start), int(minLength))
+			}
+		}
 		buf := memory.NewResizableBuffer(mem)
 		buf.Resize(int(minLength))
 		bitutil.CopyBitmap(input.Bytes(), int(offset), int(length), buf.Bytes(), 0)

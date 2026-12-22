@@ -29,6 +29,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
+	"github.com/apache/arrow-go/v18/parquet/internal/zstdscope"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 )
 
@@ -53,13 +54,15 @@ type Reader struct {
 	props             *parquet.ReaderProperties
 	metadata          *metadata.FileMetaData
 	fileDecryptor     encryption.FileDecryptor
+	pageIndexCache    *metadata.PageIndexCache
 	pageIndexReader   *metadata.PageIndexReader
 	bloomFilterReader *metadata.BloomFilterReader
+	sourceSize        int64
 
-	bufferPool  sync.Pool
-	pageBuffers chan pageReaderBuffers
+	bufferPool sync.Pool
 
-	chunkCache *chunkCache
+	chunkCache chunkCache
+	zstd       *zstdscope.Scope
 }
 
 type ReadOption func(*Reader)
@@ -77,6 +80,20 @@ func WithReadProps(props *parquet.ReaderProperties) ReadOption {
 func WithMetadata(m *metadata.FileMetaData) ReadOption {
 	return func(r *Reader) {
 		r.metadata = m
+	}
+}
+
+// WithPageIndexCache attaches a PageIndexCache to reuse parsed unencrypted
+// ColumnIndex and OffsetIndex values across Reader opens of the same immutable
+// Parquet file. Callers must use a fresh cache if the underlying file contents
+// change.
+//
+// The cache is safe for concurrent use across readers of the same file.
+// Encrypted page indexes bypass the cache. Callers must not mutate returned
+// ColumnIndex or OffsetIndex values.
+func WithPageIndexCache(cache *metadata.PageIndexCache) ReadOption {
+	return func(r *Reader) {
+		r.pageIndexCache = cache
 	}
 }
 
@@ -118,8 +135,7 @@ func newParquetReaderFromFile(source readerAtSeekerCloser, opts ...ReadOption) (
 // option can be used to provide a FileMetaData object rather than reading the file metadata from the file.
 func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, error) {
 	f := &Reader{
-		r:          r,
-		chunkCache: &chunkCache{},
+		r: r,
 	}
 	for _, o := range opts {
 		o(f)
@@ -127,6 +143,9 @@ func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, er
 
 	if f.props == nil {
 		f.props = parquet.NewReaderProperties(memory.NewGoAllocator())
+	}
+	if f.props.ZstdPerFile {
+		f.zstd = zstdscope.New()
 	}
 	f.bufferPool = sync.Pool{
 		New: func() interface{} {
@@ -143,17 +162,21 @@ func NewParquetReader(r parquet.ReaderAtSeeker, opts ...ReadOption) (*Reader, er
 			return nil, err
 		}
 	}
-	// Page readers can return buffers after Reader.Close. Cached buffers rely
-	// on the Go garbage collector for cleanup, so this requires the Go allocator.
-	if _, ok := f.props.Allocator().(*memory.GoAllocator); ok && f.fileDecryptor == nil && f.NumRowGroups() > 1 {
-		f.pageBuffers = make(chan pageReaderBuffers, 4)
+
+	// Column chunk ranges come from the metadata, which may be supplied by the
+	// caller, so bound them by the size of the source actually being read.
+	size, err := f.r.Seek(0, io.SeekEnd)
+	if err != nil {
+		return nil, fmt.Errorf("parquet: could not determine source size: %w", err)
 	}
+	f.sourceSize = size
 
 	f.pageIndexReader = &metadata.PageIndexReader{
 		Input:        f.r,
 		Props:        f.props,
 		FileMetadata: f.metadata,
 		Decryptor:    f.fileDecryptor,
+		Cache:        f.pageIndexCache,
 	}
 
 	return f, nil
@@ -341,18 +364,24 @@ func (f *Reader) NumRowGroups() int {
 
 // RowGroup returns a reader for the desired (0-based) row group
 func (f *Reader) RowGroup(i int) *RowGroupReader {
-	rg := f.metadata.RowGroups[i]
+	var rgMeta *metadata.RowGroupMetaData
+	if f.fileDecryptor == nil && f.metadata.FileDecryptor == nil && !f.metadata.IsSetEncryptionAlgorithm() {
+		rgMeta = f.metadata.RowGroup(i)
+	} else {
+		rgMeta = metadata.NewRowGroupMetaData(f.metadata.RowGroups[i], f.metadata.Schema, f.WriterVersion(), f.fileDecryptor)
+	}
 
 	return &RowGroupReader{
 		fileMetadata:    f.metadata,
-		rgMetadata:      metadata.NewRowGroupMetaData(rg, f.metadata.Schema, f.WriterVersion(), f.fileDecryptor),
+		rgMetadata:      rgMeta,
 		rgIdx:           i,
 		props:           f.props,
+		sourceSize:      f.sourceSize,
 		r:               f.r,
 		fileDecryptor:   f.fileDecryptor,
-		chunkCache:      f.chunkCache,
+		chunkCache:      &f.chunkCache,
+		zstd:            f.zstd,
 		bufferPool:      &f.bufferPool,
-		pageBuffers:     f.pageBuffers,
 		pageIndexReader: f.pageIndexReader,
 		// don't pre-emptively initialize the row group page index reader
 		// do it on demand, but ensure that it is goroutine safe.

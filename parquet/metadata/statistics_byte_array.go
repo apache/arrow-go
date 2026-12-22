@@ -84,9 +84,15 @@ func (s *ByteArrayStatistics) Merge(other TypedStatistics) {
 		panic("incompatible statistics size limits")
 	}
 	s.merge(rhs)
-	if rhs.hasMinMax {
-		s.setMinMax(rhs.min, rhs.minClipped, rhs.max, rhs.maxClipped)
+	if !rhs.hasMinMax {
+		return
 	}
+	if s.sizeLimit < 0 {
+		// Statistics decoded from metadata carry exactness flags, never clipped prefixes.
+		s.mergeMinMax(rhs.min, rhs.max, &rhs.statistics)
+		return
+	}
+	s.mergeBounded(rhs.min, rhs.minClipped, rhs.max, rhs.maxClipped)
 }
 
 // SetMinMax updates the min and max values only if they are not currently set
@@ -97,15 +103,24 @@ func (s *ByteArrayStatistics) Merge(other TypedStatistics) {
 // an Arrow value buffer) which may be released before the statistics are
 // serialized during Close, so aliasing them would leave dangling references.
 func (s *ByteArrayStatistics) SetMinMax(argMin, argMax parquet.ByteArray) {
+	if s.sizeLimit < 0 {
+		s.mergeMinMax(argMin, argMax, nil)
+		return
+	}
 	minMax, ok := s.cleanStat([2]parquet.ByteArray{argMin, argMax})
 	if !ok {
 		return
 	}
-
-	min := minMax[0]
-	max := minMax[1]
-
-	s.setMinMax(min, false, max, false)
+	min, max := minMax[0], minMax[1]
+	minClipped := int64(len(min)) > s.sizeLimit
+	maxClipped := int64(len(max)) > s.sizeLimit
+	if minClipped {
+		min = min[:s.sizeLimit]
+	}
+	if maxClipped {
+		max = max[:s.sizeLimit]
+	}
+	s.mergeBounded(min, minClipped, max, maxClipped)
 }
 
 // A clipped prefix sorts after the complete value with the same bytes. Two
@@ -115,17 +130,7 @@ func (s *ByteArrayStatistics) lessStat(a parquet.ByteArray, aClipped bool, b par
 	return s.less(a, b) || (!aClipped && bClipped && bytes.Equal(a, b))
 }
 
-func (s *ByteArrayStatistics) setMinMax(min parquet.ByteArray, minClipped bool, max parquet.ByteArray, maxClipped bool) {
-	if s.sizeLimit >= 0 {
-		if int64(len(min)) > s.sizeLimit {
-			min = min[:s.sizeLimit]
-			minClipped = true
-		}
-		if int64(len(max)) > s.sizeLimit {
-			max = max[:s.sizeLimit]
-			maxClipped = true
-		}
-	}
+func (s *ByteArrayStatistics) mergeBounded(min parquet.ByteArray, minClipped bool, max parquet.ByteArray, maxClipped bool) {
 	if !s.hasMinMax || !s.lessStat(s.min, s.minClipped, min, minClipped) {
 		s.min = append(s.min[:0], min...)
 		s.minClipped = minClipped
@@ -166,9 +171,15 @@ func (s *ByteArrayStatistics) Encode() (enc EncodedStatistics, err error) {
 	}()
 	if max := s.EncodeMax(); max != nil {
 		enc.SetMax(max)
+		if s.stats.HasIsMaxValueExact {
+			enc.SetIsMaxValueExact(s.stats.IsMaxValueExact)
+		}
 	}
 	if min := s.EncodeMin(); min != nil {
 		enc.SetMin(min)
+		if s.stats.HasIsMinValueExact {
+			enc.SetIsMinValueExact(s.stats.IsMinValueExact)
+		}
 	}
 	if s.HasNullCount() {
 		enc.SetNullCount(s.NullCount())

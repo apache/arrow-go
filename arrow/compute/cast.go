@@ -49,28 +49,17 @@ var (
 				return nil, fmt.Errorf("%w: cast requires that options be passed with a ToType", arrow.ErrInvalid)
 			}
 
-			if arrow.TypeEqual(d[0].(ArrayLikeDatum).Type(), castOpts.ToType) {
+			inType := d[0].(ArrayLikeDatum).Type()
+			if arrow.TypeEqual(inType, castOpts.ToType) {
 				return NewDatum(d[0]), nil
 			}
 
-			// Coalesce multi-buffer view inputs. exec.ArraySpan's fixed
-			// [3]BufferSpan cannot carry BinaryView/StringView arrays with
-			// more than one overflow data buffer, so SetMembers would panic
-			// before any kernel runs. Rebuild such inputs with a single data
-			// buffer up front.
-			coalescedDatum, err := coalesceMultiBufferViewDatum(ctx, d[0])
-			if err != nil {
-				return nil, err
+			if out, err := tryFastPathCast(ctx, d[0], inType, castOpts); err != nil || out != nil {
+				return out, err
 			}
-			if coalescedDatum != nil {
-				defer coalescedDatum.Release()
-				d = append([]Datum(nil), d...)
-				d[0] = coalescedDatum
-			}
-
 			fn, err := getCastFunction(castOpts.ToType)
 			if err != nil {
-				return nil, fmt.Errorf("%w from %s", err, d[0].(ArrayLikeDatum).Type())
+				return nil, fmt.Errorf("%w from %s", err, inType)
 			}
 
 			return fn.Execute(ctx, fo, d...)
@@ -81,243 +70,265 @@ func RegisterScalarCast(reg FunctionRegistry) {
 	reg.AddFunction(castMetaFunc, false)
 }
 
-// coalesceMultiBufferViewDatum returns a new Datum whose view arrays each
-// have a single overflow data buffer, or nil if the input does not need
-// coalescing. Both ArrayDatum and ChunkedDatum view inputs are handled,
-// including dictionaries whose values are multi-buffer view arrays (the
-// recursive check matches what exec.ArraySpan.SetMembers traverses).
-// Other datums are never coalesced. Callers are responsible for
-// releasing the returned datum when it is non-nil.
-func coalesceMultiBufferViewDatum(ctx context.Context, d Datum) (Datum, error) {
+func tryFastPathCast(ctx context.Context, d Datum, inType arrow.DataType, castOpts *CastOptions) (Datum, error) {
+	inID := inType.ID()
+	outID := castOpts.ToType.ID()
+
+	switch {
+	case (inID == arrow.BINARY_VIEW && outID == arrow.STRING_VIEW) ||
+		(inID == arrow.STRING_VIEW && outID == arrow.BINARY_VIEW):
+		validateUTF8 := kernels.ShouldValidateUTF8(inType, castOpts.ToType.(arrow.BinaryDataType), castOpts.AllowInvalidUtf8)
+		chunkSize := GetExecCtx(ctx).ChunkSize
+		return mapArrayDataDatumPerInput(ctx, d, castOpts.ToType, true, func(in arrow.ArrayData) (func(arrow.ArrayData) (arrow.ArrayData, error), func(), error) {
+			inNulls := array.UnknownNullCount
+			if !validateUTF8 || (chunkSize > 0 && int64(in.Len()) > chunkSize) {
+				var err error
+				if _, _, _, inNulls, err = kernels.ValidateViewMetadata(in); err != nil {
+					return nil, nil, err
+				}
+			}
+			return func(data arrow.ArrayData) (arrow.ArrayData, error) {
+				nulls := array.UnknownNullCount
+				if data == in {
+					nulls = inNulls
+				}
+				if validateUTF8 {
+					var err error
+					if nulls, err = kernels.ValidateUTF8ViewData(data); err != nil {
+						return nil, err
+					}
+				}
+				return rewrapArrayDataType(data, castOpts.ToType, nulls), nil
+			}, nil, nil
+		})
+
+	case (inID == arrow.BINARY_VIEW || inID == arrow.STRING_VIEW) &&
+		(outID == arrow.BINARY || outID == arrow.STRING ||
+			outID == arrow.LARGE_BINARY || outID == arrow.LARGE_STRING):
+		validateUTF8 := kernels.ShouldValidateUTF8(inType, castOpts.ToType.(arrow.BinaryDataType), castOpts.AllowInvalidUtf8)
+		chunkSize := GetExecCtx(ctx).ChunkSize
+		mem := exec.GetAllocator(ctx)
+		return mapArrayDataDatumPerInput(ctx, d, castOpts.ToType, true, func(in arrow.ArrayData) (func(arrow.ArrayData) (arrow.ArrayData, error), func(), error) {
+			if chunkSize > 0 && int64(in.Len()) > chunkSize {
+				if _, _, _, _, err := kernels.ValidateViewMetadata(in); err != nil {
+					return nil, nil, err
+				}
+			}
+			if outID == arrow.BINARY || outID == arrow.STRING {
+				return func(data arrow.ArrayData) (arrow.ArrayData, error) {
+					return kernels.CastViewToBinaryData[int32](mem, data, castOpts.ToType, validateUTF8)
+				}, nil, nil
+			}
+			return func(data arrow.ArrayData) (arrow.ArrayData, error) {
+				return kernels.CastViewToBinaryData[int64](mem, data, castOpts.ToType, validateUTF8)
+			}, nil, nil
+		})
+
+	case (inID == arrow.BINARY || inID == arrow.STRING ||
+		inID == arrow.LARGE_BINARY || inID == arrow.LARGE_STRING ||
+		inID == arrow.FIXED_SIZE_BINARY) &&
+		(outID == arrow.BINARY_VIEW || outID == arrow.STRING_VIEW):
+		mem := exec.GetAllocator(ctx)
+		return mapArrayDataDatumPerInput(ctx, d, castOpts.ToType, true, func(in arrow.ArrayData) (func(arrow.ArrayData) (arrow.ArrayData, error), func(), error) {
+			if err := validateArrayDataHeader(in); err != nil {
+				return nil, nil, err
+			}
+			return func(data arrow.ArrayData) (arrow.ArrayData, error) {
+				var span exec.ArraySpan
+				span.SetMembers(data)
+				return kernels.CastBinaryToViewData(mem, &span, castOpts.ToType, castOpts.AllowInvalidUtf8)
+			}, nil, nil
+		})
+
+	case inID == arrow.DICTIONARY && (outID == arrow.BINARY_VIEW || outID == arrow.STRING_VIEW):
+		dictType := inType.(*arrow.DictionaryType)
+		if isViewCastableDictValues(dictType.ValueType.ID()) {
+			mem := exec.GetAllocator(ctx)
+			toType := castOpts.ToType.(arrow.BinaryDataType)
+			return mapArrayDataDatumPerInput(ctx, d, castOpts.ToType, true, func(in arrow.ArrayData) (func(arrow.ArrayData) (arrow.ArrayData, error), func(), error) {
+				if err := validateArrayDataHeader(in); err != nil {
+					return nil, nil, err
+				}
+				prep := &preparedDictView{
+					mem:              mem,
+					toType:           toType,
+					allowInvalidUtf8: castOpts.AllowInvalidUtf8,
+					inputLen:         in.Len(),
+				}
+				return prep.unpackChunk, prep.release, nil
+			})
+		}
+
+	case inID == arrow.TIMESTAMP && outID == arrow.TIMESTAMP:
+		inTS := inType.(*arrow.TimestampType)
+		outTS := castOpts.ToType.(*arrow.TimestampType)
+		if inTS.Unit == outTS.Unit {
+			splitChunks := !GetExecCtx(ctx).PreallocContiguous
+			return mapArrayDataDatum(ctx, d, castOpts.ToType, splitChunks, func(data arrow.ArrayData) (arrow.ArrayData, error) {
+				return rewrapArrayDataType(data, castOpts.ToType, array.UnknownNullCount), nil
+			})
+		}
+	}
+
+	return nil, nil
+}
+
+func rewrapArrayDataType(d arrow.ArrayData, toType arrow.DataType, resolvedNulls int) arrow.ArrayData {
+	bufs := append([]*memory.Buffer(nil), d.Buffers()...)
+	if toType.ID() == arrow.BINARY_VIEW || toType.ID() == arrow.STRING_VIEW {
+		// Trim trailing nil variadic buffers without renumbering earlier ones;
+		// consumers such as array.Concatenate expect variadic buffers to be non-nil.
+		for len(bufs) > 2 && bufs[len(bufs)-1] == nil {
+			bufs = bufs[:len(bufs)-1]
+		}
+	}
+	nulls := resolvedNulls
+	if nulls == array.UnknownNullCount {
+		nulls = d.NullN()
+	}
+	if nulls == array.UnknownNullCount {
+		if d.Len() == 0 || len(bufs) == 0 || bufs[0] == nil || bufs[0].Len() == 0 {
+			nulls = 0
+		} else {
+			nulls = d.Len() - bitutil.CountSetBits(bufs[0].Bytes(), d.Offset(), d.Len())
+		}
+	}
+	return array.NewData(toType, d.Len(), bufs, nil, nulls, d.Offset())
+}
+
+func validateNonViewBufferCount(data arrow.ArrayData) error {
+	var want int
+	switch data.DataType().ID() {
+	case arrow.BINARY, arrow.STRING, arrow.LARGE_BINARY, arrow.LARGE_STRING:
+		want = 3
+	case arrow.FIXED_SIZE_BINARY, arrow.DICTIONARY:
+		want = 2
+	default:
+		return nil
+	}
+	if len(data.Buffers()) != want {
+		return fmt.Errorf("%w: expected %d buffers for %s, got %d",
+			arrow.ErrInvalid, want, data.DataType(), len(data.Buffers()))
+	}
+	return nil
+}
+
+func validateArrayDataHeader(data arrow.ArrayData) error {
+	if err := validateNonViewBufferCount(data); err != nil {
+		return err
+	}
+	var rawValidity []byte
+	if len(data.Buffers()) > 0 && data.Buffers()[0] != nil {
+		rawValidity = data.Buffers()[0].Bytes()
+	}
+	_, _, err := kernels.ValidateValidityBitmap(rawValidity, data.Offset(), data.Len(), data.NullN())
+	return err
+}
+
+func mapArrayDataDatum(ctx context.Context, d Datum, toType arrow.DataType, splitChunks bool, fn func(arrow.ArrayData) (arrow.ArrayData, error)) (Datum, error) {
+	return mapArrayDataDatumPerInput(ctx, d, toType, splitChunks, func(arrow.ArrayData) (func(arrow.ArrayData) (arrow.ArrayData, error), func(), error) {
+		return fn, nil, nil
+	})
+}
+
+func mapArrayDataDatumPerInput(ctx context.Context, d Datum, toType arrow.DataType, splitChunks bool, makeFn func(arrow.ArrayData) (func(arrow.ArrayData) (arrow.ArrayData, error), func(), error)) (Datum, error) {
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
+	var chunkSize int64
+	if splitChunks {
+		chunkSize = GetExecCtx(ctx).ChunkSize
+	}
+
 	switch v := d.(type) {
 	case *ArrayDatum:
-		if !needsViewCoalesce(v.Value) {
-			return nil, nil
+		if chunkSize <= 0 || int64(v.Value.Len()) <= chunkSize {
+			fn, cleanup, err := makeFn(v.Value)
+			if err != nil {
+				return nil, err
+			}
+			if cleanup != nil {
+				defer cleanup()
+			}
+			outData, err := fn(v.Value)
+			if err != nil {
+				return nil, err
+			}
+			if ctx.Err() != nil {
+				outData.Release()
+				return nil, context.Cause(ctx)
+			}
+			return &ArrayDatum{Value: outData}, nil
 		}
-		mem := exec.GetAllocator(ctx)
-		newData, err := coalesceArrayData(mem, v.Value)
-		if err != nil {
-			return nil, err
-		}
-		return &ArrayDatum{Value: newData}, nil
+		return mapArrayDataChunksPerInput(ctx, []arrow.ArrayData{v.Value}, chunkSize, toType, makeFn)
 
 	case *ChunkedDatum:
 		chunks := v.Value.Chunks()
-		needAny := false
-		for _, c := range chunks {
-			if needsViewCoalesce(c.Data()) {
-				needAny = true
-				break
-			}
-		}
-		if !needAny {
-			return nil, nil
-		}
-		mem := exec.GetAllocator(ctx)
-		newChunks := make([]arrow.Array, len(chunks))
+		inputs := make([]arrow.ArrayData, len(chunks))
 		for i, c := range chunks {
-			if !needsViewCoalesce(c.Data()) {
-				c.Retain()
-				newChunks[i] = c
-				continue
-			}
-			newData, err := coalesceArrayData(mem, c.Data())
-			if err != nil {
-				for j := 0; j < i; j++ {
-					newChunks[j].Release()
-				}
-				return nil, err
-			}
-			newChunks[i] = array.MakeFromData(newData)
-			newData.Release()
+			inputs[i] = c.Data()
 		}
-		chunked := arrow.NewChunked(v.Value.DataType(), newChunks)
-		for _, nc := range newChunks {
-			nc.Release()
-		}
-		return &ChunkedDatum{Value: chunked}, nil
+		return mapArrayDataChunksPerInput(ctx, inputs, chunkSize, toType, makeFn)
 	}
 	return nil, nil
 }
 
-// needsViewCoalesce reports whether data carries a view array whose
-// payload spans more than the single overflow data buffer exec.ArraySpan
-// can carry. The check recurses into dictionary values and ordinary
-// child arrays because exec.ArraySpan.SetMembers recursively spans both;
-// extension inputs reuse their storage layout in place, so they are
-// treated as their StorageType for this traversal.
-func needsViewCoalesce(data arrow.ArrayData) bool {
-	dt := data.DataType()
-	if ext, ok := dt.(arrow.ExtensionType); ok {
-		dt = ext.StorageType()
-	}
-	switch dt.ID() {
-	case arrow.BINARY_VIEW, arrow.STRING_VIEW:
-		return len(data.Buffers()) > 3
-	case arrow.DICTIONARY:
-		return needsViewCoalesce(data.Dictionary())
-	}
-	for _, c := range data.Children() {
-		if needsViewCoalesce(c) {
-			return true
+func mapArrayDataChunksPerInput(ctx context.Context, inputs []arrow.ArrayData, chunkSize int64, toType arrow.DataType, makeFn func(arrow.ArrayData) (func(arrow.ArrayData) (arrow.ArrayData, error), func(), error)) (Datum, error) {
+	newChunks := make([]arrow.Array, 0, len(inputs))
+	defer func() {
+		for _, nc := range newChunks {
+			nc.Release()
 		}
-	}
-	return false
-}
+	}()
 
-// coalesceArrayData rebuilds data so that every view descendant lives in
-// a single overflow buffer. View arrays are rebuilt via
-// rebuildViewSingleBuffer; dictionaries keep their index buffers and
-// recursively rebuild their values; nested types (list, struct, etc.)
-// keep their own buffers and recursively rebuild each child. Extension
-// inputs are rebuilt at their storage layer and then re-wrapped so the
-// original extension datatype survives. Shares already-compliant
-// children by retaining them rather than copying.
-func coalesceArrayData(mem memory.Allocator, data arrow.ArrayData) (arrow.ArrayData, error) {
-	if ext, ok := data.DataType().(arrow.ExtensionType); ok {
-		storageData, err := reshapeArrayDataType(data, ext.StorageType())
+	mapOneInput := func(in arrow.ArrayData) error {
+		fn, cleanup, err := makeFn(in)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		defer storageData.Release()
-		newStorage, err := coalesceArrayData(mem, storageData)
-		if err != nil {
-			return nil, err
+		if cleanup != nil {
+			defer cleanup()
 		}
-		defer newStorage.Release()
-		return reshapeArrayDataType(newStorage, data.DataType())
-	}
-
-	switch data.DataType().ID() {
-	case arrow.BINARY_VIEW, arrow.STRING_VIEW:
-		return rebuildViewSingleBuffer(mem, data)
-	case arrow.DICTIONARY:
-		newValues, err := coalesceArrayData(mem, data.Dictionary())
-		if err != nil {
-			return nil, err
-		}
-		defer newValues.Release()
-		newDict, ok := newValues.(*array.Data)
-		if !ok {
-			return nil, fmt.Errorf("%w: unexpected dictionary values data type %T", arrow.ErrInvalid, newValues)
-		}
-		return array.NewDataWithDictionary(data.DataType(), data.Len(),
-			data.Buffers(), data.NullN(), data.Offset(), newDict), nil
-	}
-
-	children := data.Children()
-	if len(children) == 0 {
-		return nil, fmt.Errorf("%w: coalesceArrayData: no view descendants in %s", arrow.ErrInvalid, data.DataType())
-	}
-	newChildren := make([]arrow.ArrayData, len(children))
-	for i, c := range children {
-		if !needsViewCoalesce(c) {
-			c.Retain()
-			newChildren[i] = c
-			continue
-		}
-		nc, err := coalesceArrayData(mem, c)
-		if err != nil {
-			for j := 0; j < i; j++ {
-				newChildren[j].Release()
+		appendMapped := func(slice arrow.ArrayData) error {
+			if ctx.Err() != nil {
+				return context.Cause(ctx)
 			}
+			outData, err := fn(slice)
+			if err != nil {
+				return err
+			}
+			newChunks = append(newChunks, array.MakeFromData(outData))
+			outData.Release()
+			return nil
+		}
+
+		n := int64(in.Len())
+		if chunkSize <= 0 || n <= chunkSize {
+			return appendMapped(in)
+		}
+		for pos := int64(0); pos < n; {
+			step := min(chunkSize, n-pos)
+			slice := array.NewSliceData(in, pos, pos+step)
+			err := appendMapped(slice)
+			slice.Release()
+			if err != nil {
+				return err
+			}
+			pos += step
+		}
+		return nil
+	}
+
+	for _, in := range inputs {
+		if err := mapOneInput(in); err != nil {
 			return nil, err
 		}
-		newChildren[i] = nc
-	}
-	result := array.NewData(data.DataType(), data.Len(), data.Buffers(),
-		newChildren, data.NullN(), data.Offset())
-	for _, nc := range newChildren {
-		nc.Release()
-	}
-	return result, nil
-}
-
-// reshapeArrayDataType returns a new ArrayData that shares src's buffers,
-// children, nulls, offset, and dictionary but reports the given datatype.
-// Used by the extension unwrap/rewrap path in coalesceArrayData so the
-// Dictionary() member survives both directions (extension<->storage)
-// when the extension's storage type is a dictionary.
-func reshapeArrayDataType(src arrow.ArrayData, dt arrow.DataType) (arrow.ArrayData, error) {
-	if dict := src.Dictionary(); dict != nil {
-		d, ok := dict.(*array.Data)
-		if !ok {
-			return nil, fmt.Errorf("%w: unexpected dictionary data type %T", arrow.ErrInvalid, dict)
-		}
-		return array.NewDataWithDictionary(dt, src.Len(), src.Buffers(),
-			src.NullN(), src.Offset(), d), nil
-	}
-	return array.NewData(dt, src.Len(), src.Buffers(),
-		src.Children(), src.NullN(), src.Offset()), nil
-}
-
-// rebuildViewSingleBuffer rebuilds a BinaryView/StringView ArrayData so that
-// all non-inline payload lives in a single contiguous overflow buffer. The
-// caller owns the returned ArrayData.
-func rebuildViewSingleBuffer(mem memory.Allocator, data arrow.ArrayData) (arrow.ArrayData, error) {
-	arr := array.MakeFromData(data)
-	defer arr.Release()
-
-	var (
-		getLen  func(int) int
-		getInto func(i int, dst func([]byte))
-	)
-	switch a := arr.(type) {
-	case *array.BinaryView:
-		getLen = a.ValueLen
-		getInto = func(i int, dst func([]byte)) { dst(a.Value(i)) }
-	case *array.StringView:
-		getLen = a.ValueLen
-		getInto = func(i int, dst func([]byte)) {
-			s := a.Value(i)
-			dst([]byte(s))
-		}
-	default:
-		return nil, fmt.Errorf("%w: unexpected view array type %T", arrow.ErrInvalid, arr)
-	}
-	total, err := kernels.SumOutOfLineBytes(arr.Len(), arr.IsNull, getLen)
-	if err != nil {
-		return nil, err
 	}
 
-	bldr := array.NewBuilder(mem, arr.DataType())
-	defer bldr.Release()
-	bldr.Reserve(arr.Len())
-
-	switch b := bldr.(type) {
-	case *array.BinaryViewBuilder:
-		if total > 0 {
-			b.ReserveData(int(total))
-		}
-	case *array.StringViewBuilder:
-		if total > 0 {
-			b.ReserveData(int(total))
-		}
-	default:
-		return nil, fmt.Errorf("%w: unexpected view builder type %T", arrow.ErrInvalid, bldr)
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
 	}
-
-	appendBytes := func([]byte) {}
-	switch b := bldr.(type) {
-	case *array.BinaryViewBuilder:
-		appendBytes = b.Append
-	case *array.StringViewBuilder:
-		appendBytes = b.BinaryViewBuilder.Append
-	}
-
-	for i := 0; i < arr.Len(); i++ {
-		if arr.IsNull(i) {
-			bldr.AppendNull()
-			continue
-		}
-		getInto(i, appendBytes)
-	}
-
-	newArr := bldr.NewArray()
-	defer newArr.Release()
-	result := newArr.Data()
-	result.Retain()
-	return result, nil
+	return &ChunkedDatum{Value: arrow.NewChunked(toType, newChunks)}, nil
 }
 
 type castFunction struct {
@@ -405,15 +416,34 @@ func unpackDictionary(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecR
 			arrow.ErrInvalid, toType, dictType)
 	}
 
+	dictValID := dictType.ValueType.ID()
+	if (toType.ID() == arrow.BINARY_VIEW || toType.ID() == arrow.STRING_VIEW) &&
+		isViewCastableDictValues(dictValID) {
+		unpacked, err := unpackBinaryLikeDictionaryToViewData(exec.GetAllocator(ctx.Ctx), dictArr.Data(),
+			toType.(arrow.BinaryDataType), opts.AllowInvalidUtf8)
+		if err != nil {
+			return err
+		}
+		defer unpacked.Release()
+		out.TakeOwnership(unpacked)
+		return nil
+	}
+
 	var (
 		unpacked arrow.Array
 		err      error
 	)
-	switch dictArr.Dictionary().DataType().ID() {
+	switch dictValID {
 	case arrow.STRING_VIEW, arrow.BINARY_VIEW:
 		// array_take has no view kernel, so unpack view-typed dictionaries
-		// directly into a fresh view array instead of going through TakeArray.
-		unpacked, err = unpackViewDictionary(exec.GetAllocator(ctx.Ctx), dictArr)
+		// directly into a view array instead of going through TakeArray.
+		unpackedData, uerr := unpackBinaryLikeDictionaryToViewData(exec.GetAllocator(ctx.Ctx), dictArr.Data(),
+			dictType.ValueType.(arrow.BinaryDataType), true)
+		if uerr != nil {
+			return uerr
+		}
+		unpacked = array.MakeFromData(unpackedData)
+		unpackedData.Release()
 	default:
 		unpacked, err = TakeArray(ctx.Ctx, dictArr.Dictionary(), dictArr.Indices())
 	}
@@ -432,110 +462,6 @@ func unpackDictionary(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecR
 
 	out.TakeOwnership(unpacked.Data())
 	return nil
-}
-
-// unpackViewDictionary materializes a dictionary whose values are a view
-// type (string_view or binary_view) into a flat view array of the same
-// type, preserving per-element nulls from the dictionary indices and
-// per-slot nulls from the dictionary values themselves. Out-of-line
-// payload is pre-reserved on the builder so the resulting array lives
-// in a single overflow data buffer; exec.ArraySpan's fixed [3]BufferSpan
-// cannot carry view arrays that span multiple data buffers. This exists
-// because array_take has no view kernel; the cast meta function still
-// needs to expand dictionaries as part of DICTIONARY -> X casts.
-func unpackViewDictionary(mem memory.Allocator, dictArr *array.Dictionary) (arrow.Array, error) {
-	switch vals := dictArr.Dictionary().(type) {
-	case *array.StringView:
-		bldr := array.NewStringViewBuilder(mem)
-		defer bldr.Release()
-		if err := unpackViewDictionaryIntoBuilder(dictArr, vals, vals.ValueLen, viewDictBuilderAdapter{
-			builder:     bldr,
-			reserveData: bldr.ReserveData,
-			appendValue: func(idx int) { bldr.Append(vals.Value(idx)) },
-			appendNull:  bldr.AppendNull,
-		}); err != nil {
-			return nil, err
-		}
-		return bldr.NewArray(), nil
-	case *array.BinaryView:
-		bldr := array.NewBinaryViewBuilder(mem)
-		defer bldr.Release()
-		if err := unpackViewDictionaryIntoBuilder(dictArr, vals, vals.ValueLen, viewDictBuilderAdapter{
-			builder:     bldr,
-			reserveData: bldr.ReserveData,
-			appendValue: func(idx int) { bldr.Append(vals.Value(idx)) },
-			appendNull:  bldr.AppendNull,
-		}); err != nil {
-			return nil, err
-		}
-		return bldr.NewArray(), nil
-	default:
-		return nil, fmt.Errorf("%w: unpackViewDictionary: expected view-typed dictionary values, got %s",
-			arrow.ErrInvalid, vals.DataType())
-	}
-}
-
-// viewValuesNull is the null-check half of the view dictionary values
-// interface; exposed separately because *array.StringView and
-// *array.BinaryView both satisfy it while their Value() return types
-// differ (string vs []byte) and cannot be expressed in one interface.
-type viewValuesNull interface {
-	IsNull(int) bool
-}
-
-// viewDictBuilderAdapter packages the concrete builder + typed closures
-// needed by unpackViewDictionaryIntoBuilder; boxing them keeps the
-// helper's parameter list tight and lets each caller express the
-// builder-specific Append in one place.
-type viewDictBuilderAdapter struct {
-	builder     array.Builder
-	reserveData func(int)
-	appendValue func(idx int)
-	appendNull  func()
-}
-
-// unpackViewDictionaryIntoBuilder runs the shared reserve/walk pipeline
-// for both view-typed dictionary branches of unpackViewDictionary. The
-// caller owns the builder lifecycle and supplies the adapter so Append
-// can stay typed to the concrete builder (StringViewBuilder.Append takes
-// string, BinaryViewBuilder.Append takes []byte).
-func unpackViewDictionaryIntoBuilder(dictArr *array.Dictionary, vals viewValuesNull, valLen func(int) int, adapter viewDictBuilderAdapter) error {
-	outOfLine, err := kernels.SumOutOfLineBytes(dictArr.Len(),
-		func(i int) bool {
-			if dictArr.IsNull(i) {
-				return true
-			}
-			return vals.IsNull(dictArr.GetValueIndex(i))
-		},
-		func(i int) int { return valLen(dictArr.GetValueIndex(i)) },
-	)
-	if err != nil {
-		return err
-	}
-	adapter.builder.Reserve(dictArr.Len())
-	if outOfLine > 0 {
-		adapter.reserveData(int(outOfLine))
-	}
-	buildFromDictionary(dictArr, vals.IsNull, adapter.appendValue, adapter.appendNull)
-	return nil
-}
-
-// buildFromDictionary walks dictArr and routes each position to either
-// appendValue(valueIndex) or appendNull(). A position is null when the
-// dictionary index itself is null or when the referenced value is null.
-func buildFromDictionary(dictArr *array.Dictionary, valIsNull func(int) bool, appendValue func(idx int), appendNull func()) {
-	for i := 0; i < dictArr.Len(); i++ {
-		if dictArr.IsNull(i) {
-			appendNull()
-			continue
-		}
-		idx := dictArr.GetValueIndex(i)
-		if valIsNull(idx) {
-			appendNull()
-			continue
-		}
-		appendValue(idx)
-	}
 }
 
 func CastFromExtension(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
@@ -621,13 +547,7 @@ func CastList[SrcOffsetT, DestOffsetT int32 | int64](ctx *exec.KernelCtx, batch 
 	defer castedValues.Release()
 
 	out.Children = make([]exec.ArraySpan, 1)
-	out.Children[0].SetMembers(castedValues.Data())
-	for i, b := range out.Children[0].Buffers {
-		if b.Owner != nil && b.Owner != values.Data().Buffers()[i] {
-			b.Owner.Retain()
-			b.SelfAlloc = true
-		}
-	}
+	out.Children[0].TakeOwnership(castedValues.Data())
 	return nil
 }
 
@@ -671,7 +591,7 @@ func CastStruct(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult)
 	for outFieldIndex, idx := range fieldsToSelect {
 		values := input.Children[idx].MakeArray()
 		defer values.Release()
-		values = array.NewSlice(values, input.Offset, input.Len)
+		values = array.NewSlice(values, input.Offset, input.Offset+input.Len)
 		defer values.Release()
 
 		inField, outField := inType.Field(idx), outType.Field(outFieldIndex)
@@ -705,6 +625,13 @@ func addStructToStructCast(fn *castFunction) error {
 		kernels.OutputTargetType, CastStruct, nil)
 	kernel.NullHandling = exec.NullComputedNoPrealloc
 	return fn.AddTypeCast(arrow.STRUCT, kernel)
+}
+
+func addDictionaryUnpackCast(fn *castFunction, outType exec.OutputType) {
+	if err := fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
+		outType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc); err != nil {
+		panic(err)
+	}
 }
 
 func addCastFuncs(fn []*castFunction) {
@@ -796,10 +723,7 @@ func getBooleanCasts() []*castFunction {
 		}
 	}
 
-	if err := fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
-		kns[0].Signature.OutType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc); err != nil {
-		panic(err)
-	}
+	addDictionaryUnpackCast(fn, kns[0].Signature.OutType)
 
 	return []*castFunction{fn}
 }
@@ -813,8 +737,7 @@ func getTemporalCasts() []*castFunction {
 				panic(err)
 			}
 		}
-		fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
-			kernels[0].Signature.OutType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc)
+		addDictionaryUnpackCast(fn, kernels[0].Signature.OutType)
 		output = append(output, fn)
 	}
 
@@ -839,8 +762,7 @@ func getNumericCasts() []*castFunction {
 			}
 		}
 
-		fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
-			kns[0].Signature.OutType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc)
+		addDictionaryUnpackCast(fn, kns[0].Signature.OutType)
 
 		return fn
 	}
@@ -886,6 +808,10 @@ func getNumericCasts() []*castFunction {
 	out = append(out, getFn("cast_float", arrow.FLOAT32, kernels.GetCastToFloating[float32](arrow.PrimitiveTypes.Float32)))
 	out = append(out, getFn("cast_double", arrow.FLOAT64, kernels.GetCastToFloating[float64](arrow.PrimitiveTypes.Float64)))
 
+	// cast to decimal32
+	out = append(out, getFn("cast_decimal32", arrow.DECIMAL32, kernels.GetCastToDecimal32()))
+	// cast to decimal64
+	out = append(out, getFn("cast_decimal64", arrow.DECIMAL64, kernels.GetCastToDecimal64()))
 	// cast to decimal128
 	out = append(out, getFn("cast_decimal", arrow.DECIMAL128, kernels.GetCastToDecimal128()))
 	// cast to decimal256
@@ -904,8 +830,7 @@ func getBinaryLikeCasts() []*castFunction {
 			}
 		}
 
-		fn.AddNewTypeCast(arrow.DICTIONARY, []exec.InputType{exec.NewIDInput(arrow.DICTIONARY)},
-			kns[0].Signature.OutType, unpackDictionary, exec.NullComputedNoPrealloc, exec.MemNoPrealloc)
+		addDictionaryUnpackCast(fn, kns[0].Signature.OutType)
 
 		out = append(out, fn)
 	}
@@ -923,6 +848,13 @@ func getBinaryLikeCasts() []*castFunction {
 // CastDatum is a convenience function for casting a Datum to another type.
 // It is equivalent to calling CallFunction(ctx, "cast", opts, Datum) and
 // should work for Scalar, Array or ChunkedArray Datums.
+//
+// Zero-copy casts (such as same-type casts, BinaryView <-> StringView,
+// binary/string/dictionary-to-view casts, and same-unit Timestamp timezone
+// casts) may return arrays sharing underlying data and variadic buffers with
+// the input. Callers must not mutate returned buffers, and casting a sliced
+// input or dictionary may retain unreferenced payload in the underlying
+// allocation (which IPC writers may also serialize).
 func CastDatum(ctx context.Context, val Datum, opts *CastOptions) (Datum, error) {
 	return CallFunction(ctx, "cast", opts, val)
 }
@@ -930,6 +862,12 @@ func CastDatum(ctx context.Context, val Datum, opts *CastOptions) (Datum, error)
 // CastArray is a convenience function for casting an Array to another type.
 // It is equivalent to constructing a Datum for the array and using
 // CallFunction(ctx, "cast", ...).
+//
+// Zero-copy casts (including binary/string/dictionary-to-view casts) may
+// return an array sharing underlying data and variadic buffers with val;
+// callers must not mutate returned buffers, and casting a sliced input or
+// dictionary may retain unreferenced payload in the underlying allocation
+// (which IPC writers may also serialize).
 func CastArray(ctx context.Context, val arrow.Array, opts *CastOptions) (arrow.Array, error) {
 	d := NewDatum(val)
 	defer d.Release()

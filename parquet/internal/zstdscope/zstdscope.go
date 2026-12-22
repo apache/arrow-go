@@ -14,29 +14,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !noasm
-// +build !noasm
+// Package zstdscope lets parquet/file own the state of the built-in zstd codec.
+// Zstd encoders and decoders hold channels, and a channel made inside a
+// testing/synctest bubble must not be used outside it, so files used in bubbles
+// can opt in to isolated state.
+package zstdscope
 
-package utils
-
-import (
-	"unsafe"
-)
-
-{{ $arch := .D.arch}}
-{{ $typelist := .In}}
-{{range .In}}
-{{ $src := .Type }}
-{{ $srcName := .Name }}
-{{ range $typelist}}
-{{ $dest := .Type }}
-{{ $destName := .Name }}
-
-//go:noescape
-func _transpose_{{printf "%s_%s_%s" $src $dest $arch}}(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
-
-func transpose{{ $srcName }}{{ $destName }}{{ $arch }}(src []{{$src}}, dest []{{$dest}}, transposeMap []int32) {
-	_transpose_{{printf "%s_%s_%s" $src $dest $arch}}(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+// Binder binds codecs to file-local state.
+type Binder interface {
+	// Bind returns the built-in zstd codec bound to this state, and any other
+	// codec unchanged. It takes and returns a compress.Codec, which cannot be
+	// named here without an import cycle.
+	Bind(codec any) any
 }
-{{ end }}
-{{ end }}
+
+// Scope is the zstd state of one file.Reader or file.Writer.
+type Scope struct{ Binder }
+
+// New returns an empty Scope that lazily allocates state. It is set by parquet/compress.
+var New func() *Scope

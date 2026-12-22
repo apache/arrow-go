@@ -32,7 +32,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/arrow/scalar"
-	"github.com/apache/arrow-go/v18/internal/bitutils"
 )
 
 type binaryKernel func(left, right, out []byte, offset int)
@@ -601,6 +600,16 @@ func compareTimestampKernel(ty exec.InputType, op CompareOperator) exec.ScalarKe
 	return kn
 }
 
+// Comparing with true preserves the bitmap. Comparing with false inverts it.
+func compareBoolScalar(in bitutil.Bitmap, value bool, out bitutil.Bitmap) error {
+	transfer := bitutil.CopyBitmap
+	if !value {
+		transfer = bitutil.InvertBitmap
+	}
+	transfer(in.Data, int(in.Offset), int(out.Len), out.Data, int(out.Offset))
+	return nil
+}
+
 var (
 	boolEQ = binaryBoolOps{
 		arrArr: func(_ *exec.KernelCtx, lhs, rhs, out bitutil.Bitmap) error {
@@ -608,22 +617,10 @@ var (
 			return nil
 		},
 		arrScalar: func(_ *exec.KernelCtx, lhs bitutil.Bitmap, rhs bool, out bitutil.Bitmap) error {
-			rdr := bitutil.NewBitmapReader(lhs.Data, int(lhs.Offset), int(lhs.Len))
-			bitutils.GenerateBitsUnrolled(out.Data, out.Offset, out.Len, func() (out bool) {
-				out = rdr.Set() == rhs
-				rdr.Next()
-				return
-			})
-			return nil
+			return compareBoolScalar(lhs, rhs, out)
 		},
 		scalarArr: func(_ *exec.KernelCtx, lhs bool, rhs, out bitutil.Bitmap) error {
-			rdr := bitutil.NewBitmapReader(rhs.Data, int(rhs.Offset), int(rhs.Len))
-			bitutils.GenerateBitsUnrolled(out.Data, out.Offset, out.Len, func() (out bool) {
-				out = lhs == rdr.Set()
-				rdr.Next()
-				return
-			})
-			return nil
+			return compareBoolScalar(rhs, lhs, out)
 		},
 	}
 	boolNE = binaryBoolOps{
@@ -632,22 +629,10 @@ var (
 			return nil
 		},
 		arrScalar: func(_ *exec.KernelCtx, lhs bitutil.Bitmap, rhs bool, out bitutil.Bitmap) error {
-			rdr := bitutil.NewBitmapReader(lhs.Data, int(lhs.Offset), int(lhs.Len))
-			bitutils.GenerateBitsUnrolled(out.Data, out.Offset, out.Len, func() (out bool) {
-				out = rdr.Set() != rhs
-				rdr.Next()
-				return
-			})
-			return nil
+			return compareBoolScalar(lhs, !rhs, out)
 		},
 		scalarArr: func(_ *exec.KernelCtx, lhs bool, rhs, out bitutil.Bitmap) error {
-			rdr := bitutil.NewBitmapReader(rhs.Data, int(rhs.Offset), int(rhs.Len))
-			bitutils.GenerateBitsUnrolled(out.Data, out.Offset, out.Len, func() (out bool) {
-				out = lhs != rdr.Set()
-				rdr.Next()
-				return
-			})
-			return nil
+			return compareBoolScalar(rhs, !lhs, out)
 		},
 	}
 )

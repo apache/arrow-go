@@ -26,6 +26,7 @@ import (
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
 	"github.com/apache/arrow-go/v18/parquet/internal/utils"
+	"github.com/apache/arrow-go/v18/parquet/internal/zstdscope"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 )
@@ -44,6 +45,7 @@ type Writer struct {
 	rowGroupWriter   *rowGroupWriter
 	pageIndexBuilder *metadata.PageIndexBuilder
 	bloomFilters     *metadata.FileBloomFilterBuilder
+	zstd             *zstdscope.Scope
 
 	// The Schema of this writer
 	Schema *schema.Schema
@@ -115,6 +117,10 @@ func NewParquetWriterWithError(w io.Writer, sc *schema.GroupNode, opts ...WriteO
 		sink:   &utils.TellWrapper{Writer: w},
 		open:   true,
 		Schema: fileSchema,
+	}
+
+	if fw.props.ZstdPerFile() {
+		fw.zstd = zstdscope.New()
 	}
 
 	fw.metadata = *metadata.NewFileMetadataBuilder(fw.Schema, fw.props, config.keyValueMetadata)
@@ -278,7 +284,7 @@ func (fw *Writer) appendRowGroup(buffered bool) (*rowGroupWriter, error) {
 
 	rgMeta := fw.metadata.AppendRowGroup()
 	rgw, err := newRowGroupWriter(fw.sink, rgMeta, fw.Schema, fw.rowGroups,
-		fw.props, buffered, fw.fileEncryptor, fw.pageIndexBuilder)
+		fw.props, buffered, fw.fileEncryptor, fw.pageIndexBuilder, fw.zstd)
 	if err != nil {
 		return nil, err
 	}
