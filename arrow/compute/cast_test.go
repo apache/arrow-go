@@ -855,6 +855,54 @@ func (c *CastSuite) TestFloatingToIntOutOfRange() {
 	c.checkCast(arrow.FixedWidthTypes.Float16, arrow.PrimitiveTypes.Int32, `[-0.0]`, `[0]`)
 }
 
+func (c *CastSuite) TestFloatingToIntUnsafeSaturates() {
+	targets := []struct {
+		to       arrow.DataType
+		min, max string
+	}{
+		{arrow.PrimitiveTypes.Int8, "-128", "127"},
+		{arrow.PrimitiveTypes.Uint8, "0", "255"},
+		{arrow.PrimitiveTypes.Int16, "-32768", "32767"},
+		{arrow.PrimitiveTypes.Uint16, "0", "65535"},
+		{arrow.PrimitiveTypes.Int32, "-2147483648", "2147483647"},
+		{arrow.PrimitiveTypes.Uint32, "0", "4294967295"},
+		{arrow.PrimitiveTypes.Int64, "-9223372036854775808", "9223372036854775807"},
+		{arrow.PrimitiveTypes.Uint64, "0", "18446744073709551615"},
+	}
+	values := []float64{math.NaN(), math.Inf(1), math.Inf(-1), 1e300, -1e300, 7.5}
+
+	// The array is long enough to cover vectorized blocks as well as the tail,
+	// which must agree with each other.
+	const n = 37
+	for _, from := range []arrow.DataType{arrow.FixedWidthTypes.Float16, arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64} {
+		bldr := array.NewBuilder(c.mem, from)
+		for i := 0; i < n; i++ {
+			v := values[i%len(values)]
+			switch b := bldr.(type) {
+			case *array.Float16Builder:
+				b.Append(float16.New(float32(v)))
+			case *array.Float32Builder:
+				b.Append(float32(v))
+			case *array.Float64Builder:
+				b.Append(v)
+			}
+		}
+		in := bldr.NewArray()
+		bldr.Release()
+
+		for _, tt := range targets {
+			c.Run(from.String()+" to "+tt.to.String(), func() {
+				expected := make([]string, n)
+				for i := 0; i < n; i++ {
+					expected[i] = []string{"0", tt.max, tt.min, tt.max, tt.min, "7"}[i%len(values)]
+				}
+				c.checkCastArr(in, tt.to, "["+strings.Join(expected, ",")+"]", *compute.UnsafeCastOptions(tt.to))
+			})
+		}
+		in.Release()
+	}
+}
+
 func (c *CastSuite) TestFloat16ToFloating() {
 	for _, to := range []arrow.DataType{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64} {
 		c.checkCast(arrow.FixedWidthTypes.Float16, to, `[1.5, null, 0.0, -1.5, 5.5]`, `[1.5, null, 0.0, -1.5, 5.5]`)

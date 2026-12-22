@@ -30,8 +30,12 @@ type CastOptions struct {
 	AllowTimeTruncate    bool           `compute:"allow_time_truncate"`
 	AllowTimeOverflow    bool           `compute:"allow_time_overflow"`
 	AllowDecimalTruncate bool           `compute:"allow_decimal_truncate"`
-	AllowFloatTruncate   bool           `compute:"allow_float_truncate"`
-	AllowInvalidUtf8     bool           `compute:"allow_invalid_utf8"`
+	// AllowFloatTruncate permits casts between floating point and integer
+	// types that lose information. Float to integer casts truncate toward
+	// zero; values outside the target type saturate to its minimum or
+	// maximum, and NaN becomes zero.
+	AllowFloatTruncate bool `compute:"allow_float_truncate"`
+	AllowInvalidUtf8   bool `compute:"allow_invalid_utf8"`
 }
 
 func (CastOptions) TypeName() string { return "CastOptions" }
