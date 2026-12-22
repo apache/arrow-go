@@ -337,6 +337,9 @@ func (s *Decimal128) CastTo(to arrow.DataType) (Scalar, error) {
 		return NewStringScalar(str), nil
 	}
 
+	if to, ok := to.(arrow.DecimalType); ok {
+		return castDecimal(s.Value, dt.Scale, to)
+	}
 	return nil, fmt.Errorf("cannot cast non-nil decimal128 scalar to type %s", to)
 }
 
@@ -396,6 +399,9 @@ func (s *Decimal256) CastTo(to arrow.DataType) (Scalar, error) {
 		return NewStringScalar(str), nil
 	}
 
+	if to, ok := to.(arrow.DecimalType); ok {
+		return castDecimal(s.Value, dt.Scale, to)
+	}
 	return nil, fmt.Errorf("cannot cast non-nil decimal256 scalar to type %s", to)
 }
 
