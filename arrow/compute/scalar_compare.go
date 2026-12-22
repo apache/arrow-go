@@ -44,7 +44,7 @@ func (fn *compareFunction) DispatchBest(vals ...arrow.DataType) (exec.Kernel, er
 
 	ensureDictionaryDecoded(vals...)
 
-	if hasDecimal(vals...) {
+	if hasDecimal(vals...) && !sameNarrowDecimalScale(vals[0], vals[1]) {
 		if err := castBinaryDecimalArgs(decPromoteAdd, vals...); err != nil {
 			return nil, err
 		}
@@ -80,6 +80,16 @@ func (fn *compareFunction) DispatchBest(vals ...arrow.DataType) (exec.Kernel, er
 	}
 
 	return fn.DispatchExact(vals...)
+}
+
+func sameNarrowDecimalScale(left, right arrow.DataType) bool {
+	if left.ID() != right.ID() {
+		return false
+	}
+	if left.ID() != arrow.DECIMAL32 && left.ID() != arrow.DECIMAL64 {
+		return false
+	}
+	return left.(arrow.DecimalType).GetScale() == right.(arrow.DecimalType).GetScale()
 }
 
 func validateTimestampTimezones(vals ...arrow.DataType) error {
