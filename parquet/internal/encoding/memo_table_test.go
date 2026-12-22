@@ -79,7 +79,6 @@ func (m *MemoTableTestSuite) TestInt64() {
 		H int64 = -9223372036854775807 - 1
 	)
 
-	// table := encoding.NewInt64MemoTable(nil)
 	table := hashing.NewMemoTable[int64](0)
 	m.Zero(table.Size())
 	m.assertGetNotFound(table, A)
@@ -148,7 +147,6 @@ func (m *MemoTableTestSuite) TestFloat64() {
 		H = math.Float64frombits(uint64(0xFFF7FFFFFFFFFFFF)) // other NaN bit pattern
 	)
 
-	// table := encoding.NewFloat64MemoTable(nil)
 	table := hashing.NewMemoTable[float64](0)
 	m.Zero(table.Size())
 	m.assertGetNotFound(table, A)
@@ -281,7 +279,7 @@ func (m *MemoTableTestSuite) TestBinaryBasics() {
 }
 
 func (m *MemoTableTestSuite) TestBinaryEmpty() {
-	table := encoding.NewBinaryMemoTable(memory.DefaultAllocator)
+	table := encoding.NewBinaryDictionary(memory.DefaultAllocator)
 	defer table.Release()
 
 	m.Zero(table.Size())
@@ -292,7 +290,7 @@ func (m *MemoTableTestSuite) TestBinaryEmpty() {
 
 // InsertOrGet is the typed entry point used by the byte-array dictionary
 // encoders. It must agree with GetOrInsert on index assignment and on whether
-// the value already existed, for every BinaryMemoTable implementation.
+// the value already existed.
 func (m *MemoTableTestSuite) TestBinaryInsertOrGet() {
 	const (
 		A = ""
@@ -302,59 +300,45 @@ func (m *MemoTableTestSuite) TestBinaryInsertOrGet() {
 		E = "\000trailing"
 	)
 
-	for _, tt := range []struct {
-		name  string
-		table func() encoding.BinaryMemoTable
-	}{
-		{"hashing", func() encoding.BinaryMemoTable {
-			return encoding.NewBinaryDictionary(memory.DefaultAllocator)
-		}},
-		{"legacy", func() encoding.BinaryMemoTable {
-			return encoding.NewBinaryMemoTable(memory.DefaultAllocator)
-		}},
-	} {
-		m.Run(tt.name, func() {
-			table := tt.table()
-			defer table.Release()
+	table := encoding.NewBinaryDictionary(memory.DefaultAllocator)
+	defer table.Release()
 
-			for idx, val := range []string{A, B, C, D, E} {
-				got, found, err := table.InsertOrGet([]byte(val))
-				m.Require().NoError(err)
-				m.False(found, "value %q should be inserted, not found", val)
-				m.Equal(idx, got)
-			}
-			m.Equal(5, table.Size())
-
-			// Re-inserting must return the original index and report found.
-			for idx, val := range []string{A, B, C, D, E} {
-				got, found, err := table.InsertOrGet([]byte(val))
-				m.Require().NoError(err)
-				m.True(found, "value %q should already exist", val)
-				m.Equal(idx, got)
-			}
-			m.Equal(5, table.Size())
-
-			// A nil slice is the empty value, which was inserted first.
-			got, found, err := table.InsertOrGet(nil)
-			m.Require().NoError(err)
-			m.True(found)
-			m.Equal(0, got)
-
-			// InsertOrGet and GetOrInsert must agree.
-			got, found, err = table.GetOrInsert([]byte(C))
-			m.Require().NoError(err)
-			m.True(found)
-			m.Equal(2, got)
-
-			// The inserted value must not alias the caller's buffer.
-			buf := []byte("mutable")
-			inserted, _, err := table.InsertOrGet(buf)
-			m.Require().NoError(err)
-			buf[0] = 'X'
-			again, found, err := table.InsertOrGet([]byte("mutable"))
-			m.Require().NoError(err)
-			m.True(found, "stored value must be a copy, not a view of the caller's slice")
-			m.Equal(inserted, again)
-		})
+	for idx, val := range []string{A, B, C, D, E} {
+		got, found, err := table.InsertOrGet([]byte(val))
+		m.Require().NoError(err)
+		m.False(found, "value %q should be inserted, not found", val)
+		m.Equal(idx, got)
 	}
+	m.Equal(5, table.Size())
+
+	// Re-inserting must return the original index and report found.
+	for idx, val := range []string{A, B, C, D, E} {
+		got, found, err := table.InsertOrGet([]byte(val))
+		m.Require().NoError(err)
+		m.True(found, "value %q should already exist", val)
+		m.Equal(idx, got)
+	}
+	m.Equal(5, table.Size())
+
+	// A nil slice is the empty value, which was inserted first.
+	got, found, err := table.InsertOrGet(nil)
+	m.Require().NoError(err)
+	m.True(found)
+	m.Equal(0, got)
+
+	// InsertOrGet and GetOrInsert must agree.
+	got, found, err = table.GetOrInsert([]byte(C))
+	m.Require().NoError(err)
+	m.True(found)
+	m.Equal(2, got)
+
+	// The inserted value must not alias the caller's buffer.
+	buf := []byte("mutable")
+	inserted, _, err := table.InsertOrGet(buf)
+	m.Require().NoError(err)
+	buf[0] = 'X'
+	again, found, err := table.InsertOrGet([]byte("mutable"))
+	m.Require().NoError(err)
+	m.True(found, "stored value must be a copy, not a view of the caller's slice")
+	m.Equal(inserted, again)
 }
