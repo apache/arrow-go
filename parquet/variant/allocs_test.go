@@ -56,3 +56,24 @@ func TestGetByPathZeroAllocs(t *testing.T) {
 	})
 	assert.Zero(t, allocs)
 }
+
+func TestValueEqualZeroAllocs(t *testing.T) {
+	value := map[string]any{
+		"a": []any{int64(1), "x", map[string]any{"b": 1.5, "c": nil}},
+		"d": "a string too long for the short string encoding......................",
+	}
+	a := buildVar(t, value)
+	// another dictionary, so Equal walks the whole value
+	b := buildVariant(t, func(b *variant.Builder) error {
+		b.AddKey("unused")
+		return b.Append(value)
+	})
+	require.True(t, a.Equal(b))
+
+	allocs := testing.AllocsPerRun(100, func() {
+		if !a.Equal(b) {
+			t.Fatal("values should be equal")
+		}
+	})
+	assert.Zero(t, allocs)
+}
