@@ -34,11 +34,11 @@ type pforFrameChoice[T pforInt] struct {
 
 // pforChooseFrame costs the minimum as the frame, then looks for a frame above
 // it that covers a dense cluster and patches outliers on both sides. Candidates
-// are windows of whole buckets of at most 2^pforFrameSearchBits residual
-// ranges. Their exception counts are upper bounds, so the scan can miss a useful
-// frame but never picks one whose cost it underestimates. A candidate is moved
-// down to the smallest value in its window and costed exactly; it replaces the
-// minimum only if cheaper.
+// are windows of consecutive buckets partitioning the residual range into at
+// most 2^pforFrameSearchBits buckets. Their exception counts are upper bounds,
+// so the scan can miss a useful frame but never picks one whose cost it
+// underestimates. A candidate is moved down to the smallest value in its window
+// and costed exactly; it replaces the minimum only if cheaper.
 func pforChooseFrame[T pforInt](values []T, lo, hi T) pforFrameChoice[T] {
 	n := len(values)
 	maxBits := pforMaxBitWidth[T]()

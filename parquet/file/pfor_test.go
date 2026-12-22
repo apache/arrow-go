@@ -236,7 +236,7 @@ func pforWriteRequiredColumns[T int32 | int64](t *testing.T, typ parquet.Type, n
 
 	reader, err := file.NewParquetReader(bytes.NewReader(sink.Bytes()))
 	require.NoError(t, err)
-	t.Cleanup(func() { reader.Close() })
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 	return reader
 }
 

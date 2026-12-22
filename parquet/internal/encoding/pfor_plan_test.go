@@ -190,7 +190,7 @@ func TestPFORDeltaDisabled(t *testing.T) {
 }
 
 // Bit 7 marks a delta vector, so a reader has to honor it: setting it on a
-// plain vector moves the residuals behind a start value that is not there. The
+// raw vector moves the residuals behind a start value that is not there. The
 // decoder must either reject the page or return different values.
 func TestPFORDeltaFlagChangesTheLayout(t *testing.T) {
 	values := []int32{100, 7, 300, 40, 5, 600, 70, 8}
