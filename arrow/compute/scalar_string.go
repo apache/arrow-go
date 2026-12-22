@@ -74,6 +74,11 @@ type unaryStringFunc struct {
 }
 
 func (fn *unaryStringFunc) Execute(ctx context.Context, opts FunctionOptions, args ...Datum) (Datum, error) {
+	if len(args) == 1 && isBinaryLikeDictionaryArray(args[0], false) {
+		if out, ok := liftDictionaryArray(ctx, fn, opts, args, 0); ok {
+			return out, nil
+		}
+	}
 	return execInternal(ctx, fn, opts, -1, args...)
 }
 

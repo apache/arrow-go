@@ -34,6 +34,18 @@ type compareFunction struct {
 }
 
 func (fn *compareFunction) Execute(ctx context.Context, opt FunctionOptions, args ...Datum) (Datum, error) {
+	if len(args) == 2 {
+		if args[1].Kind() == KindScalar && isBinaryLikeDictionaryArray(args[0], true) {
+			if out, ok := liftDictionaryArray(ctx, fn, opt, args, 0); ok {
+				return out, nil
+			}
+		}
+		if args[0].Kind() == KindScalar && isBinaryLikeDictionaryArray(args[1], true) {
+			if out, ok := liftDictionaryArray(ctx, fn, opt, args, 1); ok {
+				return out, nil
+			}
+		}
+	}
 	return execInternal(ctx, fn, opt, -1, args...)
 }
 

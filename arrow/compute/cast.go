@@ -429,6 +429,40 @@ func unpackDictionary(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecR
 		return nil
 	}
 
+	// Cast the compact dictionary values once, then gather the output rows by
+	// index. Per-value work (parsing, formatting, numeric conversion, ...) then
+	// runs once per distinct value instead of once per row. If casting any
+	// dictionary value fails, fall back to unpacking first so that errors (and
+	// success when only unused entries are invalid) match the row-wise path.
+	// Extension values always take that path because their storage can be a
+	// view, which array_take does not support.
+	toID := toType.ID()
+	if toID != arrow.BINARY_VIEW && toID != arrow.STRING_VIEW &&
+		dictValID != arrow.BINARY_VIEW && dictValID != arrow.STRING_VIEW &&
+		dictValID != arrow.DICTIONARY && dictValID != arrow.EXTENSION {
+		values := dictArr.Dictionary()
+		if values != nil && values.Len() < dictArr.Len() {
+			casted := values
+			if !arrow.TypeEqual(dictType.ValueType, toType) {
+				var err error
+				casted, err = CastArray(ctx.Ctx, values, &opts)
+				if err != nil {
+					casted = nil
+				} else {
+					defer casted.Release()
+				}
+			}
+			if casted != nil {
+				unpacked, err := TakeArray(ctx.Ctx, casted, dictArr.Indices())
+				if err == nil {
+					defer unpacked.Release()
+					out.TakeOwnership(unpacked.Data())
+					return nil
+				}
+			}
+		}
+	}
+
 	var (
 		unpacked arrow.Array
 		err      error
