@@ -153,6 +153,11 @@ func CreateClientMiddleware(middleware CustomClientMiddleware) ClientMiddleware 
 
 				close(finishChan)
 				if isPostcall {
+					// The caller's context and gRPC can report the same cancellation
+					// concurrently. Keep the context error whichever finishes first.
+					if ctxErr := ctx.Err(); ctxErr != nil && status.Code(err) == status.FromContextError(ctxErr).Code() {
+						err = ctxErr
+					}
 					post.CallCompleted(csCtx, err)
 				}
 				if isHdrs {
