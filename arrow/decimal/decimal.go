@@ -343,6 +343,10 @@ func fromFloat[T Decimal32 | Decimal64, F float32 | float64](v F, prec, scale in
 		return 0, err
 	}
 
+	if float64(F(val)) >= float64(pow10U128[prec].lo) {
+		// rounding to float32 would carry the value past the precision
+		return fromFloat[T](f64, prec, scale)
+	}
 	dec := T(F(val))
 	if neg {
 		return -dec, nil

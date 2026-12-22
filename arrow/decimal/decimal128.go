@@ -202,6 +202,11 @@ func fromPositiveFloat32_128(v float32, prec, scale int32) (Decimal128, error) {
 		return Decimal128{}, err
 	}
 
+	if float64(float32(val)) >= float64PowersOfTen128[prec+38] {
+		// rounding to float32 would carry the value past the precision
+		return Decimal128FromFloat(float64(v), prec, scale)
+	}
+
 	hi := float32(math.Floor(math.Ldexp(float64(float32(val)), -64)))
 	low := float32(val) - float32(math.Ldexp(float64(hi), 64))
 	return Decimal128{hi: int64(hi), lo: uint64(low)}, nil

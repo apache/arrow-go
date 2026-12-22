@@ -286,7 +286,8 @@ func Decimal256FromFloat(v float64, prec, scale int32) (Decimal256, error) {
 //
 // because float64(v) == 1844674629206016 rather than 1844674600000000
 func fromPositiveFloat32_256(v float32, prec, scale int32) (Decimal256, error) {
-	val, err := scalePositiveFloat64_256(float64(v), prec, scale)
+	f64 := float64(v)
+	val, err := scalePositiveFloat64_256(f64, prec, scale)
 	if err != nil {
 		return Decimal256{}, err
 	}
@@ -296,6 +297,10 @@ func fromPositiveFloat32_256(v float32, prec, scale int32) (Decimal256, error) {
 		// the scaled value is past the float32 range but can still fit
 		// in a decimal256, so split it as a float64 instead
 		return splitPositiveFloat64_256(val), nil
+	}
+	if float64(v) >= float64PowersOfTen256[prec+76] {
+		// rounding to float32 would carry the value past the precision
+		return fromPositiveFloat64_256(f64, prec, scale)
 	}
 
 	var arr [4]float32
