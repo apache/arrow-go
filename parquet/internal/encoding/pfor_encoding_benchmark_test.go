@@ -115,6 +115,7 @@ func benchmarkPFORDecode[T int32 | int64](b *testing.B, typ parquet.Type) {
 					if !slices.Equal(out, col.values) {
 						b.Fatal("the page does not round-trip")
 					}
+					b.ReportAllocs()
 					b.SetBytes(int64(len(col.values)) * int64(unsafe.Sizeof(zero)))
 					for b.Loop() {
 						decode()
@@ -134,6 +135,7 @@ func benchmarkPFOREncode[T int32 | int64](b *testing.B, typ parquet.Type) {
 				b.Run(e.name, func(b *testing.B) {
 					enc := encoding.NewEncoder(typ, e.enc, false, nil, memory.DefaultAllocator).(encoding.Encoder[T])
 					defer enc.Release()
+					b.ReportAllocs()
 					b.SetBytes(int64(len(col.values)) * int64(unsafe.Sizeof(zero)))
 					for b.Loop() {
 						enc.Put(col.values)

@@ -29,7 +29,9 @@ import (
 // with every golden page in parquet-testing.
 func FuzzPFORDecode(f *testing.F) {
 	dir := pforGoldenDir(f)
-	pages, _ := filepath.Glob(filepath.Join(dir, "*.page"))
+	pages, err := filepath.Glob(filepath.Join(dir, "*.page"))
+	require.NoError(f, err)
+	require.NotEmpty(f, pages)
 	for _, path := range pages {
 		page, err := os.ReadFile(path)
 		require.NoError(f, err)

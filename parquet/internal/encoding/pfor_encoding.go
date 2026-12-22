@@ -16,6 +16,27 @@
 
 package encoding
 
+// PFOR pages hold INT32 or INT64 values in vectors of 2^log_vector_size values,
+// 1,024 by default. A page starts with a 7-byte header: packing mode (uint8),
+// log2 of the vector size (uint8), value byte width (uint8) and the value count
+// (int32). One uint32 offset per vector follows, each counted from the start of
+// the offset array. A vector holds:
+//
+//	frame of reference (int32 or int64), bit width (1 byte), exception count (uint16)
+//	the values minus the frame, bit-packed least significant bit first
+//	the exception positions (uint16 each), then the exception values
+//
+// A residual that needs more bits than the vector's width is an exception: its
+// value is stored verbatim and patched in after unpacking.
+//
+// Bit 7 of the bit width byte is reserved: a reader rejects a vector that sets it.
+//
+// Every integer in a page is little-endian. The decoder reads integers with
+// encoding/binary loads, which need no alignment, and moves packed words into a
+// []uint32 by byte copy on little-endian hosts and by word loads on big-endian
+// hosts, so pages decode the same on both. It reads only the bytes it is given
+// and needs no padding after the page.
+
 import (
 	"encoding/binary"
 	"errors"
@@ -177,7 +198,8 @@ func pforUnpackScalar(src []byte, out []uint64, width int) {
 }
 
 // pforEncoder encodes each vector as soon as it is complete and writes the page
-// header and offsets on flush. The page layout is in the package documentation.
+// header and offsets on flush. The page layout is described at the top of this
+// file.
 type pforEncoder[T pforInt] struct {
 	encoder
 
@@ -279,8 +301,8 @@ func (enc *pforEncoder[T]) appendVector(values []T, frame T, width int) {
 }
 
 // EstimatedDataEncodedSize counts the encoded vectors and their offsets, plus
-// the most the buffered values could take: every value stored as an exception
-// with its position, and the vector's offset and info.
+// an upper bound for the buffered values: the vector's offset and info, plus
+// full packed width plus one exception per buffered value.
 func (enc *pforEncoder[T]) EstimatedDataEncodedSize() int64 {
 	size := len(enc.encodedBuf) + pforOffsetSize*len(enc.vectorSizes)
 	if enc.bufCount > 0 {
