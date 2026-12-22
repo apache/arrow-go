@@ -118,13 +118,17 @@ func CreateClientMiddleware(middleware CustomClientMiddleware) ClientMiddleware 
 				ctx = nctx
 			}
 
-			cs, err := streamer(ctx, desc, cc, method, opts...)
 			hdrs, isHdrs := middleware.(ClientHeadersMiddleware)
 			post, isPostcall := middleware.(ClientPostCallMiddleware)
 			if !isPostcall && !isHdrs {
-				return cs, err
+				return streamer(ctx, desc, cc, method, opts...)
 			}
 
+			// gRPC can finish an RPC without another RecvMsg, for example
+			// when the connection closes. It can also finish inside streamer.
+			rpcDone := make(chan error, 1)
+			opts = append(opts, grpc.OnFinish(func(err error) { rpcDone <- err }))
+			cs, err := streamer(ctx, desc, cc, method, opts...)
 			if err != nil {
 				if isPostcall {
 					post.CallCompleted(ctx, err)
@@ -165,8 +169,14 @@ func CreateClientMiddleware(middleware CustomClientMiddleware) ClientMiddleware 
 				select {
 				case <-finishChan:
 					// finish is being called by something else, no action necessary
-				case <-csCtx.Done():
-					finishFunc(csCtx.Err())
+				case <-ctx.Done():
+					finishFunc(ctx.Err())
+				case err := <-rpcDone:
+					// gRPC cancels the stream context even on success. Let
+					// RecvMsg deliver trailers synchronously before returning.
+					if err != nil {
+						finishFunc(err)
+					}
 				}
 			}()
 

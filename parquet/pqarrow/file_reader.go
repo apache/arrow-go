@@ -108,8 +108,49 @@ func NewFileReader(rdr *file.Reader, props ArrowReadProperties, mem memory.Alloc
 	}, nil
 }
 
-// Schema returns the arrow schema representation of the underlying file's schema.
+// NewFileReaderWithManifest constructs a FileReader using a pre-built
+// SchemaManifest, avoiding repeated schema conversion and ARROW:schema IPC
+// deserialization when reopening files with cached metadata.
+//
+// The manifest must match the Parquet schema of rdr; rdr's own ARROW:schema
+// metadata is ignored. Callers must not mutate a shared SchemaManifest while
+// any FileReader is using it, and must treat nested DataTypes and field
+// metadata returned by Schema as read-only while the manifest is shared. Arrow
+// field types and dictionary-read or force-large settings follow manifest;
+// props controls read execution options such as Parallel, MaxConcurrency,
+// BatchSize, PreAllocBinaryData, and PreBuffer.
+func NewFileReaderWithManifest(rdr *file.Reader, manifest *SchemaManifest, props ArrowReadProperties, mem memory.Allocator) (*FileReader, error) {
+	if rdr == nil || rdr.MetaData() == nil || rdr.MetaData().Schema == nil {
+		return nil, fmt.Errorf("%w: parquet file reader and schema metadata must be non-nil", arrow.ErrInvalid)
+	}
+	if manifest == nil || manifest.descr == nil {
+		return nil, fmt.Errorf("%w: schema manifest must be non-nil", arrow.ErrInvalid)
+	}
+
+	fileSchema := rdr.MetaData().Schema
+	if manifest.descr != fileSchema && !manifest.descr.Root().Equals(fileSchema.Root()) {
+		return nil, fmt.Errorf("%w: schema manifest does not match parquet file schema", arrow.ErrInvalid)
+	}
+
+	if mem == nil {
+		mem = memory.DefaultAllocator
+	}
+
+	return &FileReader{
+		mem:      mem,
+		rdr:      rdr,
+		Props:    props,
+		Manifest: manifest,
+	}, nil
+}
+
+// Schema returns the Arrow schema built from fr.Manifest at reader
+// construction. Callers should treat returned nested DataTypes and field
+// metadata as read-only.
 func (fr *FileReader) Schema() (*arrow.Schema, error) {
+	if sc := fr.Manifest.Schema(); sc != nil {
+		return sc, nil
+	}
 	return FromParquet(fr.rdr.MetaData().Schema, &fr.Props, fr.rdr.MetaData().KeyValueMetadata())
 }
 
@@ -606,13 +647,14 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 	if err != nil {
 		return nil, err
 	}
+	var hasRepeatedColumns bool
 	if selection != nil {
 		if len(selection.ranges) == 0 {
 			rowGroups = []int{}
 		}
 		for _, col := range colIndices {
 			if fr.rdr.MetaData().Schema.Column(col).MaxRepetitionLevel() > 0 {
-				selection.hasRepeatedColumns = true
+				hasRepeatedColumns = true
 				break
 			}
 		}
@@ -637,7 +679,7 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 	}
 
 	var rgEnds []int64
-	if fr.Props.PreBuffer && len(rowGroups) > 1 {
+	if hasRepeatedColumns || (fr.Props.PreBuffer && len(rowGroups) > 1) {
 		rgEnds = make([]int64, 0, len(rowGroups))
 		var end int64
 		for _, rg := range rowGroups {
@@ -646,7 +688,10 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 				rgEnds = append(rgEnds, end)
 			}
 		}
-		if len(rgEnds) <= 1 {
+		if hasRepeatedColumns {
+			selection.repeatedGroupEnds = rgEnds
+		}
+		if !fr.Props.PreBuffer || len(rgEnds) <= 1 {
 			rgEnds = nil
 		}
 	}
@@ -718,10 +763,20 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 	switch arrowField.Type.ID() {
 	case arrow.EXTENSION:
 		storageField := arrowField
-		storageField.Type = arrowField.Type.(arrow.ExtensionType).StorageType()
+		extType := arrowField.Type.(arrow.ExtensionType)
+		storageField.Type = extType.StorageType()
 		storageReader, err := fr.getReader(ctx, field, storageField)
 		if err != nil {
 			return nil, err
+		}
+		if storageReader == nil {
+			return nil, nil
+		}
+
+		if rctx.filterLeaves && !arrow.TypeEqual(storageReader.Field().Type, storageField.Type) {
+			storageReader.Release()
+			return nil, fmt.Errorf("%w: reading field %q as extension %q requires its complete storage type; select all storage columns",
+				arrow.ErrInvalid, arrowField.Name, extType.ExtensionName())
 		}
 
 		return &ColumnReader{&extensionReader{colReaderImpl: storageReader, fieldWithExt: arrowField}}, nil
@@ -890,7 +945,8 @@ type columnIterator struct {
 	schema    *schema.Schema
 	rowGroups []int
 
-	rgIdx int
+	rgIdx  int
+	rgEnds []int64 // cumulative ends of groups already traversed by seeks
 }
 
 func (c *columnIterator) FindChunkForRow(rowIdx int64) (file.PageReader, int64, error) {
@@ -902,23 +958,30 @@ func (c *columnIterator) FindChunkForRow(rowIdx int64) (file.PageReader, int64, 
 		return nil, 0, fmt.Errorf("%w: negative row index %d", arrow.ErrInvalid, rowIdx)
 	}
 
-	idx := int64(0)
-	for i, rg := range c.rowGroups {
-		rgr := c.rdr.RowGroup(rg)
-		if idx+rgr.NumRows() > rowIdx {
+	// Search the known prefix, extending it only as far as this seek needs.
+	// Empty row groups share the previous end and must be skipped.
+	i := sort.Search(len(c.rgEnds), func(i int) bool { return c.rgEnds[i] > rowIdx })
+	var start int64
+	if i > 0 {
+		start = c.rgEnds[i-1]
+	}
+	groups := c.rdr.MetaData().RowGroups
+	for i < len(c.rowGroups) {
+		rg := c.rowGroups[i]
+		end := start + groups[rg].GetNumRows()
+		if rowIdx < end {
 			c.rgIdx = i + 1
-			pr, err := rgr.GetColumnPageReader(c.index)
+			pr, err := c.rdr.RowGroup(rg).GetColumnPageReader(c.index)
 			if err != nil {
 				return nil, 0, err
 			}
-
-			return pr, rowIdx - idx, nil
+			return pr, rowIdx - start, nil
 		}
-		idx += rgr.NumRows()
+		c.rgEnds = append(c.rgEnds, end)
+		start = end
+		i++
 	}
-
-	return nil, 0, fmt.Errorf("%w: invalid row index %d, row group subset only has %d total rows",
-		arrow.ErrInvalid, rowIdx, idx)
+	return nil, 0, fmt.Errorf("%w: invalid row index %d, row group subset only has %d total rows", arrow.ErrInvalid, rowIdx, start)
 }
 
 func (c *columnIterator) NextChunk() (file.PageReader, int64, int64, error) {
@@ -986,6 +1049,7 @@ func (r *recordReader) seekToInputRow(row int64) error {
 				return err
 			}
 		}
+		r.curRow = row
 		return nil
 	}
 

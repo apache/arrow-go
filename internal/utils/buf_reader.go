@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
+	"sync"
 )
 
 type Reader interface {
@@ -101,6 +103,33 @@ func (r *byteReader) Discard(n int) (int, error) {
 	return n, err
 }
 
+// NextBytes advances the reader by n bytes and returns a read-only view of the
+// underlying slice clipped to capacity n. Short reads advance to EOF and return
+// (nil, io.EOF) when already at or past EOF, or (nil, io.ErrUnexpectedEOF)
+// when fewer than n bytes remain.
+func (r *byteReader) NextBytes(n int) ([]byte, error) {
+	if n < 0 {
+		return nil, fmt.Errorf("arrow/bytereader: %w", bufio.ErrNegativeCount)
+	}
+	if n == 0 {
+		pos := min(r.pos, len(r.buf))
+		return r.buf[pos:pos:pos], nil
+	}
+	available := len(r.buf) - r.pos
+	if available < n {
+		if available <= 0 {
+			return nil, io.EOF
+		}
+		_, _ = r.Seek(int64(available), io.SeekCurrent)
+		return nil, io.ErrUnexpectedEOF
+	}
+	start := r.pos
+	if _, err := r.Seek(int64(n), io.SeekCurrent); err != nil {
+		return nil, err
+	}
+	return r.buf[start : start+n : start+n], nil
+}
+
 // Outer returns the byteReader itself, since it has already implemented Reader interface.
 func (r *byteReader) Outer() Reader {
 	return r
@@ -119,6 +148,53 @@ type bufferedReader struct {
 	r, w     int
 	rd       Reader
 	err      error
+	pooled   *pooledBuf
+}
+
+type pooledBuf struct {
+	b []byte
+}
+
+const (
+	minPooledBufReaderShift = 14 // 16 KiB, matching parquet's defaultPageHeaderSize peek
+	maxPooledBufReaderShift = 20 // 1 MiB
+	minPooledBufReaderSize  = 1 << minPooledBufReaderShift
+	maxPooledBufReaderSize  = 1 << maxPooledBufReaderShift
+	numBufReaderBuckets     = maxPooledBufReaderShift - minPooledBufReaderShift + 1
+)
+
+var bufReaderPools [numBufReaderBuckets]sync.Pool
+
+func bufReaderBucket(size int) (idx, bucketCap int, ok bool) {
+	if size <= 0 || size > maxPooledBufReaderSize {
+		return 0, 0, false
+	}
+	if size <= minPooledBufReaderSize {
+		return 0, minPooledBufReaderSize, true
+	}
+	shift := bits.Len(uint(size - 1))
+	return shift - minPooledBufReaderShift, 1 << shift, true
+}
+
+func getPooledBuf(size int) *pooledBuf {
+	idx, bucketCap, ok := bufReaderBucket(size)
+	if !ok {
+		return nil
+	}
+	if v := bufReaderPools[idx].Get(); v != nil {
+		return v.(*pooledBuf)
+	}
+	return &pooledBuf{b: make([]byte, bucketCap)}
+}
+
+func putPooledBuf(p *pooledBuf) {
+	if p == nil {
+		return
+	}
+	if idx, bucketCap, ok := bufReaderBucket(cap(p.b)); ok && cap(p.b) == bucketCap {
+		p.b = p.b[:bucketCap]
+		bufReaderPools[idx].Put(p)
+	}
 }
 
 // NewBufferedReader returns a buffered reader with similar semantics to bufio.Reader
@@ -130,6 +206,36 @@ func NewBufferedReader(rd Reader, sz int) *bufferedReader {
 	}
 	r.resizeBuffer(sz)
 	return r
+}
+
+// GetBufferedReader returns a bufferedReader backed by a pooled slice sized for
+// sz bytes when sz is within (0, 1 MiB], or falls back to NewBufferedReader
+// otherwise. Call Release when finished to return the backing slice to its
+// size-class pool.
+func GetBufferedReader(rd Reader, sz int) *bufferedReader {
+	if p := getPooledBuf(sz); p != nil {
+		return &bufferedReader{
+			rd:       rd,
+			bufferSz: sz,
+			buf:      p.b[:sz],
+			pooled:   p,
+		}
+	}
+	return NewBufferedReader(rd, sz)
+}
+
+// Release detaches the underlying reader and returns any pooled backing slice
+// to its size-class pool. Calling Release multiple times or on an unpooled
+// reader is a safe no-op.
+func (b *bufferedReader) Release() {
+	p := b.pooled
+	b.pooled = nil
+	b.buf = nil
+	b.rd = nil
+	b.err = nil
+	b.r, b.w = 0, 0
+	b.bufferSz = 0
+	putPooledBuf(p)
 }
 
 func (b *bufferedReader) Outer() Reader { return b.rd }
@@ -145,9 +251,24 @@ func (b *bufferedReader) resetBuffer() {
 	if b.buf == nil {
 		b.buf = make([]byte, b.bufferSz)
 	} else if b.bufferSz > cap(b.buf) {
-		buf := b.buf
-		b.buf = make([]byte, b.bufferSz)
-		copy(b.buf, buf)
+		if b.pooled != nil {
+			if newP := getPooledBuf(b.bufferSz); newP != nil {
+				copy(newP.b[:b.bufferSz], b.buf[:b.w])
+				putPooledBuf(b.pooled)
+				b.pooled = newP
+				b.buf = newP.b[:b.bufferSz]
+			} else {
+				newBuf := make([]byte, b.bufferSz)
+				copy(newBuf, b.buf[:b.w])
+				putPooledBuf(b.pooled)
+				b.pooled = nil
+				b.buf = newBuf
+			}
+		} else {
+			newBuf := make([]byte, b.bufferSz)
+			copy(newBuf, b.buf[:b.w])
+			b.buf = newBuf
+		}
 	} else {
 		b.buf = b.buf[:b.bufferSz]
 	}
@@ -225,7 +346,8 @@ func (b *bufferedReader) Peek(n int) ([]byte, error) {
 		b.fill() // b.w-b.r < len(b.buf) => buffer is not full
 	}
 
-	return b.buf[b.r : b.r+min(n, b.w-b.r)], b.readErr()
+	end := b.r + min(n, b.w-b.r)
+	return b.buf[b.r:end:end], b.readErr()
 }
 
 // Discard skips the next n bytes either by advancing the internal buffer
@@ -243,7 +365,9 @@ func (b *bufferedReader) Discard(n int) (discarded int, err error) {
 	for {
 		skip := b.Buffered()
 		if skip == 0 {
-			b.fill()
+			if fillErr := b.fill(); fillErr != nil && b.Buffered() == 0 {
+				return n - remain, fillErr
+			}
 			skip = b.Buffered()
 		}
 		if skip > remain {

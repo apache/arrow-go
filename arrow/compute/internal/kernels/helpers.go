@@ -78,12 +78,28 @@ func ScalarUnaryNotNull[OutT, Arg0T arrow.FixedWidthType](op func(*exec.KernelCt
 
 // ScalarUnaryBoolOutput is like ScalarUnary only it is for cases of boolean
 // output. The function should take in a slice of the input type and a slice
-// of bytes to fill with the output boolean bitmap.
+// of bytes to fill with the output boolean bitmap, starting at bit 0.
 func ScalarUnaryBoolOutput[Arg0T arrow.FixedWidthType](op func(*exec.KernelCtx, []Arg0T, []byte) error) exec.ArrayKernelExec {
 	return func(ctx *exec.KernelCtx, in *exec.ExecSpan, out *exec.ExecResult) error {
 		arg0 := in.Values[0].Array
 		inData := exec.GetSpanValues[Arg0T](&arg0, 1)
-		return op(ctx, inData, out.Buffers[1].Buf)
+		outData := out.Buffers[1].Buf
+		// The output may be a slice of a larger preallocated bitmap, as when
+		// the executor writes the chunks of a chunked array into one output.
+		// op writes from bit 0, so give it the output from out.Offset when
+		// that is a byte boundary, and otherwise a scratch bitmap that is
+		// then copied to out.Offset.
+		if out.Offset%8 == 0 {
+			return op(ctx, inData, outData[out.Offset/8:])
+		}
+
+		scratch := ctx.AllocateBitmap(int64(len(inData)))
+		defer scratch.Release()
+		if err := op(ctx, inData, scratch.Bytes()); err != nil {
+			return err
+		}
+		bitutil.CopyBitmap(scratch.Bytes(), 0, len(inData), outData, int(out.Offset))
+		return nil
 	}
 }
 
@@ -156,11 +172,13 @@ func ScalarUnaryNotNullBinaryArg[OutT arrow.FixedWidthType, OffsetT int32 | int6
 
 // ScalarUnaryBoolArg is like ScalarUnary except it specifically expects a
 // function that takes a byte slice since booleans arrays are represented
-// as a bitmap.
-func ScalarUnaryBoolArg[OutT arrow.FixedWidthType](op func(*exec.KernelCtx, []byte, []OutT) error) exec.ArrayKernelExec {
+// as a bitmap. The function is also passed the bit offset of the first
+// input value in that bitmap, which is not zero when the input is sliced.
+func ScalarUnaryBoolArg[OutT arrow.FixedWidthType](op func(*exec.KernelCtx, []byte, int64, []OutT) error) exec.ArrayKernelExec {
 	return func(ctx *exec.KernelCtx, input *exec.ExecSpan, out *exec.ExecResult) error {
+		arg0 := &input.Values[0].Array
 		outData := exec.GetSpanValues[OutT](out, 1)
-		return op(ctx, input.Values[0].Array.Buffers[1].Buf, outData)
+		return op(ctx, arg0.Buffers[1].Buf, arg0.Offset, outData)
 	}
 }
 
@@ -436,14 +454,9 @@ func ScalarBinaryBinaryArgsBoolOut(itrFn func(*exec.ArraySpan) exec.ArrayIter[[]
 	}
 }
 
-// SizeOf determines the size in number of bytes for an integer
-// based on the generic value in a way that the compiler should
-// be able to easily evaluate and create as a constant.
+// SizeOf returns the width of T in bytes.
 func SizeOf[T constraints.Integer]() uint {
-	x := uint16(1 << 8)
-	y := uint32(2 << 16)
-	z := uint64(4 << 32)
-	return 1 + uint(T(x))>>8 + uint(T(y))>>16 + uint(T(z))>>32
+	return uint(unsafe.Sizeof(T(0)))
 }
 
 // MinOf returns the minimum value for a given type since there is not
@@ -854,77 +867,6 @@ func (v *validityBuilder) Finish() (buf *memory.Buffer) {
 
 func (v *validityBuilder) reset() {
 	v.bitLength, v.falseCount = 0, 0
-}
-
-type execBufBuilder struct {
-	mem    memory.Allocator
-	buffer *memory.Buffer
-	data   []byte
-	sz     int
-}
-
-func (bldr *execBufBuilder) reserve(additional int) {
-	if bldr.buffer == nil {
-		bldr.buffer = memory.NewResizableBuffer(bldr.mem)
-	}
-
-	mincap := bldr.sz + additional
-	if mincap <= cap(bldr.data) {
-		return
-	}
-	bldr.buffer.ResizeNoShrink(mincap)
-	bldr.data = bldr.buffer.Buf()
-}
-
-func (bldr *execBufBuilder) unsafeAppend(data []byte) {
-	copy(bldr.data[bldr.sz:], data)
-	bldr.sz += len(data)
-}
-
-func (bldr *execBufBuilder) reset() {
-	bldr.sz = 0
-}
-
-func (bldr *execBufBuilder) finish() (buf *memory.Buffer) {
-	if bldr.buffer == nil {
-		buf = memory.NewBufferBytes(nil)
-		return
-	}
-	bldr.buffer.Resize(bldr.sz)
-	buf = bldr.buffer
-	bldr.buffer, bldr.data, bldr.sz = nil, nil, 0
-	return
-}
-
-type bufferBuilder[T arrow.FixedWidthType] struct {
-	execBufBuilder
-	zero T
-}
-
-func newBufferBuilder[T arrow.FixedWidthType](mem memory.Allocator) *bufferBuilder[T] {
-	return &bufferBuilder[T]{
-		execBufBuilder: execBufBuilder{
-			mem: mem,
-		},
-	}
-}
-
-func (b *bufferBuilder[T]) reserve(additional int) {
-	b.execBufBuilder.reserve(additional * int(unsafe.Sizeof(b.zero)))
-}
-
-func (b *bufferBuilder[T]) unsafeAppend(value T) {
-	b.execBufBuilder.unsafeAppend(arrow.GetBytes([]T{value}))
-}
-
-func (b *bufferBuilder[T]) unsafeAppendSlice(values []T) {
-	b.execBufBuilder.unsafeAppend(arrow.GetBytes(values))
-}
-
-func (b *bufferBuilder[T]) len() int { return b.sz / int(unsafe.Sizeof(b.zero)) }
-
-func (b *bufferBuilder[T]) cap() int {
-	return cap(b.data) / int(unsafe.Sizeof(b.zero))
 }
 
 func checkIndexBoundsImpl[T arrow.IntType | arrow.UintType](values *exec.ArraySpan, upperLimit uint64) error {

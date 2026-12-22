@@ -23,6 +23,7 @@ import (
 	"fmt"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	"github.com/apache/arrow-go/v18/arrow/compute/internal/kernels"
 )
@@ -325,9 +326,29 @@ func SortChunked(ctx context.Context, input *arrow.Chunked, key SortKey) (*arrow
 	return result, nil
 }
 
-// SortRecordBatch returns a sorted copy of the record batch using lexicographic ordering across the specified columns.
+func isIdentitySortIndices(d Datum, expectedRows int64) bool {
+	arrDatum, ok := d.(*ArrayDatum)
+	if !ok || arrDatum.Value == nil {
+		return false
+	}
+	arr := arrDatum.MakeArray()
+	defer arr.Release()
+	u64, ok := arr.(*array.Uint64)
+	if !ok || u64.NullN() != 0 || int64(u64.Len()) != expectedRows {
+		return false
+	}
+	for i, v := range u64.Uint64Values() {
+		if v != uint64(i) {
+			return false
+		}
+	}
+	return true
+}
+
+// SortRecordBatch returns a record batch ordered lexicographically across the specified columns.
 // Each SortKey specifies a column index and its sort order and null placement.
 // When multiple keys are provided, ties in earlier columns are broken by later columns.
+// When the input is already sorted, batch is retained and returned directly without copying buffers.
 // As with [SortIndices], temporary sorting buffers use the context's allocator
 // and are released before returning. The caller must release the returned record batch.
 //
@@ -351,6 +372,14 @@ func SortRecordBatch(ctx context.Context, batch arrow.RecordBatch, keys []kernel
 	}
 	defer indices.Release()
 
+	if isIdentitySortIndices(indices, batch.NumRows()) {
+		if err := context.Cause(ctx); err != nil {
+			return nil, err
+		}
+		batch.Retain()
+		return batch, nil
+	}
+
 	resultDatum, err := Take(ctx, *DefaultTakeOptions(), batchDatum, indices)
 	if err != nil {
 		return nil, err
@@ -363,9 +392,11 @@ func SortRecordBatch(ctx context.Context, batch arrow.RecordBatch, keys []kernel
 	return resultBatch, nil
 }
 
-// SortTable returns a sorted copy of the table using lexicographic ordering across the specified columns.
+// SortTable returns a table ordered lexicographically across the specified columns.
 // Each SortKey specifies a column index and its sort order and null placement.
 // When multiple keys are provided, ties in earlier columns are broken by later columns.
+// When the input is already sorted, tbl is retained and returned directly without copying buffers,
+// preserving existing chunk boundaries.
 // As with [SortIndices], temporary sorting buffers use the context's allocator
 // and are released before returning. The caller must release the returned table.
 //
@@ -388,6 +419,14 @@ func SortTable(ctx context.Context, tbl arrow.Table, keys []kernels.SortKey) (ar
 		return nil, err
 	}
 	defer indices.Release()
+
+	if isIdentitySortIndices(indices, tbl.NumRows()) {
+		if err := context.Cause(ctx); err != nil {
+			return nil, err
+		}
+		tbl.Retain()
+		return tbl, nil
+	}
 
 	resultDatum, err := Take(ctx, *DefaultTakeOptions(), tblDatum, indices)
 	if err != nil {

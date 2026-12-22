@@ -644,6 +644,90 @@ func TestCSVReader(t *testing.T) {
 	}
 }
 
+func TestCSVReaderNullMarkers(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "a", Type: arrow.PrimitiveTypes.Int64},
+		{Name: "s", Type: arrow.BinaryTypes.String},
+	}, nil)
+	for _, tc := range []struct {
+		name                string
+		opts                []csv.Option
+		wantErr, stringNull bool
+	}{
+		{"disabled", nil, true, false},
+		{"defaults", []csv.Option{csv.WithNullReader(false)}, false, false},
+		{"including strings", []csv.Option{csv.WithNullReader(true)}, false, true},
+		{"custom replaces defaults", []csv.Option{csv.WithNullReader(true, "N/A")}, true, false},
+	} {
+		for _, infer := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/infer=%t", tc.name, infer), func(t *testing.T) {
+				input := strings.NewReader("a,s\n1,x\nNULL,NULL\n")
+				opts := append([]csv.Option{csv.WithAllocator(mem), csv.WithHeader(true)}, tc.opts...)
+				var r *csv.Reader
+				if infer {
+					r = csv.NewInferringReader(input, opts...)
+				} else {
+					r = csv.NewReader(input, schema, opts...)
+				}
+				defer r.Release()
+				require.True(t, r.Next())
+				require.NoError(t, r.Err())
+				require.True(t, r.Next())
+				if tc.wantErr {
+					require.ErrorContains(t, r.Err(), "NULL")
+				} else {
+					require.NoError(t, r.Err())
+				}
+				rec := r.RecordBatch()
+				require.True(t, rec.Column(0).IsNull(0))
+				s := rec.Column(1).(*array.String)
+				require.Equal(t, tc.stringNull, s.IsNull(0))
+				if !tc.stringNull {
+					require.Equal(t, "NULL", s.Value(0))
+				}
+			})
+		}
+	}
+}
+
+func TestCSVReaderBinaryNullMarkers(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "a", Type: arrow.BinaryTypes.Binary},
+		{Name: "b", Type: arrow.BinaryTypes.String},
+	}, nil)
+	// Both the empty string and "NULL" are valid base64 data.
+	read := func(opts ...csv.Option) *array.Binary {
+		opts = append(opts, csv.WithAllocator(mem), csv.WithChunk(-1))
+		r := csv.NewReader(strings.NewReader(",x\nNULL,y\n"), schema, opts...)
+		defer r.Release()
+		require.True(t, r.Next())
+		require.NoError(t, r.Err())
+		col := r.RecordBatch().Column(0).(*array.Binary)
+		col.Retain()
+		return col
+	}
+	data := read()
+	defer data.Release()
+	require.Zero(t, data.NullN())
+	require.Empty(t, data.Value(0))
+	require.Equal(t, []byte{0x35, 0x42, 0xcb}, data.Value(1))
+
+	nulls := read(csv.WithNullReader(false))
+	defer nulls.Release()
+	require.Equal(t, 2, nulls.NullN())
+
+	custom := read(csv.WithNullReader(false, "NULL"))
+	defer custom.Release()
+	require.False(t, custom.IsNull(0))
+	require.Empty(t, custom.Value(0))
+	require.True(t, custom.IsNull(1))
+}
+
 var defaultNullValues = []string{"", "NULL", "null", "N/A"}
 
 func testCSVReader(t *testing.T, filepath string, withHeader bool, stringsCanBeNull bool) {

@@ -17,6 +17,7 @@
 package array_test
 
 import (
+	stdjson "encoding/json"
 	"math"
 	"reflect"
 	"testing"
@@ -163,6 +164,39 @@ func TestFloat16MarshalJSON(t *testing.T) {
 	expected_json, err := expected.MarshalJSON()
 	assert.NoError(t, err)
 	assert.JSONEq(t, jsonstr, string(expected_json))
+}
+
+func TestFloat16NestedMarshalJSON(t *testing.T) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(t, 0)
+
+	bldr := array.NewFloat16Builder(pool)
+	defer bldr.Release()
+
+	bldr.Append(float16.New(1.5))
+	bldr.Append(float16.NaN())
+	bldr.Append(float16.Inf())
+	bldr.Append(float16.Inf().Negate())
+	bldr.AppendNull()
+
+	arr := bldr.NewFloat16Array()
+	defer arr.Release()
+
+	assert.Equal(t, float32(1.5), arr.GetOneForMarshal(0))
+	assert.Equal(t, "NaN", arr.GetOneForMarshal(1))
+	assert.Equal(t, "+Inf", arr.GetOneForMarshal(2))
+	assert.Equal(t, "-Inf", arr.GetOneForMarshal(3))
+	assert.Nil(t, arr.GetOneForMarshal(4))
+
+	// struct, list and record marshaling call GetOneForMarshal on the
+	// child array rather than its MarshalJSON
+	st, err := array.NewStructArray([]arrow.Array{arr}, []string{"f"})
+	assert.NoError(t, err)
+	defer st.Release()
+
+	out, err := json.Marshal(st)
+	assert.NoError(t, err)
+	assert.JSONEq(t, `[{"f": 1.5}, {"f": "NaN"}, {"f": "+Inf"}, {"f": "-Inf"}, {"f": null}]`, string(out))
 }
 
 func TestFloat32MarshalJSON(t *testing.T) {
@@ -775,5 +809,217 @@ func TestUInt64MarshalJSON(t *testing.T) {
 	want := `[14697929703826477056]`
 	if got != want {
 		t.Fatalf("got=%s, want=%s", got, want)
+	}
+}
+
+func TestNumericMarshalJSONNullsAndBoundaries(t *testing.T) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(t, 0)
+
+	b8 := array.NewInt8Builder(pool)
+	defer b8.Release()
+	b8.Append(-128)
+	b8.AppendNull()
+	b8.Append(127)
+	a8 := b8.NewArray()
+	defer a8.Release()
+	out, err := json.Marshal(a8)
+	assert.NoError(t, err)
+	assert.Equal(t, `[-128,null,127]`, string(out))
+
+	bu8 := array.NewUint8Builder(pool)
+	defer bu8.Release()
+	bu8.Append(0)
+	bu8.AppendNull()
+	bu8.Append(255)
+	au8 := bu8.NewArray()
+	defer au8.Release()
+	out, err = json.Marshal(au8)
+	assert.NoError(t, err)
+	assert.Equal(t, `[0,null,255]`, string(out))
+
+	bf := array.NewFloat32Builder(pool)
+	defer bf.Release()
+	bf.Append(float32(1e-6))
+	bf.AppendNull()
+	bf.Append(float32(1e21))
+	af := bf.NewArray()
+	defer af.Release()
+	out, err = json.Marshal(af)
+	assert.NoError(t, err)
+	assert.Equal(t, `[0.000001,null,1e+21]`, string(out))
+}
+
+func TestNumericMarshalJSONFloatParity(t *testing.T) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(t, 0)
+
+	f32 := []float32{
+		0, float32(math.Copysign(0, -1)), 1, -1, 1.5,
+		float32(math.Nextafter32(float32(1e-6), 0)), float32(1e-6),
+		float32(math.Nextafter32(float32(1e-6), float32(math.Inf(1)))),
+		float32(math.Nextafter32(float32(1e21), 0)), float32(1e21),
+		float32(math.Nextafter32(float32(1e21), float32(math.Inf(1)))),
+		float32(-1e-6), float32(-1e21),
+		1e-7, 1e-8, 1e-9, 1e-10, 1e-45,
+		1e20, 1e22, 1e38,
+		math.MaxFloat32, -math.MaxFloat32,
+		float32(math.SmallestNonzeroFloat32),
+		123456.789, 1e6, 1e7, 1e-5, 0.000001234,
+	}
+	f64 := []float64{
+		0, math.Copysign(0, -1), 1, -1, 1.5,
+		math.Nextafter(1e-6, 0), 1e-6, math.Nextafter(1e-6, math.Inf(1)),
+		math.Nextafter(1e21, 0), 1e21, math.Nextafter(1e21, math.Inf(1)),
+		-1e-6, -1e21,
+		1e-7, 1e-8, 1e-9, 1e-10, 1e-100, 1e-300, 5e-324,
+		1e20, 1e22, 1e100, 1e300,
+		math.MaxFloat64, -math.MaxFloat64, math.SmallestNonzeroFloat64,
+		123456.789, 1e6, 1e7, 1e-5, 0.000001234, 9007199254740992, 9007199254740993,
+	}
+
+	check := func(t *testing.T, arr arrow.Array, expected []any) {
+		t.Helper()
+		got, err := arr.MarshalJSON()
+		assert.NoError(t, err)
+		want, err := stdjson.Marshal(expected)
+		assert.NoError(t, err)
+		assert.Equal(t, string(want), string(got))
+	}
+
+	// Insert nulls at several positions, including the start and end.
+	withNulls32 := make([]any, 0, len(f32)+4)
+	withNulls32 = append(withNulls32, nil, float32(f32[0]))
+	build32 := array.NewFloat32Builder(pool)
+	defer build32.Release()
+	build32.AppendNull()
+	build32.Append(f32[0])
+	for i, v := range f32[1:] {
+		if i%5 == 0 {
+			withNulls32 = append(withNulls32, nil)
+			build32.AppendNull()
+		}
+		withNulls32 = append(withNulls32, v)
+		build32.Append(v)
+	}
+	withNulls32 = append(withNulls32, nil)
+	build32.AppendNull()
+	arr32 := build32.NewArray()
+	defer arr32.Release()
+	check(t, arr32, withNulls32)
+	for _, bounds := range [][2]int{{0, arr32.Len()}, {1, arr32.Len() - 1}, {2, 7}} {
+		sub := array.NewSlice(arr32, int64(bounds[0]), int64(bounds[1]))
+		check(t, sub, withNulls32[bounds[0]:bounds[1]])
+		sub.Release()
+	}
+
+	withNulls64 := make([]any, 0, len(f64)+4)
+	withNulls64 = append(withNulls64, nil, f64[0])
+	build64 := array.NewFloat64Builder(pool)
+	defer build64.Release()
+	build64.AppendNull()
+	build64.Append(f64[0])
+	for i, v := range f64[1:] {
+		if i%5 == 0 {
+			withNulls64 = append(withNulls64, nil)
+			build64.AppendNull()
+		}
+		withNulls64 = append(withNulls64, v)
+		build64.Append(v)
+	}
+	withNulls64 = append(withNulls64, nil)
+	build64.AppendNull()
+	arr64 := build64.NewArray()
+	defer arr64.Release()
+	check(t, arr64, withNulls64)
+	for _, bounds := range [][2]int{{0, arr64.Len()}, {1, arr64.Len() - 1}, {3, 11}} {
+		sub := array.NewSlice(arr64, int64(bounds[0]), int64(bounds[1]))
+		check(t, sub, withNulls64[bounds[0]:bounds[1]])
+		sub.Release()
+	}
+}
+
+func TestNumericMarshalJSONFloatSpecialValues(t *testing.T) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(t, 0)
+
+	b32 := array.NewFloat32Builder(pool)
+	defer b32.Release()
+	vals32 := []any{nil, "NaN", "+Inf", "-Inf", float32(math.Copysign(0, -1)), "NaN"}
+	b32.AppendNull()
+	b32.Append(float32(math.NaN()))
+	b32.Append(float32(math.Inf(1)))
+	b32.Append(float32(math.Inf(-1)))
+	b32.Append(float32(math.Copysign(0, -1)))
+	b32.Append(float32(math.NaN()))
+	arr32 := b32.NewArray()
+	defer arr32.Release()
+	got, err := arr32.MarshalJSON()
+	assert.NoError(t, err)
+	want, err := stdjson.Marshal(vals32)
+	assert.NoError(t, err)
+	assert.Equal(t, string(want), string(got))
+
+	b64 := array.NewFloat64Builder(pool)
+	defer b64.Release()
+	vals64 := []any{nil, "NaN", "+Inf", "-Inf", math.Copysign(0, -1), "NaN"}
+	b64.AppendNull()
+	b64.Append(math.NaN())
+	b64.Append(math.Inf(1))
+	b64.Append(math.Inf(-1))
+	b64.Append(math.Copysign(0, -1))
+	b64.Append(math.NaN())
+	arr64 := b64.NewArray()
+	defer arr64.Release()
+	got, err = arr64.MarshalJSON()
+	assert.NoError(t, err)
+	want, err = stdjson.Marshal(vals64)
+	assert.NoError(t, err)
+	assert.Equal(t, string(want), string(got))
+}
+
+func BenchmarkNumericMarshalJSONFloat32(b *testing.B) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(b, 0)
+	builder := array.NewFloat32Builder(pool)
+	defer builder.Release()
+	for i := 0; i < 65536; i++ {
+		if i%17 == 0 {
+			builder.AppendNull()
+			continue
+		}
+		builder.Append(float32(i) * 0.125)
+	}
+	arr := builder.NewArray()
+	defer arr.Release()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := arr.MarshalJSON(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkNumericMarshalJSONFloat64(b *testing.B) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(b, 0)
+	builder := array.NewFloat64Builder(pool)
+	defer builder.Release()
+	for i := 0; i < 65536; i++ {
+		if i%17 == 0 {
+			builder.AppendNull()
+			continue
+		}
+		builder.Append(float64(i) * 0.125)
+	}
+	arr := builder.NewArray()
+	defer arr.Release()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := arr.MarshalJSON(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

@@ -196,6 +196,48 @@ func TestDecimalScalarStringCastUsesExactScaling(t *testing.T) {
 	assert.Equal(t, "...", past256.String(), "decimal256 String at scale 77")
 }
 
+func TestNumericScalarCastToDecimal(t *testing.T) {
+	uint64MaxType := &arrow.Decimal256Type{Precision: 22, Scale: 2}
+	uint64Max, err := scalar.ParseScalar(uint64MaxType, "18446744073709551615")
+	require.NoError(t, err)
+
+	casts := []struct {
+		in   scalar.Scalar
+		to   arrow.DataType
+		want scalar.Scalar
+	}{
+		{scalar.NewInt64Scalar(5), &arrow.Decimal128Type{Precision: 21, Scale: 2},
+			scalar.NewDecimal128Scalar(decimal128.FromI64(500), &arrow.Decimal128Type{Precision: 21, Scale: 2})},
+		{scalar.NewInt8Scalar(-7), &arrow.Decimal128Type{Precision: 5, Scale: 2},
+			scalar.NewDecimal128Scalar(decimal128.FromI64(-700), &arrow.Decimal128Type{Precision: 5, Scale: 2})},
+		{scalar.NewInt64Scalar(5), &arrow.Decimal128Type{Precision: 19, Scale: 0},
+			scalar.NewDecimal128Scalar(decimal128.FromI64(5), &arrow.Decimal128Type{Precision: 19, Scale: 0})},
+		{scalar.NewInt64Scalar(5), &arrow.Decimal256Type{Precision: 21, Scale: 2},
+			scalar.NewDecimal256Scalar(decimal256.FromI64(500), &arrow.Decimal256Type{Precision: 21, Scale: 2})},
+		{scalar.NewUint64Scalar(math.MaxUint64), uint64MaxType, uint64Max},
+	}
+	for _, tc := range casts {
+		got, err := tc.in.CastTo(tc.to)
+		require.NoError(t, err, "%s cast to %s", tc.in.DataType(), tc.to)
+		assertScalarsEqual(t, tc.want, got)
+	}
+
+	// The check is on the types, so these fail even though the values would fit.
+	for _, tc := range []struct {
+		in scalar.Scalar
+		to arrow.DataType
+	}{
+		{scalar.NewInt64Scalar(5), &arrow.Decimal128Type{Precision: 10, Scale: 2}},
+		{scalar.NewInt64Scalar(5), &arrow.Decimal256Type{Precision: 10, Scale: 2}},
+		{scalar.NewInt8Scalar(-7), &arrow.Decimal128Type{Precision: 4, Scale: 2}},
+		{scalar.NewInt64Scalar(500), &arrow.Decimal128Type{Precision: 10, Scale: -2}},
+		{scalar.NewInt64Scalar(500), &arrow.Decimal256Type{Precision: 10, Scale: -2}},
+	} {
+		_, err := tc.in.CastTo(tc.to)
+		assert.ErrorIs(t, err, arrow.ErrInvalid, "%s cast to %s", tc.in.DataType(), tc.to)
+	}
+}
+
 func TestDecimal32And64Scalars(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)
@@ -1958,6 +2000,31 @@ func TestMakeArrayFromScalar(t *testing.T) {
 	}
 }
 
+func TestMakeArrayFromScalarStoresOneRunEnd(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	const length = 4096
+	for _, endType := range []arrow.DataType{arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64} {
+		t.Run(endType.Name(), func(t *testing.T) {
+			dt := arrow.RunEndEncodedOf(endType, arrow.PrimitiveTypes.Int64)
+			sc := scalar.NewRunEndEncodedScalar(scalar.NewInt64Scalar(42), dt)
+			defer sc.Release()
+
+			arr, err := scalar.MakeArrayFromScalar(sc, length, mem)
+			require.NoError(t, err)
+			defer arr.Release()
+			require.NoError(t, array.ValidateFull(arr))
+
+			ends := arr.(*array.RunEndEncoded).RunEndsArr()
+			assert.Equal(t, length, arr.Len())
+			require.Equal(t, 1, ends.Len())
+			assert.Equal(t, strconv.Itoa(length), ends.ValueStr(0))
+			assert.Equal(t, endType.(arrow.FixedWidthDataType).Bytes(), ends.Data().Buffers()[1].Len())
+		})
+	}
+}
+
 func TestMakeArrayFromScalarUsesCorrectBinaryOffsetWidth(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)
@@ -3518,6 +3585,42 @@ func TestGetScalarIndexOutOfRange(t *testing.T) {
 	assert.ErrorIs(t, err, arrow.ErrIndex)
 	_, err = scalar.GetScalar(arr, 2)
 	assert.ErrorIs(t, err, arrow.ErrIndex)
+}
+
+func TestGetScalarPreservesListType(t *testing.T) {
+	field := arrow.Field{
+		Name:     "score",
+		Type:     arrow.PrimitiveTypes.Int32,
+		Metadata: arrow.MetadataFrom(map[string]string{"unit": "points"}),
+	}
+	m := arrow.MapOfFields(arrow.Field{Type: arrow.BinaryTypes.String}, field)
+	m.KeysSorted = true
+
+	for _, tt := range []struct {
+		dt     arrow.DataType
+		values string
+	}{
+		{arrow.ListOfField(field), `[null, [], [1, 2]]`},
+		{arrow.LargeListOfField(field), `[null, [], [1, 2]]`},
+		{m, `[null, [], [{"key": "a", "value": 1}, {"key": "b", "value": 2}]]`},
+	} {
+		t.Run(tt.dt.Name(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			arr, _, err := array.FromJSON(mem, tt.dt, strings.NewReader(tt.values))
+			require.NoError(t, err)
+			defer arr.Release()
+
+			for i := 0; i < arr.Len(); i++ {
+				got, err := scalar.GetScalar(arr, i)
+				require.NoError(t, err)
+				defer releaseScalar(got)
+				assert.Equal(t, arr.DataType(), got.DataType())
+				assert.NoError(t, got.ValidateFull())
+			}
+		})
+	}
 }
 
 func TestGetScalarSlicedListLike(t *testing.T) {

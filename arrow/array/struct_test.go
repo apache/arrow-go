@@ -17,8 +17,10 @@
 package array_test
 
 import (
+	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -27,6 +29,38 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func ExampleNewStructArray() {
+	idBuilder := array.NewInt32Builder(memory.DefaultAllocator)
+	idBuilder.AppendValues([]int32{1, 2}, nil)
+	ids := idBuilder.NewInt32Array()
+	idBuilder.Release()
+
+	nameBuilder := array.NewStringBuilder(memory.DefaultAllocator)
+	nameBuilder.Append("Ada")
+	nameBuilder.AppendNull()
+	names := nameBuilder.NewStringArray()
+	nameBuilder.Release()
+
+	// NewStructArray retains the data of the equal-length columns, so we
+	// can release our references without copying the values.
+	people, err := array.NewStructArray([]arrow.Array{ids, names}, []string{"id", "name"})
+	ids.Release()
+	names.Release()
+	if err != nil {
+		panic(err)
+	}
+	defer people.Release()
+
+	fmt.Println(people.Field(0))
+	fmt.Println(people.Field(1))
+	fmt.Println(people.IsValid(1)) // Only the name is null.
+
+	// Output:
+	// [1 2]
+	// ["Ada" (null)]
+	// true
+}
 
 func TestStructArray(t *testing.T) {
 	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
@@ -501,6 +535,48 @@ func TestStructArrayNullBitmap(t *testing.T) {
 	got := arr.String()
 	if got != want {
 		t.Fatalf("invalid string representation:\ngot = %q\nwant= %q", got, want)
+	}
+}
+
+func TestStructEqualIgnoresChildrenOfNullRows(t *testing.T) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(t, 0)
+
+	makeStruct := func(dt arrow.DataType, values string, bitmap byte, offset int) *array.Struct {
+		t.Helper()
+		child, _, err := array.FromJSON(pool, dt, strings.NewReader(values))
+		require.NoError(t, err)
+		defer child.Release()
+
+		arr, err := array.NewStructArrayWithNulls([]arrow.Array{child}, []string{"v"},
+			memory.NewBufferBytes([]byte{bitmap}), 1, offset)
+		require.NoError(t, err)
+		return arr
+	}
+
+	floats := arrow.PrimitiveTypes.Float64
+	lists := arrow.ListOf(arrow.PrimitiveTypes.Int32)
+	for _, tc := range []struct {
+		dt          arrow.DataType
+		left, right string
+		equal       bool
+	}{
+		{floats, `[0, 1, 2, 3]`, `[1, 99, 3]`, true},
+		{floats, `[0, 1, 2, 3]`, `[1, null, 3]`, true},
+		{floats, `[0, 1, 2, 3]`, `[null, 2, 3]`, false},
+		{floats, `[0, 1, 2, 3]`, `[1, 2, 3.000001]`, false},
+		{lists, `[[], [1], [2], [3]]`, `[[1], [], [3]]`, true},
+		{lists, `[[], [1], [2], [3]]`, `[[1], [], [4]]`, false},
+		{lists, `[[], [1], null, [3]]`, `[[1], null, [3]]`, true},
+		{lists, `[[], [1], null, [3]]`, `[[1], null, [4]]`, false},
+	} {
+		// The middle row is null on both sides, at different physical offsets.
+		left := makeStruct(tc.dt, tc.left, 0b1010, 1)
+		right := makeStruct(tc.dt, tc.right, 0b101, 0)
+		assert.Equal(t, tc.equal, array.Equal(left, right), tc.right)
+		assert.Equal(t, tc.equal, array.Equal(right, left), tc.right)
+		left.Release()
+		right.Release()
 	}
 }
 

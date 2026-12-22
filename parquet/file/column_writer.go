@@ -31,11 +31,10 @@ import (
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/debug"
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
+	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 )
-
-//go:generate go run ../../arrow/_tools/tmpl/main.go -i -data=../internal/encoding/physical_types.tmpldata column_writer_types.gen.go.tmpl
 
 // ColumnChunkWriter is the base interface for all columnwriters. To directly write
 // data to the column, you need to assert it to the correctly typed ColumnChunkWriter
@@ -119,6 +118,7 @@ type columnWriter struct {
 
 	pageStatistics  metadata.TypedStatistics
 	chunkStatistics metadata.TypedStatistics
+	dictStatsSeen   []uint64
 
 	// geoStatistics holds the bounding box stats for GEOMETRY
 	// columns, and is nil for all other columns. Since Geospatial
@@ -184,7 +184,7 @@ type columnWriter struct {
 	currentEncoder encoding.TypedEncoder
 }
 
-func newColumnWriterBase(metaData *metadata.ColumnChunkMetaDataBuilder, pager PageWriter, useDict bool, enc parquet.Encoding, props *parquet.WriterProperties) columnWriter {
+func newColumnWriterBase(metaData *metadata.ColumnChunkMetaDataBuilder, pager PageWriter, useDict bool, enc parquet.Encoding, props *parquet.WriterProperties, traits encoding.EncoderTraits) columnWriter {
 	ret := columnWriter{
 		metaData:        metaData,
 		descr:           metaData.Descr(),
@@ -223,6 +223,16 @@ func newColumnWriterBase(metaData *metadata.ColumnChunkMetaDataBuilder, pager Pa
 	ret.reset()
 
 	ret.initBloomFilter()
+	ret.currentEncoder = traits.Encoder(format.Encoding(enc), useDict, ret.descr, ret.mem)
+	if alp, ok := ret.currentEncoder.(encoding.ALPEncoder); ok {
+		// The writer properties have already validated the size.
+		if err := alp.SetVectorSize(props.ALPVectorSizeFor(ret.descr.Path())); err != nil {
+			panic(err)
+		}
+	}
+	if useDict && ret.bloomFilter != nil {
+		ret.currentEncoder.(encoding.DictEncoder).EnableDictionaryReferenceTracking()
+	}
 	return ret
 }
 
@@ -375,6 +385,13 @@ func (w *columnWriter) commitWrite(numLevels, numValues int64) {
 	w.numDataValues += numValues
 }
 
+// Page and dictionary limits are checked only after a batch is encoded.
+// Allow at least 4 MiB so the first dictionary cost check can see repeated
+// large values, while keeping the existing 1 GiB safeguard for int32 page sizes.
+func (w *columnWriter) binaryBatchByteLimit() int64 {
+	return min(1<<30, max(4<<20, w.props.DataPageSize()))
+}
+
 func (w *columnWriter) checkPageSizeLimit() error {
 	// While dictionary encoding is active we size pages by raw input bytes
 	// instead of the RLE-indices' encoded size. Mirrors parquet-mr's
@@ -462,24 +479,27 @@ func (w *columnWriter) flushCurrentPage() error {
 }
 
 func (w *columnWriter) buildDataPageV1(defLevelsRLESize, repLevelsRLESize, uncompressed int32, values []byte) error {
-	w.uncompressedData.Reset()
-	w.uncompressedData.Grow(int(uncompressed))
-	w.concatBuffers(defLevelsRLESize, repLevelsRLESize, values, &w.uncompressedData)
+	// values is kept alive by flushCurrentPage's defer values.Release() until
+	// after WriteDataPage returns (buffered pages copy before returning).
+	uncompressedBytes := values
+	if defLevelsRLESize != 0 || repLevelsRLESize != 0 {
+		w.uncompressedData.Reset()
+		w.uncompressedData.Grow(int(uncompressed))
+		w.concatBuffers(defLevelsRLESize, repLevelsRLESize, values, &w.uncompressedData)
+		uncompressedBytes = w.uncompressedData.Bytes()
+	}
 
-	pageStats, err := w.getPageStatistics()
+	pageStats, err := w.finalizePageStatistics()
 	if err != nil {
 		return err
 	}
-	pageStats.ApplyStatSizeLimits(int(w.props.MaxStatsSizeFor(w.descr.Path())))
-	pageStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
-	w.resetPageStatistics()
 
 	var data []byte
 	if w.pager.HasCompressor() {
 		w.compressedTemp.Reset()
-		data = w.pager.Compress(w.compressedTemp, w.uncompressedData.Bytes())
+		data = w.pager.Compress(w.compressedTemp, uncompressedBytes)
 	} else {
-		data = w.uncompressedData.Bytes()
+		data = uncompressedBytes
 	}
 
 	firstRowIndex := int64(w.rowsWritten)
@@ -523,27 +543,34 @@ func (w *columnWriter) buildDataPageV2(defLevelsRLESize, repLevelsRLESize, uncom
 
 	// concatenate uncompressed levels and the possibly compressed values
 	bufferedPage := w.hasDict && !w.fallbackToNonDict
-	combinedSize := int(int64(defLevelsRLESize) + int64(repLevelsRLESize) + int64(len(data)))
 	var combined []byte
-	if bufferedPage {
-		var owned bytes.Buffer
-		owned.Grow(combinedSize)
-		w.concatBuffers(defLevelsRLESize, repLevelsRLESize, data, &owned)
-		combined = owned.Bytes()
+	if defLevelsRLESize == 0 && repLevelsRLESize == 0 {
+		if bufferedPage {
+			combined = bytes.Clone(data)
+		} else {
+			// values is kept alive by flushCurrentPage's defer values.Release()
+			// until after WriteDataPage returns.
+			combined = data
+		}
 	} else {
-		w.uncompressedData.Reset()
-		w.uncompressedData.Grow(combinedSize)
-		w.concatBuffers(defLevelsRLESize, repLevelsRLESize, data, &w.uncompressedData)
-		combined = w.uncompressedData.Bytes()
+		combinedSize := int(int64(defLevelsRLESize) + int64(repLevelsRLESize) + int64(len(data)))
+		if bufferedPage {
+			var owned bytes.Buffer
+			owned.Grow(combinedSize)
+			w.concatBuffers(defLevelsRLESize, repLevelsRLESize, data, &owned)
+			combined = owned.Bytes()
+		} else {
+			w.uncompressedData.Reset()
+			w.uncompressedData.Grow(combinedSize)
+			w.concatBuffers(defLevelsRLESize, repLevelsRLESize, data, &w.uncompressedData)
+			combined = w.uncompressedData.Bytes()
+		}
 	}
 
-	pageStats, err := w.getPageStatistics()
+	pageStats, err := w.finalizePageStatistics()
 	if err != nil {
 		return err
 	}
-	pageStats.ApplyStatSizeLimits(int(w.props.MaxStatsSizeFor(w.descr.Path())))
-	pageStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
-	w.resetPageStatistics()
 
 	numValues := int32(w.numBufferedValues)
 	numRows := int32(w.numBufferedRows)
@@ -799,6 +826,40 @@ func (w *columnWriter) maybeCalculateValidityBits(defLevels []int16, batchSize i
 	return
 }
 
+func (w *columnWriter) hasColumnIndex() bool {
+	if p, ok := w.pager.(pageIndexState); ok {
+		return p.hasColumnIndexBuilder()
+	}
+	return w.props.PageIndexEnabledFor(w.descr.Path())
+}
+
+func clampInt64ToInt(n int64) int {
+	if n <= 0 {
+		return 0
+	}
+	if n > int64(math.MaxInt) {
+		return math.MaxInt
+	}
+	return int(n)
+}
+
+func (w *columnWriter) finalizePageStatistics() (metadata.EncodedStatistics, error) {
+	pageStats, err := w.getPageStatistics()
+	if err != nil {
+		return pageStats, err
+	}
+	path := w.descr.Path()
+	truncateLen := w.props.StatsTruncateLengthFor(path)
+	if w.hasColumnIndex() {
+		truncateLen = w.props.ColumnIndexTruncateLengthFor(path)
+	}
+	pageStats.Truncate(w.descr, clampInt64ToInt(truncateLen))
+	pageStats.ApplyStatSizeLimits(clampInt64ToInt(w.props.MaxStatsSizeFor(path)))
+	pageStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
+	w.resetPageStatistics()
+	return pageStats, nil
+}
+
 func (w *columnWriter) getPageStatistics() (enc metadata.EncodedStatistics, err error) {
 	if w.pageStatistics != nil {
 		enc, err = w.pageStatistics.Encode()
@@ -817,6 +878,7 @@ func (w *columnWriter) resetPageStatistics() {
 	if w.chunkStatistics != nil {
 		w.chunkStatistics.Merge(w.pageStatistics)
 		w.pageStatistics.Reset()
+		clear(w.dictStatsSeen)
 	}
 }
 
@@ -878,7 +940,9 @@ func (w *columnWriter) Close() (err error) {
 				Max:      chunkStats.Max,
 			})
 		}
-		chunkStats.ApplyStatSizeLimits(int(w.props.MaxStatsSizeFor(w.descr.Path())))
+		path := w.descr.Path()
+		chunkStats.Truncate(w.descr, clampInt64ToInt(w.props.StatsTruncateLengthFor(path)))
+		chunkStats.ApplyStatSizeLimits(clampInt64ToInt(w.props.MaxStatsSizeFor(path)))
 		chunkStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
 
 		if w.rowsWritten > 0 && chunkStats.IsSet() {
@@ -920,6 +984,7 @@ func (w *columnWriter) release() {
 		p.Release()
 	}
 	w.pages = nil
+	w.dictStatsSeen = nil
 	if p, ok := w.pager.(interface{ release() }); ok {
 		p.release()
 	}

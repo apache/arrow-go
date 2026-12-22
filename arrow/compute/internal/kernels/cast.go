@@ -48,24 +48,11 @@ type CastState = CastOptions
 func ZeroCopyCastExec(_ *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
 	out.Release()
 	dt := out.Type
+	// The shallow copy also shares the backing array of ExtraBuffers.
+	// Treat the borrowed buffer spans as read-only.
 	*out = batch.Values[0].Array
 	out.Type = dt
 	return nil
-}
-
-func recursiveSetSelfAlloc(arr *exec.ArraySpan) {
-	for i := range arr.Buffers {
-		if len(arr.Buffers[i].Buf) > 0 {
-			arr.Buffers[i].SelfAlloc = true
-			if arr.Buffers[i].Owner != nil {
-				arr.Buffers[i].Owner.Retain()
-			}
-		}
-	}
-
-	for i := range arr.Children {
-		recursiveSetSelfAlloc(&arr.Children[i])
-	}
 }
 
 // CastFromNull is a simple kernel for constructing an array of null values
@@ -75,8 +62,7 @@ func CastFromNull(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResul
 	arr := array.MakeArrayOfNull(exec.GetAllocator(ctx.Ctx), out.Type, int(batch.Len))
 	defer arr.Release()
 
-	out.SetMembers(arr.Data())
-	recursiveSetSelfAlloc(out)
+	out.TakeOwnership(arr.Data())
 	return nil
 }
 

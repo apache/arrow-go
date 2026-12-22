@@ -26,8 +26,8 @@ import (
 )
 
 // MatchSubstringOptions controls the substring matching functions such as
-// starts_with and ends_with, which match Pattern literally, not as a regular
-// expression. With IgnoreCase, string and string_view input match Unicode
+// starts_with, ends_with and match_substring, which match Pattern literally.
+// With IgnoreCase, string and string_view input match Unicode
 // simple case folds and require a valid UTF-8 pattern, while binary and
 // binary_view input match ASCII case folds only. String case folding uses
 // the tables of the Go toolchain's unicode package, so results can differ
@@ -56,25 +56,24 @@ var endsWithDoc = FunctionDoc{
 	OptionsRequired: true,
 }
 
+var matchSubstringDoc = FunctionDoc{
+	Summary: "Check if strings contain a literal pattern",
+	Description: "For each string in \"strings\", emit true iff it contains a\n" +
+		"given pattern. The pattern must be given in MatchSubstringOptions.\n" +
+		"An empty pattern matches every non-null input. Null inputs emit null.\n" +
+		"Dictionary inputs are decoded to their value type, and extension\n" +
+		"inputs use their storage type.",
+	ArgNames:        []string{"strings"},
+	OptionsType:     "MatchSubstringOptions",
+	OptionsRequired: true,
+}
+
 // unaryStringFunc is a scalar function over a single string-like argument.
-// View inputs that carry more than one data buffer are coalesced before
-// execution, so kernel implementations can read out-of-line values from
-// Buffers[2].
 type unaryStringFunc struct {
 	ScalarFunction
 }
 
 func (fn *unaryStringFunc) Execute(ctx context.Context, opts FunctionOptions, args ...Datum) (Datum, error) {
-	if len(args) == 1 {
-		coalesced, err := coalesceMultiBufferViewDatum(ctx, args[0])
-		if err != nil {
-			return nil, err
-		}
-		if coalesced != nil {
-			defer coalesced.Release()
-			args = []Datum{coalesced}
-		}
-	}
 	return execInternal(ctx, fn, opts, -1, args...)
 }
 
@@ -85,6 +84,12 @@ func (fn *unaryStringFunc) DispatchBest(vals ...arrow.DataType) (exec.Kernel, er
 }
 
 var (
+	binaryLengthDoc = FunctionDoc{
+		Summary: "Compute string lengths in bytes",
+		Description: "For each binary or string value, emit its length in bytes.\n" +
+			"Fixed-size binary values emit their byte width. Null values emit null.",
+		ArgNames: []string{"strings"},
+	}
 	utf8LengthDoc = FunctionDoc{
 		Summary:     "Compute UTF8 string lengths",
 		Description: "For each string in \"strings\", emit its length in UTF8 characters.\nNull values emit null.",
@@ -108,15 +113,19 @@ func RegisterScalarString(reg FunctionRegistry) {
 		fn      *unaryStringFunc
 		kernels []exec.ScalarKernel
 	}{
-		{&unaryStringFunc{*NewScalarFunction("starts_with", Unary(), startsWithDoc)},
-			kernels.GetMatchSubstringKernels(false)},
-		{&unaryStringFunc{*NewScalarFunction("ends_with", Unary(), endsWithDoc)},
-			kernels.GetMatchSubstringKernels(true)},
-		{&unaryStringFunc{*NewScalarFunction("utf8_length", Unary(), utf8LengthDoc)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("starts_with", Unary(), startsWithDoc)},
+			kernels.GetMatchSubstringKernels(kernels.MatchPrefix)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("ends_with", Unary(), endsWithDoc)},
+			kernels.GetMatchSubstringKernels(kernels.MatchSuffix)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("match_substring", Unary(), matchSubstringDoc)},
+			kernels.GetMatchSubstringKernels(kernels.MatchContains)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("binary_length", Unary(), binaryLengthDoc)},
+			kernels.GetBinaryLengthKernels()},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("utf8_length", Unary(), utf8LengthDoc)},
 			kernels.GetUtf8LengthKernels()},
-		{&unaryStringFunc{*NewScalarFunction("utf8_upper", Unary(), utf8UpperDoc)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("utf8_upper", Unary(), utf8UpperDoc)},
 			kernels.GetUtf8CaseKernels(unicode.ToUpper)},
-		{&unaryStringFunc{*NewScalarFunction("utf8_lower", Unary(), utf8LowerDoc)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("utf8_lower", Unary(), utf8LowerDoc)},
 			kernels.GetUtf8CaseKernels(unicode.ToLower)},
 	}
 	for _, f := range fns {
@@ -143,6 +152,14 @@ func EndsWith(ctx context.Context, opts MatchSubstringOptions, input Datum) (Dat
 	return CallFunction(ctx, "ends_with", &opts, input)
 }
 
+// MatchSubstring returns, for each value in input, whether it contains
+// opts.Pattern. An empty pattern matches every non-null value. Null values
+// produce null. Dictionary inputs are decoded to their value type, and
+// extension inputs use their storage type.
+func MatchSubstring(ctx context.Context, opts MatchSubstringOptions, input Datum) (Datum, error) {
+	return CallFunction(ctx, "match_substring", &opts, input)
+}
+
 // Utf8Length returns, for each value in input, its length in Unicode code
 // points. Null values produce null. Dictionary inputs are decoded to
 // their value type, and extension inputs use their storage type.
@@ -166,4 +183,13 @@ func Utf8Upper(ctx context.Context, input Datum) (Datum, error) {
 // to their value type, and extension inputs use their storage type.
 func Utf8Lower(ctx context.Context, input Datum) (Datum, error) {
 	return CallFunction(ctx, "utf8_lower", nil, input)
+}
+
+// BinaryLength returns the length in bytes of each regular, large, or view
+// binary or string value in input. Fixed-size binary values return their
+// byte width. Null values produce null. The result is int64 for large binary
+// and string input, and int32 otherwise. Dictionary inputs are decoded to
+// their value type, and extension inputs use their storage type.
+func BinaryLength(ctx context.Context, input Datum) (Datum, error) {
+	return CallFunction(ctx, "binary_length", nil, input)
 }

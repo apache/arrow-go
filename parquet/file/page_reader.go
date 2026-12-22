@@ -31,11 +31,13 @@ import (
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/compress"
+	internalcompress "github.com/apache/arrow-go/v18/parquet/internal/compress"
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding/streaming"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/thrift"
+	"github.com/apache/arrow-go/v18/parquet/internal/zstdscope"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 )
 
@@ -44,7 +46,8 @@ import (
 type PageReader interface {
 	// Set the maximum Page header size allowed to be read
 	SetMaxPageHeaderSize(int)
-	// Return the current page, or nil if there are no more
+	// Return the current page, or nil if there are no more. The page and its data
+	// are borrowed until the reader advances, seeks, resets or closes.
 	Page() Page
 	// Fetch the next page, returns false if there are no more pages
 	Next() bool
@@ -76,6 +79,23 @@ type Page interface {
 	// Returns which kind of page this is
 	Type() PageType
 	// Get the raw bytes of this page.
+	//
+	// Callers must not modify the returned slice: when reading from an in-memory
+	// chunk, it may alias the underlying chunk buffer directly, so mutating it
+	// corrupts subsequent SeekToPageWithRow calls and coalesced PreBuffer ranges
+	// shared across columns.
+	//
+	// For data pages, the returned slice is borrowed read-only storage whose
+	// lifetime ends on the next PageReader.Next, Reset, or Close call.
+	// Dictionary pages remain valid until Reset, Close, or another dictionary
+	// page is read.
+	//
+	// Because uncompressed pages from in-memory chunks borrow directly from the
+	// chunk buffer, retaining a slice derived from Data() (such as a
+	// parquet.ByteArray from ByteArrayColumnChunkReader.ReadBatch or a
+	// DictionaryPage.Data() slice) pins the entire in-memory column chunk (or,
+	// with PreBuffer, the entire coalesced range spanning multiple columns)
+	// rather than only a scratch page.
 	//
 	// Note: with PageStreamingEnabled, a streaming data page's Data holds only the
 	// rep/def level region, not the whole page; decode values through a column or
@@ -367,7 +387,11 @@ func (d *DataPageV2) RepetitionLevelByteLen() int32 { return d.repLvlByteLen }
 // IsCompressed returns true if the data of this page is compressed
 func (d *DataPageV2) IsCompressed() bool { return d.compressed }
 
-// DictionaryPage represents the a page of data that uses dictionary encoding
+// DictionaryPage represents a page of data that uses dictionary encoding.
+//
+// Its Data() slice is read-only and may alias the underlying in-memory column
+// chunk (or coalesced PreBuffer range); callers must not modify it and should
+// copy bytes before retaining them past the lifetime of the chunk.
 type DictionaryPage struct {
 	page
 
@@ -410,13 +434,19 @@ func (d *DictionaryPage) IsSorted() bool { return d.sorted }
 
 type cachedDictPage struct {
 	valid    bool
+	data     []byte
 	nvals    int32
 	encoding format.Encoding
 	sorted   bool
 }
 
+type nextBytesReader interface {
+	NextBytes(n int) ([]byte, error)
+}
+
 type serializedPageReader struct {
 	r             parquet.BufferedReader
+	ownsStream    bool
 	chunk         *metadata.ColumnChunkMetaData
 	colIdx        int
 	pgIndexReader *metadata.RowGroupPageIndexReader
@@ -425,6 +455,7 @@ type serializedPageReader struct {
 	rowsSeen int64
 	mem      memory.Allocator
 	codec    compress.Codec
+	zstd     *zstdscope.Scope
 
 	// Streaming (PageStreamingEnabled) inputs from schema/properties.
 	columnCanStream bool
@@ -452,6 +483,7 @@ type serializedPageReader struct {
 	dataPageBuffer   *memory.Buffer
 	dictPageBuffer   *memory.Buffer
 	cachedDict       cachedDictPage
+	poolScratch      bool
 	err              error
 	closed           bool
 
@@ -463,6 +495,94 @@ type serializedPageReader struct {
 
 var errPageReaderClosed = errors.New("parquet: page reader is closed")
 
+const (
+	minPooledScratchShift = 12 // 4 KiB
+	maxPooledScratchShift = 20 // 1 MiB
+	minPooledScratchSize  = 1 << minPooledScratchShift
+	maxPooledScratchSize  = 1 << maxPooledScratchShift
+	numScratchBuckets     = maxPooledScratchShift - minPooledScratchShift + 1
+)
+
+var (
+	pageScratchPools   [numScratchBuckets]sync.Pool
+	scratchGoAllocator = memory.NewGoAllocator()
+)
+
+func isGoAllocator(mem memory.Allocator) bool {
+	_, ok := mem.(*memory.GoAllocator)
+	return ok
+}
+
+func scratchBucket(size int) (idx, bucketCap int, ok bool) {
+	if size <= 0 || size > maxPooledScratchSize {
+		return 0, 0, false
+	}
+	if size <= minPooledScratchSize {
+		return 0, minPooledScratchSize, true
+	}
+	shift := bits.Len(uint(size - 1))
+	return shift - minPooledScratchShift, 1 << shift, true
+}
+
+func getPooledScratch(size int) *memory.Buffer {
+	idx, bucketCap, ok := scratchBucket(size)
+	if !ok {
+		return nil
+	}
+	if v := pageScratchPools[idx].Get(); v != nil {
+		return v.(*memory.Buffer)
+	}
+	buf := memory.NewResizableBuffer(scratchGoAllocator)
+	buf.Reserve(bucketCap)
+	return buf
+}
+
+func putPooledScratch(buf *memory.Buffer) {
+	if buf == nil {
+		return
+	}
+	if idx, bucketCap, ok := scratchBucket(buf.Cap()); ok && buf.Cap() == bucketCap {
+		buf.ResizeNoShrink(0)
+		pageScratchPools[idx].Put(buf)
+		return
+	}
+	buf.Release()
+}
+
+func (p *serializedPageReader) releaseScratchSlot(slot **memory.Buffer) {
+	buf := *slot
+	if buf == nil {
+		return
+	}
+	*slot = nil
+	if p.poolScratch {
+		putPooledScratch(buf)
+		return
+	}
+	buf.Release()
+}
+
+func (p *serializedPageReader) releaseScratch() {
+	p.releaseScratchSlot(&p.dictPageBuffer)
+	p.releaseScratchSlot(&p.decompressBuffer)
+	p.releaseScratchSlot(&p.dataPageBuffer)
+}
+
+func releaseBufferedReader(r parquet.BufferedReader) {
+	if rel, ok := r.(interface{ Release() }); ok {
+		rel.Release()
+	}
+}
+
+func (p *serializedPageReader) releaseStream() {
+	if !p.ownsStream || p.r == nil {
+		return
+	}
+	p.ownsStream = false
+	releaseBufferedReader(p.r)
+	p.r = nil
+}
+
 func (p *serializedPageReader) Close() error {
 	if p.closed {
 		return nil
@@ -473,32 +593,55 @@ func (p *serializedPageReader) Close() error {
 		p.curPage.Release()
 		p.curPage = nil
 	}
-	if p.decompressBuffer != nil {
-		p.decompressBuffer.Release()
-		p.dictPageBuffer.Release()
-		p.dataPageBuffer.Release()
-		p.decompressBuffer, p.dictPageBuffer, p.dataPageBuffer = nil, nil, nil
-	}
+	p.releaseStream()
 	p.cachedDict = cachedDictPage{}
+	p.releaseScratch()
 	return nil
 }
 
-// allocBuffers creates the reader's three resizable buffers, on first use or
-// after Close released them.
-func (p *serializedPageReader) allocBuffers() {
-	p.decompressBuffer = memory.NewResizableBuffer(p.mem)
-	p.dataPageBuffer = memory.NewResizableBuffer(p.mem)
-	p.dictPageBuffer = memory.NewResizableBuffer(p.mem)
-	p.decompressBuffer.ResizeNoShrink(defaultPageHeaderSize)
+func (p *serializedPageReader) resizeScratch(slot **memory.Buffer, size int) []byte {
+	if size == 0 {
+		if *slot != nil {
+			(*slot).ResizeNoShrink(0)
+		}
+		return nil
+	}
+	buf := *slot
+	if buf == nil || buf.Cap() < size {
+		if p.poolScratch {
+			p.releaseScratchSlot(slot)
+			buf = getPooledScratch(size)
+		}
+		if buf == nil {
+			buf = memory.NewResizableBuffer(p.mem)
+		}
+		*slot = buf
+	}
+	buf.ResizeNoShrink(size)
+	b := buf.Bytes()
+	return b[:size:size]
+}
+
+func (p *serializedPageReader) readScratchBytes(rd io.Reader, dst **memory.Buffer, n int) ([]byte, error) {
+	if nbr, ok := rd.(nextBytesReader); ok {
+		return nbr.NextBytes(n)
+	}
+	buf := p.resizeScratch(dst, n)
+	if _, err := io.ReadFull(rd, buf); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
+func (p *serializedPageReader) isUncompressedUnencrypted() bool {
+	return p.cryptoCtx.DataDecryptor == nil && internalcompress.IsNoCodec(p.codec)
 }
 
 func (p *serializedPageReader) init(compressType compress.Compression, ctx *CryptoContext) error {
 	if p.mem == nil {
 		p.mem = memory.NewGoAllocator()
 	}
-	p.allocBuffers()
-
-	codec, err := compress.GetCodec(compressType)
+	codec, err := getCodec(compressType, p.zstd)
 	if err != nil {
 		return err
 	}
@@ -545,10 +688,10 @@ func NewPageReader(r parquet.BufferedReader, nrows int64, compressType compress.
 		nrows:                   nrows,
 		mem:                     mem,
 		codec:                   codec,
+		poolScratch:             ctx == nil && isGoAllocator(mem),
 		maxCompressedPageSize:   parquet.DefaultMaxCompressedPageSize,
 		maxUncompressedPageSize: parquet.DefaultMaxUncompressedPageSize,
 	}
-	rdr.allocBuffers()
 	if ctx != nil {
 		rdr.cryptoCtx = *ctx
 		rdr.chunkStartsWithDict = ctx.StartDecryptWithDictionaryPage
@@ -561,27 +704,30 @@ func (p *serializedPageReader) Reset(r parquet.BufferedReader, nrows int64, comp
 	if p.curPage != nil {
 		p.curPage.Release()
 	}
+	p.releaseStream()
 	p.rowsSeen, p.pageOrd, p.nrows = 0, 0, nrows
 	p.curPageHdr, p.curPage, p.err = nil, nil, nil
 	p.cachedDict = cachedDictPage{}
 	p.r = r
+	p.ownsStream = false
 	p.columnCanStream = false
+	p.closed = false
 
-	if p.closed {
-		// Close released the buffers; a reused reader needs them back.
-		p.closed = false
-		p.allocBuffers()
-	}
-
-	p.codec, p.err = compress.GetCodec(compressType)
+	p.codec, p.err = getCodec(compressType, p.zstd)
 	if p.err != nil {
 		return
 	}
 	if ctx != nil {
+		p.releaseScratch()
+		p.poolScratch = false
 		p.cryptoCtx = *ctx
 		p.chunkStartsWithDict = ctx.StartDecryptWithDictionaryPage
 		p.initDecryption()
 	} else {
+		if p.cryptoCtx.DataDecryptor != nil || p.cryptoCtx.MetaDecryptor != nil {
+			// Release decrypted scratch buffers instead of retaining them across Reset.
+			p.releaseScratch()
+		}
 		p.cryptoCtx = CryptoContext{}
 		p.chunkStartsWithDict = false
 		p.dataPageAad = ""
@@ -636,19 +782,35 @@ func (p *serializedPageReader) Page() Page {
 	return p.curPage
 }
 
-func (p *serializedPageReader) decompress(rd io.Reader, lenCompressed int, buf []byte) ([]byte, error) {
-	p.decompressBuffer.ResizeNoShrink(lenCompressed)
+func (p *serializedPageReader) readPageInput(rd io.Reader, n int, allowZeroCopy bool) ([]byte, error) {
+	if allowZeroCopy {
+		return p.readScratchBytes(rd, &p.decompressBuffer, n)
+	}
+	dst := p.resizeScratch(&p.decompressBuffer, n)
+	if _, err := io.ReadFull(rd, dst); err != nil {
+		return nil, err
+	}
+	return dst, nil
+}
 
-	// Read directly into the memory.Buffer's backing slice
-	n, err := io.ReadFull(rd, p.decompressBuffer.Bytes()[:lenCompressed])
+// pageDst returns buf as a codec destination. Codecs bound their output by a
+// non-nil destination but allocate freely for a nil one, so a page that
+// declares no uncompressed bytes must still pass an empty, non-nil slice.
+func pageDst(buf []byte) []byte {
+	if buf == nil {
+		return []byte{}
+	}
+	return buf
+}
+
+func (p *serializedPageReader) decompress(rd io.Reader, lenCompressed int, buf []byte) ([]byte, error) {
+	// Only built-in codecs that leave src unmodified (and AES decryption, which
+	// allocates plaintext) preserve byteReader contents across seeks.
+	allowZeroCopy := p.cryptoCtx.DataDecryptor != nil || internalcompress.PreservesDecodeSrc(p.codec)
+	data, err := p.readPageInput(rd, lenCompressed, allowZeroCopy)
 	if err != nil {
 		return nil, err
 	}
-	if n != lenCompressed {
-		return nil, fmt.Errorf("parquet: expected to read %d compressed bytes, got %d", lenCompressed, n)
-	}
-
-	data := p.decompressBuffer.Bytes()[:lenCompressed]
 	if p.cryptoCtx.DataDecryptor != nil {
 		data, err = p.cryptoCtx.DataDecryptor.Decrypt(data)
 		if err != nil {
@@ -656,34 +818,33 @@ func (p *serializedPageReader) decompress(rd io.Reader, lenCompressed int, buf [
 		}
 	}
 
-	decoded, err := compress.Decode(p.codec, buf, data)
+	decoded, err := compress.Decode(p.codec, pageDst(buf), data)
 	if err != nil {
 		return nil, fmt.Errorf("parquet: could not decompress page: %w", err)
+	}
+	if len(decoded) > 0 && len(decoded) == len(buf) && &decoded[0] != &buf[0] {
+		copy(buf, decoded)
+		decoded = buf
 	}
 	return decoded, nil
 }
 
 func (p *serializedPageReader) readV2Encrypted(rd io.Reader, lenCompressed int, lenUncompressed int, levelsBytelen int, compressed bool, buf []byte) (int, error) {
 	// if encrypted, we need to decrypt before decompressing
-	p.decompressBuffer.ResizeNoShrink(lenCompressed)
-
-	n, err := io.ReadFull(rd, p.decompressBuffer.Bytes()[:lenCompressed])
+	raw, err := p.readPageInput(rd, lenCompressed, true)
 	if err != nil {
-		return n, err
-	}
-	if n != lenCompressed {
-		return n, fmt.Errorf("parquet: expected to read %d compressed bytes, got %d", lenCompressed, n)
+		return 0, err
 	}
 
-	data, err := p.cryptoCtx.DataDecryptor.Decrypt(p.decompressBuffer.Bytes()[:lenCompressed])
+	data, err := p.cryptoCtx.DataDecryptor.Decrypt(raw)
 	if err != nil {
-		return n, fmt.Errorf("decrypting data page: %w", err)
+		return 0, fmt.Errorf("decrypting data page: %w", err)
 	}
 
 	// encrypted + uncompressed -> just copy the decrypted data to output buffer
 	if !compressed {
 		if len(data) != lenUncompressed {
-			return n, fmt.Errorf("parquet: metadata said %d bytes uncompressed data page, got %d bytes", lenUncompressed, len(data))
+			return 0, fmt.Errorf("parquet: metadata said %d bytes uncompressed data page, got %d bytes", lenUncompressed, len(data))
 		}
 
 		copied := copy(buf, data)
@@ -696,7 +857,7 @@ func (p *serializedPageReader) readV2Encrypted(rd io.Reader, lenCompressed int, 
 	// definition + repetition levels are always uncompressed
 	if levelsBytelen > 0 {
 		if len(data) < levelsBytelen {
-			return n, fmt.Errorf("parquet: expected to read %d bytes for levels, got %d", levelsBytelen, len(data))
+			return 0, fmt.Errorf("parquet: expected to read %d bytes for levels, got %d", levelsBytelen, len(data))
 		}
 		copied := copy(buf, data[:levelsBytelen])
 		if copied != levelsBytelen {
@@ -704,29 +865,21 @@ func (p *serializedPageReader) readV2Encrypted(rd io.Reader, lenCompressed int, 
 		}
 		data = data[levelsBytelen:]
 	}
-	decoded, err := compress.Decode(p.codec, buf[levelsBytelen:], data)
+	valDst := buf[levelsBytelen:]
+	decoded, err := compress.Decode(p.codec, pageDst(valDst), data)
 	if err != nil {
-		return n, fmt.Errorf("parquet: could not decompress data page: %w", err)
+		return 0, fmt.Errorf("parquet: could not decompress data page: %w", err)
 	}
 	if len(decoded) != lenUncompressed-levelsBytelen {
 		return levelsBytelen + len(decoded), fmt.Errorf("parquet: metadata said %d bytes uncompressed data page, got %d bytes", lenUncompressed, levelsBytelen+len(decoded))
 	}
+	if len(decoded) > 0 && &decoded[0] != &valDst[0] {
+		copy(valDst, decoded)
+	}
 	return levelsBytelen + len(decoded), nil
 }
 
-func (p *serializedPageReader) readV2Unencrypted(rd io.Reader, lenCompressed int, lenUncompressed int, levelsBytelen int, compressed bool, buf []byte) (int, error) {
-	if !compressed {
-		// uncompressed, just read into the buffer
-		n, err := io.ReadFull(rd, buf)
-		if err != nil {
-			return n, err
-		}
-		if n != lenUncompressed {
-			return n, fmt.Errorf("parquet: expected to read %d uncompressed bytes, got %d", lenUncompressed, n)
-		}
-		return n, nil
-	}
-
+func (p *serializedPageReader) readV2Unencrypted(rd io.Reader, lenCompressed int, lenUncompressed int, levelsBytelen int, buf []byte) (int, error) {
 	decodedLen := 0
 	// definition + repetition levels are always uncompressed
 	if levelsBytelen > 0 {
@@ -739,7 +892,7 @@ func (p *serializedPageReader) readV2Unencrypted(rd io.Reader, lenCompressed int
 			return n, fmt.Errorf("parquet: expected to read %d bytes for levels, got %d", levelsBytelen, n)
 		}
 	}
-	values, err := p.decompress(p.r, lenCompressed-levelsBytelen, buf[levelsBytelen:])
+	values, err := p.decompress(rd, lenCompressed-levelsBytelen, buf[levelsBytelen:])
 	if err != nil {
 		return decodedLen, err
 	}
@@ -775,6 +928,12 @@ func extractStats(dataHeader dataheader) (pageStats metadata.EncodedStatistics) 
 		if stats.IsSetDistinctCount() {
 			pageStats.SetDistinctCount(stats.GetDistinctCount())
 		}
+		if pageStats.HasMin && stats.IsSetIsMinValueExact() {
+			pageStats.SetIsMinValueExact(stats.GetIsMinValueExact())
+		}
+		if pageStats.HasMax && stats.IsSetIsMaxValueExact() {
+			pageStats.SetIsMaxValueExact(stats.GetIsMaxValueExact())
+		}
 	}
 	return
 }
@@ -791,7 +950,7 @@ func (p *serializedPageReader) dictionaryAtDataOffset() bool {
 func (p *serializedPageReader) dictionaryPage() *DictionaryPage {
 	return &DictionaryPage{
 		page: page{
-			buf:      memory.NewBufferBytes(p.dictPageBuffer.Bytes()),
+			buf:      memory.NewBufferBytes(p.cachedDict.data),
 			typ:      format.PageType_DICTIONARY_PAGE,
 			nvals:    p.cachedDict.nvals,
 			encoding: p.cachedDict.encoding,
@@ -807,17 +966,33 @@ func (p *serializedPageReader) decodeDictPage(rd io.Reader, dictHeader *format.D
 
 	// A failure below would leave the cache pointing at the resized buffer.
 	p.cachedDict = cachedDictPage{}
-	p.dictPageBuffer.ResizeNoShrink(lenUncompressed)
-	data, err := p.decompress(rd, lenCompressed, p.dictPageBuffer.Bytes())
-	if err != nil {
-		return err
-	}
-	if len(data) != lenUncompressed {
-		return fmt.Errorf("parquet: metadata said %d bytes uncompressed dictionary page, got %d bytes", lenUncompressed, len(data))
+
+	var (
+		data []byte
+		err  error
+	)
+	if p.isUncompressedUnencrypted() {
+		if lenCompressed != lenUncompressed {
+			return fmt.Errorf("parquet: metadata said %d bytes uncompressed dictionary page, got %d bytes", lenUncompressed, lenCompressed)
+		}
+		data, err = p.readScratchBytes(rd, &p.dictPageBuffer, lenUncompressed)
+		if err != nil {
+			return err
+		}
+	} else {
+		dst := p.resizeScratch(&p.dictPageBuffer, lenUncompressed)
+		data, err = p.decompress(rd, lenCompressed, dst)
+		if err != nil {
+			return err
+		}
+		if len(data) != lenUncompressed {
+			return fmt.Errorf("parquet: metadata said %d bytes uncompressed dictionary page, got %d bytes", lenUncompressed, len(data))
+		}
 	}
 
 	p.cachedDict = cachedDictPage{
 		valid:    true,
+		data:     data,
 		nvals:    dictHeader.GetNumValues(),
 		encoding: dictHeader.GetEncoding(),
 		sorted:   dictHeader.IsSetIsSorted() && dictHeader.GetIsSorted(),
@@ -856,7 +1031,15 @@ func (p *serializedPageReader) GetDictionaryPage() (*DictionaryPage, error) {
 			readBufSize = min(p.r.BufferSize(), defaultPageHeaderSize)
 		}
 		hdr := format.NewPageHeader()
-		rd := utils.NewBufferedReader(io.NewSectionReader(p.r.Outer(), 0, span), readBufSize)
+		sr := io.NewSectionReader(p.r.Outer(), 0, span)
+		var rd parquet.BufferedReader
+		if p.cryptoCtx.DataDecryptor == nil && p.cryptoCtx.MetaDecryptor == nil {
+			br := utils.GetBufferedReader(sr, readBufSize)
+			defer br.Release()
+			rd = br
+		} else {
+			rd = utils.NewBufferedReader(sr, readBufSize)
+		}
 		if err := p.readPageHeader(rd, hdr); err != nil {
 			if probe && errors.Is(err, io.EOF) {
 				return nil, nil
@@ -948,6 +1131,9 @@ func (p *serializedPageReader) readPageHeader(rd parquet.BufferedReader, hdr *fo
 var errSeekRowOutOfRange = errors.New("parquet: cannot seek column reader to row index")
 
 func (p *serializedPageReader) SeekToPageWithRow(rowIdx int64) error {
+	if p.closed {
+		return errPageReaderClosed
+	}
 	if rowIdx < 0 || rowIdx >= p.nrows {
 		return fmt.Errorf("%w %d", errSeekRowOutOfRange, rowIdx)
 	}
@@ -1200,10 +1386,20 @@ func (p *serializedPageReader) Next() bool {
 					return false
 				}
 				dp.setStreamingValues(p.mem, lenUncompressed, levelBuf, valReader, limit, closer)
+			} else if p.isUncompressedUnencrypted() {
+				if lenCompressed != lenUncompressed {
+					p.err = fmt.Errorf("parquet: metadata said %d bytes uncompressed data page, got %d bytes", lenUncompressed, lenCompressed)
+					return false
+				}
+				data, err := p.readScratchBytes(p.r, &p.dataPageBuffer, lenUncompressed)
+				if err != nil {
+					p.err = err
+					return false
+				}
+				dp.buf = memory.NewBufferBytes(data)
 			} else {
-				p.dataPageBuffer.ResizeNoShrink(lenUncompressed)
-				buf := memory.NewBufferBytes(p.dataPageBuffer.Bytes())
-				data, err := p.decompress(p.r, lenCompressed, buf.Bytes())
+				dst := p.resizeScratch(&p.dataPageBuffer, lenUncompressed)
+				data, err := p.decompress(p.r, lenCompressed, dst)
 				if err != nil {
 					p.err = err
 					return false
@@ -1212,7 +1408,7 @@ func (p *serializedPageReader) Next() bool {
 					p.err = fmt.Errorf("parquet: metadata said %d bytes uncompressed data page, got %d bytes", lenUncompressed, len(data))
 					return false
 				}
-				dp.buf = buf
+				dp.buf = memory.NewBufferBytes(data)
 			}
 
 			// A V1 page header only counts leaf values, which for a repeated
@@ -1288,31 +1484,41 @@ func (p *serializedPageReader) Next() bool {
 				}
 				valReader, closer := p.valueStream(limit, compressed)
 				dp.setStreamingValues(p.mem, lenUncompressed, levelBuf, valReader, limit, closer)
-			} else {
-				p.dataPageBuffer.ResizeNoShrink(lenUncompressed)
-				buf := memory.NewBufferBytes(p.dataPageBuffer.Bytes())
-				if p.cryptoCtx.DataDecryptor != nil {
-					got, err := p.readV2Encrypted(p.r, lenCompressed, lenUncompressed, levelsBytelen, compressed, buf.Bytes())
-					if err != nil {
-						p.err = err
-						return false
-					}
-					if got != lenUncompressed {
-						p.err = fmt.Errorf("parquet: metadata said %d bytes uncompressed data page, got %d bytes", lenUncompressed, got)
-						return false
-					}
-				} else {
-					got, err := p.readV2Unencrypted(p.r, lenCompressed, lenUncompressed, levelsBytelen, compressed, buf.Bytes())
-					if err != nil {
-						p.err = err
-						return false
-					}
-					if got != lenUncompressed {
-						p.err = fmt.Errorf("parquet: metadata said %d bytes uncompressed data page, got %d bytes", lenUncompressed, got)
-						return false
-					}
+			} else if p.cryptoCtx.DataDecryptor != nil {
+				dst := p.resizeScratch(&p.dataPageBuffer, lenUncompressed)
+				got, err := p.readV2Encrypted(p.r, lenCompressed, lenUncompressed, levelsBytelen, compressed, dst)
+				if err != nil {
+					p.err = err
+					return false
 				}
-				dp.buf = buf
+				if got != lenUncompressed {
+					p.err = fmt.Errorf("parquet: metadata said %d bytes uncompressed data page, got %d bytes", lenUncompressed, got)
+					return false
+				}
+				dp.buf = memory.NewBufferBytes(dst)
+			} else if !compressed || internalcompress.IsNoCodec(p.codec) {
+				if lenCompressed != lenUncompressed {
+					p.err = fmt.Errorf("parquet: metadata said %d bytes uncompressed data page, got %d bytes", lenUncompressed, lenCompressed)
+					return false
+				}
+				data, err := p.readScratchBytes(p.r, &p.dataPageBuffer, lenUncompressed)
+				if err != nil {
+					p.err = err
+					return false
+				}
+				dp.buf = memory.NewBufferBytes(data)
+			} else {
+				dst := p.resizeScratch(&p.dataPageBuffer, lenUncompressed)
+				got, err := p.readV2Unencrypted(p.r, lenCompressed, lenUncompressed, levelsBytelen, dst)
+				if err != nil {
+					p.err = err
+					return false
+				}
+				if got != lenUncompressed {
+					p.err = fmt.Errorf("parquet: metadata said %d bytes uncompressed data page, got %d bytes", lenUncompressed, got)
+					return false
+				}
+				dp.buf = memory.NewBufferBytes(dst)
 			}
 			p.curPage = dp
 		default:

@@ -24,6 +24,8 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/apache/arrow-go/v18/parquet"
@@ -165,8 +167,8 @@ func (f *FileMetaDataBuilder) Snapshot() (*FileMetaData, error) {
 
 	out := &FileMetaData{
 		FileMetaData: f.metadata,
-		version:      NewAppVersion(f.metadata.GetCreatedBy()),
 	}
+	out.version.Store(NewAppVersion(f.metadata.GetCreatedBy()))
 	if err := out.initSchema(); err != nil {
 		return nil, err
 	}
@@ -277,7 +279,7 @@ type FileMetaData struct {
 	FileDecryptor encryption.FileDecryptor
 
 	// app version of the writer for this file
-	version *AppVersion
+	version atomic.Pointer[AppVersion]
 	// size of the raw bytes of the metadata in the file which were
 	// decoded by thrift, Size() getter returns the value.
 	metadataLen int
@@ -285,6 +287,9 @@ type FileMetaData struct {
 	// sourceFileSize is not a part of FileMetaData, but it is mainly used to parse meta data.
 	// Users can manually set this value and they are responsible for the validity of it.
 	sourceFileSize int64
+
+	rgCache   atomic.Pointer[[]atomic.Pointer[RowGroupMetaData]]
+	rgCacheMu sync.Mutex
 }
 
 // NewFileMetaData takes in the raw bytes of the serialized metadata to deserialize
@@ -307,10 +312,10 @@ func NewFileMetaData(data []byte, fileDecryptor encryption.FileDecryptor) (*File
 
 	f := &FileMetaData{
 		FileMetaData:  meta,
-		version:       NewAppVersion(meta.GetCreatedBy()),
 		metadataLen:   len(data) - int(remain),
 		FileDecryptor: fileDecryptor,
 	}
+	f.version.Store(NewAppVersion(meta.GetCreatedBy()))
 
 	if err := f.initSchema(); err != nil {
 		return nil, err
@@ -334,10 +339,48 @@ func (f *FileMetaData) NumSchemaElements() int {
 	return len(f.FileMetaData.Schema)
 }
 
-// RowGroup provides the metadata for the (0-based) index of the row group
+// RowGroup provides the metadata for the (0-based) index of the row group.
+// For unencrypted files, returned proxies are cached and safe for concurrent
+// read-only access; direct mutation of underlying Thrift fields after loading
+// is not supported.
 func (f *FileMetaData) RowGroup(i int) *RowGroupMetaData {
-	return NewRowGroupMetaData(f.RowGroups[i], f.Schema,
-		f.version, f.FileDecryptor)
+	rg := f.RowGroups[i]
+	if f.FileDecryptor != nil || f.IsSetEncryptionAlgorithm() {
+		return NewRowGroupMetaData(rg, f.Schema, f.WriterVersion(), f.FileDecryptor)
+	}
+
+	if slots := f.rgCache.Load(); slots != nil && i < len(*slots) {
+		if cached := (*slots)[i].Load(); cached != nil && cached.rowGroup == rg {
+			return cached
+		}
+	}
+
+	f.rgCacheMu.Lock()
+	defer f.rgCacheMu.Unlock()
+
+	slots := f.rgCache.Load()
+	if slots == nil || len(*slots) < len(f.RowGroups) {
+		newSlots := make([]atomic.Pointer[RowGroupMetaData], len(f.RowGroups))
+		if slots != nil {
+			for j := range *slots {
+				newSlots[j].Store((*slots)[j].Load())
+			}
+		}
+		f.rgCache.Store(&newSlots)
+		slots = &newSlots
+	}
+
+	if i < len(*slots) {
+		if cached := (*slots)[i].Load(); cached != nil && cached.rowGroup == rg {
+			return cached
+		}
+	}
+
+	rgMeta := NewRowGroupMetaData(rg, f.Schema, f.WriterVersion(), nil)
+	if i < len(*slots) {
+		(*slots)[i].Store(rgMeta)
+	}
+	return rgMeta
 }
 
 func (f *FileMetaData) Serialize(ctx context.Context) ([]byte, error) {
@@ -389,10 +432,14 @@ func (f *FileMetaData) initColumnOrders() {
 // WriterVersion returns the constructed application version from the
 // created by string
 func (f *FileMetaData) WriterVersion() *AppVersion {
-	if f.version == nil {
-		f.version = NewAppVersion(f.GetCreatedBy())
+	if v := f.version.Load(); v != nil {
+		return v
 	}
-	return f.version
+	v := NewAppVersion(f.GetCreatedBy())
+	if !f.version.CompareAndSwap(nil, v) {
+		return f.version.Load()
+	}
+	return v
 }
 
 // SetFilePath will set the file path into all of the columns in each row group.
@@ -429,7 +476,7 @@ func (f *FileMetaData) Subset(rowGroups []int) (*FileMetaData, error) {
 	}
 
 	out := &FileMetaData{
-		&format.FileMetaData{
+		FileMetaData: &format.FileMetaData{
 			Schema:                   f.FileMetaData.Schema,
 			CreatedBy:                f.CreatedBy,
 			ColumnOrders:             f.GetColumnOrders(),
@@ -438,11 +485,12 @@ func (f *FileMetaData) Subset(rowGroups []int) (*FileMetaData, error) {
 			Version:                  f.FileMetaData.Version,
 			KeyValueMetadata:         f.KeyValueMetadata(),
 		},
-		f.Schema,
-		f.FileDecryptor,
-		f.version,
-		0,
-		f.sourceFileSize,
+		Schema:         f.Schema,
+		FileDecryptor:  f.FileDecryptor,
+		sourceFileSize: f.sourceFileSize,
+	}
+	if v := f.version.Load(); v != nil {
+		out.version.Store(v)
 	}
 
 	out.RowGroups = make([]*format.RowGroup, 0, len(rowGroups))
@@ -562,6 +610,13 @@ func NewFileCryptoMetaData(metadata []byte) (ret FileCryptoMetadata, err error) 
 	ret.metadata = format.NewFileCryptoMetaData()
 	var remain uint64
 	remain, err = thrift.DeserializeThrift(ret.metadata, metadata)
+	if err != nil {
+		return ret, err
+	}
+	enc := ret.metadata.GetEncryptionAlgorithm()
+	if enc == nil || (!enc.IsSetAES_GCM_V1() && !enc.IsSetAES_GCM_CTR_V1()) {
+		return FileCryptoMetadata{}, errors.New("parquet: unsupported or missing encryption algorithm")
+	}
 	ret.cryptoMetadataLen = uint32(uint64(len(metadata)) - remain)
 	return
 }
@@ -577,7 +632,7 @@ func (fc FileCryptoMetadata) WriteTo(w io.Writer) (int64, error) {
 func (fc FileCryptoMetadata) Len() int { return int(fc.cryptoMetadataLen) }
 
 func (fc FileCryptoMetadata) KeyMetadata() []byte {
-	return fc.metadata.KeyMetadata
+	return fc.metadata.GetKeyMetadata()
 }
 
 // EncryptionAlgorithm constructs the object from the thrift instance of

@@ -120,3 +120,7 @@ func decodeByteStreamSplitBatchFLBAWidth8(data []byte, nValues, stride int, out 
 		out[element][7] = data[stride*7+element]
 	}
 }
+
+func decodeByteStreamSplitBytes(data []byte, nValues, stride, width int, out []byte) {
+	decodeByteStreamSplitBytesGeneric(data, nValues, stride, width, out)
+}

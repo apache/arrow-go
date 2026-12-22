@@ -21,6 +21,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
+	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -214,4 +215,35 @@ func TestUsingExplicitFooterAndColumnKeys(t *testing.T) {
 	assert.Equal(t, FooterEncryptionKey, props.FooterKey())
 	assert.Equal(t, ColumnEncryptionKey1, props.ColumnKey(colPath1))
 	assert.Equal(t, ColumnEncryptionKey2, props.ColumnKey(colPath2))
+}
+
+func TestAlgorithmFromThriftOptionalSupplyAadPrefix(t *testing.T) {
+	t.Parallel()
+	f, tr := false, true
+
+	for _, tc := range []struct {
+		name   string
+		enc    *format.EncryptionAlgorithm
+		algo   parquet.Cipher
+		prefix []byte
+		unique []byte
+		supply bool
+	}{
+		{"GCM omitted", &format.EncryptionAlgorithm{AES_GCM_V1: &format.AesGcmV1{AadFileUnique: []byte("u1")}}, parquet.AesGcm, nil, []byte("u1"), false},
+		{"GCM false", &format.EncryptionAlgorithm{AES_GCM_V1: &format.AesGcmV1{AadPrefix: []byte("p"), AadFileUnique: []byte("u2"), SupplyAadPrefix: &f}}, parquet.AesGcm, []byte("p"), []byte("u2"), false},
+		{"GCM true", &format.EncryptionAlgorithm{AES_GCM_V1: &format.AesGcmV1{AadPrefix: []byte("p"), AadFileUnique: []byte("u3"), SupplyAadPrefix: &tr}}, parquet.AesGcm, []byte("p"), []byte("u3"), true},
+		{"CTR omitted", &format.EncryptionAlgorithm{AES_GCM_CTR_V1: &format.AesGcmCtrV1{AadFileUnique: []byte("u4")}}, parquet.AesCtr, nil, []byte("u4"), false},
+		{"CTR false", &format.EncryptionAlgorithm{AES_GCM_CTR_V1: &format.AesGcmCtrV1{AadPrefix: []byte("p"), AadFileUnique: []byte("u5"), SupplyAadPrefix: &f}}, parquet.AesCtr, []byte("p"), []byte("u5"), false},
+		{"CTR true", &format.EncryptionAlgorithm{AES_GCM_CTR_V1: &format.AesGcmCtrV1{AadPrefix: []byte("p"), AadFileUnique: []byte("u6"), SupplyAadPrefix: &tr}}, parquet.AesCtr, []byte("p"), []byte("u6"), true},
+		{"nil", nil, 0, nil, nil, false},
+		{"empty", &format.EncryptionAlgorithm{}, 0, nil, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			alg := parquet.AlgorithmFromThrift(tc.enc)
+			assert.Equal(t, tc.algo, alg.Algo)
+			assert.Equal(t, tc.prefix, alg.Aad.AadPrefix)
+			assert.Equal(t, tc.unique, alg.Aad.AadFileUnique)
+			assert.Equal(t, tc.supply, alg.Aad.SupplyAadPrefix)
+		})
+	}
 }

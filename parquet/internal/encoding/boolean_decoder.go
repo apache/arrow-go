@@ -311,7 +311,8 @@ func (dec *PlainBooleanDecoder) DecodeSpacedToBitmap(out []byte, outOffset int64
 type RleBooleanDecoder struct {
 	decoder
 
-	rleDec *utils.RleDecoder
+	dataReader bytes.Reader
+	rleDec     *utils.RleDecoder
 }
 
 func (RleBooleanDecoder) Type() parquet.Type {
@@ -332,10 +333,11 @@ func (dec *RleBooleanDecoder) SetData(nvals int, data []byte) error {
 	}
 
 	dec.data = data[4 : 4+int(nbytes)]
+	dec.dataReader.Reset(dec.data)
 	if dec.rleDec == nil {
-		dec.rleDec = utils.NewRleDecoder(bytes.NewReader(dec.data), 1)
+		dec.rleDec = utils.NewRleDecoder(&dec.dataReader, 1)
 	} else {
-		dec.rleDec.Reset(bytes.NewReader(dec.data), 1)
+		dec.rleDec.Reset(&dec.dataReader, 1)
 	}
 	return nil
 }

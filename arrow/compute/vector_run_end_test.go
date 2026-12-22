@@ -148,6 +148,43 @@ func (suite *RunEndEncodeDecodeSuite) TestEncodeWithOffset() {
 	assertDatumsEqual(suite.T(), &compute.ArrayDatum{Value: expectedOffset}, result, nil, nil)
 }
 
+func (suite *RunEndEncodeDecodeSuite) TestEncodeWithoutValidityBitmap() {
+	// skip chunked examples for ease of testing
+	expected, ok := suite.expected.(*compute.ArrayDatum)
+	if !ok {
+		suite.T().SkipNow()
+	}
+
+	input := suite.input.(*compute.ArrayDatum)
+	if input.Len() == 0 || input.NullN() != 0 {
+		suite.T().SkipNow()
+	}
+
+	// arrays with no nulls may omit the validity bitmap entirely, as
+	// arrays read from IPC or produced by Concatenate often do
+	buffers := append([]*memory.Buffer{nil}, input.Value.Buffers()[1:]...)
+	noValidity := array.NewData(input.Type(), int(input.Len()), buffers,
+		input.Value.Children(), 0, input.Value.Offset())
+	defer noValidity.Release()
+
+	for _, offset := range []int64{0, 1} {
+		suite.Run(fmt.Sprintf("offset=%d", offset), func() {
+			in := array.NewSliceData(noValidity, offset, int64(noValidity.Len()))
+			defer in.Release()
+			want := array.NewSliceData(expected.Value, offset, expected.Len())
+			defer want.Release()
+
+			result, err := compute.RunEndEncode(suite.ctx,
+				compute.RunEndEncodeOptions{RunEndType: suite.runEndType},
+				&compute.ArrayDatum{Value: in})
+			suite.Require().NoError(err)
+			defer result.Release()
+
+			assertDatumsEqual(suite.T(), &compute.ArrayDatum{Value: want}, result, nil, nil)
+		})
+	}
+}
+
 func (suite *RunEndEncodeDecodeSuite) TestDecodeWithOffset() {
 	// skip chunked examples for ease of testing
 	expected, ok := suite.expected.(*compute.ArrayDatum)
@@ -220,10 +257,14 @@ func (suite *RunEndEncodeDecodeSuite) TestDecodeWithChildOffset() {
 		suite.T().SkipNow()
 	}
 
-	const offset = 100
-
 	var newValuesData arrow.ArrayData
 	valuesData := expected.Value.Children()[1]
+	if valuesData.DataType().ID() == arrow.NULL {
+		// a null child has no buffers that can carry a child offset
+		suite.T().SkipNow()
+	}
+
+	const offset = 100
 	newLength := offset + int64(valuesData.Len()) + offset
 	byteLen := bitutil.BytesForBits(newLength)
 
@@ -317,7 +358,9 @@ func TestRunEndFunctions(t *testing.T) {
 		{"empty str array", []string{`[]`}, arrow.BinaryTypes.String},
 		{"empty chunked", []string{`[]`, `[]`, `[]`}, arrow.FixedWidthTypes.Boolean},
 		{"fsb", []string{`["` + valAba + `", "` + valAba + `", null, "` + valAbc + `", "` + valAbd + `", "` + valAbd + `", "` + valAbd + `"]`}, &arrow.FixedSizeBinaryType{ByteWidth: 3}},
-		{"fsb chunked", []string{`["` + valAba + `", "` + valAba + `", null]`, `["` + valAbc + `", "` + valAbd + `", "` + valAbd + `", "` + valAbd + `"]`, `[]`}, &arrow.FixedSizeBinaryType{ByteWidth: 3}}}
+		{"fsb chunked", []string{`["` + valAba + `", "` + valAba + `", null]`, `["` + valAbc + `", "` + valAbd + `", "` + valAbd + `", "` + valAbd + `"]`, `[]`}, &arrow.FixedSizeBinaryType{ByteWidth: 3}},
+		{"null", []string{`[null, null, null]`}, arrow.Null},
+		{"null chunked", []string{`[null, null]`, `[]`, `[null]`}, arrow.Null}}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
