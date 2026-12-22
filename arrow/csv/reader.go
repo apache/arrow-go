@@ -743,13 +743,13 @@ func (r *Reader) parseFloat16(field array.Builder, str string) {
 		return
 	}
 
-	v, err := strconv.ParseFloat(str, 32)
+	v, err := strconv.ParseFloat(str, 64)
 	if err != nil {
 		r.setParseError(err)
 		field.AppendNull()
 		return
 	}
-	field.(*array.Float16Builder).Append(float16.New(float32(v)))
+	field.(*array.Float16Builder).Append(float16.FromFloat64(v))
 }
 
 func (r *Reader) parseFloat32(field array.Builder, str string) {

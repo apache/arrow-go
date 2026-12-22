@@ -938,9 +938,12 @@ func (c *CastSuite) TestCastToFloat16() {
 	for _, from := range floatingTypes {
 		c.checkCast(from, f16, `[1.5, null, 0.0, -1.5, 5.5]`, `[1.5, null, 0.0, -1.5, 5.5]`)
 	}
+	// just above halfway between 1 and 1 + 2^-10: rounding through float32 would give 1
+	c.checkCast(arrow.PrimitiveTypes.Float64, f16, `[1.0004882812509095, -1.0004882812509095]`, `[1.0009765625, -1.0009765625]`)
 	c.checkCast(arrow.FixedWidthTypes.Boolean, f16, `[true, null, false]`, `[1, null, 0]`)
 	for _, from := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString} {
 		c.checkCast(from, f16, `["1.5", null, "-2", "0.25"]`, `[1.5, null, -2, 0.25]`)
+		c.checkCast(from, f16, `["1.0004882812509095"]`, `[1.0009765625]`)
 		c.checkCastFails(from, `["1.5", "abc"]`, compute.SafeCastOptions(f16))
 	}
 	for _, from := range []arrow.DataType{

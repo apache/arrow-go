@@ -206,12 +206,12 @@ func (b *Float16Builder) AppendValueFromString(s string) error {
 		b.AppendNull()
 		return nil
 	}
-	v, err := strconv.ParseFloat(s, 32)
+	v, err := strconv.ParseFloat(s, 64)
 	if err != nil {
 		b.AppendNull()
 		return err
 	}
-	b.Append(float16.New(float32(v)))
+	b.Append(float16.FromFloat64(v))
 	return nil
 }
 
@@ -223,20 +223,20 @@ func (b *Float16Builder) UnmarshalOne(dec *json.Decoder) error {
 
 	switch v := t.(type) {
 	case float64:
-		b.Append(float16.New(float32(v)))
+		b.Append(float16.FromFloat64(v))
 	case string:
-		f, err := strconv.ParseFloat(v, 32)
+		f, err := strconv.ParseFloat(v, 64)
 		if err != nil {
 			return err
 		}
-		// this will currently silently truncate if it is too large
-		b.Append(float16.New(float32(f)))
+		// values too large for float16 become +/-Inf
+		b.Append(float16.FromFloat64(f))
 	case json.Number:
 		f, err := v.Float64()
 		if err != nil {
 			return err
 		}
-		b.Append(float16.New(float32(f)))
+		b.Append(float16.FromFloat64(f))
 	case nil:
 		b.AppendNull()
 	default:

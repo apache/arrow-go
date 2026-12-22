@@ -2025,7 +2025,7 @@ func f16FromJSON(vs []interface{}) []float16.Num {
 		if err != nil {
 			panic(err)
 		}
-		o[i] = float16.New(float32(vv))
+		o[i] = float16.FromFloat64(vv)
 	}
 	return o
 }

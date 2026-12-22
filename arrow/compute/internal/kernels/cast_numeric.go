@@ -35,7 +35,7 @@ func DoStaticCast[InT, OutT numeric](in []InT, out []OutT) {
 
 func DoFloat16Cast[InT numeric](in []InT, out []float16.Num) {
 	for i, v := range in {
-		out[i] = float16.New(float32(v))
+		out[i] = float16.FromFloat64(float64(v))
 	}
 }
 

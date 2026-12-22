@@ -1199,8 +1199,8 @@ func getParseStringExec[OffsetT int32 | int64](out arrow.Type) exec.ArrayKernelE
 		})
 	case arrow.FLOAT16:
 		return parseStringToNumberImpl[float16.Num, OffsetT](func(s string) (float16.Num, error) {
-			v, err := strconv.ParseFloat(s, 32)
-			return float16.New(float32(v)), err
+			v, err := strconv.ParseFloat(s, 64)
+			return float16.FromFloat64(v), err
 		})
 	}
 	panic("invalid type for getParseStringExec")
