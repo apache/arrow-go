@@ -322,54 +322,58 @@ var pforRunningSumSchemes = []struct {
 // size of the encoded and compressed page.
 func BenchmarkPFORRunningSumDecode(b *testing.B) {
 	for _, width := range []int{3, 7, 11, 16, 24} {
-		values := pforRunningSumValues(width)
-		for _, scheme := range pforRunningSumSchemes {
-			var page, plain []byte
-			if scheme.page != nil {
-				page = scheme.page(b, values)
-			} else {
-				page = pforBenchPage(b, parquet.Types.Int32, scheme.enc, values)
-			}
-			codec, err := compress.GetCodec(scheme.codec)
-			if err != nil {
-				b.Fatal(err)
-			}
-			switch scheme.codec {
-			case compress.Codecs.Uncompressed:
-			case compress.Codecs.Zstd:
-				page = codec.EncodeLevel(nil, page, 1)
-				plain = make([]byte, 4*len(values))
-			default:
-				page = codec.Encode(nil, page)
-				plain = make([]byte, 4*len(values))
-			}
-			dec := encoding.NewDecoder(parquet.Types.Int32, scheme.enc, nil,
-				memory.DefaultAllocator).(encoding.Decoder[int32])
-			out := make([]int32, len(values))
-			decode := func() error {
-				data := page
-				if plain != nil {
-					if data, err = compress.Decode(codec, plain, page); err != nil {
-						return err
+		b.Run(fmt.Sprintf("width=%d", width), func(b *testing.B) {
+			values := pforRunningSumValues(width)
+			for _, scheme := range pforRunningSumSchemes {
+				b.Run(scheme.name, func(b *testing.B) {
+					var page, plain []byte
+					if scheme.page != nil {
+						page = scheme.page(b, values)
+					} else {
+						page = pforBenchPage(b, parquet.Types.Int32, scheme.enc, values)
 					}
-				}
-				return pforDecodeAll(dec, data, out)
-			}
-			if err := decode(); err != nil {
-				b.Fatal(err)
-			}
-			if !slices.Equal(out, values) {
-				b.Fatalf("width %d: %s does not round-trip", width, scheme.name)
-			}
-			b.Run(fmt.Sprintf("width=%d/%s", width, scheme.name), func(b *testing.B) {
-				b.SetBytes(int64(4 * len(values)))
-				for b.Loop() {
+					codec, err := compress.GetCodec(scheme.codec)
+					if err != nil {
+						b.Fatal(err)
+					}
+					switch scheme.codec {
+					case compress.Codecs.Uncompressed:
+					case compress.Codecs.Zstd:
+						page = codec.EncodeLevel(nil, page, 1)
+						plain = make([]byte, 4*len(values))
+					default:
+						page = codec.Encode(nil, page)
+						plain = make([]byte, 4*len(values))
+					}
+					dec := encoding.NewDecoder(parquet.Types.Int32, scheme.enc, nil,
+						memory.DefaultAllocator).(encoding.Decoder[int32])
+					out := make([]int32, len(values))
+					decode := func() error {
+						data := page
+						if plain != nil {
+							var err error
+							if data, err = compress.Decode(codec, plain, page); err != nil {
+								return err
+							}
+						}
+						return pforDecodeAll(dec, data, out)
+					}
 					if err := decode(); err != nil {
 						b.Fatal(err)
 					}
-				}
-				b.ReportMetric(float64(len(page)), "page_bytes")
-			})
-		}
+					if !slices.Equal(out, values) {
+						b.Fatalf("width %d: %s does not round-trip", width, scheme.name)
+					}
+					b.ReportAllocs()
+					b.SetBytes(int64(4 * len(values)))
+					for b.Loop() {
+						if err := decode(); err != nil {
+							b.Fatal(err)
+						}
+					}
+					b.ReportMetric(float64(len(page)), "page_bytes")
+				})
+			}
+		})
 	}
 }

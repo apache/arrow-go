@@ -17,7 +17,7 @@
 package fastlanes
 
 import (
-	"math/rand"
+	"math/rand/v2"
 	"slices"
 	"testing"
 )
@@ -69,7 +69,7 @@ func TestChainVisitsTheRowsInPaperOrder(t *testing.T) {
 }
 
 func TestTransposeFollowsTheFileIndex(t *testing.T) {
-	rng := rand.New(rand.NewSource(1))
+	rng := rand.New(rand.NewPCG(1, 0))
 	in := make([]uint32, BlockSize)
 	for i := range in {
 		in[i] = rng.Uint32()

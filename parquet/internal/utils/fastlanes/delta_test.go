@@ -17,7 +17,7 @@
 package fastlanes
 
 import (
-	"math/rand"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"testing"
@@ -47,7 +47,7 @@ func randomBases(rng *rand.Rand) []uint32 {
 }
 
 func TestPrefixSumAndUntransposeMatchesASumDownEachRun(t *testing.T) {
-	rng := rand.New(rand.NewSource(3))
+	rng := rand.New(rand.NewPCG(3, 0))
 	grid := make([]uint32, BlockSize)
 	for i := range grid {
 		grid[i] = rng.Uint32()
@@ -64,7 +64,7 @@ func TestPrefixSumAndUntransposeMatchesASumDownEachRun(t *testing.T) {
 func TestFusedDecodeMatchesTheUnfusedDecodeAtEveryWidth(t *testing.T) {
 	const frame = 5
 	for w := 1; w <= 32; w++ {
-		rng := rand.New(rand.NewSource(int64(w)))
+		rng := rand.New(rand.NewPCG(uint64(w), 0))
 		res, bases := randomResiduals(rng, w), randomBases(rng)
 		p := pack(w, res)
 		grid, unfused, fused := make([]uint32, BlockSize), make([]uint32, BlockSize), make([]uint32, BlockSize)
@@ -91,7 +91,7 @@ func usesSIMDKernels() bool {
 func TestSIMDKernelsMatchTheScalarKernels(t *testing.T) {
 	const frame = 9
 	for w := 1; w <= 32; w++ {
-		rng := rand.New(rand.NewSource(int64(w)))
+		rng := rand.New(rand.NewPCG(uint64(w), 0))
 		res, bases := randomResiduals(rng, w), randomBases(rng)
 		p := pack(w, res)
 		want, got := make([]uint32, BlockSize), make([]uint32, BlockSize)
@@ -106,7 +106,7 @@ func TestSIMDKernelsMatchTheScalarKernels(t *testing.T) {
 			t.Fatalf("width %d: the fused decode differs from the scalar kernel", w)
 		}
 	}
-	rng := rand.New(rand.NewSource(4))
+	rng := rand.New(rand.NewPCG(4, 0))
 	grid := randomResiduals(rng, 32)
 	bases := randomBases(rng)
 	want, got := make([]uint32, BlockSize), make([]uint32, BlockSize)

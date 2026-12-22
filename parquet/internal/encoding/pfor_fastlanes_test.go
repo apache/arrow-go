@@ -229,9 +229,9 @@ func TestPFORFastLanesUnsupportedPagesStaySequential(t *testing.T) {
 	})
 }
 
-// Inside a page in packing mode 1, a plain vector and the short tail are the
+// Inside a page in packing mode 1, a raw vector and the short tail are the
 // same bytes as in the sequential page.
-func TestPFORFastLanesPlainVectorsAndTheTailStaySequential(t *testing.T) {
+func TestPFORFastLanesRawVectorsAndTheTailStaySequential(t *testing.T) {
 	rng := rand.New(rand.NewPCG(5, 6))
 	values := make([]int32, 2*1024+300)
 	for i := range values[:1024] {
@@ -241,7 +241,7 @@ func TestPFORFastLanesPlainVectorsAndTheTailStaySequential(t *testing.T) {
 	seq := pforEncodePage(t, values)
 	fastLanes := pforFastLanesPage(t, values, false)
 	require.Equal(t, byte(pforPackingModeFastLanesDelta), fastLanes[0])
-	require.False(t, pforIsDelta[int32](fastLanes, 0), "vector 0 is plain")
+	require.False(t, pforIsDelta[int32](fastLanes, 0), "vector 0 is raw")
 	require.True(t, pforIsDelta[int32](fastLanes, 1), "vector 1 is in FL_ORDER")
 	vector := func(page []byte, v int) []byte {
 		from := binary.LittleEndian.Uint32(page[pforHeaderSize+v*pforOffsetSize:])
@@ -300,17 +300,17 @@ func TestPFORFastLanesDecoderRejectsBadPages(t *testing.T) {
 		decode func() error
 		errMsg string
 	}{
-		{"rejects mode one with eight-byte values", func() error {
+		{"rejects mode 1 with 8-byte values", func() error {
 			page := pforEncodePage(t, make([]int64, 1024))
 			page[0] = pforPackingModeFastLanesDelta
 			return newPFORDecoder[int64](0, nil).SetData(1024, page)
 		}, "FastLanes packing mode"},
-		{"rejects mode one with another vector size", func() error {
+		{"rejects mode 1 with another vector size", func() error {
 			page := slices.Clone(good)
 			page[1] = 9
 			return decode(page)
 		}, "FastLanes packing mode"},
-		{"rejects mode one with an invalid log vector size", func() error {
+		{"rejects mode 1 with an invalid log vector size", func() error {
 			page := slices.Clone(good)
 			page[1] = 200
 			return decode(page)

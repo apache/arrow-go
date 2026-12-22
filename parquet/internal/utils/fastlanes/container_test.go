@@ -17,7 +17,7 @@
 package fastlanes
 
 import (
-	"math/rand"
+	"math/rand/v2"
 	"slices"
 	"testing"
 )
@@ -39,7 +39,7 @@ func pack(bitWidth int, res []uint32) []uint32 {
 // Every bit of every value is placed from the container's definition alone.
 func TestPackMatchesTheLayoutDefinition(t *testing.T) {
 	for w := 1; w <= 32; w++ {
-		res := randomResiduals(rand.New(rand.NewSource(int64(w))), w)
+		res := randomResiduals(rand.New(rand.NewPCG(uint64(w), 0)), w)
 		want := make([]uint32, w*Lanes)
 		for row := 0; row < rows; row++ {
 			for lane := 0; lane < Lanes; lane++ {
@@ -62,7 +62,7 @@ func TestPackMatchesTheLayoutDefinition(t *testing.T) {
 func TestUnpackInvertsPackAndAddsTheFrame(t *testing.T) {
 	const frame = 7
 	for w := 1; w <= 32; w++ {
-		res := randomResiduals(rand.New(rand.NewSource(int64(w))), w)
+		res := randomResiduals(rand.New(rand.NewPCG(uint64(w), 0)), w)
 		grid := make([]uint32, BlockSize)
 		UnpackBlock(w, pack(w, res), grid, frame)
 		for i, v := range grid {

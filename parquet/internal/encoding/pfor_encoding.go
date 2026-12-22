@@ -38,7 +38,7 @@ package encoding
 // In packing mode 1, a delta vector of one full block of INT32 values stores its
 // differences in FL_ORDER, packed in the FastLanes container (see package
 // fastlanes). The 31 bases of lanes 1 to 31 follow the start value, which is
-// lane 0's base, and an exception position is a position in FL_ORDER. Plain
+// lane 0's base, and an exception position is a position in FL_ORDER. Raw
 // vectors and the short tail use the sequential layout. The packing mode, the
 // vector's delta flag and its element count say which vectors are in FL_ORDER.
 // Packing mode 1 is for INT32 pages only; an INT64 page in mode 1 is rejected.
@@ -775,7 +775,7 @@ func pforBytesToWords(dst []uint32, src []byte) {
 func (dec *pforDecoder[T]) unpack(packed []byte, out []T, width int, frame T) {
 	done := 0
 	if pforByteWidth[T]() == 4 {
-		out32 := unsafe.Slice((*uint32)(unsafe.Pointer(unsafe.SliceData(out))), len(out))
+		out32 := pforAsUint32(out)
 		done = utils.Unpack32Vectorized(packed, out32, width)
 		if frame != 0 {
 			f := uint32(frame)
