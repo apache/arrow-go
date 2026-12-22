@@ -30,8 +30,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 type ServerMiddlewareAddHeader struct {
@@ -294,14 +296,17 @@ func (m *completionMiddleware) CallCompleted(_ context.Context, err error) {
 func TestClientStreamCompletion(t *testing.T) {
 	serverErr := errors.New("server error")
 	closeErr := errors.New("connection closed")
+	canceled := status.Error(codes.Canceled, "stream canceled")
 	for _, tc := range []struct {
-		name             string
-		recvErr, wantErr error
+		name                        string
+		recvErr, finishErr, wantErr error
 	}{
-		{"success", io.EOF, nil},
-		{"failure", serverErr, serverErr},
-		{"caller cancels without receiving", nil, context.Canceled},
-		{"connection closes without receiving", nil, closeErr},
+		{"success", io.EOF, nil, nil},
+		{"failure", serverErr, nil, serverErr},
+		{"caller cancels without receiving", nil, nil, context.Canceled},
+		{"connection closes without receiving", nil, closeErr, closeErr},
+		{"caller and RPC both canceled", nil, canceled, context.Canceled},
+		{"server cancels RPC", nil, canceled, canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -310,11 +315,14 @@ func TestClientStreamCompletion(t *testing.T) {
 				m := &completionMiddleware{}
 				streamer := func(ctx context.Context, _ *grpc.StreamDesc, _ *grpc.ClientConn, _ string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
 					streamCtx, end := context.WithCancel(ctx)
-					if tc.wantErr == closeErr {
+					if tc.finishErr != nil {
 						// The RPC can finish before the interceptor gets the stream.
+						if tc.wantErr == context.Canceled {
+							cancel()
+						}
 						for _, opt := range opts {
 							if done, ok := opt.(grpc.OnFinishCallOption); ok {
-								done.OnFinish(closeErr)
+								done.OnFinish(tc.finishErr)
 							}
 						}
 						end()
