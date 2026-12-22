@@ -774,7 +774,7 @@ func ToSubstraitType(dt arrow.DataType, nullable bool, ext ExtensionIDSet) (type
 	case arrow.FIXED_SIZE_BINARY:
 		return &types.FixedBinaryType{Nullability: nullability,
 			Length: int32(dt.(*arrow.FixedSizeBinaryType).ByteWidth)}, nil
-	case arrow.DECIMAL128, arrow.DECIMAL256:
+	case arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256:
 		dt := dt.(arrow.DecimalType)
 		return &types.DecimalType{Nullability: nullability,
 			Precision: dt.GetPrecision(), Scale: dt.GetScale()}, nil
