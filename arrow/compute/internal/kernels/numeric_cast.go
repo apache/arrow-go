@@ -56,6 +56,7 @@ func CastFloatingToInteger(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.
 	if !opts.AllowFloatTruncate {
 		return checkFloatToIntTrunc(&batch.Values[0].Array, out)
 	}
+	saturateFloatToInt(&batch.Values[0].Array, out)
 	return nil
 }
 
@@ -986,6 +987,81 @@ func checkFloatToIntTruncImpl[T constraints.Float | float16.Num](in, out *exec.A
 	}
 	debug.Assert(false, "float to int truncation only for integer output")
 	return nil
+}
+
+// The vectorized kernels leave NaN and out-of-range float to integer
+// conversions undefined: results vary by platform and even by position in
+// the array. saturateFloatToInt rewrites those values so that they saturate
+// to the minimum or maximum of the output type, and NaN becomes zero.
+func saturateFloatToIntImpl[InT constraints.Float | float16.Num, OutT arrow.IntType | arrow.UintType](in, out *exec.ArraySpan) {
+	inData := exec.GetSpanValues[InT](in, 1)
+	outData := exec.GetSpanValues[OutT](out, 1)
+	lower, upper := float64(MinOf[OutT]()), intUpperBound[OutT]()
+	saturate := func(f float64) OutT {
+		switch {
+		case f >= upper:
+			return MaxOf[OutT]()
+		case f <= lower:
+			return MinOf[OutT]()
+		default: // NaN
+			return 0
+		}
+	}
+
+	switch in := any(inData).(type) {
+	case []float16.Num:
+		lo, hi := float32(lower), float32(upper)
+		for i, v := range in {
+			if f := v.Float32(); !(f > lo && f < hi) {
+				outData[i] = saturate(float64(f))
+			}
+		}
+	case []float32:
+		lo, hi := float32(lower), float32(upper)
+		for i, v := range in {
+			if !(v > lo && v < hi) {
+				outData[i] = saturate(float64(v))
+			}
+		}
+	case []float64:
+		for i, v := range in {
+			if !(v > lower && v < upper) {
+				outData[i] = saturate(v)
+			}
+		}
+	}
+}
+
+func saturateFloatToIntOut[T constraints.Float | float16.Num](in, out *exec.ArraySpan) {
+	switch out.Type.ID() {
+	case arrow.INT8:
+		saturateFloatToIntImpl[T, int8](in, out)
+	case arrow.UINT8:
+		saturateFloatToIntImpl[T, uint8](in, out)
+	case arrow.INT16:
+		saturateFloatToIntImpl[T, int16](in, out)
+	case arrow.UINT16:
+		saturateFloatToIntImpl[T, uint16](in, out)
+	case arrow.INT32:
+		saturateFloatToIntImpl[T, int32](in, out)
+	case arrow.UINT32:
+		saturateFloatToIntImpl[T, uint32](in, out)
+	case arrow.INT64:
+		saturateFloatToIntImpl[T, int64](in, out)
+	case arrow.UINT64:
+		saturateFloatToIntImpl[T, uint64](in, out)
+	}
+}
+
+func saturateFloatToInt(in, out *exec.ArraySpan) {
+	switch in.Type.ID() {
+	case arrow.FLOAT16:
+		saturateFloatToIntOut[float16.Num](in, out)
+	case arrow.FLOAT32:
+		saturateFloatToIntOut[float32](in, out)
+	case arrow.FLOAT64:
+		saturateFloatToIntOut[float64](in, out)
+	}
 }
 
 func checkFloatToIntTrunc(in, out *exec.ArraySpan) error {
