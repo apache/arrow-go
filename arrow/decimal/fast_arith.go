@@ -193,6 +193,32 @@ func subU128(a, b u128) u128 {
 	return u128{lo, hi}
 }
 
+// divModU128 divides n by d, which must not be zero.
+func divModU128(n, d u128) (q, r u128) {
+	if d.hi == 0 {
+		q.hi, r.lo = bits.Div64(0, n.hi, d.lo)
+		q.lo, r.lo = bits.Div64(r.lo, n.lo, d.lo)
+		return q, r
+	}
+
+	// The quotient fits in one word. Dividing n/2 by the top 64 bits of d gives
+	// an estimate that is at most one too large, so after subtracting one it is
+	// exact or one too small.
+	s := bits.LeadingZeros64(d.hi)
+	q.lo, _ = bits.Div64(n.hi>>1, n.hi<<63|n.lo>>1, d.hi<<s|d.lo>>(64-s))
+	q.lo >>= 63 - s
+	if q.lo != 0 {
+		q.lo--
+	}
+	p, _ := mulU128(q, d)
+	r = subU128(n, p)
+	if cmpU128(r, d) >= 0 {
+		q.lo++
+		r = subU128(r, d)
+	}
+	return q, r
+}
+
 // divModU256 divides n by d, which must not be zero. This is Knuth's
 // algorithm D with 64-bit digits.
 func divModU256(n, d u256) (q, r u256) {
