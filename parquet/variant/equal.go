@@ -30,14 +30,17 @@ import (
 //   - Primitives are equal when their types and values are equal. Types are
 //     not coerced: an Int8 never equals an Int16, decimals with different
 //     scales are unequal, and timestamps of different precisions are unequal.
-//     Float and Double compare bit patterns, except that every NaN equals
-//     every other NaN, so 0.0 and -0.0 are unequal.
+//     Float and Double compare bit patterns, so 0.0 and -0.0 are unequal,
+//     except that every NaN equals every other NaN.
 //   - Objects are equal when they have the same keys, each with an equal value.
 //   - Arrays are equal when they have the same length and equal elements.
 //
 // Values nested deeper than [NewWithMetadata] accepts are unequal unless their
 // metadata and value bytes are identical. Two zero Values are equal, and a zero
 // Value is unequal to any other value.
+//
+// Equal expects well-formed values. Like [Value.Value], it can panic on
+// malformed bytes, such as those embedded with [Builder.UnsafeAppendEncoded].
 func (v Value) Equal(other Value) bool {
 	if len(v.value) == 0 || len(other.value) == 0 {
 		return len(v.value) == len(other.value)
