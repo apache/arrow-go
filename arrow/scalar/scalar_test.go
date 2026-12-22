@@ -2025,6 +2025,41 @@ func TestMakeArrayFromScalarStoresOneRunEnd(t *testing.T) {
 	}
 }
 
+func TestMakeArrayFromNullRunEndEncodedScalar(t *testing.T) {
+	for _, tc := range []struct {
+		endType arrow.DataType
+		limit   int
+	}{
+		{arrow.PrimitiveTypes.Int16, math.MaxInt16},
+		{arrow.PrimitiveTypes.Int32, math.MaxInt32},
+	} {
+		t.Run(tc.endType.Name(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			dt := arrow.RunEndEncodedOf(tc.endType, arrow.BinaryTypes.String)
+			sc := scalar.MakeNullScalar(dt)
+			if tc.limit < math.MaxInt {
+				arr, err := scalar.MakeArrayFromScalar(sc, tc.limit+1, mem)
+				require.ErrorIs(t, err, arrow.ErrInvalid)
+				require.Nil(t, arr)
+			}
+
+			arr, err := scalar.MakeArrayFromScalar(sc, tc.limit, mem)
+			require.NoError(t, err)
+			defer arr.Release()
+			require.NoError(t, array.ValidateFull(arr))
+			ree := arr.(*array.RunEndEncoded)
+			require.Equal(t, tc.limit, ree.Len())
+			require.Equal(t, 1, ree.RunEndsArr().Len())
+			assert.Equal(t, strconv.Itoa(tc.limit), ree.RunEndsArr().ValueStr(0))
+			require.Equal(t, 1, ree.Values().Len())
+			assert.True(t, ree.Values().IsNull(0))
+			assert.True(t, arrow.TypeEqual(dt.Encoded(), ree.Values().DataType()))
+		})
+	}
+}
+
 func TestMakeArrayFromScalarUsesCorrectBinaryOffsetWidth(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)

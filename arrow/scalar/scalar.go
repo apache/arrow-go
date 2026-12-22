@@ -816,9 +816,10 @@ func MakeArrayFromScalar(sc Scalar, length int, mem memory.Allocator) (arrow.Arr
 		return nil, fmt.Errorf("%w: array length must be non-negative, got %d", arrow.ErrInvalid, length)
 	}
 
-	// Null union scalars still carry a type code, so only other types
-	// shortcut to an all null array.
-	if length == 0 || (!sc.IsValid() && !arrow.IsUnion(sc.DataType().ID())) {
+	// Null unions still carry a type code. A null run also needs a run
+	// end that fits its integer type, just like a non-null run.
+	id := sc.DataType().ID()
+	if length == 0 || (!sc.IsValid() && !arrow.IsUnion(id) && id != arrow.RUN_END_ENCODED) {
 		return MakeArrayOfNull(sc.DataType(), length, mem), nil
 	}
 
@@ -1154,9 +1155,15 @@ func MakeArrayFromScalar(sc Scalar, length int, mem memory.Allocator) (arrow.Arr
 		endBuf.Resize(len(endBytes))
 		copy(endBuf.Bytes(), endBytes)
 
-		valueArr, err := MakeArrayFromScalar(s.Value, 1, mem)
-		if err != nil {
-			return nil, err
+		var valueArr arrow.Array
+		if s.IsValid() {
+			var err error
+			valueArr, err = MakeArrayFromScalar(s.Value, 1, mem)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			valueArr = array.MakeArrayOfNull(mem, dt.Encoded(), 1)
 		}
 		defer valueArr.Release()
 
