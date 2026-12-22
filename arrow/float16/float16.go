@@ -68,14 +68,10 @@ func New(f float32) Num {
 }
 
 // roundShift returns v >> shift rounded to the nearest integer, with ties to even.
+// Adding half minus one, plus the lowest bit that is kept, rounds ties to even
+// without a branch. v stays below 2^28, so the sum cannot overflow.
 func roundShift(v uint32, shift uint) uint16 {
-	out := v >> shift
-	rem := v & (1<<shift - 1)
-	half := uint32(1) << (shift - 1)
-	if rem > half || (rem == half && out&1 == 1) {
-		out++
-	}
-	return uint16(out)
+	return uint16((v + (1<<(shift-1) - 1) + (v>>shift)&1) >> shift)
 }
 
 func (f Num) Format(s fmt.State, verb rune) {
