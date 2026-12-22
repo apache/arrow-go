@@ -2276,6 +2276,8 @@ func TestRoundToMultipleIntegerMultiple(t *testing.T) {
 			_, err := compute.CallFunction(ctx, "round_to_multiple",
 				compute.RoundToMultipleOptions{Multiple: scalar.NewInt32Scalar(1000), Mode: compute.RoundUp},
 				&compute.ArrayDatum{Value: in.Data()})
+			assert.ErrorIs(t, err, arrow.ErrInvalid)
+			assert.ErrorContains(t, err, "rounding multiple 1000 cannot be represented as "+tt.dt.String())
 			assert.ErrorContains(t, err, "will not fit in new precision 5")
 
 			// 0.001 becomes 0.00

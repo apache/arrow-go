@@ -163,19 +163,22 @@ func InitRoundToMultipleState(_ *exec.KernelCtx, args exec.KernelInitArgs) (exec
 	// The kernel reads the multiple as its own input type. Integer inputs have
 	// already been promoted to float64 here.
 	toType := args.Inputs[0]
+	castErr := func(err error) error {
+		return fmt.Errorf("%w: rounding multiple %s cannot be represented as %s: %w", arrow.ErrInvalid, rs.Multiple, toType, err)
+	}
 	if arrow.IsInteger(mult.DataType().ID()) && arrow.IsDecimal(toType.ID()) {
 		// A direct cast needs room for every value of the integer type. Go
 		// through a decimal that holds any integer, so only this value has to fit.
 		wide, err := mult.CastTo(&arrow.Decimal128Type{Precision: 20})
 		if err != nil {
-			return nil, err
+			return nil, castErr(err)
 		}
 		mult = wide
 	}
 	if !arrow.TypeEqual(mult.DataType(), toType) {
 		castedMultiple, err := mult.CastTo(toType)
 		if err != nil {
-			return nil, err
+			return nil, castErr(err)
 		}
 		mult = castedMultiple
 		// a small multiple can round to zero in the new type
