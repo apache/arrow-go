@@ -406,6 +406,7 @@ func (c *CastSuite) TestCanCast() {
 	canCast(arrow.FixedWidthTypes.Float16, []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView})
 	for _, from := range append([]arrow.DataType{arrow.FixedWidthTypes.Boolean,
 		arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString,
+		&arrow.Decimal32Type{Precision: 5, Scale: 2}, &arrow.Decimal64Type{Precision: 5, Scale: 2},
 		&arrow.Decimal128Type{Precision: 5, Scale: 2}, &arrow.Decimal256Type{Precision: 5, Scale: 2}}, numericTypes...) {
 		canCast(from, []arrow.DataType{arrow.FixedWidthTypes.Float16})
 	}
@@ -894,8 +895,12 @@ func (c *CastSuite) TestCastToFloat16() {
 		c.checkCast(from, f16, `["1.5", null, "-2", "0.25"]`, `[1.5, null, -2, 0.25]`)
 		c.checkCastFails(from, `["1.5", "abc"]`, compute.SafeCastOptions(f16))
 	}
-	c.checkCast(&arrow.Decimal128Type{Precision: 5, Scale: 2}, f16, `["1.50", null, "-3.25"]`, `[1.5, null, -3.25]`)
-	c.checkCast(&arrow.Decimal256Type{Precision: 5, Scale: 2}, f16, `["1.50", null, "-3.25"]`, `[1.5, null, -3.25]`)
+	for _, from := range []arrow.DataType{
+		&arrow.Decimal32Type{Precision: 5, Scale: 2}, &arrow.Decimal64Type{Precision: 5, Scale: 2},
+		&arrow.Decimal128Type{Precision: 5, Scale: 2}, &arrow.Decimal256Type{Precision: 5, Scale: 2},
+	} {
+		c.checkCast(from, f16, `["1.50", null, "-3.25"]`, `[1.5, null, -3.25]`)
+	}
 }
 
 func (c *CastSuite) TestIntToFloating() {
