@@ -656,6 +656,18 @@ func (s *Float32) CastTo(dt arrow.DataType) (Scalar, error) {
 		return NewStringScalar(fmt.Sprintf("%v", s.Value)), nil
 	case *arrow.LargeStringType:
 		return NewLargeStringScalar(fmt.Sprintf("%v", s.Value)), nil
+	case *arrow.Decimal32Type:
+		v, err := decimal.Decimal32FromFloat(s.Value, dt.Precision, dt.Scale)
+		if err != nil {
+			return nil, err
+		}
+		return NewDecimal32Scalar(v, dt), nil
+	case *arrow.Decimal64Type:
+		v, err := decimal.Decimal64FromFloat(s.Value, dt.Precision, dt.Scale)
+		if err != nil {
+			return nil, err
+		}
+		return NewDecimal64Scalar(v, dt), nil
 	case *arrow.Decimal128Type:
 		v, err := decimal.Decimal128FromFloat32(s.Value, dt.Precision, dt.Scale)
 		if err != nil {
@@ -745,6 +757,18 @@ func (s *Float64) CastTo(dt arrow.DataType) (Scalar, error) {
 		return NewStringScalar(fmt.Sprintf("%v", s.Value)), nil
 	case *arrow.LargeStringType:
 		return NewLargeStringScalar(fmt.Sprintf("%v", s.Value)), nil
+	case *arrow.Decimal32Type:
+		v, err := decimal.Decimal32FromFloat(s.Value, dt.Precision, dt.Scale)
+		if err != nil {
+			return nil, err
+		}
+		return NewDecimal32Scalar(v, dt), nil
+	case *arrow.Decimal64Type:
+		v, err := decimal.Decimal64FromFloat(s.Value, dt.Precision, dt.Scale)
+		if err != nil {
+			return nil, err
+		}
+		return NewDecimal64Scalar(v, dt), nil
 	case *arrow.Decimal128Type:
 		v, err := decimal.Decimal128FromFloat(s.Value, dt.Precision, dt.Scale)
 		if err != nil {

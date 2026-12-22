@@ -238,6 +238,55 @@ func TestNumericScalarCastToDecimal(t *testing.T) {
 	}
 }
 
+func TestScalarCastToNarrowerDecimal(t *testing.T) {
+	dec32 := &arrow.Decimal32Type{Precision: 5, Scale: 2}
+	dec64 := &arrow.Decimal64Type{Precision: 12, Scale: 3}
+	dec128 := &arrow.Decimal128Type{Precision: 20, Scale: 2}
+	want32 := scalar.NewDecimal32Scalar(-12350, dec32)
+	want64 := scalar.NewDecimal64Scalar(-123500, dec64)
+	want128 := scalar.NewDecimal128Scalar(decimal128.FromI64(-12350), dec128)
+
+	for _, tt := range []struct {
+		value scalar.Scalar
+		want  []scalar.Scalar
+	}{
+		{scalar.NewFloat32Scalar(-123.5), []scalar.Scalar{want32, want64}},
+		{scalar.NewFloat64Scalar(-123.5), []scalar.Scalar{want32, want64}},
+		{scalar.NewDecimal128Scalar(decimal128.FromI64(-1235), &arrow.Decimal128Type{Precision: 38, Scale: 1}),
+			[]scalar.Scalar{want32, want64}},
+		{scalar.NewDecimal256Scalar(decimal256.FromI64(-1235), &arrow.Decimal256Type{Precision: 76, Scale: 1}),
+			[]scalar.Scalar{want32, want64, want128}},
+	} {
+		for _, want := range tt.want {
+			t.Run(tt.value.DataType().String()+" to "+want.DataType().String(), func(t *testing.T) {
+				got, err := tt.value.CastTo(want.DataType())
+				require.NoError(t, err)
+				assertScalarsEqual(t, want, got)
+			})
+		}
+
+		_, err := tt.value.CastTo(&arrow.Decimal32Type{Precision: 4, Scale: 2})
+		assert.Error(t, err, "%s does not fit in four digits", tt.value.DataType())
+	}
+
+	// a value too large for the target's storage must not wrap around
+	for _, value := range []scalar.Scalar{
+		scalar.NewDecimal128Scalar(decimal128.New(1, 5), &arrow.Decimal128Type{Precision: 38}),
+		scalar.NewDecimal256Scalar(decimal256.New(1, 0, 0, 5), &arrow.Decimal256Type{Precision: 76}),
+	} {
+		for _, to := range []arrow.DataType{&arrow.Decimal32Type{Precision: 9}, &arrow.Decimal64Type{Precision: 18}} {
+			_, err := value.CastTo(to)
+			assert.Error(t, err, "%s to %s", value.DataType(), to)
+		}
+	}
+	_, err := scalar.NewDecimal256Scalar(decimal256.New(1, 0, 0, 5), &arrow.Decimal256Type{Precision: 76}).CastTo(&arrow.Decimal128Type{Precision: 38})
+	assert.Error(t, err)
+
+	// dropping a nonzero digit is an error
+	_, err = scalar.NewDecimal128Scalar(decimal128.FromI64(12345), &arrow.Decimal128Type{Precision: 10, Scale: 3}).CastTo(dec32)
+	assert.Error(t, err)
+}
+
 func TestDecimal32And64Scalars(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)
@@ -267,9 +316,9 @@ func TestDecimal32And64Scalars(t *testing.T) {
 		{
 			value:  scalar.NewDecimal64Scalar(-12345, &arrow.Decimal64Type{Precision: 12, Scale: 2}),
 			native: decimal.Decimal64(-12345),
-			casts:  wider,
+			casts:  append([]scalar.Scalar{scalar.NewDecimal32Scalar(-12345, &arrow.Decimal32Type{Precision: 9, Scale: 2})}, wider...),
 			invalid: []arrow.DataType{
-				&arrow.Decimal32Type{Precision: 9, Scale: 2},
+				&arrow.Decimal32Type{Precision: 4, Scale: 2},
 				&arrow.Decimal128Type{Precision: 4, Scale: 2},
 			},
 		},
