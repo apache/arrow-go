@@ -1636,14 +1636,15 @@ func TransposeDictIndices(mem memory.Allocator, data arrow.ArrayData, inType, ou
 	outBuf.Resize(data.Len() * int(bitutil.BytesForBits(int64(outIndexType.BitWidth()))))
 	defer outBuf.Release()
 
-	// shift null buffer if original offset is non-zero
+	// shift null buffer if original offset is non-zero. Without nulls leave it out:
+	// the bitmap can still have nulls outside of this slice.
 	var nullBitmap *memory.Buffer
 	if data.Offset() != 0 && data.NullN() != 0 {
 		nullBitmap = memory.NewResizableBuffer(mem)
 		nullBitmap.Resize(int(bitutil.BytesForBits(int64(data.Len()))))
 		bitutil.CopyBitmap(data.Buffers()[0].Bytes(), data.Offset(), data.Len(), nullBitmap.Bytes(), 0)
 		defer nullBitmap.Release()
-	} else {
+	} else if data.NullN() != 0 {
 		nullBitmap = data.Buffers()[0]
 	}
 
