@@ -70,13 +70,14 @@ type rng struct {
 
 // gatherFixedBuffers gathers up the buffer objects of the given index, specifically
 // returning only the slices of the buffers which are relevant to the passed in arrays
-// in case they are themselves slices of other arrays. nil buffers are ignored and not
-// in the output slice.
+// in case they are themselves slices of other arrays. A nil buffer gives an empty one, so
+// that the output has one buffer for each input.
 func gatherFixedBuffers(data []arrow.ArrayData, idx, byteWidth int) []*memory.Buffer {
 	out := make([]*memory.Buffer, 0, len(data))
 	for _, d := range data {
 		buf := d.Buffers()[idx]
 		if buf == nil {
+			out = append(out, memory.NewBufferBytes(nil))
 			continue
 		}
 
