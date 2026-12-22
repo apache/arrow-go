@@ -130,19 +130,11 @@ func decimal32FitsTargetPrecision(val decimal.Decimal32, precision int32) bool {
 	if precision <= 0 || precision > int32(decimal.MaxPrecision[decimal.Decimal32]()) {
 		return false
 	}
-	// Abs overflows for the minimum two's-complement value.
-	if val.Sign() < 0 && val.Negate() == val {
-		return false
-	}
 	return val.FitsInPrecision(precision)
 }
 
 func decimal64FitsTargetPrecision(val decimal.Decimal64, precision int32) bool {
 	if precision <= 0 || precision > int32(decimal.MaxPrecision[decimal.Decimal64]()) {
-		return false
-	}
-	// Abs overflows for the minimum two's-complement value.
-	if val.Sign() < 0 && val.Negate() == val {
 		return false
 	}
 	return val.FitsInPrecision(precision)
@@ -152,19 +144,11 @@ func decimal128FitsTargetPrecision(val decimal.Decimal128, precision int32) bool
 	if precision <= 0 || precision > int32(decimal.MaxPrecision[decimal.Decimal128]()) {
 		return false
 	}
-	// Abs overflows for the minimum two's-complement value.
-	if val.Sign() < 0 && val.Negate() == val {
-		return false
-	}
 	return val.FitsInPrecision(precision)
 }
 
 func decimal256FitsTargetPrecision(val decimal.Decimal256, precision int32) bool {
 	if precision <= 0 || precision > int32(decimal.MaxPrecision[decimal.Decimal256]()) {
-		return false
-	}
-	// Abs overflows for the minimum two's-complement value.
-	if val.Sign() < 0 && val.Negate() == val {
 		return false
 	}
 	return val.FitsInPrecision(precision)

@@ -618,7 +618,9 @@ func (n Decimal128) Abs() Decimal128 {
 func (n Decimal128) FitsInPrecision(prec int32) bool {
 	debug.Assert(prec > 0, "precision must be > 0")
 	debug.Assert(prec <= 38, "precision must be <= 38")
-	return n.Abs().Less(scaleMultipliers128[prec])
+	abs := n.Abs()
+	// the minimum has no positive counterpart and stays negative
+	return abs.Sign() >= 0 && abs.Less(scaleMultipliers128[prec])
 }
 
 func (n Decimal128) ToString(scale int32) string {
