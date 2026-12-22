@@ -4872,6 +4872,62 @@ func TestCastFixedSizeBinaryToBinaryNoLeak(t *testing.T) {
 	}
 }
 
+func TestCastFixedSizeBinaryWithoutValidityBitmap(t *testing.T) {
+	fsbt := &arrow.FixedSizeBinaryType{ByteWidth: 3}
+	tests := []struct {
+		outType      arrow.DataType
+		unslicedJSON string
+		slicedJSON   string
+	}{
+		{arrow.BinaryTypes.Binary, `["YWJj", "ZGVm", "eHl6"]`, `["ZGVm", "eHl6"]`},
+		{arrow.BinaryTypes.LargeBinary, `["YWJj", "ZGVm", "eHl6"]`, `["ZGVm", "eHl6"]`},
+		{arrow.BinaryTypes.String, `["abc", "def", "xyz"]`, `["def", "xyz"]`},
+		{arrow.BinaryTypes.LargeString, `["abc", "def", "xyz"]`, `["def", "xyz"]`},
+	}
+
+	for _, tt := range tests {
+		for _, sliced := range []bool{false, true} {
+			name := fmt.Sprintf("%s->%s", fsbt, tt.outType)
+			if sliced {
+				name += "/sliced"
+			}
+			t.Run(name, func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(t, 0)
+				ctx := compute.WithAllocator(context.Background(), mem)
+
+				// The builders always allocate a bitmap, so drop it to get what
+				// the IPC reader returns for a column without nulls.
+				built, _, err := array.FromJSON(mem, fsbt, strings.NewReader(`["YWJj", "ZGVm", "eHl6"]`))
+				require.NoError(t, err)
+				defer built.Release()
+				data := array.NewData(fsbt, built.Len(), []*memory.Buffer{nil, built.Data().Buffers()[1]}, nil, 0, 0)
+				defer data.Release()
+				in := array.MakeFromData(data)
+				defer in.Release()
+
+				expJSON := tt.unslicedJSON
+				if sliced {
+					s := array.NewSlice(in, 1, 3)
+					defer s.Release()
+					in = s
+					expJSON = tt.slicedJSON
+				}
+
+				expected, _, err := array.FromJSON(mem, tt.outType, strings.NewReader(expJSON))
+				require.NoError(t, err)
+				defer expected.Release()
+
+				out, err := compute.CastArray(ctx, in, compute.SafeCastOptions(tt.outType))
+				require.NoError(t, err)
+				defer out.Release()
+				require.Zero(t, out.NullN())
+				assertArraysEqual(t, expected, out)
+			})
+		}
+	}
+}
+
 const rngseed = 0x94378165
 
 func benchmarkNumericCast(b *testing.B, fromType, toType arrow.DataType, opts compute.CastOptions, size, min, max int64, nullprob float64) {
