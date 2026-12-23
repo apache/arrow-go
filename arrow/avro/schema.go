@@ -207,13 +207,14 @@ func arrowSchemafromAvro(n *schemaNode) {
 	case "record":
 		iterateFields(n)
 	case "enum":
-		symbols := make(map[string]string)
+		keys := make([]string, len(n.node.Symbols))
+		values := make([]string, len(n.node.Symbols))
 		for index, symbol := range n.node.Symbols {
-			k := strconv.FormatInt(int64(index), 10)
-			symbols[k] = symbol
+			keys[index] = strconv.FormatInt(int64(index), 10)
+			values[index] = symbol
 		}
 		dt := arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Uint64, ValueType: arrow.BinaryTypes.String, Ordered: false}
-		sl := int64(len(symbols))
+		sl := int64(len(values))
 		switch {
 		case sl <= math.MaxUint8:
 			dt.IndexType = arrow.PrimitiveTypes.Uint8
@@ -222,7 +223,7 @@ func arrowSchemafromAvro(n *schemaNode) {
 		case sl > math.MaxUint16 && sl <= math.MaxUint32:
 			dt.IndexType = arrow.PrimitiveTypes.Uint32
 		}
-		n.arrowField = buildArrowField(n, &dt, arrow.MetadataFrom(symbols))
+		n.arrowField = buildArrowField(n, &dt, arrow.NewMetadata(keys, values))
 	case "array":
 		if n.node.Items == nil {
 			panic(fmt.Errorf("avro array schema at %s has no 'items'", n.schemaPath()))
@@ -359,13 +360,14 @@ func iterateFields(n *schemaNode) {
 		case "enum":
 			n.rememberNamed(ft)
 			c := n.newChild(f.Name, ft)
-			symbols := make(map[string]string)
+			keys := make([]string, len(ft.Symbols))
+			values := make([]string, len(ft.Symbols))
 			for index, symbol := range ft.Symbols {
-				k := strconv.FormatInt(int64(index), 10)
-				symbols[k] = symbol
+				keys[index] = strconv.FormatInt(int64(index), 10)
+				values[index] = symbol
 			}
 			var dt = arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Uint64, ValueType: arrow.BinaryTypes.String, Ordered: false}
-			sl := len(symbols)
+			sl := len(values)
 			switch {
 			case sl <= math.MaxUint8:
 				dt.IndexType = arrow.PrimitiveTypes.Uint8
@@ -374,7 +376,7 @@ func iterateFields(n *schemaNode) {
 			case sl > math.MaxUint16 && sl <= math.MaxInt:
 				dt.IndexType = arrow.PrimitiveTypes.Uint32
 			}
-			c.arrowField = buildArrowField(c, &dt, arrow.MetadataFrom(symbols))
+			c.arrowField = buildArrowField(c, &dt, arrow.NewMetadata(keys, values))
 		// Avro "fixed" field type = Arrow FixedSize Primitive BinaryType
 		case "fixed":
 			n.rememberNamed(ft)

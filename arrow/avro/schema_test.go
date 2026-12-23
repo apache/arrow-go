@@ -359,3 +359,27 @@ func TestResolveRefAmbiguousBareName(t *testing.T) {
 		n.resolveRef(avro.SchemaNode{Type: "Foo"}, "field")
 	}()
 }
+
+func TestArrowSchemaFromAvroEnumOrder(t *testing.T) {
+	const schemaJSON = `{"type":"record","name":"r","fields":[
+		{"name":"e","type":{"type":"enum","name":"E","symbols":["s0","s1","s2","s3","s4","s5","s6","s7","s8","s9","s10","s11"]}},
+		{"name":"ne","type":["null",{"type":"enum","name":"NE","symbols":["n0","n1","n2","n3","n4","n5","n6","n7","n8","n9","n10","n11"]}]}]}`
+
+	schema, err := ArrowSchemaFromAvroJSON(schemaJSON)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	for _, tc := range []struct {
+		idx    int
+		prefix string
+	}{{0, "s"}, {1, "n"}} {
+		vals := schema.Field(tc.idx).Metadata.Values()
+		for i, got := range vals {
+			want := fmt.Sprintf("%s%d", tc.prefix, i)
+			if got != want {
+				t.Fatalf("field %d symbol[%d] = %q, want %q (all: %v)", tc.idx, i, got, want, vals)
+			}
+		}
+	}
+}
