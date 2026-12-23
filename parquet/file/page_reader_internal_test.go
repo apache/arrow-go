@@ -1087,3 +1087,17 @@ func TestBufferedStreamEncryptedRead(t *testing.T) {
 	require.Equal(t, len(expected), read)
 	require.Equal(t, expected, got)
 }
+
+// A column whose page body is missing must not report io.EOF, which callers
+// take for the end of the column.
+func TestColumnWithMissingPageBodyIsUnexpectedEOF(t *testing.T) {
+	body := []byte{1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0}
+	page := serializePage(t, dataPageSpec(3, format.Encoding_PLAIN, body))
+
+	p, _ := unencryptedChunkReader(t, 3, page[:len(page)-len(body)])
+	col := requiredInt32Column(t, p)
+	_, _, err := col.ReadBatch(3, make([]int32, 3), nil, nil)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.NotErrorIs(t, err, io.EOF)
+	require.NotErrorIs(t, col.Err(), io.EOF)
+}

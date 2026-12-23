@@ -1321,6 +1321,14 @@ func (p *serializedPageReader) Next() bool {
 	p.curPage = nil
 	p.curPageHdr = format.NewPageHeader()
 	p.err = nil
+	// Every read after a page header is for bytes the header declared, so
+	// running out of input there is a truncated page. Callers treat io.EOF
+	// as the end of the column, so it must not escape as one.
+	defer func() {
+		if errors.Is(p.err, io.EOF) {
+			p.err = fmt.Errorf("parquet: page data ended before the size its header declares: %w", io.ErrUnexpectedEOF)
+		}
+	}()
 
 	for p.rowsSeen < p.nrows {
 		if err := p.readPageHeader(p.r, p.curPageHdr); err != nil {

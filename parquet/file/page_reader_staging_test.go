@@ -280,9 +280,9 @@ func TestPageReaderErrorParity(t *testing.T) {
 		{"DictSizeMismatch", serializePageWithSizes(t, dictPageSpec(1, 2), 8, 16), nil, "metadata said 16 bytes uncompressed dictionary page, got 8 bytes"},
 		{"V2SizeMismatch", serializePageWithSizes(t, dataPageV2Spec(2, 2, format.Encoding_PLAIN, true, nil, body), 8, 16), nil, "metadata said 16 bytes uncompressed data page, got 8 bytes"},
 		{"V1TruncatedBody", serializePageWithSizes(t, dataPageSpec(2, format.Encoding_PLAIN, body[:4]), 8, 8), io.ErrUnexpectedEOF, ""},
-		{"V1EmptyBodyAtEOF", serializePageWithSizes(t, dataPageSpec(2, format.Encoding_PLAIN, nil), 8, 8), io.EOF, ""},
+		{"V1EmptyBodyAtEOF", serializePageWithSizes(t, dataPageSpec(2, format.Encoding_PLAIN, nil), 8, 8), io.ErrUnexpectedEOF, ""},
 		{"V2TruncatedBody", serializePageWithSizes(t, dataPageV2Spec(2, 2, format.Encoding_PLAIN, false, nil, body[:4]), 8, 8), io.ErrUnexpectedEOF, ""},
-		{"V2EmptyBodyAtEOF", serializePageWithSizes(t, dataPageV2Spec(2, 2, format.Encoding_PLAIN, false, nil, nil), 8, 8), io.EOF, ""},
+		{"V2EmptyBodyAtEOF", serializePageWithSizes(t, dataPageV2Spec(2, 2, format.Encoding_PLAIN, false, nil, nil), 8, 8), io.ErrUnexpectedEOF, ""},
 	}
 
 	for _, tt := range tests {
