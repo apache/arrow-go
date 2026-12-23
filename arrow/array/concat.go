@@ -435,7 +435,7 @@ func getListViewBufferValues[T int32 | int64](data arrow.ArrayData, i int) []T {
 }
 
 func putListViewOffsets32(in arrow.ArrayData, displacement int32, out *memory.Buffer, outOff int) {
-	debug.Assert(in.DataType().ID() == arrow.LIST_VIEW, "putListViewOffsets32: expected LIST_VIEW data")
+	debug.Assert(storageType(in.DataType()).ID() == arrow.LIST_VIEW, "putListViewOffsets32: expected LIST_VIEW data")
 	inOff, inLen := in.Offset(), in.Len()
 	if inLen == 0 {
 		return
@@ -461,7 +461,7 @@ func putListViewOffsets32(in arrow.ArrayData, displacement int32, out *memory.Bu
 }
 
 func putListViewOffsets64(in arrow.ArrayData, displacement int64, out *memory.Buffer, outOff int) {
-	debug.Assert(in.DataType().ID() == arrow.LARGE_LIST_VIEW, "putListViewOffsets64: expected LARGE_LIST_VIEW data")
+	debug.Assert(storageType(in.DataType()).ID() == arrow.LARGE_LIST_VIEW, "putListViewOffsets64: expected LARGE_LIST_VIEW data")
 	inOff, inLen := in.Offset(), in.Len()
 	if inLen == 0 {
 		return
@@ -606,7 +606,7 @@ func concat(data []arrow.ArrayData, mem memory.Allocator) (arr arrow.ArrayData, 
 	out.nulls.Store(int64(nulls))
 
 	out.buffers = make([]*memory.Buffer, len(data[0].Buffers()))
-	if nulls != 0 && out.dtype.ID() != arrow.NULL {
+	if nulls != 0 && storageType(out.dtype).ID() != arrow.NULL {
 		bm, err := concatBitmaps(data, 0, mem)
 		if err != nil {
 			return nil, err

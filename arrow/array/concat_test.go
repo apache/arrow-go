@@ -27,6 +27,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/testing/gen"
 	"github.com/stretchr/testify/assert"
@@ -1633,4 +1634,55 @@ func TestREESliceAndConcatenateInOrder(t *testing.T) {
 
 	require.Equal(t, expected, actual,
 		"Concatenating sliced REE arrays in order should work correctly")
+}
+
+func TestConcatenateExtensionListView(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	for _, st := range []arrow.DataType{
+		arrow.ListViewOf(arrow.PrimitiveTypes.Int32),
+		arrow.LargeListViewOf(arrow.PrimitiveTypes.Int32),
+		arrow.ListOf(arrow.PrimitiveTypes.Int32),
+	} {
+		t.Run(st.String(), func(t *testing.T) {
+			storage, _, err := array.FromJSON(mem, st, strings.NewReader(`[[1,2],[3],[4,5,6]]`))
+			require.NoError(t, err)
+			defer storage.Release()
+
+			ext := array.NewExtensionArrayWithStorage(extensions.NewOpaqueType(st, "lv", "test"), storage)
+			defer ext.Release()
+
+			expected, err := array.Concatenate([]arrow.Array{storage, storage}, mem)
+			require.NoError(t, err)
+			defer expected.Release()
+
+			out, err := array.Concatenate([]arrow.Array{ext, ext}, mem)
+			require.NoError(t, err)
+			defer out.Release()
+
+			require.NoError(t, array.ValidateFull(out))
+			assert.Equal(t, expected.String(), out.(array.ExtensionArray).Storage().String())
+		})
+	}
+}
+
+func TestConcatenateExtensionNullStorage(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	storage := array.NewNull(3)
+	defer storage.Release()
+
+	ext := array.NewExtensionArrayWithStorage(extensions.NewOpaqueType(arrow.Null, "n", "test"), storage)
+	defer ext.Release()
+
+	out, err := array.Concatenate([]arrow.Array{ext, ext}, mem)
+	require.NoError(t, err)
+	defer out.Release()
+
+	data := out.Data()
+	require.Len(t, data.Buffers(), 1)
+	assert.Nil(t, data.Buffers()[0])
+	require.NoError(t, array.ValidateFull(out))
 }
