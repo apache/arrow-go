@@ -295,7 +295,7 @@ func (f *FileReader) init(cfg *config) (err error) {
 	if err != nil {
 		return fmt.Errorf("arrow/ipc: could not decode footer: %w", err)
 	}
-	if err = validateFooterBlocks(f.footer.data); err != nil {
+	if err = validateFooterBlocks(f.footer.data, f.footer.offset); err != nil {
 		return fmt.Errorf("arrow/ipc: could not decode footer: %w", err)
 	}
 
@@ -315,9 +315,10 @@ func (f *FileReader) init(cfg *config) (err error) {
 const flatbufBlockSize = 24
 
 // validateFooterBlocks checks that the footer's dictionary and record batch
-// block vectors lie inside the footer buffer. The FileReader indexes them
-// lazily, after construction, where an out-of-range offset would panic.
-func validateFooterBlocks(footer *flatbuf.Footer) error {
+// block vectors lie inside the footer buffer, and that the blocks together
+// are no longer than the file. The FileReader indexes them lazily, after
+// construction, where an out-of-range offset would panic.
+func validateFooterBlocks(footer *flatbuf.Footer, fileSize int64) error {
 	const (
 		dictionariesSlot  = 8
 		recordBatchesSlot = 10
@@ -342,6 +343,37 @@ func validateFooterBlocks(footer *flatbuf.Footer) error {
 		n := int64(flatbuffers.GetUOffsetT(tbl.Bytes[vec:]))
 		if end := vec + flatbuffers.SizeUOffsetT + n*flatbufBlockSize; end > size {
 			return fmt.Errorf("arrow/ipc: footer block vector of %d entries exceeds footer size %d", n, size)
+		}
+	}
+
+	// Each block is its own message in the file, so together they cannot be
+	// longer than the file. Without this, a footer listing one block many
+	// times makes reading every batch cost far more than the file's size.
+	var (
+		blk   flatbuf.Block
+		total int64
+	)
+	add := func(kind string, i int) error {
+		meta, body := int64(blk.MetaDataLength()), blk.BodyLength()
+		if meta < 0 || body < 0 {
+			return fmt.Errorf("arrow/ipc: invalid %s block %d: metadata=%d body=%d", kind, i, meta, body)
+		}
+		if body > fileSize || meta+body > fileSize-total {
+			return fmt.Errorf("arrow/ipc: footer blocks add up to more than the file size %d", fileSize)
+		}
+		total += meta + body
+		return nil
+	}
+	for i := range footer.DictionariesLength() {
+		footer.Dictionaries(&blk, i)
+		if err := add("dictionary", i); err != nil {
+			return err
+		}
+	}
+	for i := range footer.RecordBatchesLength() {
+		footer.RecordBatches(&blk, i)
+		if err := add("record batch", i); err != nil {
+			return err
 		}
 	}
 	return nil

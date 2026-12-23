@@ -81,6 +81,23 @@ func TestSwapEndianPrimitiveArrayData(t *testing.T) {
 	assert.Error(t, swapEndianArrayData(data))
 }
 
+// The IPC reader loads a fixed-width array of no rows without a data buffer.
+func TestSwapEndianEmptyArrayWithoutDataBuffer(t *testing.T) {
+	for _, dt := range []arrow.DataType{
+		arrow.PrimitiveTypes.Int32,
+		&arrow.Decimal128Type{Precision: 38, Scale: 10},
+		&arrow.Decimal256Type{Precision: 72, Scale: 10},
+		arrow.FixedWidthTypes.DayTimeInterval,
+		arrow.FixedWidthTypes.MonthDayNanoInterval,
+	} {
+		t.Run(dt.String(), func(t *testing.T) {
+			data := array.NewData(dt, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+			defer data.Release()
+			assert.NoError(t, swapEndianArrayData(data))
+		})
+	}
+}
+
 func replaceBuffer(data *array.Data, idx int, bufdata []byte) *array.Data {
 	out := data.Copy()
 	buffers := out.Buffers()
