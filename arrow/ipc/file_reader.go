@@ -39,6 +39,7 @@ import (
 type readerImpl interface {
 	getFooterEnd() (int64, error)
 	getBytes(offset, length int64) ([]byte, error)
+	setCopyBody(bool)
 	dict(memory.Allocator, *footerBlock, int) (dataBlock, error)
 	block(memory.Allocator, *footerBlock, int) (dataBlock, error)
 }
@@ -115,6 +116,10 @@ func (r *basicReaderImpl) getFooterEnd() (int64, error) {
 	return r.r.Seek(0, io.SeekEnd)
 }
 
+// setCopyBody is a no-op for basicReaderImpl because its bodies are already
+// copied out of the underlying reader.
+func (r *basicReaderImpl) setCopyBody(bool) {}
+
 func (r *basicReaderImpl) block(mem memory.Allocator, f *footerBlock, i int) (dataBlock, error) {
 	var blk flatbuf.Block
 	if !f.data.RecordBatches(&blk, i) {
@@ -167,6 +172,8 @@ func (r *mappedReaderImpl) getBytes(offset, length int64) ([]byte, error) {
 }
 
 func (r *mappedReaderImpl) getFooterEnd() (int64, error) { return int64(len(r.data)), nil }
+
+func (r *mappedReaderImpl) setCopyBody(copyBody bool) { r.copyBody = copyBody }
 
 func (r *mappedReaderImpl) block(mem memory.Allocator, f *footerBlock, i int) (dataBlock, error) {
 	var blk flatbuf.Block
@@ -369,10 +376,8 @@ func (f *FileReader) readSchema(ensureNativeEndian bool) error {
 
 	if ensureNativeEndian && !f.schema.IsNativeEndian() {
 		f.swapEndianness = true
-		if mr, ok := f.r.(*mappedReaderImpl); ok {
-			// The decoder swaps array buffers in place.
-			mr.copyBody = true
-		}
+		// The decoder swaps array buffers in place.
+		f.r.setCopyBody(true)
 		f.schema = f.schema.WithEndianness(endian.NativeEndian)
 	}
 
