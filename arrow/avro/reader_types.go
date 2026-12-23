@@ -105,7 +105,7 @@ func (f *fieldPos) newChild(childName string) *fieldPos {
 //	record					map[string]any	Struct
 //
 // mapFieldBuilders builds a tree of field builders matching the Arrow schema
-func mapFieldBuilders(b array.Builder, field arrow.Field, parent *fieldPos) {
+func mapFieldBuilders(b array.Builder, field arrow.Field, parent *fieldPos, mem memory.Allocator) {
 	f := parent.newChild(field.Name)
 	switch bt := b.(type) {
 	case *array.NullBuilder:
@@ -126,11 +126,13 @@ func mapFieldBuilders(b array.Builder, field arrow.Field, parent *fieldPos) {
 			return appendBinaryDictData(bt, data)
 		}
 		// add Avro enum symbols to builder
-		sb := array.NewStringBuilder(memory.DefaultAllocator)
+		sb := array.NewStringBuilder(mem)
+		defer sb.Release()
 		for _, v := range field.Metadata.Values() {
 			sb.Append(v)
 		}
 		sa := sb.NewStringArray()
+		defer sa.Release()
 		bt.InsertStringDictValues(sa)
 	case *array.BooleanBuilder:
 		f.appendFunc = func(data interface{}) error {
@@ -182,7 +184,7 @@ func mapFieldBuilders(b array.Builder, field arrow.Field, parent *fieldPos) {
 		}
 	case *array.LargeListBuilder:
 		vb := bt.ValueBuilder()
-		mapFieldBuilders(vb, field.Type.(*arrow.LargeListType).ElemField(), f)
+		mapFieldBuilders(vb, field.Type.(*arrow.LargeListType).ElemField(), f, mem)
 		item := f.childrens[0]
 		f.appendFunc = func(data interface{}) error {
 			switch dt := data.(type) {
@@ -206,7 +208,7 @@ func mapFieldBuilders(b array.Builder, field arrow.Field, parent *fieldPos) {
 		}
 	case *array.ListBuilder:
 		vb := bt.ValueBuilder()
-		mapFieldBuilders(vb, field.Type.(*arrow.ListType).ElemField(), f)
+		mapFieldBuilders(vb, field.Type.(*arrow.ListType).ElemField(), f, mem)
 		item := f.childrens[0]
 		f.appendFunc = func(data interface{}) error {
 			switch dt := data.(type) {
@@ -231,8 +233,8 @@ func mapFieldBuilders(b array.Builder, field arrow.Field, parent *fieldPos) {
 	case *array.MapBuilder:
 		kb := bt.KeyBuilder()
 		ib := bt.ItemBuilder()
-		mapFieldBuilders(kb, field.Type.(*arrow.MapType).KeyField(), f)
-		mapFieldBuilders(ib, field.Type.(*arrow.MapType).ItemField(), f)
+		mapFieldBuilders(kb, field.Type.(*arrow.MapType).KeyField(), f, mem)
+		mapFieldBuilders(ib, field.Type.(*arrow.MapType).ItemField(), f, mem)
 		key, value := f.childrens[0], f.childrens[1]
 		f.appendFunc = func(data interface{}) error {
 			switch dt := data.(type) {
@@ -264,7 +266,7 @@ func mapFieldBuilders(b array.Builder, field arrow.Field, parent *fieldPos) {
 	case *array.StructBuilder:
 		// create children
 		for i, p := range field.Type.(*arrow.StructType).Fields() {
-			mapFieldBuilders(bt.FieldBuilder(i), p, f)
+			mapFieldBuilders(bt.FieldBuilder(i), p, f, mem)
 		}
 		f.appendFunc = func(data interface{}) error {
 			switch dt := data.(type) {

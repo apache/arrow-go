@@ -564,7 +564,7 @@ func TestLoadDatumPropagatesNestedAppendErrors(t *testing.T) {
 		pos := newFieldPos()
 		ldr := newDataLoader()
 		for idx, fb := range bld.Fields() {
-			mapFieldBuilders(fb, arrowSchema.Field(idx), pos)
+			mapFieldBuilders(fb, arrowSchema.Field(idx), pos, memory.DefaultAllocator)
 		}
 		ldr.drawTree(pos)
 		return ldr, bld
@@ -761,4 +761,25 @@ func TestOCFReaderEnumOnlyColumns(t *testing.T) {
 	}
 	assert.Equal(t, []string{"spades", "hearts"}, values(rec.Column(0)))
 	assert.Equal(t, []string{"high", "<null>"}, values(rec.Column(1)))
+}
+
+func TestOCFReaderEnumReleasesDictBuilder(t *testing.T) {
+	const schemaJSON = `{"type":"record","name":"r","fields":[
+		{"name":"suit","type":{"type":"enum","name":"Suit","symbols":["hearts","spades","clubs","diamonds"]}}]}`
+	fixture := writeOCF(t, schemaJSON, map[string]any{"suit": "spades"})
+
+	orig := memory.DefaultAllocator
+	defaultMem := memory.NewCheckedAllocator(orig)
+	memory.DefaultAllocator = defaultMem
+	defer func() { memory.DefaultAllocator = orig }()
+
+	readerMem := memory.NewCheckedAllocator(orig)
+	ar, err := NewOCFReader(bytes.NewReader(fixture), WithAllocator(readerMem), WithChunk(-1))
+	assert.NoError(t, err)
+	assert.True(t, ar.Next())
+	assert.NoError(t, ar.Err())
+	ar.Release()
+
+	readerMem.AssertSize(t, 0)
+	defaultMem.AssertSize(t, 0)
 }
