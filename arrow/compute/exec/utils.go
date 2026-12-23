@@ -45,7 +45,14 @@ func GetSpanValues[T arrow.FixedWidthType](span *ArraySpan, i int) []T {
 // GetSpanOffsets is like GetSpanValues, except it is only for int32
 // or int64 and adds the additional 1 expected value for an offset
 // buffer (ie. len(output) == span.Len+1)
+//
+// A zero-length span may have an empty offsets buffer (permitted by the
+// format, and produced by FillZeroLength), in which case the single
+// implied zero offset is returned.
 func GetSpanOffsets[T int32 | int64](span *ArraySpan, i int) []T {
+	if span.Len == 0 && len(span.Buffers[i].Buf) == 0 {
+		return make([]T, 1)
+	}
 	ret := unsafe.Slice((*T)(unsafe.Pointer(&span.Buffers[i].Buf[0])), span.Offset+span.Len+1)
 	return ret[span.Offset:]
 }

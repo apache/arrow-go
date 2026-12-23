@@ -95,12 +95,18 @@ func (a *Binary) ValueLen(i int) int {
 }
 
 func (a *Binary) ValueOffsets() []int32 {
+	if len(a.valueOffsets) == 0 {
+		return []int32{0}
+	}
 	beg := a.data.offset
 	end := beg + a.data.length + 1
 	return a.valueOffsets[beg:end]
 }
 
 func (a *Binary) ValueBytes() []byte {
+	if len(a.valueOffsets) == 0 {
+		return nil
+	}
 	beg := a.data.offset
 	end := beg + a.data.length
 	return a.valueBytes[a.valueOffsets[beg]:a.valueOffsets[end]]
@@ -296,12 +302,18 @@ func (a *LargeBinary) ValueLen(i int) int {
 }
 
 func (a *LargeBinary) ValueOffsets() []int64 {
+	if len(a.valueOffsets) == 0 {
+		return []int64{0}
+	}
 	beg := a.data.offset
 	end := beg + a.data.length + 1
 	return a.valueOffsets[beg:end]
 }
 
 func (a *LargeBinary) ValueBytes() []byte {
+	if len(a.valueOffsets) == 0 {
+		return nil
+	}
 	beg := a.data.offset
 	end := beg + a.data.length
 	return a.valueBytes[a.valueOffsets[beg]:a.valueOffsets[end]]
