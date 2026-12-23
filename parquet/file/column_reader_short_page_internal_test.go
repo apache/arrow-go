@@ -152,33 +152,26 @@ func TestReadBatchPageHoldsFewerValuesThanHeader(t *testing.T) {
 	}
 }
 
-func TestReadBatchInPageReportsNoProgress(t *testing.T) {
+func TestReadBatchInPageReportsShortPage(t *testing.T) {
 	descr := shortPageDescr(t, parquet.Repetitions.Required)
 	enc := parquet.Encodings.DeltaBinaryPacked
 	r := newInt32Reader(t, descr, enc, shortPage(t, descr, enc, 10, nil, []int32{7, 8}))
 	out := make([]int32, 10)
 
 	total, read, err := r.ReadBatchInPage(10, out, nil, nil)
-	require.NoError(t, err)
+	require.ErrorContains(t, err, shortPageMessage)
+	require.ErrorContains(t, err, "decoded 2 values, expected 10")
 	require.Equal(t, int64(2), total)
 	require.Equal(t, []int32{7, 8}, out[:read])
-
-	total, read, err = r.ReadBatchInPage(10, out, nil, nil)
-	require.ErrorContains(t, err, shortPageMessage)
-	require.ErrorContains(t, err, "expected 8")
-	require.Zero(t, total)
-	require.Zero(t, read)
 }
 
-func TestReadBatchStopsAtNoProgress(t *testing.T) {
+func TestReadBatchStopsAtShortPage(t *testing.T) {
 	descr := shortPageDescr(t, parquet.Repetitions.Required)
 	enc := parquet.Encodings.DeltaBinaryPacked
 	r := newInt32Reader(t, descr, enc, shortPage(t, descr, enc, 10, nil, []int32{7, 8}))
 	out := make([]int32, 10)
 
 	_, _, err := r.ReadBatchInPage(10, out, nil, nil)
-	require.NoError(t, err)
-	_, _, err = r.ReadBatchInPage(10, out, nil, nil)
 	require.ErrorContains(t, err, shortPageMessage)
 
 	require.False(t, r.HasNext())
@@ -195,8 +188,37 @@ func TestSkipPageHoldsFewerValuesThanHeader(t *testing.T) {
 
 	_, err := r.Skip(5)
 	require.ErrorContains(t, err, shortPageMessage)
-	require.ErrorContains(t, err, "expected 3")
+	require.ErrorContains(t, err, "decoded 2 values, expected 5")
 	require.ErrorContains(t, r.Err(), shortPageMessage)
+}
+
+// An optional page whose definition levels mark more values present than the
+// value encoding holds must fail, not return levels that no longer line up
+// with the values.
+func TestOptionalPageHoldsFewerValuesThanLevels(t *testing.T) {
+	enc := parquet.Encodings.DeltaBinaryPacked
+	defLevels := []int16{1, 0, 1, 1, 0, 1, 1, 1, 0, 1}
+	newReader := func(t *testing.T) *Int32ColumnChunkReader {
+		descr := shortPageDescr(t, parquet.Repetitions.Optional)
+		return newInt32Reader(t, descr, enc, shortPage(t, descr, enc, len(defLevels), defLevels, []int32{7, 8}))
+	}
+
+	t.Run("read", func(t *testing.T) {
+		r := newReader(t)
+		out := make([]int32, 10)
+		_, read, err := r.ReadBatch(10, out, make([]int16, 10), nil)
+		require.ErrorContains(t, err, shortPageMessage)
+		require.ErrorContains(t, err, "decoded 2 values, expected 7")
+		require.Equal(t, []int32{7, 8}, out[:read])
+		require.False(t, r.HasNext())
+	})
+
+	t.Run("skip", func(t *testing.T) {
+		r := newReader(t)
+		_, err := r.Skip(8)
+		require.ErrorContains(t, err, shortPageMessage)
+		require.ErrorContains(t, err, "decoded 2 values, expected 6")
+	})
 }
 
 func TestSeekToRowPageHoldsFewerValuesThanHeader(t *testing.T) {
@@ -206,7 +228,7 @@ func TestSeekToRowPageHoldsFewerValuesThanHeader(t *testing.T) {
 
 	err := r.SeekToRow(5)
 	require.ErrorContains(t, err, shortPageMessage)
-	require.ErrorContains(t, err, "expected 3")
+	require.ErrorContains(t, err, "decoded 2 values, expected 5")
 	require.ErrorContains(t, r.Err(), shortPageMessage)
 }
 
