@@ -562,7 +562,11 @@ func ResolveFieldDict(memo *Memo, data arrow.ArrayData, pos FieldPos, mem memory
 		if err != nil {
 			return err
 		}
-		data.(*array.Data).SetDictionary(dictData)
+		// dictData may already be in use by another record batch. Don't write to
+		// it again when its nested dictionaries are already set.
+		if d := data.(*array.Data); d.Dictionary() != dictData {
+			d.SetDictionary(dictData)
+		}
 		if err := ResolveFieldDict(memo, dictData, pos, mem); err != nil {
 			return err
 		}

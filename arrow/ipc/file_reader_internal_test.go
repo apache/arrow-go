@@ -19,11 +19,14 @@ package ipc
 
 import (
 	"bytes"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -67,4 +70,50 @@ func TestLoadRecordBatchReturnsMalformedMetadataErrors(t *testing.T) {
 	rec, err := d.loadRecordBatch(meta, body)
 	require.Error(t, err)
 	require.Nil(t, rec)
+}
+
+func TestFileReaderConcurrentDictionaryDeltas(t *testing.T) {
+	mem := memory.NewGoAllocator()
+	dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
+	schema := arrow.NewSchema([]arrow.Field{{Name: "d", Type: dictType}}, nil)
+
+	var buf bytes.Buffer
+	// FileWriter doesn't write deltas, but other Arrow implementations do
+	pw := &fileWriter{streamWriter: streamWriter{w: &buf}, schema: schema}
+	w := NewWriterWithPayloadWriter(pw, WithSchema(schema), WithAllocator(mem), WithDictionaryDeltas(true))
+	for _, values := range []string{`["a", "b"]`, `["a", "b", "c"]`, `["a", "b", "c", "d"]`} {
+		dict, _, err := array.FromJSON(mem, dictType.ValueType, strings.NewReader(values))
+		require.NoError(t, err)
+		indices, _, err := array.FromJSON(mem, dictType.IndexType, strings.NewReader(`[1, 0]`))
+		require.NoError(t, err)
+		arr := array.NewDictionaryArray(dictType, indices, dict)
+		rec := array.NewRecordBatch(schema, []arrow.Array{arr}, 2)
+		require.NoError(t, w.Write(rec))
+		rec.Release()
+		arr.Release()
+		indices.Release()
+		dict.Release()
+	}
+	require.NoError(t, w.Close())
+
+	for range 200 {
+		r, err := NewFileReader(bytes.NewReader(buf.Bytes()), WithAllocator(mem))
+		require.NoError(t, err)
+
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rec, err := r.RecordBatchAt(2)
+				if !assert.NoError(t, err) {
+					return
+				}
+				defer rec.Release()
+				assert.Equal(t, `["a" "b" "c" "d"]`, rec.Column(0).(*array.Dictionary).Dictionary().String())
+			}()
+		}
+		wg.Wait()
+		require.NoError(t, r.Close())
+	}
 }
