@@ -273,6 +273,49 @@ func TestEncodedStatisticsTruncateUTF8Types(t *testing.T) {
 	}
 }
 
+func TestBoundedStatisticsTruncation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		logical schema.LogicalType
+		limit   int64
+		values  []parquet.ByteArray
+	}{
+		{"binary carry", schema.NoLogicalType{}, 4, []parquet.ByteArray{[]byte("aaaaa"), {0x62, 0xff, 0xff, 0xff, 0xff}}},
+		{"binary all FF", schema.NoLogicalType{}, 4, []parquet.ByteArray{[]byte("aaaaa"), {0xff, 0xff, 0xff, 0xff, 0xff}}},
+		{"equal prefix", schema.NoLogicalType{}, 4, []parquet.ByteArray{[]byte("aaabc"), []byte("aaab")}},
+		{"valid UTF-8", schema.StringLogicalType{}, -1, []parquet.ByteArray{[]byte("ab世界")}},
+		{"invalid suffix", schema.StringLogicalType{}, -1, []parquet.ByteArray{[]byte("abcdef"), []byte("abcde\xff")}},
+		{"json", schema.JSONLogicalType{}, 3, []parquet.ByteArray{[]byte(`{"k":1}`)}},
+		{"bson", schema.BSONLogicalType{}, 3, []parquet.ByteArray{{5, 0, 0, 0, 0}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			col := makeLogicalColumn(t, "s", parquet.Types.ByteArray, tc.logical, -1)
+			const maxSize = 3
+			limit := metadata.StatisticsCollectionLimit(col, maxSize, 4)
+			require.Equal(t, tc.limit, limit)
+			page := metadata.NewStatisticsWithSizeLimit(col, nil, limit).(*metadata.ByteArrayStatistics)
+			chunk := metadata.NewStatisticsWithSizeLimit(col, nil, limit)
+			full := metadata.NewByteArrayStatistics(col, memory.DefaultAllocator)
+			for _, v := range tc.values {
+				page.Update([]parquet.ByteArray{v}, 0)
+				chunk.Merge(page)
+				page.Reset()
+			}
+			full.Update(tc.values, 0)
+			for _, length := range []int{0, 2, 3, 4} {
+				want, err := full.Encode()
+				require.NoError(t, err)
+				want.Truncate(col, length)
+				want.ApplyStatSizeLimits(maxSize)
+				got, err := metadata.EncodeStatisticsWithTruncation(chunk, length)
+				require.NoError(t, err)
+				got.ApplyStatSizeLimits(maxSize)
+				require.Equal(t, want, got, "truncate length %d", length)
+			}
+		})
+	}
+}
+
 func TestEncodedStatisticsTruncateRawBinary(t *testing.T) {
 	cols := []*schema.Column{
 		makeLogicalColumn(t, "bin", parquet.Types.ByteArray, schema.NoLogicalType{}, -1),

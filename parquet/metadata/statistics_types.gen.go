@@ -2016,8 +2016,11 @@ type minmaxPairByteArray [2]parquet.ByteArray
 // of ByteArray type.
 type ByteArrayStatistics struct {
 	statistics
-	min parquet.ByteArray
-	max parquet.ByteArray
+	min        parquet.ByteArray
+	max        parquet.ByteArray
+	sizeLimit  int64
+	minClipped bool
+	maxClipped bool
 
 	bitSetReader bitutils.SetBitRunReader
 }
@@ -2040,8 +2043,9 @@ func NewByteArrayStatistics(descr *schema.Column, mem memory.Allocator) *ByteArr
 			mem:          mem,
 		},
 
-		min: make([]byte, 0),
-		max: make([]byte, 0),
+		min:       make([]byte, 0),
+		max:       make([]byte, 0),
+		sizeLimit: -1,
 	}
 }
 
@@ -2110,11 +2114,6 @@ func (s *ByteArrayStatistics) maxval(a, b parquet.ByteArray) parquet.ByteArray {
 	}
 }
 
-// MinMaxEqual returns true if both stat objects have the same Min and Max values
-func (s *ByteArrayStatistics) MinMaxEqual(rhs *ByteArrayStatistics) bool {
-	return s.equal(s.min, rhs.min) && s.equal(s.max, rhs.max)
-}
-
 // Equals returns true only if both objects are the same type, have the same min and
 // max values, null count, distinct count and number of values.
 func (s *ByteArrayStatistics) Equals(other TypedStatistics) bool {
@@ -2142,35 +2141,6 @@ func (s *ByteArrayStatistics) getMinMax(values []parquet.ByteArray) (min, max pa
 
 func (s *ByteArrayStatistics) getMinMaxSpaced(values []parquet.ByteArray, validBits []byte, validBitsOffset int64) (min, max parquet.ByteArray) {
 	return byteArrayMinMaxSpaced(values, validBits, validBitsOffset, &s.bitSetReader, s.order)
-}
-
-// Min returns the current minimum value.
-//
-// The returned slice references a statistics-owned buffer that is reused on
-// subsequent updates, so it is only valid until the next update that replaces
-// the minimum. Copy it if you need to retain it.
-func (s *ByteArrayStatistics) Min() parquet.ByteArray { return s.min }
-
-// Max returns the current maximum value.
-//
-// The returned slice references a statistics-owned buffer that is reused on
-// subsequent updates, so it is only valid until the next update that replaces
-// the maximum. Copy it if you need to retain it.
-func (s *ByteArrayStatistics) Max() parquet.ByteArray { return s.max }
-
-// Merge merges the stats from other into this stat object, updating
-// the null count, distinct count, number of values and the min/max if
-// appropriate.
-func (s *ByteArrayStatistics) Merge(other TypedStatistics) {
-	rhs, ok := other.(*ByteArrayStatistics)
-	if !ok {
-		panic("incompatible stat type merge")
-	}
-
-	s.statistics.merge(rhs)
-	if rhs.HasMinMax() {
-		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
-	}
 }
 
 // Update is used to add more values to the current stat object, finding the
@@ -2244,17 +2214,6 @@ func (s *ByteArrayStatistics) UpdateFromArrow(values arrow.Array, updateCounts b
 
 }
 
-// SetMinMax updates the min and max values only if they are not currently set
-// or if argMin is less than the current min / argMax is greater than the current max
-//
-// The min and max are copied into statistics-owned buffers rather than retaining
-// the provided slices. Those slices typically alias the source column data (e.g.
-// an Arrow value buffer) which may be released before the statistics are
-// serialized during Close, so aliasing them would leave dangling references.
-func (s *ByteArrayStatistics) SetMinMax(argMin, argMax parquet.ByteArray) {
-	s.mergeMinMax(argMin, argMax, nil)
-}
-
 func (s *ByteArrayStatistics) mergeMinMax(argMin, argMax parquet.ByteArray, rhs *statistics) {
 	minMax, ok := s.cleanStat([2]parquet.ByteArray{argMin, argMax})
 	if !ok {
@@ -2297,53 +2256,6 @@ func (s *ByteArrayStatistics) mergeMinMax(argMin, argMax parquet.ByteArray, rhs 
 	if rhs != nil {
 		s.mergeExactness(rhs, minCmp, maxCmp)
 	}
-}
-
-// EncodeMin returns the encoded min value with plain encoding.
-//
-// ByteArray stats do not include the length in the encoding.
-func (s *ByteArrayStatistics) EncodeMin() []byte {
-	if s.HasMinMax() {
-		return s.plainEncode(s.min)
-	}
-	return nil
-}
-
-// EncodeMax returns the current encoded max value with plain encoding
-//
-// ByteArray stats do not include the length in the encoding
-func (s *ByteArrayStatistics) EncodeMax() []byte {
-	if s.HasMinMax() {
-		return s.plainEncode(s.max)
-	}
-	return nil
-}
-
-// Encode returns a populated EncodedStatistics object
-func (s *ByteArrayStatistics) Encode() (enc EncodedStatistics, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = shared_utils.FormatRecoveredError("unknown error type thrown from panic", r)
-		}
-	}()
-	if s.HasMinMax() {
-		enc.SetMax(s.EncodeMax())
-		enc.SetMin(s.EncodeMin())
-		if s.stats.HasIsMinValueExact {
-			enc.SetIsMinValueExact(s.stats.IsMinValueExact)
-		}
-		if s.stats.HasIsMaxValueExact {
-			enc.SetIsMaxValueExact(s.stats.IsMaxValueExact)
-		}
-	}
-	if s.HasNullCount() {
-		enc.SetNullCount(s.NullCount())
-		enc.AllNullValue = s.NumValues() == 0
-	}
-	if s.HasDistinctCount() {
-		enc.SetDistinctCount(s.DistinctCount())
-	}
-	return
 }
 
 type minmaxPairFixedLenByteArray [2]parquet.FixedLenByteArray

@@ -175,6 +175,28 @@ func TestStatsAndColumnIndexTruncationIndependence(t *testing.T) {
 				assert.True(t, enc.HasIsMaxValueExact && !enc.IsMaxValueExact)
 			})
 
+			t.Run("column index truncates before oversized chunk bounds are dropped", func(t *testing.T) {
+				props := parquet.NewWriterProperties(
+					parquet.WithDataPageVersion(pageVer),
+					parquet.WithPageIndexEnabled(true),
+					parquet.WithColumnIndexTruncateLengthFor("s", 16),
+				)
+				data := writeByteArrayBatches(t, fields, props, input)
+				rdr, err := file.NewParquetReader(bytes.NewReader(data))
+				require.NoError(t, err)
+				defer rdr.Close()
+
+				idx := readColumnIndex(t, rdr, 0)
+				require.Equal(t, [][]byte{[]byte(longMin[:16])}, idx.GetMinValues())
+				require.Equal(t, [][]byte{[]byte(longMax[:15] + "{")}, idx.GetMaxValues())
+				stats := rdr.MetaData().RowGroups[0].Columns[0].MetaData.Statistics
+				require.NotNil(t, stats)
+				assert.Nil(t, stats.MinValue)
+				assert.Nil(t, stats.MaxValue)
+				assert.Nil(t, stats.IsMinValueExact)
+				assert.Nil(t, stats.IsMaxValueExact)
+			})
+
 			t.Run("column index truncated while chunk stats remain exact", func(t *testing.T) {
 				props := parquet.NewWriterProperties(
 					parquet.WithDataPageVersion(pageVer),
@@ -211,6 +233,12 @@ func TestStatsAndColumnIndexTruncationIndependence(t *testing.T) {
 				rdr, err := file.NewParquetReader(bytes.NewReader(data))
 				require.NoError(t, err)
 				defer rdr.Close()
+
+				_, chunk := readColumnChunkStats(t, rdr, 0)
+				assert.Equal(t, []byte(longMin[:24]), chunk.Min)
+				assert.Equal(t, []byte(longMax[:23]+"{"), chunk.Max)
+				assert.True(t, chunk.HasIsMinValueExact && !chunk.IsMinValueExact)
+				assert.True(t, chunk.HasIsMaxValueExact && !chunk.IsMaxValueExact)
 
 				pr, err := rdr.RowGroup(0).GetColumnPageReader(0)
 				require.NoError(t, err)
@@ -280,6 +308,30 @@ func TestColumnIndexBoundaryOrderAfterTruncation(t *testing.T) {
 		2,
 	)
 	assert.Equal(t, metadata.Unordered, unordIdx.GetBoundaryOrder())
+}
+
+func TestBinaryIndexAndChunkTruncationAcrossPages(t *testing.T) {
+	fields := schema.FieldList{schema.NewByteArrayNode("bin", parquet.Repetitions.Optional, -1)}
+	props := parquet.NewWriterProperties(
+		parquet.WithDictionaryDefault(false), parquet.WithDataPageSize(1),
+		parquet.WithPageIndexEnabled(true), parquet.WithColumnIndexTruncateLength(2),
+		parquet.WithStatsTruncateLength(4), parquet.WithMaxStatsSize(4),
+	)
+	data := writeByteArrayBatches(t, fields, props, [][][]parquet.ByteArray{{
+		{[]byte("abcu1")}, {[]byte("abcd2")},
+	}})
+	rdr, err := file.NewParquetReader(bytes.NewReader(data))
+	require.NoError(t, err)
+	defer rdr.Close()
+
+	idx := readColumnIndex(t, rdr, 0)
+	require.Equal(t, [][]byte{[]byte("ab"), []byte("ab")}, idx.GetMinValues())
+	require.Equal(t, [][]byte{[]byte("ac"), []byte("ac")}, idx.GetMaxValues())
+	_, chunk := readColumnChunkStats(t, rdr, 0)
+	require.Equal(t, []byte("abcd"), chunk.Min)
+	require.Equal(t, []byte("abcv"), chunk.Max)
+	require.True(t, chunk.HasIsMinValueExact && !chunk.IsMinValueExact)
+	require.True(t, chunk.HasIsMaxValueExact && !chunk.IsMaxValueExact)
 }
 
 func TestStatsTruncationRawBinaryAllFFMax(t *testing.T) {

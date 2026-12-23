@@ -38,6 +38,11 @@ type {{.Name}}Statistics struct {
   statistics
   min {{.name}}
   max {{.name}}
+{{- if eq .Name "ByteArray"}}
+  sizeLimit int64
+  minClipped bool
+  maxClipped bool
+{{- end}}
 {{- if and (ne .name "int32") (ne .name "int64")}}
 
   bitSetReader bitutils.SetBitRunReader
@@ -72,6 +77,7 @@ func New{{.Name}}Statistics(descr *schema.Column, mem memory.Allocator) *{{.Name
     {{if eq .Name "ByteArray"}}
     min: make([]byte, 0),
     max: make([]byte, 0),
+    sizeLimit: -1,
     {{end}}
   }
 }
@@ -184,10 +190,12 @@ func (s *{{.Name}}Statistics) maxval(a, b {{.name}}) {{.name}} {
 }
 {{end}}
 
+{{if ne .Name "ByteArray"}}
 // MinMaxEqual returns true if both stat objects have the same Min and Max values
 func (s *{{.Name}}Statistics) MinMaxEqual(rhs *{{.Name}}Statistics) bool {
   return s.equal(s.min, rhs.min) && s.equal(s.max, rhs.max)
 }
+{{end}}
 
 // Equals returns true only if both objects are the same type, have the same min and
 // max values, null count, distinct count and number of values.
@@ -306,7 +314,8 @@ func (s *{{.Name}}Statistics) getMinMaxSpaced(values []{{.name}}, validBits []by
 }
 {{- end}}
 
-{{if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
+{{if ne .Name "ByteArray"}}
+{{if eq .name "parquet.FixedLenByteArray"}}
 // Min returns the current minimum value.
 //
 // The returned slice references a statistics-owned buffer that is reused on
@@ -339,6 +348,7 @@ func (s *{{.Name}}Statistics) Merge(other TypedStatistics) {
     s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
   }
 }
+{{end}}
 
 // Update is used to add more values to the current stat object, finding the
 // min and max values etc.
@@ -514,9 +524,10 @@ func (s *{{.Name}}Statistics) getMinMaxFromBitmap(bitmap []byte, bitmapOffset in
 }
 {{end}}
 
+{{if ne .Name "ByteArray"}}
 // SetMinMax updates the min and max values only if they are not currently set
 // or if argMin is less than the current min / argMax is greater than the current max
-{{- if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
+{{- if eq .name "parquet.FixedLenByteArray"}}
 //
 // The min and max are copied into statistics-owned buffers rather than retaining
 // the provided slices. Those slices typically alias the source column data (e.g.
@@ -527,6 +538,7 @@ func (s *{{.Name}}Statistics) SetMinMax(argMin, argMax {{.name}}) {
   s.mergeMinMax(argMin, argMax, nil)
 }
 
+{{end}}
 func (s *{{.Name}}Statistics) mergeMinMax(argMin, argMax {{.name}}, rhs *statistics) {
   minMax, ok := s.cleanStat([2]{{.name}}{argMin, argMax})
   if !ok {
@@ -584,6 +596,7 @@ func (s *{{.Name}}Statistics) mergeMinMax(argMin, argMax {{.name}}, rhs *statist
   }
 }
 
+{{if ne .Name "ByteArray"}}
 // EncodeMin returns the encoded min value with plain encoding.
 //
 // ByteArray stats do not include the length in the encoding.
@@ -630,6 +643,7 @@ func (s *{{.Name}}Statistics) Encode() (enc EncodedStatistics, err error) {
   }
   return
 }
+{{end}}
 {{end}}
 
 // NewStatistics uses the type in the column descriptor to construct the appropriate
