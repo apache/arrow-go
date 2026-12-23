@@ -23,8 +23,10 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	internaljson "github.com/apache/arrow-go/v18/internal/json"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -1511,4 +1513,61 @@ func TestNestedUnionDictUnion(t *testing.T) {
 	arr := builder.NewArray()
 	defer arr.Release()
 	assert.Equal(t, 0, arr.Len())
+}
+
+func TestUnionBuilderExtensionChild(t *testing.T) {
+	uuidType := extensions.NewUUIDType()
+	sampleUUID := uuid.MustParse("12345678-1234-5678-1234-567812345678")
+
+	for _, tc := range []struct {
+		name string
+		mode arrow.UnionMode
+	}{
+		{name: "sparse", mode: arrow.SparseMode},
+		{name: "dense", mode: arrow.DenseMode},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			dt := arrow.UnionOf(tc.mode, []arrow.Field{
+				{Name: "u", Type: uuidType, Nullable: true},
+				{Name: "i", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+			}, []arrow.UnionTypeCode{0, 1})
+
+			b := array.NewBuilder(mem, dt).(array.UnionBuilder)
+			defer b.Release()
+
+			ub := b.Child(0).(*extensions.UUIDBuilder)
+			ib := b.Child(1).(*array.Int64Builder)
+
+			b.Append(0)
+			ub.Append(sampleUUID)
+			if tc.mode == arrow.SparseMode {
+				ib.AppendNull()
+			}
+
+			b.Append(1)
+			ib.Append(42)
+			if tc.mode == arrow.SparseMode {
+				ub.AppendNull()
+			}
+
+			arr := b.NewArray().(array.Union)
+			defer arr.Release()
+
+			require.NoError(t, array.ValidateFull(arr))
+
+			child := arr.Field(0)
+			require.True(t, arrow.TypeEqual(uuidType, child.DataType()),
+				"expected child type %s, got %s", uuidType, child.DataType())
+			uuidArr, ok := child.(*extensions.UUIDArray)
+			require.True(t, ok, "expected *extensions.UUIDArray, got %T", child)
+			assert.Equal(t, sampleUUID, uuidArr.Value(0))
+
+			jsonBytes, err := arr.MarshalJSON()
+			require.NoError(t, err)
+			assert.Contains(t, string(jsonBytes), sampleUUID.String())
+		})
+	}
 }
