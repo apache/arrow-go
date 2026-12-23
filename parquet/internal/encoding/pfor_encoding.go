@@ -325,6 +325,12 @@ func (enc *pforEncoder[T]) FlushValues() (Buffer, error) {
 	}
 
 	offsetArraySize := len(enc.vectorSizes) * pforOffsetSize
+	// Offsets in the PFOR offset array are uint32 measured from the start of the
+	// offset array itself, so offsetArraySize + len(encodedBuf) must fit in uint32.
+	if uint64(offsetArraySize)+uint64(len(enc.encodedBuf)) > math.MaxUint32 {
+		return nil, fmt.Errorf("parquet: PFOR page body size %d exceeds uint32 offset limit %d",
+			uint64(offsetArraySize)+uint64(len(enc.encodedBuf)), uint64(math.MaxUint32))
+	}
 	enc.sink.Reserve(pforHeaderSize + offsetArraySize + len(enc.encodedBuf))
 
 	header := append(enc.pageHeader[:0], pforPackingModeForBitPack,

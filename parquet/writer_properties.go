@@ -402,15 +402,22 @@ func WithALPEncodingPath(path ColumnPath, enabled bool) WriterProperty {
 	return WithALPEncodingFor(path.String(), enabled)
 }
 
-// WithPFOREncoding permits all columns to use the PFOR encoding.
+// WithPFOREncoding permits all columns to use the preview PFOR encoding.
 // Readers without PFOR support cannot read files that use it, so PFOR is
 // disabled by default.
 //
 // The option grants permission rather than selecting PFOR. A column still asks
 // for the encoding through WithEncodingFor or WithEncodingPath, and asking for
-// it without this option panics. PFOR supports only INT32 and INT64 columns, and
-// like any non-dictionary encoding it is reached only with dictionary encoding
-// turned off for the column.
+// it without this option panics, as asking for any unusable encoding does.
+//
+// PFOR supports only INT32 and INT64 columns. WithEncoding(Encodings.PFOR) sets
+// it for every column, so writing any other column without a dictionary
+// (BOOLEAN and INT96 never use one) panics; prefer selecting it per column.
+//
+// A column reaches PFOR only with dictionary encoding turned off. A dictionary
+// takes precedence over the encoding a column asks for, and a writer that drops
+// the dictionary falls back to PLAIN rather than to PFOR, so pair the request
+// with WithDictionaryDefault(false) or WithDictionaryFor(path, false).
 //
 // WithPFOREncodingFor overrides this setting for one column.
 func WithPFOREncoding(enabled bool) WriterProperty {
