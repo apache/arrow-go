@@ -1299,7 +1299,12 @@ func (c *intComparator[T]) GetMinMaxSpaced(vals []T, validBits []byte, validBits
 		}
 
 		localMin, localMax := fn(vals[int(run.Pos):int(run.Pos+run.Length)])
-		minv, maxv = min(minv, localMin), max(maxv, localMax)
+		if c.Compare(localMin, minv) {
+			minv = localMin
+		}
+		if c.Compare(maxv, localMax) {
+			maxv = localMax
+		}
 	}
 	return
 }
