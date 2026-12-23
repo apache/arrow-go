@@ -533,6 +533,27 @@ func TestDecimalFromFloat32MatchesExactRounding(t *testing.T) {
 	})
 }
 
+func TestDecimalFromFloat32NegativeScale(t *testing.T) {
+	// float32(1.2345679e10) is exactly 12345678848.
+	for _, tt := range []struct {
+		v    float32
+		want string
+	}{{1.2345679e10, "123456788"}, {-1.2345679e10, "-123456788"}} {
+		d32, err := decimal.Decimal32FromFloat(tt.v, 9, -2)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, d32.ToString(0))
+		d64, err := decimal.Decimal64FromFloat(tt.v, 18, -2)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, d64.ToString(0))
+		d128, err := decimal.Decimal128FromFloat32(tt.v, 38, -2)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, d128.ToString(0))
+		d256, err := decimal.Decimal256FromFloat32(tt.v, 76, -2)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, d256.ToString(0))
+	}
+}
+
 func BenchmarkDecimalFromFloat64(b *testing.B) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	vals := make([]float64, 1024)
