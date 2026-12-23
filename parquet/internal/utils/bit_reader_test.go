@@ -636,6 +636,30 @@ func TestTypedRleDecoderPropagatesTruncatedPackedRun(t *testing.T) {
 	}
 }
 
+// A repeated run at bit width 0 stores no value byte, so its value is 0 and
+// the byte after the run header belongs to whatever follows the run.
+func TestRleDecoderZeroBitWidthRepeatedRun(t *testing.T) {
+	input := []byte{8 << 1, 0x01}
+
+	t.Run("GetBatch", func(t *testing.T) {
+		decoder := utils.NewRleDecoder(bytes.NewReader(input), 0)
+		values := []uint64{9, 9, 9, 9, 9, 9, 9, 9}
+		n, err := decoder.GetBatch(values)
+		assert.NoError(t, err)
+		assert.Equal(t, 8, n)
+		assert.Equal(t, make([]uint64, 8), values)
+	})
+
+	t.Run("GetBatchWithDict", func(t *testing.T) {
+		decoder := utils.NewTypedRleDecoder[uint64](bytes.NewReader(input), 0)
+		values := []uint64{9, 9, 9, 9, 9, 9, 9, 9}
+		n, err := decoder.GetBatchWithDict(identityDictionaryConverter{}, values)
+		assert.NoError(t, err)
+		assert.Equal(t, 8, n)
+		assert.Equal(t, make([]uint64, 8), values)
+	})
+}
+
 func TestMixedValues(t *testing.T) {
 	const buflen = 1024
 	buf := make([]byte, buflen)

@@ -149,6 +149,9 @@ func (b *BitReader) getAlignedUint8(nbytes int, v *uint8) bool {
 		return false
 	}
 
+	// zero pad the bytes: a zero bit width stores no byte at all
+	memory.Set(b.raw[n:1], 0)
+
 	*v = b.raw[0]
 
 	b.byteoffset += int64(nbytes)

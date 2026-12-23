@@ -754,12 +754,12 @@ func (c *columnChunkReader) skipRows(nrows int64) (int64, error) {
 				c.err = err
 				return nrows - toSkip, err
 			}
-
-			skipped = max(ndefs, skipped)
-			if skipped == 0 {
-				c.err = errNoProgress(min(toSkip, c.numAvailValues()))
+			if int64(skipped) < nvals {
+				c.err = errShortPage(skipped, nvals)
 				return nrows - toSkip, c.err
 			}
+
+			skipped = max(ndefs, skipped)
 
 			toSkip -= int64(skipped)
 			c.consumeBufferedValues(int64(skipped))
@@ -815,10 +815,14 @@ func (c *columnChunkReader) skipRows(nrows int64) (int64, error) {
 				valuesToSkip = int64(levelsToSkip)
 			}
 
-			_, err = c.curDecoder.Discard(int(valuesToSkip))
+			discarded, err := c.curDecoder.Discard(int(valuesToSkip))
 			if err != nil {
 				c.err = err
 				return nrows - toSkip, err
+			}
+			if int64(discarded) < valuesToSkip {
+				c.err = errShortPage(discarded, valuesToSkip)
+				return nrows - toSkip, c.err
 			}
 
 			toSkip -= rowsSkipped
@@ -888,11 +892,12 @@ func (c *columnChunkReader) readBatchInPage(batchSize int64, totalRead int64, de
 	// levels stored with it and `read` will be the number of values, otherwise
 	// we use ndefs since it will be equal to or greater than read.
 	lvls = int64(utils.Max(ndefs, read))
-	// A decoder can hold fewer values than the page header claims. Zero progress
-	// without an error would leave callers that loop on HasNext spinning.
-	if lvls == 0 && err == nil && batchSize > 0 {
-		c.err = errNoProgress(min(batchSize, c.numAvailValues()))
-		return 0, 0, c.err
+	// A decoder can hold fewer values than the page header and definition
+	// levels claim. Report it rather than returning a short batch: on a required
+	// column a reader looping on HasNext would spin, and on an optional column
+	// the levels would no longer line up with the values.
+	if err == nil && int64(read) < toRead {
+		err = errShortPage(read, toRead)
 	}
 	c.consumeBufferedValues(lvls)
 
@@ -904,6 +909,6 @@ func (c *columnChunkReader) readBatchInPage(batchSize int64, totalRead int64, de
 	return lvls, read, err
 }
 
-func errNoProgress(expected int64) error {
-	return fmt.Errorf("parquet: decoded no values, expected %d: the page holds fewer values than its header claims", expected)
+func errShortPage(decoded int, expected int64) error {
+	return fmt.Errorf("parquet: decoded %d values, expected %d: the page holds fewer values than its header claims", decoded, expected)
 }
