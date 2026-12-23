@@ -97,14 +97,26 @@ func (n Decimal256) Sub(rhs Decimal256) Decimal256 {
 }
 
 func (n Decimal256) Mul(rhs Decimal256) Decimal256 {
-	b := n.BigInt()
-	return Decimal256FromBigInt(b.Mul(b, rhs.BigInt()))
+	amag, asign := dec256Magnitude(n)
+	bmag, bsign := dec256Magnitude(rhs)
+	p, fit := mulU256(amag, bmag)
+	if !fit {
+		panic(errMsgOverflow256)
+	}
+	return dec256FromMagnitude(p, asign^bsign)
 }
 
 func (n Decimal256) Div(rhs Decimal256) (res, rem Decimal256) {
-	b := n.BigInt()
-	out, remainder := b.QuoRem(b, rhs.BigInt(), &big.Int{})
-	return Decimal256FromBigInt(out), Decimal256FromBigInt(remainder)
+	if rhs == (Decimal256{}) {
+		panic("division by zero")
+	}
+	nmag, nsign := dec256Magnitude(n)
+	dmag, dsign := dec256Magnitude(rhs)
+	qmag, rmag := divModU256(nmag, dmag)
+	if qmag[3]>>63 != 0 {
+		panic(errMsgOverflow256)
+	}
+	return dec256FromMagnitude(qmag, nsign^dsign), dec256FromMagnitude(rmag, nsign)
 }
 
 func (n Decimal256) Pow(rhs Decimal256) Decimal256 {
@@ -213,10 +225,15 @@ func fromFloatLiteral256(v string, prec, scale int32) (n Decimal256, err error) 
 }
 
 func Decimal256FromFloat32(v float32, prec, scale int32) (Decimal256, error) {
-	debug.Assert(prec > 0 && prec <= 76, "invalid precision for converting to decimal256")
-
-	if math.IsInf(float64(v), 0) {
-		return Decimal256{}, fmt.Errorf("cannot convert %f to decimal256", v)
+	if prec <= 0 || prec > maxPrecision256 {
+		return Decimal256{}, fmt.Errorf("invalid precision %d for converting float to decimal256", prec)
+	}
+	f64 := float64(v)
+	if math.IsNaN(f64) || math.IsInf(f64, 0) {
+		return Decimal256{}, fmt.Errorf("cannot convert %f to decimal256", f64)
+	}
+	if v == 0 {
+		return Decimal256{}, nil
 	}
 
 	if v < 0 {
@@ -230,10 +247,14 @@ func Decimal256FromFloat32(v float32, prec, scale int32) (Decimal256, error) {
 }
 
 func Decimal256FromFloat(v float64, prec, scale int32) (Decimal256, error) {
-	debug.Assert(prec > 0 && prec <= 76, "invalid precision for converting to decimal256")
-
-	if math.IsInf(v, 0) {
+	if prec <= 0 || prec > maxPrecision256 {
+		return Decimal256{}, fmt.Errorf("invalid precision %d for converting float to decimal256", prec)
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return Decimal256{}, fmt.Errorf("cannot convert %f to decimal256", v)
+	}
+	if v == 0 {
+		return Decimal256{}, nil
 	}
 
 	if v < 0 {
@@ -265,7 +286,8 @@ func Decimal256FromFloat(v float64, prec, scale int32) (Decimal256, error) {
 //
 // because float64(v) == 1844674629206016 rather than 1844674600000000
 func fromPositiveFloat32_256(v float32, prec, scale int32) (Decimal256, error) {
-	val, err := scalePositiveFloat64_256(float64(v), prec, scale)
+	f64 := float64(v)
+	val, err := scalePositiveFloat64_256(f64, prec, scale)
 	if err != nil {
 		return Decimal256{}, err
 	}
@@ -275,6 +297,10 @@ func fromPositiveFloat32_256(v float32, prec, scale int32) (Decimal256, error) {
 		// the scaled value is past the float32 range but can still fit
 		// in a decimal256, so split it as a float64 instead
 		return splitPositiveFloat64_256(val), nil
+	}
+	if float64(v) >= float64PowersOfTen256[prec+76] {
+		// rounding to float32 would carry the value past the precision
+		return fromPositiveFloat64_256(f64, prec, scale)
 	}
 
 	var arr [4]float32
@@ -324,8 +350,7 @@ var scaleMultipliersBig256 = func() (out [len(scaleMultipliers256)]*big.Int) {
 }()
 
 func fromPositiveFloat64_256(v float64, prec, scale int32) (Decimal256, error) {
-	// a negative precision keeps the float64 path below, as before
-	if scale >= 0 && scale <= int32(MaxScale[Decimal256]()) && prec >= 0 {
+	if scale >= 0 && scale <= int32(MaxScale[Decimal256]()) {
 		// Round the exact product v*10^scale to nearest even. Multiplying in
 		// float64 can lose coefficient digits before rounding.
 		if hi, lo, ok := roundScaledFloat64(v, scale); ok {
@@ -563,8 +588,12 @@ func (n Decimal256) IncreaseScaleBy(increase int32) Decimal256 {
 	debug.Assert(increase >= 0, "invalid amount to increase scale by")
 	debug.Assert(increase <= 76, "invalid amount to increase scale by")
 
-	v := scaleMultipliers256[increase].BigInt()
-	return Decimal256FromBigInt(v.Mul(n.BigInt(), v))
+	mag, sign := dec256Magnitude(n)
+	p, fit := mulU256(mag, scaleMultipliers256[increase].arr)
+	if !fit {
+		panic(errMsgOverflow256)
+	}
+	return dec256FromMagnitude(p, sign)
 }
 
 func (n Decimal256) ReduceScaleBy(reduce int32, round bool) Decimal256 {
@@ -575,30 +604,14 @@ func (n Decimal256) ReduceScaleBy(reduce int32, round bool) Decimal256 {
 		return n
 	}
 
-	divisor := scaleMultipliers256[reduce].BigInt()
-	result, remainder := divisor.QuoRem(n.BigInt(), divisor, new(big.Int))
+	mag, sign := dec256Magnitude(n)
+	q, r := divModU256(mag, scaleMultipliers256[reduce].arr)
 	if round {
-		divisorHalf := scaleMultipliersHalf256[reduce]
-		if remainder.Abs(remainder).Cmp(divisorHalf.BigInt()) != -1 {
-			result.Add(result, big.NewInt(int64(n.Sign())))
+		if cmpU256(r, scaleMultipliersHalf256[reduce].arr) >= 0 {
+			q = incU256(q)
 		}
 	}
-	return Decimal256FromBigInt(result)
-}
-
-func (n Decimal256) rescaleWouldCauseDataLoss(deltaScale int64, multiplier Decimal256) (out Decimal256, loss bool) {
-	if deltaScale < 0 {
-		var remainder Decimal256
-		out, remainder = n.Div(multiplier)
-		return out, remainder != Decimal256{}
-	}
-
-	result := n.BigInt()
-	result.Mul(result, multiplier.BigInt())
-	if result.BitLen() > 255 {
-		return Decimal256{}, true
-	}
-	return Decimal256FromBigInt(result), false
+	return dec256FromMagnitude(q, sign)
 }
 
 func (n Decimal256) Rescale(original, newscale int32) (out Decimal256, err error) {
@@ -616,13 +629,20 @@ func (n Decimal256) Rescale(original, newscale int32) (out Decimal256, err error
 		return Decimal256{}, errors.New("rescale data loss")
 	}
 
-	multiplier := scaleMultipliers256[absDeltaScale]
-	var wouldHaveLoss bool
-	out, wouldHaveLoss = n.rescaleWouldCauseDataLoss(deltaScale, multiplier)
-	if wouldHaveLoss {
-		err = errors.New("rescale data loss")
+	mag, sign := dec256Magnitude(n)
+	if deltaScale < 0 {
+		q, r := divModU256(mag, scaleMultipliers256[absDeltaScale].arr)
+		if r != (u256{}) {
+			err = errors.New("rescale data loss")
+		}
+		return dec256FromMagnitude(q, sign), err
 	}
-	return
+
+	p, fit := mulU256(mag, scaleMultipliers256[absDeltaScale].arr)
+	if !fit {
+		return Decimal256{}, errors.New("rescale data loss")
+	}
+	return dec256FromMagnitude(p, sign), nil
 }
 
 func (n Decimal256) Abs() Decimal256 {
@@ -636,7 +656,9 @@ func (n Decimal256) Abs() Decimal256 {
 func (n Decimal256) FitsInPrecision(prec int32) bool {
 	debug.Assert(prec > 0, "precision must be > 0")
 	debug.Assert(prec <= 76, "precision must be <= 76")
-	return n.Abs().Less(scaleMultipliers256[prec])
+	abs := n.Abs()
+	// the minimum has no positive counterpart and stays negative
+	return abs.Sign() >= 0 && abs.Less(scaleMultipliers256[prec])
 }
 
 func (n Decimal256) ToString(scale int32) string {

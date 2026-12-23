@@ -448,42 +448,74 @@ func (a *SparseUnion) GetFlattenedField(mem memory.Allocator, index int) (arrow.
 }
 
 func arraySparseUnionEqual(l, r *SparseUnion) bool {
-	childIDs := l.unionType.ChildIDs()
-	leftCodes, rightCodes := l.RawTypeCodes(), r.RawTypeCodes()
-
-	for i := 0; i < l.data.length; {
-		typeID := leftCodes[i]
-		if typeID != rightCodes[i] {
-			return false
-		}
-
-		end := sparseUnionRunEnd(leftCodes, rightCodes, typeID, i, l.data.length)
-		childNum := childIDs[typeID]
-		eq := SliceEqual(l.children[childNum], int64(i), int64(end),
-			r.children[childNum], int64(i), int64(end))
-		if !eq {
-			return false
-		}
-		i = end
-	}
-	return true
+	return sparseUnionCompare(l, r, nil)
 }
 
 func arraySparseUnionApproxEqual(l, r *SparseUnion, opt equalOption) bool {
+	return sparseUnionCompare(l, r, &opt)
+}
+
+func unionRangeEqual(l, r arrow.Array, i, j, n int64, opt *equalOption) bool {
+	if opt != nil {
+		return sliceApproxEqual(l, i, i+n, r, j, j+n, *opt)
+	}
+	return SliceEqual(l, i, i+n, r, j, j+n)
+}
+
+// Compare short runs in place. Long runs and unsupported types use the
+// regular slice kernels, which can compare contiguous buffers in bulk.
+func sparseUnionCompare(l, r *SparseUnion, opt *equalOption) bool {
 	childIDs := l.unionType.ChildIDs()
 	leftCodes, rightCodes := l.RawTypeCodes(), r.RawTypeCodes()
-
+	type comparator struct {
+		initialized bool
+		equal       func(int, int) bool
+	}
+	var local [8]comparator
+	cache := local[:]
+	if len(l.children) > len(cache) {
+		cache = make([]comparator, len(l.children))
+	}
 	for i := 0; i < l.data.length; {
-		typeID := leftCodes[i]
-		if typeID != rightCodes[i] {
+		code := leftCodes[i]
+		if code != rightCodes[i] {
 			return false
 		}
-
-		end := sparseUnionRunEnd(leftCodes, rightCodes, typeID, i, l.data.length)
-		childNum := childIDs[typeID]
-		eq := sliceApproxEqual(l.children[childNum], int64(i), int64(end),
-			r.children[childNum], int64(i), int64(end), opt)
-		if !eq {
+		end := sparseUnionRunEnd(leftCodes, rightCodes, code, i, l.data.length)
+		id := childIDs[code]
+		left, right := l.children[id], r.children[id]
+		// Beyond this, one bulk slice comparison is faster than going value by value.
+		if end-i <= 16 {
+			c := &cache[id]
+			if !c.initialized {
+				c.initialized = true
+				if canEqualDirectly(left, right) && arrow.TypeEqual(left.DataType(), right.DataType()) {
+					c.equal = newDiffValueEqual(left, right)
+					// Float16 stores raw bits. Identical NaN bits are not necessarily
+					// approximately equal, so defer to the float16 comparison.
+					if opt != nil && left.DataType().ID() == arrow.FLOAT16 {
+						c.equal = nil
+					}
+				}
+			}
+			if c.equal != nil {
+				for ; i < end; i++ {
+					ln, rn := left.IsNull(i), right.IsNull(i)
+					if ln != rn {
+						return false
+					}
+					if ln || c.equal(i, i) {
+						continue
+					}
+					// Let the regular kernel handle tolerance and trailing NULs.
+					if opt == nil {
+						return false
+					}
+					break
+				}
+			}
+		}
+		if i < end && !unionRangeEqual(left, right, int64(i), int64(i), int64(end-i), opt) {
 			return false
 		}
 		i = end
@@ -715,48 +747,87 @@ func (a *DenseUnion) String() string {
 }
 
 func arrayDenseUnionEqual(l, r *DenseUnion) bool {
+	return denseUnionCompare(l, r, nil)
+}
+
+func arrayDenseUnionApproxEqual(l, r *DenseUnion, opt equalOption) bool {
+	return denseUnionCompare(l, r, &opt)
+}
+
+// A child can claim zero nulls even though its bitmap contains unset bits.
+// In that case scalar and bulk comparisons can disagree, so preserve the
+// original run boundaries. Check only the referenced portion of the child.
+func inconsistentUnionValidity(a arrow.Array, start, n int64) bool {
+	bitmap := a.NullBitmapBytes()
+	return len(bitmap) != 0 && a.Data().NullN() == 0 &&
+		!bitutil.BitmapAllSet(bitmap, a.Data().Offset()+int(start), int(n))
+}
+
+// Consecutive values of a dense child can be separated by arbitrary runs
+// of other children. Keep one pending range per child and flush it only
+// when either side has a gap or we reach the end of the union.
+func denseUnionCompare(l, r *DenseUnion, opt *equalOption) bool {
 	childIDs := l.unionType.ChildIDs()
 	leftCodes, rightCodes := l.RawTypeCodes(), r.RawTypeCodes()
 	leftOffsets, rightOffsets := l.RawValueOffsets(), r.RawValueOffsets()
-
+	type span struct{ left, right, n int64 }
+	var local [8]span
+	pending := local[:]
+	if len(l.children) > len(pending) {
+		pending = make([]span, len(l.children))
+	}
+	pending = pending[:len(l.children)]
+	malformed := false
+	equal := func(id int, s span) bool {
+		if s.n == 0 {
+			return true
+		}
+		if inconsistentUnionValidity(l.children[id], s.left, s.n) ||
+			inconsistentUnionValidity(r.children[id], s.right, s.n) {
+			malformed = true
+			return false
+		}
+		return unionRangeEqual(l.children[id], r.children[id], s.left, s.right, s.n, opt)
+	}
 	for i := 0; i < l.data.length; {
-		typeID := leftCodes[i]
-		if typeID != rightCodes[i] {
+		code := leftCodes[i]
+		if code != rightCodes[i] {
 			return false
 		}
-
-		end := denseUnionRunEnd(leftCodes, rightCodes, leftOffsets, rightOffsets, typeID, i, l.data.length)
-		childNum := childIDs[typeID]
-		leftStart, leftEnd := int64(leftOffsets[i]), int64(leftOffsets[end-1])+1
-		rightStart, rightEnd := int64(rightOffsets[i]), int64(rightOffsets[end-1])+1
-		eq := SliceEqual(l.children[childNum], leftStart, leftEnd,
-			r.children[childNum], rightStart, rightEnd)
-		if !eq {
-			return false
+		end := denseUnionRunEnd(leftCodes, rightCodes, leftOffsets, rightOffsets, code, i, l.data.length)
+		id := childIDs[code]
+		s := &pending[id]
+		a, b := int64(leftOffsets[i]), int64(rightOffsets[i])
+		if s.left+s.n != a || s.right+s.n != b {
+			if !equal(id, *s) {
+				return malformed && denseUnionCompareRuns(l, r, opt)
+			}
+			*s = span{left: a, right: b}
 		}
+		s.n += int64(end - i)
 		i = end
+	}
+	for id, s := range pending {
+		if !equal(id, s) {
+			return malformed && denseUnionCompareRuns(l, r, opt)
+		}
 	}
 	return true
 }
 
-func arrayDenseUnionApproxEqual(l, r *DenseUnion, opt equalOption) bool {
+// denseUnionCompareRuns compares each run separately, without coalescing.
+func denseUnionCompareRuns(l, r *DenseUnion, opt *equalOption) bool {
 	childIDs := l.unionType.ChildIDs()
 	leftCodes, rightCodes := l.RawTypeCodes(), r.RawTypeCodes()
 	leftOffsets, rightOffsets := l.RawValueOffsets(), r.RawValueOffsets()
-
 	for i := 0; i < l.data.length; {
-		typeID := leftCodes[i]
-		if typeID != rightCodes[i] {
+		code := leftCodes[i]
+		if code != rightCodes[i] {
 			return false
 		}
-
-		end := denseUnionRunEnd(leftCodes, rightCodes, leftOffsets, rightOffsets, typeID, i, l.data.length)
-		childNum := childIDs[typeID]
-		leftStart, leftEnd := int64(leftOffsets[i]), int64(leftOffsets[end-1])+1
-		rightStart, rightEnd := int64(rightOffsets[i]), int64(rightOffsets[end-1])+1
-		eq := sliceApproxEqual(l.children[childNum], leftStart, leftEnd,
-			r.children[childNum], rightStart, rightEnd, opt)
-		if !eq {
+		end := denseUnionRunEnd(leftCodes, rightCodes, leftOffsets, rightOffsets, code, i, l.data.length)
+		id := childIDs[code]
+		if !unionRangeEqual(l.children[id], r.children[id], int64(leftOffsets[i]), int64(rightOffsets[i]), int64(end-i), opt) {
 			return false
 		}
 		i = end
@@ -1189,6 +1260,7 @@ func (b *SparseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 
 		if int(typeCode) >= len(b.typeIDtoChildID) {
 			return &json.UnmarshalTypeError{
+				Type:   reflect.TypeFor[int8](),
 				Offset: dec.InputOffset(),
 				Value:  "invalid type code",
 			}
@@ -1197,6 +1269,7 @@ func (b *SparseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 		childNum := b.typeIDtoChildID[typeCode]
 		if childNum == arrow.InvalidUnionChildID {
 			return &json.UnmarshalTypeError{
+				Type:   reflect.TypeFor[int8](),
 				Offset: dec.InputOffset(),
 				Value:  "invalid type code",
 			}
@@ -1220,6 +1293,7 @@ func (b *SparseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 
 		if endArr != json.Delim(']') {
 			return &json.UnmarshalTypeError{
+				Type:   reflect.TypeFor[[]any](),
 				Offset: dec.InputOffset(),
 				Value:  "union value array should have exactly 2 elements",
 			}
@@ -1228,6 +1302,7 @@ func (b *SparseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 		b.AppendNull()
 	default:
 		return &json.UnmarshalTypeError{
+			Type:   reflect.TypeFor[[]any](),
 			Offset: dec.InputOffset(),
 			Value:  fmt.Sprint(t),
 			Struct: fmt.Sprint(b.Type()),
@@ -1450,6 +1525,7 @@ func (b *DenseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 
 		if int(typeCode) >= len(b.typeIDtoChildID) {
 			return &json.UnmarshalTypeError{
+				Type:   reflect.TypeFor[int8](),
 				Offset: dec.InputOffset(),
 				Value:  "invalid type code",
 			}
@@ -1458,6 +1534,7 @@ func (b *DenseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 		childNum := b.typeIDtoChildID[typeCode]
 		if childNum == arrow.InvalidUnionChildID {
 			return &json.UnmarshalTypeError{
+				Type:   reflect.TypeFor[int8](),
 				Offset: dec.InputOffset(),
 				Value:  "invalid type code",
 			}
@@ -1475,6 +1552,7 @@ func (b *DenseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 
 		if endArr != json.Delim(']') {
 			return &json.UnmarshalTypeError{
+				Type:   reflect.TypeFor[[]any](),
 				Offset: dec.InputOffset(),
 				Value:  "union value array should have exactly 2 elements",
 			}
@@ -1483,6 +1561,7 @@ func (b *DenseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 		b.AppendNull()
 	default:
 		return &json.UnmarshalTypeError{
+			Type:   reflect.TypeFor[[]any](),
 			Offset: dec.InputOffset(),
 			Value:  fmt.Sprint(t),
 			Struct: fmt.Sprint(b.Type()),

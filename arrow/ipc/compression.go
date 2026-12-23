@@ -135,6 +135,10 @@ type decompressor interface {
 	// Decompress decodes src into dst, which must be sized to the exact
 	// uncompressed length.
 	Decompress(dst, src []byte) error
+	// MaxDecompressedLen returns the largest output the codec's format can
+	// produce from srcLen compressed bytes. A length prefix above it cannot
+	// be genuine, so it must not be used to size the output buffer.
+	MaxDecompressedLen(srcLen int) int64
 	// Close releases the decompressor; it must not be used afterwards.
 	// Implementations may return it to a pool, so calling Close twice hands
 	// the same decompressor to two owners.
@@ -201,6 +205,12 @@ func (z *zstdDecompressor) Decompress(dst, src []byte) error {
 	return nil
 }
 
+// A zstd block decodes to at most 128 KiB and carries a 3-byte header, so no
+// frame expands by more than 128 KiB per 3 input bytes.
+func (z *zstdDecompressor) MaxDecompressedLen(srcLen int) int64 {
+	return (int64(srcLen)/3 + 1) * (128 << 10)
+}
+
 // Close returns the decoder to its reader. z.Decoder.Close() is deliberately
 // not called: zstd.NewReader(nil) starts no goroutines, so an idle decoder
 // only holds GC-reclaimable state and there is nothing to tear down. Closing
@@ -237,6 +247,12 @@ func (z *lz4Decompressor) Decompress(dst, src []byte) error {
 		return err
 	}
 	return nil
+}
+
+// An LZ4 sequence extends its match by at most 255 bytes per input byte, so
+// no frame expands by more than that factor plus a small per-block constant.
+func (z *lz4Decompressor) MaxDecompressedLen(srcLen int) int64 {
+	return 256*int64(srcLen) + 64
 }
 
 func (z *lz4Decompressor) Close() {

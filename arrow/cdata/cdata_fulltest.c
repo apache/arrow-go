@@ -108,6 +108,40 @@ static void release_primitive(struct ArrowSchema* schema) {
     schema->release = NULL;
 }
 
+static int watched_base_releasing = 0;
+static int watched_direct_releases = 0;
+
+static void release_watched(struct ArrowSchema* schema) {
+    if (!watched_base_releasing) ++watched_direct_releases;
+    schema->release = NULL;
+}
+
+static void release_watched_base(struct ArrowSchema* schema) {
+    struct ArrowSchema* child = schema->children[0];
+    watched_base_releasing = 1;
+    if (child->dictionary->release) child->dictionary->release(child->dictionary);
+    if (child->release) child->release(child);
+    watched_base_releasing = 0;
+    schema->release = NULL;
+}
+
+// struct<f0: dictionary<int32, utf8>>, counting the child and dictionary
+// releases that do not come from the base structure's callback.
+void export_watched_schema(const char* dict_format, struct ArrowSchema* out) {
+    static struct ArrowSchema dict, child;
+    static struct ArrowSchema* children[1] = {&child};
+    watched_direct_releases = 0;
+    dict = (struct ArrowSchema){
+        .format = dict_format, .name = "", .release = &release_watched};
+    child = (struct ArrowSchema){
+        .format = "i", .name = "f0", .dictionary = &dict, .release = &release_watched};
+    *out = (struct ArrowSchema){
+        .format = "+s", .name = "", .n_children = 1, .children = children,
+        .release = &release_watched_base};
+}
+
+int get_watched_direct_releases() { return watched_direct_releases; }
+
 static void release_nested_internal(struct ArrowSchema* schema,
                                     int is_dynamic) {
     assert(!ArrowSchemaIsReleased(schema));

@@ -22,6 +22,9 @@ import (
 	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/bitutil"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
+	"github.com/apache/arrow-go/v18/arrow/float16"
 )
 
 // Edit represents one entry in the edit script to compare two arrays.
@@ -150,6 +153,8 @@ type quadraticSpaceMyersDiff struct {
 	targetBegin  int
 	baseEnd      int
 	targetEnd    int
+	baseBool     *Boolean
+	targetBool   *Boolean
 }
 
 func newQuadraticSpaceMyersDiff(base, target arrow.Array) *quadraticSpaceMyersDiff {
@@ -166,6 +171,11 @@ func newQuadraticSpaceMyersDiff(base, target arrow.Array) *quadraticSpaceMyersDi
 		baseEnd:      base.Len(),
 		targetEnd:    target.Len(),
 	}
+	if left, ok := base.(*Boolean); ok {
+		if right, ok := target.(*Boolean); ok && left.NullN() == 0 && right.NullN() == 0 {
+			d.baseBool, d.targetBool = left, right
+		}
+	}
 	d.endpointBase = []int{d.extendFrom(editPoint{d.baseBegin, d.targetBegin}).base}
 	if d.baseEnd-d.baseBegin == d.targetEnd-d.targetBegin && d.endpointBase[0] == d.baseEnd {
 		// trivial case: base == target
@@ -175,6 +185,10 @@ func newQuadraticSpaceMyersDiff(base, target arrow.Array) *quadraticSpaceMyersDi
 }
 
 func (d *quadraticSpaceMyersDiff) valuesEqual(baseIndex, targetIndex int) bool {
+	if d.baseBool != nil {
+		return bitutil.BitIsSet(d.baseBool.values, d.baseBool.Offset()+baseIndex) ==
+			bitutil.BitIsSet(d.targetBool.values, d.targetBool.Offset()+targetIndex)
+	}
 	baseNull := d.base.IsNull(baseIndex)
 	targetNull := d.target.IsNull(targetIndex)
 	if baseNull || targetNull {
@@ -218,9 +232,29 @@ func newDiffValueEqual(base, target arrow.Array) func(baseIndex, targetIndex int
 		return makeDiffValueEqual[arrow.Timestamp](base, target)
 	case arrow.DURATION:
 		return makeDiffValueEqual[arrow.Duration](base, target)
-	case arrow.STRING, arrow.LARGE_STRING:
+	case arrow.FLOAT16:
+		return makeDiffValueEqual[float16.Num](base, target)
+	case arrow.FLOAT32:
+		return makeDiffValueEqual[float32](base, target)
+	case arrow.FLOAT64:
+		return makeDiffValueEqual[float64](base, target)
+	case arrow.DECIMAL32:
+		return makeDiffValueEqual[decimal.Decimal32](base, target)
+	case arrow.DECIMAL64:
+		return makeDiffValueEqual[decimal.Decimal64](base, target)
+	case arrow.DECIMAL128:
+		return makeDiffValueEqual[decimal.Decimal128](base, target)
+	case arrow.DECIMAL256:
+		return makeDiffValueEqual[decimal.Decimal256](base, target)
+	case arrow.INTERVAL_MONTHS:
+		return makeDiffValueEqual[arrow.MonthInterval](base, target)
+	case arrow.INTERVAL_DAY_TIME:
+		return makeDiffValueEqual[arrow.DayTimeInterval](base, target)
+	case arrow.INTERVAL_MONTH_DAY_NANO:
+		return makeDiffValueEqual[arrow.MonthDayNanoInterval](base, target)
+	case arrow.STRING, arrow.LARGE_STRING, arrow.STRING_VIEW:
 		return makeDiffValueEqual[string](base, target)
-	case arrow.BINARY, arrow.LARGE_BINARY, arrow.FIXED_SIZE_BINARY:
+	case arrow.BINARY, arrow.LARGE_BINARY, arrow.FIXED_SIZE_BINARY, arrow.BINARY_VIEW:
 		return makeDiffBytesEqual(base, target)
 	default:
 		return nil
@@ -261,14 +295,39 @@ func makeDiffBytesEqual(base, target arrow.Array) func(int, int) bool {
 // increment the position within base and target (the elements skipped in this way were
 // present in both sequences)
 func (d *quadraticSpaceMyersDiff) extendFrom(p editPoint) editPoint {
-	for p.base != d.baseEnd && p.target != d.targetEnd {
-		if !d.valuesEqual(p.base, p.target) {
+	// Compare the first few values individually so that dense differences do
+	// not pay for a failed block comparison.
+	const prefix = 64
+	bi, ti := p.base, p.target
+	be, te := d.baseEnd, d.targetEnd
+	rem := min(be-bi, te-ti)
+	limit := min(prefix, rem)
+	for i := 0; i < limit; i++ {
+		if !d.valuesEqual(bi, ti) {
+			return editPoint{bi, ti}
+		}
+		bi++
+		ti++
+	}
+	const block = 512
+	if left := d.baseBool; left != nil {
+		right := d.targetBool
+		n := rem - limit
+		for n >= block && bitutil.BitmapEquals(left.values, right.values,
+			int64(left.Offset()+bi), int64(right.Offset()+ti), block) {
+			bi += block
+			ti += block
+			n -= block
+		}
+	}
+	for bi != be && ti != te {
+		if !d.valuesEqual(bi, ti) {
 			break
 		}
-		p.base++
-		p.target++
+		bi++
+		ti++
 	}
-	return p
+	return editPoint{bi, ti}
 }
 
 // increment the position within base (the element pointed to was deleted)

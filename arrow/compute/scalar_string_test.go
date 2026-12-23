@@ -18,6 +18,7 @@ package compute_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -36,6 +37,48 @@ func checkStartsWith(t *testing.T, ctx context.Context, opts compute.MatchSubstr
 	require.NoError(t, err)
 	defer got.Release()
 	assertDatumsEqual(t, expected, got, nil, nil)
+}
+
+func BenchmarkStringViewKernels(b *testing.B) {
+	const rows = 65536
+	for _, layout := range []struct{ size, buffers int }{{24, 1}, {256, 1}, {256, 512}} {
+		b.Run(fmt.Sprintf("bytes=%d/buffers=%d", layout.size, layout.buffers), func(b *testing.B) {
+			bldr := array.NewStringViewBuilder(memory.DefaultAllocator)
+			defer bldr.Release()
+			bldr.Reserve(rows)
+			bldr.SetBlockSize(uint(rows * layout.size / layout.buffers))
+			value := strings.Repeat("abcdefgh", layout.size/8)
+			for range rows {
+				bldr.Append(value)
+			}
+			arr := bldr.NewArray()
+			defer arr.Release()
+			require.Len(b, arr.Data().Buffers(), 2+layout.buffers)
+
+			ctx := context.Background()
+			in := compute.NewDatumWithoutOwning(arr)
+			for _, fn := range []struct {
+				name string
+				opts compute.FunctionOptions
+			}{
+				{"starts_with", &compute.MatchSubstringOptions{Pattern: "abcdef"}},
+				{"match_substring", &compute.MatchSubstringOptions{Pattern: "cdefgh"}},
+				{"utf8_length", nil},
+				{"binary_length", nil},
+			} {
+				b.Run(fn.name, func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						out, err := compute.CallFunction(ctx, fn.name, fn.opts, in)
+						if err != nil {
+							b.Fatal(err)
+						}
+						out.Release()
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestStartsWith(t *testing.T) {
@@ -347,6 +390,22 @@ func TestUtf8Length(t *testing.T) {
 		})
 	}
 
+	t.Run("sliced multi-buffer view", func(t *testing.T) {
+		// Equal byte lengths in different buffers, but different rune counts.
+		values := []string{"skip", strings.Repeat("a", 20000), strings.Repeat("é", 10000), "end"}
+		full := buildMultiBufferView(t, mem, arrow.BinaryTypes.StringView, len(values), func(i int) ([]byte, bool) {
+			return []byte(values[i]), true
+		})
+		defer full.Release()
+		input := array.NewSlice(full, 1, 4)
+		defer input.Release()
+		expected := fromJSON(arrow.PrimitiveTypes.Int32, `[20000, 10000, 3]`)
+		in, exp := compute.NewDatumWithoutOwning(input), compute.NewDatumWithoutOwning(expected)
+		defer in.Release()
+		defer exp.Release()
+		checkScalarUnary(t, "utf8_length", in, exp, nil)
+	})
+
 	t.Run("invalid utf8 counted by code point headers", func(t *testing.T) {
 		bldr := array.NewStringBuilder(mem)
 		defer bldr.Release()
@@ -503,9 +562,7 @@ func TestUtf8CaseConversion(t *testing.T) {
 }
 
 // TestUtf8CaseViewSingleBuffer verifies that the string_view kernels
-// return their output in one data buffer. A kernel result cannot carry the
-// second buffer a view builder allocates once its out-of-line values
-// outgrow the reservation, so the reservation has to cover the whole
+// return their output in one data buffer. The reservation covers the whole
 // input, inline values included: a 12-byte inline value of two-byte code
 // points maps to 18 bytes. Every code point is checked against
 // strings.ToUpper and strings.ToLower, which apply the same simple case
@@ -706,4 +763,145 @@ func TestEndsWith(t *testing.T) {
 		assertDatumsEqual(t, compute.NewDatumWithoutOwning(want), got, nil, nil)
 	})
 
+}
+
+func TestMatchSubstring(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	t.Cleanup(func() { mem.AssertSize(t, 0) })
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	// Build directly so binary values and malformed UTF-8 reach the kernel
+	// without JSON decoding or casts changing the bytes.
+	makeInput := func(t *testing.T, dt arrow.DataType, values []string, valid []bool) arrow.Array {
+		t.Helper()
+		b := array.NewBuilder(mem, dt).(interface {
+			array.Builder
+			AppendString(string)
+		})
+		defer b.Release()
+		for i, value := range values {
+			if valid != nil && !valid[i] {
+				b.AppendNull()
+			} else {
+				b.AppendString(value)
+			}
+		}
+		input := b.NewArray()
+		t.Cleanup(input.Release)
+		return input
+	}
+	check := func(t *testing.T, input compute.Datum, pattern string, ignoreCase bool, expected string) {
+		t.Helper()
+		got, err := compute.CallFunction(ctx, "match_substring",
+			&compute.MatchSubstringOptions{Pattern: pattern, IgnoreCase: ignoreCase}, input)
+		require.NoError(t, err)
+		defer got.Release()
+		want, _, err := array.FromJSON(mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(expected))
+		require.NoError(t, err)
+		defer want.Release()
+		if _, ok := input.(*compute.ChunkedDatum); ok {
+			chunked := arrow.NewChunked(want.DataType(), []arrow.Array{want})
+			defer chunked.Release()
+			assertDatumsEqual(t, compute.NewDatumWithoutOwning(chunked), got, nil, nil)
+		} else {
+			assertDatumsEqual(t, compute.NewDatumWithoutOwning(want), got, nil, nil)
+		}
+	}
+
+	for _, dt := range []arrow.DataType{
+		arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary, arrow.BinaryTypes.BinaryView,
+		arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView,
+	} {
+		t.Run(dt.String(), func(t *testing.T) {
+			t.Run("literal positions", func(t *testing.T) {
+				in := makeInput(t, dt, []string{"a.b-prefix", "in-a.b-the-middle", "suffix-a.b", "aXb", "A.B", "", "a.b"},
+					[]bool{true, true, true, true, true, true, false})
+				check(t, compute.NewDatumWithoutOwning(in), "a.b", false, "[true, true, true, false, false, false, null]")
+			})
+			t.Run("empty pattern and empty array", func(t *testing.T) {
+				in := makeInput(t, dt, []string{"", "something", ""}, []bool{true, true, false})
+				check(t, compute.NewDatumWithoutOwning(in), "", false, "[true, true, null]")
+				check(t, compute.NewDatumWithoutOwning(in), "", true, "[true, true, null]")
+				empty := makeInput(t, dt, nil, nil)
+				check(t, compute.NewDatumWithoutOwning(empty), "a", true, "[]")
+			})
+			t.Run("overlapping folded candidates", func(t *testing.T) {
+				in := makeInput(t, dt, []string{"xABABaBcY", "ABABAB", "aBA", "ababc"}, nil)
+				check(t, compute.NewDatumWithoutOwning(in), "AbAbC", true, "[true, false, false, true]")
+			})
+			if dt.(arrow.BinaryDataType).IsUtf8() {
+				t.Run("Unicode simple folds", func(t *testing.T) {
+					in := makeInput(t, dt, []string{"x\u212a\u03c2y", "xK\u03c3", "k\u03a3x", "k\ufffd", "k\xff\u03c3"}, nil)
+					check(t, compute.NewDatumWithoutOwning(in), "k\u03a3", true, "[true, true, true, false, false]")
+				})
+				t.Run("invalid bytes are not replacement characters", func(t *testing.T) {
+					in := makeInput(t, dt, []string{"x\ufffdAy", "x\xffAy", "\xff\ufffdAy"}, nil)
+					check(t, compute.NewDatumWithoutOwning(in), "\ufffda", true, "[true, false, true]")
+				})
+				t.Run("no multi-rune expansion", func(t *testing.T) {
+					in := makeInput(t, dt, []string{"x\u1e9ey", "x\u00dfy", "xSSy"}, nil)
+					check(t, compute.NewDatumWithoutOwning(in), "\u00df", true, "[true, true, false]")
+				})
+				return
+			}
+			t.Run("binary folds ASCII only", func(t *testing.T) {
+				in := makeInput(t, dt, []string{"x\xe0Ay", "x\xc0Ay", "x\xe0by", "x\xe0ay"}, nil)
+				check(t, compute.NewDatumWithoutOwning(in), "\xe0a", true, "[true, false, false, true]")
+				check(t, compute.NewDatumWithoutOwning(in), "\xe0A", false, "[true, false, false, false]")
+			})
+		})
+	}
+
+	for _, dt := range []arrow.DataType{arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.StringView} {
+		t.Run("sliced multibuffer/"+dt.String(), func(t *testing.T) {
+			long := strings.Repeat("x", 20000)
+			full := makeInput(t, dt, []string{"discard", long + "aB" + long, long, "zabz", long + "AB", ""},
+				[]bool{true, true, true, true, true, false})
+			require.Greater(t, len(full.Data().Buffers()), 3)
+			in := array.NewSlice(full, 1, 6)
+			defer in.Release()
+			check(t, compute.NewDatumWithoutOwning(in), "ab", false, "[false, false, true, false, null]")
+			check(t, compute.NewDatumWithoutOwning(in), "ab", true, "[true, false, true, true, null]")
+		})
+	}
+
+	t.Run("chunked dictionary", func(t *testing.T) {
+		dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
+		first := makeInput(t, dt.ValueType, []string{"xABy", "neither", ""}, []bool{true, true, false})
+		second := makeInput(t, dt.ValueType, []string{"AB", "ends with ab"}, nil)
+		makeChunk := func(dict arrow.Array, indices string) arrow.Array {
+			i, _, err := array.FromJSON(mem, dt.IndexType, strings.NewReader(indices))
+			require.NoError(t, err)
+			defer i.Release()
+			chunk := array.NewDictionaryArray(dt, i, dict)
+			t.Cleanup(chunk.Release)
+			return chunk
+		}
+		in := arrow.NewChunked(dt, []arrow.Array{
+			makeChunk(first, "[1, 0, 2, null]"), makeChunk(second, "[]"), makeChunk(second, "[0, 1]"),
+		})
+		defer in.Release()
+		check(t, compute.NewDatumWithoutOwning(in), "ab", true, "[false, true, null, null, true, true]")
+	})
+
+	t.Run("scalar", func(t *testing.T) {
+		input := compute.NewDatum("before-needle-after")
+		defer input.Release()
+		got, err := compute.MatchSubstring(ctx, compute.MatchSubstringOptions{Pattern: "needle"}, input)
+		require.NoError(t, err)
+		defer got.Release()
+		assertDatumsEqual(t, compute.NewDatum(true), got, nil, nil)
+	})
+
+	t.Run("invalid options", func(t *testing.T) {
+		in := makeInput(t, arrow.BinaryTypes.String, []string{"input"}, nil)
+		datum := compute.NewDatumWithoutOwning(in)
+		for _, opts := range []compute.FunctionOptions{
+			nil, (*compute.MatchSubstringOptions)(nil), &compute.ArithmeticOptions{},
+			&compute.MatchSubstringOptions{Pattern: "\xff", IgnoreCase: true},
+		} {
+			_, err := compute.CallFunction(ctx, "match_substring", opts, datum)
+			assert.ErrorIs(t, err, arrow.ErrInvalid)
+		}
+	})
 }

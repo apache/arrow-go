@@ -144,9 +144,16 @@ func (n Decimal128) Mul(rhs Decimal128) Decimal128 {
 }
 
 func (n Decimal128) Div(rhs Decimal128) (res, rem Decimal128) {
-	b := n.BigInt()
-	out, remainder := b.QuoRem(b, rhs.BigInt(), &big.Int{})
-	return Decimal128FromBigInt(out), Decimal128FromBigInt(remainder)
+	if rhs == (Decimal128{}) {
+		panic("division by zero")
+	}
+	nmag, nsign := dec128Magnitude(n)
+	dmag, dsign := dec128Magnitude(rhs)
+	q, r := divModU128(nmag, dmag)
+	if q.hi>>63 != 0 {
+		panic(errMsgOverflow128)
+	}
+	return dec128FromMagnitude(q, nsign^dsign), dec128FromMagnitude(r, nsign)
 }
 
 func (n Decimal128) Pow(rhs Decimal128) Decimal128 {
@@ -171,36 +178,7 @@ func scalePositiveFloat64_128(v float64, prec, scale int32) (float64, error) {
 	return v, nil
 }
 
-func fromPositiveFloat64_128(v float64, prec, scale int32) (Decimal128, error) {
-	// a negative precision keeps the float64 path below, as before
-	if scale >= 0 && scale <= maxScale128 && prec >= 0 {
-		// Round the exact product v*10^scale to nearest even. Multiplying in
-		// float64 can lose coefficient digits before rounding.
-		if hi, lo, ok := roundScaledFloat64(v, scale); ok {
-			if pm := scaleMultipliers128[prec]; hi > uint64(pm.hi) || (hi == uint64(pm.hi) && lo >= pm.lo) {
-				return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128(precision=%d, scale=%d): overflow", v, prec, scale)
-			}
-			return Decimal128{hi: int64(hi), lo: lo}, nil
-		}
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128", v)
-		}
-		// roundScaledFloat64 covers every scale up to 38, so the result is
-		// at least 2^127 > 10^38: too large for any decimal128 precision.
-		return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128(precision=%d, scale=%d): overflow", v, prec, scale)
-	}
-
-	v, err := scalePositiveFloat64_128(v, prec, scale)
-	if err != nil {
-		return Decimal128{}, err
-	}
-
-	hi := math.Floor(math.Ldexp(v, -64))
-	low := v - math.Ldexp(hi, 64)
-	return Decimal128{hi: int64(hi), lo: uint64(low)}, nil
-}
-
-// this has to exist despite sharing some code with fromPositiveFloat64_128
+// this has to exist despite sharing some code with Decimal128FromFloat
 // because if we don't do the casts back to float32 in between each
 // step, we end up with a significantly different answer!
 // Aren't floating point values so much fun?
@@ -224,6 +202,11 @@ func fromPositiveFloat32_128(v float32, prec, scale int32) (Decimal128, error) {
 		return Decimal128{}, err
 	}
 
+	if float64(float32(val)) >= float64PowersOfTen128[prec+38] {
+		// rounding to float32 would carry the value past the precision
+		return Decimal128FromFloat(float64(v), prec, scale)
+	}
+
 	hi := float32(math.Floor(math.Ldexp(float64(float32(val)), -64)))
 	low := float32(val) - float32(math.Ldexp(float64(hi), 64))
 	return Decimal128{hi: int64(hi), lo: uint64(low)}, nil
@@ -233,7 +216,17 @@ func fromPositiveFloat32_128(v float32, prec, scale int32) (Decimal128, error) {
 // value using the provided precision and scale. Will return an error if the
 // value cannot be accurately represented with the desired precision and scale.
 func Decimal128FromFloat32(v float32, prec, scale int32) (Decimal128, error) {
-	if v < 0 {
+	if prec <= 0 || prec > maxPrecision128 {
+		return Decimal128{}, fmt.Errorf("invalid precision %d for converting float to decimal128", prec)
+	}
+	f64 := float64(v)
+	if math.IsNaN(f64) || math.IsInf(f64, 0) {
+		return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128", f64)
+	}
+	if v <= 0 {
+		if v == 0 {
+			return Decimal128{}, nil
+		}
 		dec, err := fromPositiveFloat32_128(-v, prec, scale)
 		if err != nil {
 			return dec, err
@@ -247,14 +240,59 @@ func Decimal128FromFloat32(v float32, prec, scale int32) (Decimal128, error) {
 // value using the provided precision and scale. Will return an error if the
 // value cannot be accurately represented with the desired precision and scale.
 func Decimal128FromFloat(v float64, prec, scale int32) (Decimal128, error) {
-	if v < 0 {
-		dec, err := fromPositiveFloat64_128(-v, prec, scale)
-		if err != nil {
-			return dec, err
+	if prec <= 0 || prec > maxPrecision128 {
+		return Decimal128{}, fmt.Errorf("invalid precision %d for converting float to decimal128", prec)
+	}
+	if scale >= 0 && scale <= maxScale128 {
+		neg := v < 0
+		absV := v
+		if neg {
+			absV = -absV
 		}
+		// Round the exact product v*10^scale to nearest even. Multiplying in
+		// float64 can lose coefficient digits before rounding.
+		if hi, lo, ok := roundScaledFloat64(absV, scale); ok {
+			if pm := scaleMultipliers128[prec]; hi > uint64(pm.hi) || (hi == uint64(pm.hi) && lo >= pm.lo) {
+				return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128(precision=%d, scale=%d): overflow", absV, prec, scale)
+			}
+			dec := Decimal128{hi: int64(hi), lo: lo}
+			if neg {
+				return dec.Negate(), nil
+			}
+			return dec, nil
+		}
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128", v)
+		}
+		// roundScaledFloat64 covers every scale up to 38, so the result is
+		// at least 2^127 > 10^38: too large for any decimal128 precision.
+		return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128(precision=%d, scale=%d): overflow", absV, prec, scale)
+	}
+
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128", v)
+	}
+	if v == 0 {
+		return Decimal128{}, nil
+	}
+
+	neg := v < 0
+	absV := v
+	if neg {
+		absV = -absV
+	}
+	scaled, err := scalePositiveFloat64_128(absV, prec, scale)
+	if err != nil {
+		return Decimal128{}, err
+	}
+
+	hi := math.Floor(math.Ldexp(scaled, -64))
+	low := scaled - math.Ldexp(hi, 64)
+	dec := Decimal128{hi: int64(hi), lo: uint64(low)}
+	if neg {
 		return dec.Negate(), nil
 	}
-	return fromPositiveFloat64_128(v, prec, scale)
+	return dec, nil
 }
 
 func Decimal128FromString(v string, prec, scale int32) (n Decimal128, err error) {
@@ -504,8 +542,12 @@ func (n Decimal128) IncreaseScaleBy(increase int32) Decimal128 {
 	debug.Assert(increase >= 0, "invalid increase scale for decimal128")
 	debug.Assert(increase <= 38, "invalid increase scale for decimal128")
 
-	v := scaleMultipliers128[increase].BigInt()
-	return Decimal128FromBigInt(v.Mul(n.BigInt(), v))
+	mag, sign := dec128Magnitude(n)
+	p, fit := mulPow10U128(mag, int(increase))
+	if !fit {
+		panic(errMsgOverflow128)
+	}
+	return dec128FromMagnitude(p, sign)
 }
 
 // ReduceScaleBy returns a new Decimal128 with the value scaled down by
@@ -521,33 +563,15 @@ func (n Decimal128) ReduceScaleBy(reduce int32, round bool) Decimal128 {
 		return n
 	}
 
-	divisor := scaleMultipliers128[reduce].BigInt()
-	result, remainder := divisor.QuoRem(n.BigInt(), divisor, (&big.Int{}))
+	mag, sign := dec128Magnitude(n)
+	q, r := divModPow10U128(mag, int(reduce))
 	if round {
-		divisorHalf := scaleMultipliersHalf128[reduce]
-		if remainder.Abs(remainder).Cmp(divisorHalf.BigInt()) != -1 {
-			result.Add(result, big.NewInt(int64(n.Sign())))
+		half := scaleMultipliersHalf128[reduce]
+		if cmpU128(r, u128{half.lo, uint64(half.hi)}) >= 0 {
+			q = incU128(q)
 		}
 	}
-	return Decimal128FromBigInt(result)
-}
-
-func (n Decimal128) rescaleWouldCauseDataLoss(deltaScale int64, multiplier Decimal128) (out Decimal128, loss bool) {
-	var (
-		value, result, remainder *big.Int
-	)
-	value = n.BigInt()
-	if deltaScale < 0 {
-		debug.Assert(multiplier.lo != 0 || multiplier.hi != 0, "multiplier needs to not be zero")
-		result, remainder = (&big.Int{}).QuoRem(value, multiplier.BigInt(), (&big.Int{}))
-		return Decimal128FromBigInt(result), remainder.Cmp(big.NewInt(0)) != 0
-	}
-
-	result = (&big.Int{}).Mul(value, multiplier.BigInt())
-	if result.BitLen() > 127 {
-		return Decimal128{}, true
-	}
-	return Decimal128FromBigInt(result), false
+	return dec128FromMagnitude(q, sign)
 }
 
 // Rescale returns a new Decimal128 with the value updated assuming
@@ -569,13 +593,20 @@ func (n Decimal128) Rescale(originalScale, newScale int32) (out Decimal128, err 
 		return Decimal128{}, errors.New("rescale data loss")
 	}
 
-	multiplier := scaleMultipliers128[absDeltaScale]
-	var wouldHaveLoss bool
-	out, wouldHaveLoss = n.rescaleWouldCauseDataLoss(deltaScale, multiplier)
-	if wouldHaveLoss {
-		err = errors.New("rescale data loss")
+	mag, sign := dec128Magnitude(n)
+	if deltaScale < 0 {
+		q, r := divModPow10U128(mag, int(absDeltaScale))
+		if r != (u128{}) {
+			err = errors.New("rescale data loss")
+		}
+		return dec128FromMagnitude(q, sign), err
 	}
-	return
+
+	p, fit := mulPow10U128(mag, int(absDeltaScale))
+	if !fit {
+		return Decimal128{}, errors.New("rescale data loss")
+	}
+	return dec128FromMagnitude(p, sign), nil
 }
 
 // Abs returns a new Decimal128 that contains the absolute value of n
@@ -592,7 +623,9 @@ func (n Decimal128) Abs() Decimal128 {
 func (n Decimal128) FitsInPrecision(prec int32) bool {
 	debug.Assert(prec > 0, "precision must be > 0")
 	debug.Assert(prec <= 38, "precision must be <= 38")
-	return n.Abs().Less(scaleMultipliers128[prec])
+	abs := n.Abs()
+	// the minimum has no positive counterpart and stays negative
+	return abs.Sign() >= 0 && abs.Less(scaleMultipliers128[prec])
 }
 
 func (n Decimal128) ToString(scale int32) string {

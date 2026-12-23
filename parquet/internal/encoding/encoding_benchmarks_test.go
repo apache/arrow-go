@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -209,18 +210,6 @@ func BenchmarkMemoTableFloat64(b *testing.B) {
 			}
 
 			b.ResetTimer()
-			b.Run("go map", func(b *testing.B) {
-				for i := 0; i < b.N; i++ {
-					tbl := encoding.NewFloat64MemoTable(memory.DefaultAllocator)
-					for _, v := range values {
-						tbl.GetOrInsert(v)
-					}
-					if tbl.Size() != int(tt.nunique) {
-						b.Fatal(tbl.Size(), tt.nunique)
-					}
-				}
-			})
-			b.ResetTimer()
 			b.Run("xxh3", func(b *testing.B) {
 				for i := 0; i < b.N; i++ {
 					tbl := hashing.NewMemoTable[float64](0)
@@ -260,18 +249,6 @@ func BenchmarkMemoTableInt32(b *testing.B) {
 			b.Run("xxh3", func(b *testing.B) {
 				for i := 0; i < b.N; i++ {
 					tbl := hashing.NewMemoTable[int32](0)
-					for _, v := range values {
-						tbl.GetOrInsert(v)
-					}
-					if tbl.Size() != int(tt.nunique) {
-						b.Fatal(tbl.Size(), tt.nunique)
-					}
-				}
-			})
-
-			b.Run("go map", func(b *testing.B) {
-				for i := 0; i < b.N; i++ {
-					tbl := encoding.NewInt32MemoTable(memory.DefaultAllocator)
 					for _, v := range values {
 						tbl.GetOrInsert(v)
 					}
@@ -325,19 +302,6 @@ func BenchmarkMemoTable(b *testing.B) {
 					tbl.Release()
 				}
 			})
-			b.ResetTimer()
-			b.Run("go map", func(b *testing.B) {
-				for i := 0; i < b.N; i++ {
-					tbl := encoding.NewBinaryMemoTable(memory.DefaultAllocator)
-					for _, v := range values {
-						tbl.GetOrInsert(v)
-					}
-					if tbl.Size() != int(tt.nunique) {
-						b.Fatal(tbl.Size(), tt.nunique)
-					}
-					tbl.Release()
-				}
-			})
 		})
 	}
 }
@@ -367,19 +331,6 @@ func BenchmarkMemoTableAllUnique(b *testing.B) {
 			}
 
 			b.ResetTimer()
-			b.Run("go map", func(b *testing.B) {
-				for i := 0; i < b.N; i++ {
-					tbl := encoding.NewBinaryMemoTable(memory.DefaultAllocator)
-					for _, v := range values {
-						tbl.GetOrInsert(v)
-					}
-					if tbl.Size() != int(tt.nvalues) {
-						b.Fatal(tbl.Size(), tt.nvalues)
-					}
-					tbl.Release()
-				}
-			})
-
 			b.Run("xxh3", func(b *testing.B) {
 				for i := 0; i < b.N; i++ {
 					tbl := hashing.NewBinaryMemoTable(memory.DefaultAllocator, 0, -1)
@@ -421,6 +372,45 @@ func BenchmarkEncodeDictByteArray(b *testing.B) {
 		enc := encoding.NewEncoder(parquet.Types.ByteArray, parquet.Encodings.PlainDict, true, col, memory.DefaultAllocator).(*encoding.DictByteArrayEncoder)
 		enc.Put(values)
 		enc.WriteDict(out)
+	}
+}
+
+func BenchmarkEncodeDictByteArrayPutArrow(b *testing.B) {
+	const (
+		nunique = 100
+		minLen  = 8
+		maxLen  = 32
+		nvalues = 65535
+	)
+
+	rng := rand.New(rand.NewPCG(0, 0))
+	dict := make([][]byte, nunique)
+	for i := range dict {
+		n := minLen + rng.IntN(maxLen-minLen+1)
+		buf := make([]byte, n)
+		for j := range buf {
+			buf[j] = byte('a' + rng.IntN(26))
+		}
+		dict[i] = buf
+	}
+
+	offsets := make([]int32, nvalues+1)
+	data := make([]byte, 0, nvalues*maxLen)
+	for i := range nvalues {
+		data = append(data, dict[rng.IntN(nunique)]...)
+		offsets[i+1] = int32(len(data))
+	}
+	col := schema.NewColumn(schema.NewByteArrayNode("bytearray", parquet.Repetitions.Required, -1), 0, 0)
+
+	out := make([]byte, nunique*(maxLen+arrow.Uint32SizeBytes))
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		enc := encoding.NewEncoder(parquet.Types.ByteArray, parquet.Encodings.PlainDict, true, col, memory.DefaultAllocator).(*encoding.DictByteArrayEncoder)
+		enc.PutArrow(data, offsets)
+		enc.WriteDict(out)
+		enc.Release()
 	}
 }
 
@@ -1064,18 +1054,6 @@ func BenchmarkMemoTableInt64(b *testing.B) {
 					}
 				}
 			})
-
-			b.Run("go map", func(b *testing.B) {
-				for i := 0; i < b.N; i++ {
-					tbl := encoding.NewInt64MemoTable(memory.DefaultAllocator)
-					for _, v := range values {
-						tbl.GetOrInsert(v)
-					}
-					if tbl.Size() != int(tt.nunique) {
-						b.Fatal(tbl.Size(), tt.nunique)
-					}
-				}
-			})
 		})
 	}
 }
@@ -1111,18 +1089,6 @@ func BenchmarkMemoTableFloat32(b *testing.B) {
 			b.Run("xxh3", func(b *testing.B) {
 				for i := 0; i < b.N; i++ {
 					tbl := hashing.NewMemoTable[float32](0)
-					for _, v := range values {
-						tbl.GetOrInsert(v)
-					}
-					if tbl.Size() != int(tt.nunique) {
-						b.Fatal(tbl.Size(), tt.nunique)
-					}
-				}
-			})
-			b.ResetTimer()
-			b.Run("go map", func(b *testing.B) {
-				for i := 0; i < b.N; i++ {
-					tbl := encoding.NewFloat32MemoTable(memory.DefaultAllocator)
 					for _, v := range values {
 						tbl.GetOrInsert(v)
 					}
@@ -1199,15 +1165,6 @@ func BenchmarkMemoTableNaN(b *testing.B) {
 				}
 			}
 		})
-
-		b.Run("go map", func(b *testing.B) {
-			for i := 0; i < b.N; i++ {
-				tbl := encoding.NewFloat64MemoTable(memory.DefaultAllocator)
-				for _, v := range values {
-					tbl.GetOrInsert(v)
-				}
-			}
-		})
 	})
 
 	b.Run("float32", func(b *testing.B) {
@@ -1223,15 +1180,6 @@ func BenchmarkMemoTableNaN(b *testing.B) {
 		b.Run("xxh3", func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				tbl := hashing.NewMemoTable[float32](0)
-				for _, v := range values {
-					tbl.GetOrInsert(v)
-				}
-			}
-		})
-
-		b.Run("go map", func(b *testing.B) {
-			for i := 0; i < b.N; i++ {
-				tbl := encoding.NewFloat32MemoTable(memory.DefaultAllocator)
 				for _, v := range values {
 					tbl.GetOrInsert(v)
 				}
@@ -1263,15 +1211,6 @@ func BenchmarkMemoTableInfinity(b *testing.B) {
 				}
 			}
 		})
-
-		b.Run("go map", func(b *testing.B) {
-			for i := 0; i < b.N; i++ {
-				tbl := encoding.NewFloat64MemoTable(memory.DefaultAllocator)
-				for _, v := range values {
-					tbl.GetOrInsert(v)
-				}
-			}
-		})
 	})
 }
 
@@ -1296,16 +1235,6 @@ func BenchmarkMemoTableNullHandling(b *testing.B) {
 				}
 			}
 		})
-
-		b.Run("go map", func(b *testing.B) {
-			for i := 0; i < b.N; i++ {
-				tbl := encoding.NewInt32MemoTable(memory.DefaultAllocator)
-				tbl.GetOrInsertNull()
-				for _, v := range values {
-					tbl.GetOrInsert(v)
-				}
-			}
-		})
 	})
 
 	b.Run("binary with nulls", func(b *testing.B) {
@@ -1321,17 +1250,6 @@ func BenchmarkMemoTableNullHandling(b *testing.B) {
 		b.Run("xxh3", func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				tbl := hashing.NewBinaryMemoTable(memory.DefaultAllocator, 0, -1)
-				tbl.GetOrInsertNull()
-				for _, v := range values {
-					tbl.GetOrInsert(v)
-				}
-				tbl.Release()
-			}
-		})
-
-		b.Run("go map", func(b *testing.B) {
-			for i := 0; i < b.N; i++ {
-				tbl := encoding.NewBinaryMemoTable(memory.DefaultAllocator)
 				tbl.GetOrInsertNull()
 				for _, v := range values {
 					tbl.GetOrInsert(v)

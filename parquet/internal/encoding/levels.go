@@ -162,10 +162,11 @@ func (l *LevelEncoder) Len() int {
 // LevelDecoder handles the decoding of repetition and definition levels from a
 // parquet file supporting bit packed and run length encoded values.
 type LevelDecoder struct {
-	bitWidth  int
-	remaining int // the number of values left to be decoded in the input data
-	maxLvl    int16
-	encoding  format.Encoding
+	bitWidth   int
+	remaining  int // the number of values left to be decoded in the input data
+	maxLvl     int16
+	encoding   format.Encoding
+	dataReader bytes.Reader
 	// only one of the following should ever be set at a time based on the
 	// encoding format.
 	rle *utils.RleDecoder
@@ -193,10 +194,11 @@ func (l *LevelDecoder) SetData(encoding parquet.Encoding, maxLvl int16, nbuffere
 		}
 
 		buf := data[4 : 4+int(nbytes)]
+		l.dataReader.Reset(buf)
 		if l.rle == nil {
-			l.rle = utils.NewRleDecoder(bytes.NewReader(buf), l.bitWidth)
+			l.rle = utils.NewRleDecoder(&l.dataReader, l.bitWidth)
 		} else {
-			l.rle.Reset(bytes.NewReader(buf), l.bitWidth)
+			l.rle.Reset(&l.dataReader, l.bitWidth)
 		}
 		return int(nbytes) + 4, nil
 	case parquet.Encodings.BitPacked:
@@ -209,10 +211,11 @@ func (l *LevelDecoder) SetData(encoding parquet.Encoding, maxLvl int16, nbuffere
 		if nbytes < 0 || nbytes > int64(len(data)) {
 			return 0, errors.New("parquet: received invalid number of bytes (corrupt data page?)")
 		}
+		l.dataReader.Reset(data)
 		if l.bit == nil {
-			l.bit = utils.NewBitReader(bytes.NewReader(data))
+			l.bit = utils.NewBitReader(&l.dataReader)
 		} else {
-			l.bit.Reset(bytes.NewReader(data))
+			l.bit.Reset(&l.dataReader)
 		}
 		return int(nbytes), nil
 	default:
@@ -233,10 +236,11 @@ func (l *LevelDecoder) SetDataV2(nbytes int32, maxLvl int16, nbuffered int, data
 	l.bitWidth = bits.Len64(uint64(maxLvl))
 
 	data = data[:nbytes]
+	l.dataReader.Reset(data)
 	if l.rle == nil {
-		l.rle = utils.NewRleDecoder(bytes.NewReader(data), l.bitWidth)
+		l.rle = utils.NewRleDecoder(&l.dataReader, l.bitWidth)
 	} else {
-		l.rle.Reset(bytes.NewReader(data), l.bitWidth)
+		l.rle.Reset(&l.dataReader, l.bitWidth)
 	}
 	return nil
 }

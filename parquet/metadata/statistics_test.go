@@ -18,12 +18,15 @@ package metadata_test
 
 import (
 	"math"
+	"math/big"
+	"math/rand/v2"
 	"reflect"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -1174,4 +1177,549 @@ func TestByteArrayUpdateFromArrowSlicedWithNulls(t *testing.T) {
 	assert.Equal(t, "ddd", string(stats.Max()))
 	assert.Equal(t, int64(1), stats.NullCount())
 	assert.Equal(t, int64(2), stats.NumValues())
+}
+
+func checkOrderedSpacedOracle(
+	t *testing.T,
+	signed bool,
+	descr32, descr64 *schema.Column,
+	off, length int,
+	isValid func(int) bool,
+	valAt func(int) (int32, int64),
+) {
+	t.Helper()
+	mem := memory.DefaultAllocator
+
+	// Tight exact-length bitmap with padding bits set to 1 so any OOB read or
+	// unmasked padding bit fails immediately.
+	totalBytes := int(bitutil.BytesForBits(int64(off + length)))
+	bitmap := make([]byte, totalBytes)
+	for b := 0; b < totalBytes*8; b++ {
+		if b < off || b >= off+length {
+			bitutil.SetBit(bitmap, b)
+		}
+	}
+
+	vals32 := make([]int32, length)
+	vals64 := make([]int64, length)
+	var (
+		wantMin32, wantMax32 int32
+		wantMin64, wantMax64 int64
+		hasValid             bool
+		numNull              int64
+	)
+	for i := range length {
+		if isValid(i) {
+			bitutil.SetBit(bitmap, off+i)
+			v32, v64 := valAt(i)
+			vals32[i], vals64[i] = v32, v64
+			if !hasValid {
+				wantMin32, wantMax32 = v32, v32
+				wantMin64, wantMax64 = v64, v64
+				hasValid = true
+			} else if signed {
+				wantMin32, wantMax32 = min(wantMin32, v32), max(wantMax32, v32)
+				wantMin64, wantMax64 = min(wantMin64, v64), max(wantMax64, v64)
+			} else {
+				wantMin32 = int32(min(uint32(wantMin32), uint32(v32)))
+				wantMax32 = int32(max(uint32(wantMax32), uint32(v32)))
+				wantMin64 = int64(min(uint64(wantMin64), uint64(v64)))
+				wantMax64 = int64(max(uint64(wantMax64), uint64(v64)))
+			}
+		} else {
+			if signed {
+				if i%2 == 0 {
+					vals32[i], vals64[i] = math.MinInt32, math.MinInt64
+				} else {
+					vals32[i], vals64[i] = math.MaxInt32, math.MaxInt64
+				}
+			} else if i%2 == 0 {
+				vals32[i], vals64[i] = 0, 0
+			} else {
+				vals32[i], vals64[i] = -1, -1
+			}
+			numNull++
+		}
+	}
+
+	wantValid := int64(length) - numNull
+	s32 := metadata.NewStatistics(descr32, mem).(*metadata.Int32Statistics)
+	s32.UpdateSpaced(vals32, bitmap, int64(off), numNull)
+	require.Equal(t, hasValid, s32.HasMinMax(), "i32 signed=%v off=%d len=%d", signed, off, length)
+	require.Equal(t, wantValid, s32.NumValues())
+	require.Equal(t, numNull, s32.NullCount())
+	if hasValid {
+		require.Equal(t, wantMin32, s32.Min(), "i32 signed=%v off=%d len=%d", signed, off, length)
+		require.Equal(t, wantMax32, s32.Max(), "i32 signed=%v off=%d len=%d", signed, off, length)
+	}
+
+	s64 := metadata.NewStatistics(descr64, mem).(*metadata.Int64Statistics)
+	s64.UpdateSpaced(vals64, bitmap, int64(off), numNull)
+	require.Equal(t, hasValid, s64.HasMinMax(), "i64 signed=%v off=%d len=%d", signed, off, length)
+	require.Equal(t, wantValid, s64.NumValues())
+	require.Equal(t, numNull, s64.NullCount())
+	if hasValid {
+		require.Equal(t, wantMin64, s64.Min(), "i64 signed=%v off=%d len=%d", signed, off, length)
+		require.Equal(t, wantMax64, s64.Max(), "i64 signed=%v off=%d len=%d", signed, off, length)
+	}
+}
+
+func TestOrderedSpacedBitmapOffsetsAndTailPadding(t *testing.T) {
+	offsets := []int{0, 1, 7, 63, 64, 65, 127, 131}
+	lengths := []int{0, 1, 7, 8, 63, 64, 65, 128, 130}
+	rng := rand.New(rand.NewPCG(1785, 42))
+	densities := []float64{0, 0.01, 0.05, 0.1, 0.5, 0.9, 0.99, 1.0}
+
+	for _, signed := range []bool{true, false} {
+		n32 := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("i32", parquet.Repetitions.Optional,
+			schema.NewIntLogicalType(32, signed), parquet.Types.Int32, -1, -1))
+		descr32 := schema.NewColumn(n32, 1, 0)
+		n64 := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("i64", parquet.Repetitions.Optional,
+			schema.NewIntLogicalType(64, signed), parquet.Types.Int64, -1, -1))
+		descr64 := schema.NewColumn(n64, 1, 0)
+
+		for _, off := range offsets {
+			for _, length := range lengths {
+				checkOrderedSpacedOracle(t, signed, descr32, descr64, off, length,
+					func(i int) bool { return i == 0 || i == length-1 || i%3 != 0 },
+					func(i int) (int32, int64) {
+						if i == length/2 {
+							return -1, -1
+						}
+						v32 := int32((i*37)%200 - 100)
+						return v32, int64(v32) * 1000
+					},
+				)
+			}
+		}
+
+		for _, validIdx := range []int{-1, 0, 32, 65} {
+			checkOrderedSpacedOracle(t, signed, descr32, descr64, 65, 66,
+				func(i int) bool { return i == validIdx },
+				func(int) (int32, int64) { return 42, -42 },
+			)
+		}
+
+		randVal := func(int) (int32, int64) { return int32(rng.Uint32()), int64(rng.Uint64()) }
+		for _, off := range []int{0, 3, 7, 13, 64} {
+			for _, runLen := range []int{1, 15, 16, 17, 63, 64, 65, 128, 257} {
+				checkOrderedSpacedOracle(t, signed, descr32, descr64, off, runLen,
+					func(int) bool { return true }, randVal)
+				checkOrderedSpacedOracle(t, signed, descr32, descr64, off, runLen+128,
+					func(i int) bool { return i >= 63 && i < 63+runLen }, randVal)
+			}
+		}
+
+		for range 1000 {
+			off := rng.IntN(68)
+			length := rng.IntN(520)
+			p := densities[rng.IntN(len(densities))]
+			checkOrderedSpacedOracle(t, signed, descr32, descr64, off, length,
+				func(int) bool { return rng.Float64() < p }, randVal)
+		}
+	}
+}
+
+func encodeBigIntTwosComplementBE(t *testing.T, v *big.Int, typeLen int) []byte {
+	t.Helper()
+	half := new(big.Int).Lsh(big.NewInt(1), uint(typeLen*8-1))
+	minBound := new(big.Int).Neg(half)
+	require.GreaterOrEqual(t, v.Cmp(minBound), 0, "value %s underflows %d signed bytes", v, typeLen)
+	require.Less(t, v.Cmp(half), 0, "value %s overflows %d signed bytes", v, typeLen)
+
+	out := make([]byte, typeLen)
+	if v.Sign() >= 0 {
+		v.FillBytes(out)
+		return out
+	}
+	mod := new(big.Int).Lsh(big.NewInt(1), uint(typeLen*8))
+	new(big.Int).Add(mod, v).FillBytes(out)
+	return out
+}
+
+func makeTightBitmap(off, length int, isValid func(int) bool) ([]byte, int64) {
+	totalBytes := int(bitutil.BytesForBits(int64(off + length)))
+	bm := make([]byte, totalBytes)
+	for b := 0; b < totalBytes*8; b++ {
+		if b < off || b >= off+length {
+			bitutil.SetBit(bm, b)
+		}
+	}
+	var nulls int64
+	for i := range length {
+		if isValid(i) {
+			bitutil.SetBit(bm, off+i)
+		} else {
+			nulls++
+		}
+	}
+	return bm, nulls
+}
+
+func decimalCol(t *testing.T, order schema.SortOrder, prec int32, typeLen int, optional bool) *schema.Column {
+	t.Helper()
+	rep, maxDef := parquet.Repetitions.Required, int16(0)
+	if optional {
+		rep, maxDef = parquet.Repetitions.Optional, 1
+	}
+	var node schema.Node
+	var err error
+	switch order {
+	case schema.SortSIGNED:
+		node, err = schema.NewPrimitiveNodeLogical("dec", rep,
+			schema.NewDecimalLogicalType(prec, 2), parquet.Types.FixedLenByteArray, typeLen, -1)
+	case schema.SortUNSIGNED:
+		node, err = schema.NewPrimitiveNode("flba", rep, parquet.Types.FixedLenByteArray, -1, int32(typeLen))
+	case schema.SortUNKNOWN:
+		node, err = schema.NewPrimitiveNodeConverted("interval", rep,
+			parquet.Types.FixedLenByteArray, schema.ConvertedTypes.Interval, typeLen, 0, 0, -1)
+	default:
+		t.Fatalf("unexpected sort order: %v", order)
+	}
+	require.NoError(t, err)
+	descr := schema.NewColumn(node.(*schema.PrimitiveNode), maxDef, 0)
+	require.Equal(t, order, descr.SortOrder())
+	return descr
+}
+
+type arrowDecimalTest[T any] interface {
+	decimal.Decimal128 | decimal.Decimal256
+	BigInt() *big.Int
+}
+
+type decimalDenseCase[T arrowDecimalTest[T]] struct {
+	name             string
+	order            schema.SortOrder
+	prec             int32
+	typeLen          int
+	vals             []T
+	wantMin, wantMax T
+}
+
+type decimalSuiteConfig[T arrowDecimalTest[T]] struct {
+	maxBytes       int
+	maxPrec        int32
+	spacedTypeLen  int
+	spacedPrec     int32
+	spacedOffsets  []int
+	negPoison      T
+	posPoison      T
+	makeSpacedVal  func(int) T
+	denseCases     []decimalDenseCase[T]
+	overflowLen    int
+	overflowPrec   int32
+	overflowPos    T
+	overflowNeg    T
+	makeType       func(prec, scale int32) arrow.DataType
+	makeArray      func(t *testing.T, dt arrow.DataType, vals []T, valid []bool) arrow.Array
+	makeAllNullArr func(t *testing.T, dt arrow.DataType, n int) arrow.Array
+	castBytes      func([]T) []byte
+	fromData       func(arrow.ArrayData) arrow.Array
+	fromI64        func(int64) T
+}
+
+func assertDecimalMatchesRef(
+	t *testing.T,
+	descr *schema.Column,
+	arr arrow.Array,
+	validVals []*big.Int,
+	wantMin, wantMax *big.Int,
+) {
+	t.Helper()
+	mem := memory.DefaultAllocator
+	typeLen := int(descr.TypeLength())
+
+	got := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
+	require.NoError(t, got.UpdateFromArrow(arr, true))
+	require.True(t, got.HasMinMax())
+	assert.Equal(t, int64(arr.NullN()), got.NullCount())
+	assert.Equal(t, int64(arr.Len()-arr.NullN()), got.NumValues())
+
+	if wantMin != nil {
+		assert.Equal(t, encodeBigIntTwosComplementBE(t, wantMin, typeLen), got.EncodeMin())
+	}
+	if wantMax != nil {
+		assert.Equal(t, encodeBigIntTwosComplementBE(t, wantMax, typeLen), got.EncodeMax())
+	}
+
+	ref := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
+	encoded := make([]parquet.FixedLenByteArray, len(validVals))
+	for i, v := range validVals {
+		encoded[i] = encodeBigIntTwosComplementBE(t, v, typeLen)
+	}
+	ref.Update(encoded, int64(arr.NullN()))
+	assert.Equal(t, ref.EncodeMin(), got.EncodeMin())
+	assert.Equal(t, ref.EncodeMax(), got.EncodeMax())
+}
+
+func assertDecimalUpdateErrorAtomic(t *testing.T, descr *schema.Column, arr arrow.Array) {
+	t.Helper()
+	mem := memory.DefaultAllocator
+	stats := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
+	stats.Reset()
+	require.False(t, stats.HasMinMax())
+	require.False(t, stats.HasNullCount())
+
+	assert.ErrorIs(t, stats.UpdateFromArrow(arr, true), arrow.ErrInvalid)
+	assert.False(t, stats.HasMinMax())
+	assert.False(t, stats.HasNullCount())
+	assert.Equal(t, int64(0), stats.NullCount())
+	assert.Equal(t, int64(0), stats.NumValues())
+}
+
+func checkDecimalSpacedOffsets[T arrowDecimalTest[T]](
+	t *testing.T,
+	descr *schema.Column,
+	dt arrow.DataType,
+	offsets []int,
+	negPoison, posPoison T,
+	makeVal func(int) T,
+	castBytes func([]T) []byte,
+	makeArr func(arrow.ArrayData) arrow.Array,
+) {
+	t.Helper()
+	const length = 80
+	for _, off := range offsets {
+		bm, nulls := makeTightBitmap(off, length, func(i int) bool { return i%4 != 0 })
+		rawVals := make([]T, off+length)
+		for i := range rawVals {
+			if i%2 == 0 {
+				rawVals[i] = negPoison
+			} else {
+				rawVals[i] = posPoison
+			}
+		}
+		var validAll, validSlice []*big.Int
+		for i := range length {
+			if i%4 != 0 {
+				v := makeVal(i)
+				rawVals[off+i] = v
+				bi := v.BigInt()
+				validAll = append(validAll, bi)
+				if i >= 5 && i < 45 {
+					validSlice = append(validSlice, bi)
+				}
+			}
+		}
+
+		data := array.NewData(
+			dt, length,
+			[]*memory.Buffer{memory.NewBufferBytes(bm), memory.NewBufferBytes(castBytes(rawVals))},
+			nil, int(nulls), off,
+		)
+		arr := makeArr(data)
+		data.Release()
+		t.Cleanup(arr.Release)
+
+		assertDecimalMatchesRef(t, descr, arr, validAll, nil, nil)
+
+		sliced := array.NewSlice(arr, 5, 45)
+		t.Cleanup(sliced.Release)
+		assertDecimalMatchesRef(t, descr, sliced, validSlice, nil, nil)
+	}
+}
+
+func runDecimalStatsSuite[T arrowDecimalTest[T]](t *testing.T, cfg decimalSuiteConfig[T]) {
+	mem := memory.DefaultAllocator
+
+	t.Run("dense signed unsigned and unknown order", func(t *testing.T) {
+		for _, tc := range cfg.denseCases {
+			t.Run(tc.name, func(t *testing.T) {
+				descr := decimalCol(t, tc.order, tc.prec, tc.typeLen, false)
+				arr := cfg.makeArray(t, cfg.makeType(tc.prec, 2), tc.vals, nil)
+				bigs := make([]*big.Int, len(tc.vals))
+				for i, v := range tc.vals {
+					bigs[i] = v.BigInt()
+				}
+				assertDecimalMatchesRef(t, descr, arr, bigs, tc.wantMin.BigInt(), tc.wantMax.BigInt())
+			})
+		}
+
+		// Dense unsigned scans must reject a narrow signed overflow even when it
+		// is neither the unsigned min (0) nor the unsigned max (-1).
+		uDescr := decimalCol(t, schema.SortUNSIGNED, cfg.overflowPrec, cfg.overflowLen, false)
+		dt := cfg.makeType(cfg.overflowPrec, 0)
+		for _, bad := range []T{cfg.overflowPos, cfg.overflowNeg} {
+			arr := cfg.makeArray(t, dt, []T{cfg.fromI64(0), bad, cfg.fromI64(-1)}, nil)
+			assertDecimalUpdateErrorAtomic(t, uDescr, arr)
+		}
+	})
+
+	t.Run("nullable sliced signed and unsigned with two-sided poisons", func(t *testing.T) {
+		dt := cfg.makeType(cfg.spacedPrec, 2)
+		for _, order := range []schema.SortOrder{schema.SortSIGNED, schema.SortUNSIGNED} {
+			descr := decimalCol(t, order, cfg.spacedPrec, cfg.spacedTypeLen, true)
+			checkDecimalSpacedOffsets(
+				t, descr, dt, cfg.spacedOffsets,
+				cfg.negPoison, cfg.posPoison, cfg.makeSpacedVal,
+				cfg.castBytes, cfg.fromData,
+			)
+		}
+	})
+
+	t.Run("empty all-null and updateCounts false", func(t *testing.T) {
+		descr := decimalCol(t, schema.SortSIGNED, cfg.spacedPrec, cfg.spacedTypeLen, true)
+		dt := cfg.makeType(cfg.spacedPrec, 2)
+		stats := metadata.NewStatistics(descr, mem).(*metadata.FixedLenByteArrayStatistics)
+
+		require.NoError(t, stats.UpdateFromArrow(cfg.makeArray(t, dt, nil, nil), true))
+		assert.False(t, stats.HasMinMax())
+		assert.Equal(t, int64(0), stats.NullCount())
+		assert.Equal(t, int64(0), stats.NumValues())
+
+		require.NoError(t, stats.UpdateFromArrow(cfg.makeAllNullArr(t, dt, 4), true))
+		assert.False(t, stats.HasMinMax())
+		assert.Equal(t, int64(4), stats.NullCount())
+		assert.Equal(t, int64(0), stats.NumValues())
+
+		arr := cfg.makeArray(t, dt, []T{cfg.fromI64(50), cfg.fromI64(-10)}, nil)
+		require.NoError(t, stats.UpdateFromArrow(arr, false))
+		require.True(t, stats.HasMinMax())
+		assert.Equal(t, int64(4), stats.NullCount())
+		assert.Equal(t, int64(0), stats.NumValues())
+		assert.Equal(t, encodeBigIntTwosComplementBE(t, big.NewInt(-10), cfg.spacedTypeLen), stats.EncodeMin())
+		assert.Equal(t, encodeBigIntTwosComplementBE(t, big.NewInt(50), cfg.spacedTypeLen), stats.EncodeMax())
+	})
+
+	t.Run("errors leave counts and state unchanged", func(t *testing.T) {
+		dt := cfg.makeType(cfg.maxPrec, 2)
+
+		// Invalid typeLen (> maxBytes) on both non-empty and all-null arrays.
+		wideDescr := decimalCol(t, schema.SortUNSIGNED, cfg.maxPrec, cfg.maxBytes+1, true)
+		assertDecimalUpdateErrorAtomic(t, wideDescr, cfg.makeArray(t, dt, []T{cfg.fromI64(1)}, nil))
+		assertDecimalUpdateErrorAtomic(t, wideDescr, cfg.makeAllNullArr(t, dt, 3))
+
+		// Malformed nil value buffer on non-all-null decimal array.
+		narrowDescr := decimalCol(t, schema.SortSIGNED, cfg.overflowPrec, cfg.overflowLen, true)
+		nilBufData := array.NewData(dt, 2, []*memory.Buffer{nil, nil}, nil, 0, 0)
+		nilBufArr := cfg.fromData(nilBufData)
+		nilBufData.Release()
+		t.Cleanup(nilBufArr.Release)
+		assertDecimalUpdateErrorAtomic(t, narrowDescr, nilBufArr)
+
+		// Signed positive and negative overflow, plus spaced unsigned middle-value overflow.
+		uNarrowDescr := decimalCol(t, schema.SortUNSIGNED, cfg.overflowPrec, cfg.overflowLen, true)
+		for _, bad := range []T{cfg.overflowPos, cfg.overflowNeg} {
+			assertDecimalUpdateErrorAtomic(t, narrowDescr, cfg.makeArray(t, dt, []T{cfg.fromI64(0), bad}, nil))
+			spacedBad := cfg.makeArray(t, dt,
+				[]T{cfg.fromI64(-1), cfg.fromI64(0), cfg.fromI64(0), bad},
+				[]bool{true, false, true, true})
+			assertDecimalUpdateErrorAtomic(t, uNarrowDescr, spacedBad)
+		}
+	})
+}
+
+func makeDec128Arr(t *testing.T, dt arrow.DataType, vals []decimal.Decimal128, valid []bool) arrow.Array {
+	t.Helper()
+	bldr := array.NewDecimal128Builder(memory.DefaultAllocator, dt.(*arrow.Decimal128Type))
+	defer bldr.Release()
+	bldr.AppendValues(vals, valid)
+	arr := bldr.NewArray()
+	t.Cleanup(arr.Release)
+	return arr
+}
+
+func makeDec256Arr(t *testing.T, dt arrow.DataType, vals []decimal.Decimal256, valid []bool) arrow.Array {
+	t.Helper()
+	bldr := array.NewDecimal256Builder(memory.DefaultAllocator, dt.(*arrow.Decimal256Type))
+	defer bldr.Release()
+	bldr.AppendValues(vals, valid)
+	arr := bldr.NewArray()
+	t.Cleanup(arr.Release)
+	return arr
+}
+
+func TestFixedLenByteArrayUpdateFromArrowDecimal128(t *testing.T) {
+	d := decimal.Decimal128FromI64
+	n := decimal.NewDecimal128
+	min128, max128 := n(math.MinInt64, 0), n(math.MaxInt64, math.MaxUint64)
+
+	runDecimalStatsSuite(t, decimalSuiteConfig[decimal.Decimal128]{
+		maxBytes:      16,
+		maxPrec:       38,
+		spacedTypeLen: 5,
+		spacedPrec:    10,
+		spacedOffsets: []int{0, 3, 65, 131},
+		negPoison:     d(-999999999),
+		posPoison:     d(999999999),
+		makeSpacedVal: func(i int) decimal.Decimal128 { return d(int64((i%7-3)*1000 - i*37)) },
+		overflowLen:   1,
+		overflowPrec:  2,
+		overflowPos:   d(128),
+		overflowNeg:   d(-129),
+		denseCases: []decimalDenseCase[decimal.Decimal128]{
+			{"signed narrow 5", schema.SortSIGNED, 10, 5, []decimal.Decimal128{d(1), d(256), d(128), d(-1), d(0)}, d(-1), d(256)},
+			{"signed typeLen 1 bounds", schema.SortSIGNED, 2, 1, []decimal.Decimal128{d(0), d(127), d(-128), d(-1)}, d(-128), d(127)},
+			{"signed typeLen 8", schema.SortSIGNED, 18, 8, []decimal.Decimal128{d(math.MaxInt64), d(math.MinInt64), d(42)}, d(math.MinInt64), d(math.MaxInt64)},
+			{"signed full 16 extremes", schema.SortSIGNED, 38, 16, []decimal.Decimal128{n(0, 1), min128, max128, n(-1, math.MaxUint64)}, min128, max128},
+			{"unsigned narrow 5", schema.SortUNSIGNED, 10, 5, []decimal.Decimal128{d(256), d(-1), d(1), d(0), d(128)}, d(0), d(-1)},
+			{"unsigned full 16", schema.SortUNSIGNED, 38, 16, []decimal.Decimal128{d(-1), max128, min128, n(0, 1)}, n(0, 1), d(-1)},
+			{"unknown order interval 12", schema.SortUNKNOWN, 20, 12, []decimal.Decimal128{d(256), d(-1), d(128), d(0)}, d(-1), d(256)},
+		},
+		makeType:  func(prec, scale int32) arrow.DataType { return &arrow.Decimal128Type{Precision: prec, Scale: scale} },
+		makeArray: makeDec128Arr,
+		makeAllNullArr: func(t *testing.T, dt arrow.DataType, count int) arrow.Array {
+			bldr := array.NewDecimal128Builder(memory.DefaultAllocator, dt.(*arrow.Decimal128Type))
+			defer bldr.Release()
+			bldr.AppendNulls(count)
+			arr := bldr.NewArray()
+			t.Cleanup(arr.Release)
+			return arr
+		},
+		castBytes: arrow.Decimal128Traits.CastToBytes,
+		fromData:  func(data arrow.ArrayData) arrow.Array { return array.NewDecimal128Data(data) },
+		fromI64:   d,
+	})
+
+	t.Run("unsupported arrow type leaves counts unchanged", func(t *testing.T) {
+		i32Bldr := array.NewInt32Builder(memory.DefaultAllocator)
+		defer i32Bldr.Release()
+		i32Bldr.AppendNulls(2)
+		i32NullArr := i32Bldr.NewArray()
+		t.Cleanup(i32NullArr.Release)
+		assertDecimalUpdateErrorAtomic(t, decimalCol(t, schema.SortUNSIGNED, 38, 17, true), i32NullArr)
+	})
+}
+
+func TestFixedLenByteArrayUpdateFromArrowDecimal256(t *testing.T) {
+	d := decimal.Decimal256FromI64
+	n := decimal.NewDecimal256
+	min256 := n(1<<63, 0, 0, 0)
+	max256 := n(math.MaxInt64, math.MaxUint64, math.MaxUint64, math.MaxUint64)
+
+	runDecimalStatsSuite(t, decimalSuiteConfig[decimal.Decimal256]{
+		maxBytes:      32,
+		maxPrec:       76,
+		spacedTypeLen: 20,
+		spacedPrec:    45,
+		spacedOffsets: []int{0, 67},
+		negPoison:     min256,
+		posPoison:     max256,
+		makeSpacedVal: func(i int) decimal.Decimal256 { return d(int64((i%7-3)*2000 - i*53)) },
+		overflowLen:   5,
+		overflowPrec:  10,
+		overflowPos:   n(0, 1, 0, 0),
+		overflowNeg:   d(math.MinInt64),
+		denseCases: []decimalDenseCase[decimal.Decimal256]{
+			{"signed narrow 5", schema.SortSIGNED, 10, 5, []decimal.Decimal256{d(256), d(-1), d(128), d(1)}, d(-1), d(256)},
+			{"signed mid 20", schema.SortSIGNED, 45, 20, []decimal.Decimal256{n(0, 0, 1, 0), d(-1), n(math.MaxUint64, math.MaxUint64-1, 0, 0), d(0)}, n(math.MaxUint64, math.MaxUint64-1, 0, 0), n(0, 0, 1, 0)},
+			{"signed full 32 extremes", schema.SortSIGNED, 76, 32, []decimal.Decimal256{n(0, 0, 0, 1), min256, max256, d(-42)}, min256, max256},
+			{"unsigned narrow 20", schema.SortUNSIGNED, 45, 20, []decimal.Decimal256{d(256), d(-1), n(0, 0, 1, 0), d(1), d(0)}, d(0), d(-1)},
+			{"unsigned full 32", schema.SortUNSIGNED, 76, 32, []decimal.Decimal256{d(-1), max256, n(0, 0, 0, 1), d(-42)}, n(0, 0, 0, 1), d(-1)},
+			{"unknown order interval 12", schema.SortUNKNOWN, 20, 12, []decimal.Decimal256{d(256), d(-1), d(128), d(0)}, d(-1), d(256)},
+		},
+		makeType:  func(prec, scale int32) arrow.DataType { return &arrow.Decimal256Type{Precision: prec, Scale: scale} },
+		makeArray: makeDec256Arr,
+		makeAllNullArr: func(t *testing.T, dt arrow.DataType, count int) arrow.Array {
+			bldr := array.NewDecimal256Builder(memory.DefaultAllocator, dt.(*arrow.Decimal256Type))
+			defer bldr.Release()
+			bldr.AppendNulls(count)
+			arr := bldr.NewArray()
+			t.Cleanup(arr.Release)
+			return arr
+		},
+		castBytes: arrow.Decimal256Traits.CastToBytes,
+		fromData:  func(data arrow.ArrayData) arrow.Array { return array.NewDecimal256Data(data) },
+		fromI64:   d,
+	})
 }

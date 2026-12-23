@@ -38,8 +38,10 @@ type {{.Name}}Statistics struct {
   statistics
   min {{.name}}
   max {{.name}}
+{{- if and (ne .name "int32") (ne .name "int64")}}
 
   bitSetReader bitutils.SetBitRunReader
+{{- end}}
 }
 
 // New{{.Name}}Statistics constructs an appropriate stat object type using the
@@ -86,30 +88,26 @@ func New{{.Name}}StatisticsFromEncoded(descr *schema.Column, mem memory.Allocato
     ret.IncDistinct(encoded.GetDistinctCount())
   }
 
+  if !encoded.IsSetMin() || !encoded.IsSetMax() {
+    return ret
+  }
   encodedMin := encoded.GetMin()
   encodedMax := encoded.GetMax()
-  if (encoded.IsSetMin() && !validEncodedStat(descr, encodedMin)) ||
-      (encoded.IsSetMax() && !validEncodedStat(descr, encodedMax)) {
+  if !validEncodedStat(descr, encodedMin) || !validEncodedStat(descr, encodedMax) {
     return ret
   }
 
-  if encoded.IsSetMin() {
 {{- if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
-    // Copy into a statistics-owned buffer so the stored min does not alias the
-    // encoded metadata buffer; SetMinMax reuses this buffer on later updates.
-    ret.min = append(ret.min[:0], ret.plainDecode(encodedMin)...)
+  // Copy into a statistics-owned buffer so the stored min/max do not alias the
+  // encoded metadata buffer; SetMinMax reuses this buffer on later updates.
+  ret.min = append(ret.min[:0], ret.plainDecode(encodedMin)...)
+  ret.max = append(ret.max[:0], ret.plainDecode(encodedMax)...)
 {{- else}}
-    ret.min = ret.plainDecode(encodedMin)
+  ret.min = ret.plainDecode(encodedMin)
+  ret.max = ret.plainDecode(encodedMax)
 {{- end}}
-  }
-  if encoded.IsSetMax() {
-{{- if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
-    ret.max = append(ret.max[:0], ret.plainDecode(encodedMax)...)
-{{- else}}
-    ret.max = ret.plainDecode(encodedMax)
-{{- end}}
-  }
-  ret.hasMinMax = encoded.IsSetMax() || encoded.IsSetMin()
+  ret.hasMinMax = true
+  ret.setExactness(encoded)
   return ret
 }
 
@@ -237,6 +235,8 @@ func (s *{{.Name}}Statistics) getMinMax(values []{{.name}}) (min, max {{.name}})
     umin, umax := shared_utils.GetMinMaxU{{.name}}(arrow.U{{.name}}Traits.CastFromBytes(arrow.{{.Name}}Traits.CastToBytes(values)))
     min, max = {{.name}}(umin), {{.name}}(umax)
   }
+{{- else if eq .Name "ByteArray"}}
+  min, max = byteArrayMinMax(values, s.order)
 {{- else}}
   defMin := s.defaultMin()
   defMax := s.defaultMax()
@@ -258,6 +258,19 @@ func (s *{{.Name}}Statistics) getMinMax(values []{{.name}}) (min, max {{.name}})
 }
 
 func (s *{{.Name}}Statistics) getMinMaxSpaced(values []{{.name}}, validBits []byte, validBitsOffset int64) (min, max {{.name}}) {
+{{- if eq .Name "ByteArray"}}
+  return byteArrayMinMaxSpaced(values, validBits, validBitsOffset, &s.bitSetReader, s.order)
+}
+{{- else if or (eq .name "int32") (eq .name "int64")}}
+  if s.order == schema.SortSIGNED {
+    return minMaxOrderedSpaced(values, validBits, validBitsOffset, s.defaultMin(), s.defaultMax(), shared_utils.GetMinMax{{.Name}})
+  }
+  umin, umax := minMaxOrderedSpaced(
+    arrow.U{{.name}}Traits.CastFromBytes(arrow.{{.Name}}Traits.CastToBytes(values)),
+    validBits, validBitsOffset, u{{.name}}(s.defaultMin()), u{{.name}}(s.defaultMax()), shared_utils.GetMinMaxU{{.name}})
+  return {{.name}}(umin), {{.name}}(umax)
+}
+{{- else}}
 {{- if or (eq .name "float32") (eq .name "float64") (eq .Name "Float16") }}
   defMin := s.defaultMin()
   defMax := s.defaultMax()
@@ -266,31 +279,6 @@ func (s *{{.Name}}Statistics) getMinMaxSpaced(values []{{.name}}, validBits []by
 {{- else}}
   min = s.defaultMin()
   max = s.defaultMax()
-{{- end}}
-
-{{- if or (eq .name "int32") (eq .name "int64")}}
-  var fn func([]{{.name}})
-  if s.order == schema.SortSIGNED {
-    fn = func(v []{{.name}}) {
-      localMin, localMax := shared_utils.GetMinMax{{.Name}}(v)
-      if min > localMin { 
-        min = localMin
-      }
-      if max < localMax {
-        max = localMax
-      }
-    }
-  } else {
-    fn = func(v []{{.name}}) {
-      umin, umax := shared_utils.GetMinMaxU{{.name}}(arrow.U{{.name}}Traits.CastFromBytes(arrow.{{.Name}}Traits.CastToBytes(v)))
-      if u{{.name}}(min) > umin {
-        min = {{.name}}(umin)
-      }
-      if u{{.name}}(max) < umax {
-        max = {{.name}}(umax)
-      }      
-    }
-  }
 {{- end}}
 
   if s.bitSetReader == nil {
@@ -304,9 +292,6 @@ func (s *{{.Name}}Statistics) getMinMaxSpaced(values []{{.name}}, validBits []by
     if run.Length == 0 {
       break
     }
-{{- if or (eq .name "int32") (eq .name "int64")}}
-    fn(values[int(run.Pos):int(run.Pos+run.Length)])    
-{{- else}}
     for _, v := range values[int(run.Pos):int(run.Pos+run.Length)] {
 {{- if or (eq .name "float32") (eq .name "float64") (eq .Name "Float16") }}
       min = s.minval(min, s.coalesce(v, defMin))
@@ -316,10 +301,10 @@ func (s *{{.Name}}Statistics) getMinMaxSpaced(values []{{.name}}, validBits []by
       max = s.maxval(max, v)
 {{- end }}
     }
-{{- end}}
   }
   return
 }
+{{- end}}
 
 {{if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
 // Min returns the current minimum value.
@@ -351,7 +336,7 @@ func (s *{{.Name}}Statistics) Merge(other TypedStatistics) {
 
   s.statistics.merge(rhs)
   if rhs.HasMinMax() {
-    s.SetMinMax(rhs.Min(), rhs.Max())
+    s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
   }
 }
 
@@ -383,6 +368,9 @@ func (s *{{.Name}}Statistics) UpdateSpaced(values []{{.name}}, validBits []byte,
 }
 
 func (s *{{.Name}}Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
+{{- if eq .Name "FixedLenByteArray"}}
+  return s.updateFromArrow(values, updateCounts)
+{{- else}}
   if updateCounts {
     s.IncNulls(int64(values.NullN()))
     s.nvalues += int64(values.Len() - values.NullN())
@@ -391,23 +379,7 @@ func (s *{{.Name}}Statistics) UpdateFromArrow(values arrow.Array, updateCounts b
   if values.NullN() == values.Len() {
     return nil
   }
-{{if eq .Name "FixedLenByteArray"}}
-  dt := values.DataType()
-  if dt.ID() != arrow.FIXED_SIZE_BINARY && dt.ID() != arrow.DECIMAL {
-    return fmt.Errorf("%w: only fixed size binary and decimal128 arrays are supported to update stats from arrow",
-      arrow.ErrInvalid)
-  }
-
-  width := dt.(arrow.FixedWidthDataType).Bytes()
-  start := values.Data().Offset() * width
-  data := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*width]
-  if values.NullN() > 0 && len(values.NullBitmapBytes()) > 0 {
-    s.setMinMaxFromArrowFixedWidthSpaced(data, width, values.NullBitmapBytes(), int64(values.Data().Offset()))
-  } else {
-    s.setMinMaxFromArrowFixedWidth(data, width)
-  }
-  return nil
-{{else if eq .Name "Int96"}}
+{{if eq .Name "Int96"}}
   return fmt.Errorf("%w: update int96 stats from Arrow", arrow.ErrNotImplemented)
 {{else if eq .Name "ByteArray"}}
   if !arrow.IsBaseBinary(values.DataType().ID()) {
@@ -460,7 +432,8 @@ func (s *{{.Name}}Statistics) UpdateFromArrow(values arrow.Array, updateCounts b
     s.SetMinMax(s.getMinMax(typedVals))
   }
   return nil
-{{end -}}
+{{- end}}
+{{- end}}
 }
 
 {{if eq .Name "Boolean"}}
@@ -551,13 +524,17 @@ func (s *{{.Name}}Statistics) getMinMaxFromBitmap(bitmap []byte, bitmapOffset in
 // serialized during Close, so aliasing them would leave dangling references.
 {{- end}}
 func (s *{{.Name}}Statistics) SetMinMax(argMin, argMax {{.name}}) {
-  maybeMinMax := s.cleanStat([2]{{.name}}{argMin, argMax})
-  if maybeMinMax == nil {
+  s.mergeMinMax(argMin, argMax, nil)
+}
+
+func (s *{{.Name}}Statistics) mergeMinMax(argMin, argMax {{.name}}, rhs *statistics) {
+  minMax, ok := s.cleanStat([2]{{.name}}{argMin, argMax})
+  if !ok {
     return
   }
 
-  min := (*maybeMinMax)[0]
-  max := (*maybeMinMax)[1]
+  min := minMax[0]
+  max := minMax[1]
 
   if !s.hasMinMax {
     s.hasMinMax = true
@@ -568,21 +545,42 @@ func (s *{{.Name}}Statistics) SetMinMax(argMin, argMax {{.name}}) {
     s.min = min
     s.max = max
 {{- end}}
-  } else {
-    if !s.less(s.min, min) {
-{{- if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
-      s.min = append(s.min[:0], min...)
-{{- else}}
-      s.min = min
-{{- end}}
+    if rhs != nil {
+      s.mergeExactness(rhs, -1, 1)
     }
-    if s.less(s.max, max) {
-{{- if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
-      s.max = append(s.max[:0], max...)
-{{- else}}
-      s.max = max
-{{- end}}
+    return
+  }
+
+  minCmp := 1
+  if !s.less(s.min, min) {
+    if rhs != nil {
+      if s.less(min, s.min) {
+        minCmp = -1
+      } else {
+        minCmp = 0
+      }
     }
+{{- if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
+    s.min = append(s.min[:0], min...)
+{{- else}}
+    s.min = min
+{{- end}}
+  }
+
+  maxCmp := -1
+  if s.less(s.max, max) {
+    maxCmp = 1
+{{- if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
+    s.max = append(s.max[:0], max...)
+{{- else}}
+    s.max = max
+{{- end}}
+  } else if rhs != nil && !s.less(max, s.max) {
+    maxCmp = 0
+  }
+
+  if rhs != nil {
+    s.mergeExactness(rhs, minCmp, maxCmp)
   }
 }
 
@@ -616,6 +614,12 @@ func (s *{{.Name}}Statistics) Encode() (enc EncodedStatistics, err error) {
   if s.HasMinMax() {
     enc.SetMax(s.EncodeMax())
     enc.SetMin(s.EncodeMin())
+    if s.stats.HasIsMinValueExact {
+      enc.SetIsMinValueExact(s.stats.IsMinValueExact)
+    }
+    if s.stats.HasIsMaxValueExact {
+      enc.SetIsMaxValueExact(s.stats.IsMaxValueExact)
+    }
   }
   if s.HasNullCount() {
     enc.SetNullCount(s.NullCount())

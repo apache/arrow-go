@@ -54,19 +54,36 @@ func makeStreamTestValues(sizes []int) []parquet.ByteArray {
 
 func writeByteArrayStream(t *testing.T, values []parquet.ByteArray, defLevels, repLevels []int16, rep parquet.Repetition, ver parquet.DataPageVersion, codec compress.Compression, pageSize int64) []byte {
 	t.Helper()
+	return writeByteArrayRowGroup(t, values, defLevels, repLevels, rep, ver, codec, pageSize, false)
+}
+
+func writeByteArrayRowGroup(t *testing.T, values []parquet.ByteArray, defLevels, repLevels []int16, rep parquet.Repetition, ver parquet.DataPageVersion, codec compress.Compression, pageSize int64, buffered bool, extra ...parquet.WriterProperty) []byte {
+	t.Helper()
 	sc := schema.NewSchema(schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Required, schema.FieldList{
 		schema.Must(schema.NewPrimitiveNode("data", rep, parquet.Types.ByteArray, -1, -1)),
 	}, -1)))
-	props := parquet.NewWriterProperties(
+	props := parquet.NewWriterProperties(append([]parquet.WriterProperty{
 		parquet.WithDictionaryDefault(false), // ensure PLAIN data pages
 		parquet.WithDataPageVersion(ver),
 		parquet.WithCompression(codec),
 		parquet.WithDataPageSize(pageSize),
-	)
+	}, extra...)...)
 	out := &bytes.Buffer{}
 	w := file.NewParquetWriter(out, sc.Root(), file.WithWriterProps(props))
-	rgw := w.AppendRowGroup()
-	cw, err := rgw.NextColumn()
+	var (
+		rgw file.RowGroupWriter
+		cw  file.ColumnChunkWriter
+		err error
+	)
+	if buffered {
+		rg := w.AppendBufferedRowGroup()
+		rgw = rg
+		cw, err = rg.Column(0)
+	} else {
+		rg := w.AppendRowGroup()
+		rgw = rg
+		cw, err = rg.NextColumn()
+	}
 	require.NoError(t, err)
 	_, err = cw.(*file.ByteArrayColumnChunkWriter).WriteBatch(values, defLevels, repLevels)
 	require.NoError(t, err)

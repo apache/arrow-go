@@ -424,7 +424,7 @@ func (d *Dictionary) setData(data *Data) {
 }
 
 // Dictionary returns the values array that makes up the dictionary for this
-// array.
+// array. It returns nil for an empty dictionary array with no dictionary data.
 func (d *Dictionary) Dictionary() arrow.Array {
 	if d.dictDone.Load() {
 		return d.dict
@@ -1025,6 +1025,15 @@ func (b *dictionaryBuilder) Unmarshal(dec *json.Decoder) error {
 }
 
 func (b *dictionaryBuilder) AppendValueFromString(s string) error {
+	switch b.dt.ValueType.ID() {
+	case arrow.STRING, arrow.LARGE_STRING, arrow.STRING_VIEW:
+		if s == NullValueStr {
+			b.AppendNull()
+			return nil
+		}
+		return b.appendBytes([]byte(s))
+	}
+
 	bldr := NewBuilder(b.mem, b.dt.ValueType)
 	defer bldr.Release()
 
@@ -1627,19 +1636,25 @@ func TransposeDictIndices(mem memory.Allocator, data arrow.ArrayData, inType, ou
 	outBuf.Resize(data.Len() * int(bitutil.BytesForBits(int64(outIndexType.BitWidth()))))
 	defer outBuf.Release()
 
-	// shift null buffer if original offset is non-zero
+	// shift null buffer if original offset is non-zero. Without nulls leave it out:
+	// the bitmap can still have nulls outside of this slice.
 	var nullBitmap *memory.Buffer
 	if data.Offset() != 0 && data.NullN() != 0 {
 		nullBitmap = memory.NewResizableBuffer(mem)
 		nullBitmap.Resize(int(bitutil.BytesForBits(int64(data.Len()))))
 		bitutil.CopyBitmap(data.Buffers()[0].Bytes(), data.Offset(), data.Len(), nullBitmap.Bytes(), 0)
 		defer nullBitmap.Release()
-	} else {
+	} else if data.NullN() != 0 {
 		nullBitmap = data.Buffers()[0]
 	}
 
 	outData := NewDataWithDictionary(outType, data.Len(),
 		[]*memory.Buffer{nullBitmap, outBuf}, data.NullN(), 0, dict.(*Data))
+	if data.Len() == 0 {
+		// The index buffer can be nil when there are no rows.
+		return outData, nil
+	}
+
 	err := utils.TransposeIntsBuffers(inIndexType, outIndexType,
 		data.Buffers()[1].Bytes(), outBuf.Bytes(), data.Offset(), outData.offset, data.Len(), transposeMap)
 	return outData, err

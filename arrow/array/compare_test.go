@@ -19,6 +19,7 @@ package array_test
 import (
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"sort"
 	"testing"
 
@@ -550,6 +551,32 @@ func TestArrayApproxEqualFloats(t *testing.T) {
 			a2:   f16sFrom([]float64{1, 2, 3, 4, 6, math.NaN()}),
 			opts: []array.EqualOption{array.WithNaNsEqual(true), array.WithAbsTolerance(1)},
 			want: true,
+		},
+		{
+			name: "f16-inf",
+			a1:   f16sFrom([]float64{1, math.Inf(1), math.Inf(-1)}),
+			a2:   f16sFrom([]float64{1, math.Inf(1), math.Inf(-1)}),
+			want: true,
+		},
+		{
+			name: "f16-inf-nan-ok",
+			a1:   f16sFrom([]float64{math.Inf(1), math.NaN()}),
+			a2:   f16sFrom([]float64{math.Inf(1), math.NaN()}),
+			opts: []array.EqualOption{array.WithNaNsEqual(true)},
+			want: true,
+		},
+		{
+			name: "f16-inf-sign",
+			a1:   f16sFrom([]float64{math.Inf(1)}),
+			a2:   f16sFrom([]float64{math.Inf(-1)}),
+			want: false,
+		},
+		{
+			name: "f16-inf-finite",
+			a1:   f16sFrom([]float64{math.Inf(1)}),
+			a2:   f16sFrom([]float64{65504}),
+			opts: []array.EqualOption{array.WithAbsTolerance(1)},
+			want: false,
 		},
 		{
 			name: "f32",
@@ -1427,5 +1454,82 @@ func TestListApproxEqualValidRunsOptions(t *testing.T) {
 			assert.False(t, array.ApproxEqual(left, right, array.WithAbsTolerance(0.1)))
 			assert.False(t, array.ApproxEqual(left, mismatch, opts...))
 		})
+	}
+}
+
+func BenchmarkUnorderedStringMap(b *testing.B) {
+	for _, n := range []int{8, 64, 512} {
+		keys := make([]string, n)
+		reversed := make([]string, n)
+		values := make(map[string]string, n)
+		for i := range keys {
+			k := fmt.Sprintf("key-%d", i)
+			keys[i] = k
+			reversed[n-1-i] = k
+			values[k] = k
+		}
+		shuffled := append([]string(nil), keys...)
+		rand.New(rand.NewPCG(1, 2)).Shuffle(n, func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+		left := testStringMap(memory.DefaultAllocator, values, keys)
+		defer left.Release()
+		for _, order := range []struct {
+			name string
+			keys []string
+		}{{"same", keys}, {"shuffle", shuffled}, {"reverse", reversed}} {
+			right := testStringMap(memory.DefaultAllocator, values, order.keys)
+			defer right.Release()
+			b.Run(fmt.Sprintf("%s/%d", order.name, n), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					if !array.ApproxEqual(left, right, array.WithUnorderedMapKeys(true)) {
+						b.Fatal("unequal")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestUnorderedStringMapKeyMatching(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		left, right []string
+		equal       bool
+	}{
+		{"trimmed", []string{"a", "b"}, []string{"b", "a\x00"}, true},
+		{"reuse", []string{"a", "a"}, []string{"a", "b"}, false},
+		{"duplicate", []string{"a", "b", "a"}, []string{"a", "a", "b"}, true},
+		{"trimmed collision", []string{"a", "a\x00"}, []string{"a\x00", "a"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]string{"a": "first", "a\x00": "first", "b": "second"}
+			left := testStringMap(memory.DefaultAllocator, values, tc.left)
+			defer left.Release()
+			right := testStringMap(memory.DefaultAllocator, values, tc.right)
+			defer right.Release()
+			assert.Equal(t, tc.equal, array.ApproxEqual(left, right, array.WithUnorderedMapKeys(true)))
+		})
+	}
+}
+
+func TestUnorderedStringMapValues(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	// These keys compare equal after trimming, so matching in order fails
+	// but swapping the two entries succeeds.
+	keys := []string{"a", "a\x00"}
+	left := testStringMap(mem, map[string]string{"a": "x", "a\x00": "y"}, keys)
+	defer left.Release()
+	swapped := testStringMap(mem, map[string]string{"a": "y", "a\x00": "x"}, keys)
+	defer swapped.Release()
+	assert.True(t, array.ApproxEqual(left, swapped, array.WithUnorderedMapKeys(true)))
+
+	unique := testStringMap(mem, map[string]string{"a": "x", "b": "y"}, []string{"a", "b"})
+	defer unique.Release()
+	for _, order := range [][]string{{"a", "b"}, {"b", "a"}} {
+		other := testStringMap(mem, map[string]string{"a": "x", "b": "z"}, order)
+		assert.False(t, array.ApproxEqual(unique, other, array.WithUnorderedMapKeys(true)))
+		other.Release()
 	}
 }

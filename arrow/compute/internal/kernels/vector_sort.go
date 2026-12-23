@@ -406,7 +406,7 @@ func sortIndicesMultiColumnAlignedChunks(indices []uint64, offs []int, comparato
 }
 
 // SortIndices returns a stable permutation of 0..n-1 that would lexicographically sort the given
-// columns. Each *arrow.Chunked is used via its .Chunks() only—no concatenate.
+// columns.
 //
 // Important: columns[i] pairs with keys[i] for order and null placement on that column.
 // This kernel expects the public API to have already extracted the relevant columns from the input batch/table.
@@ -428,6 +428,25 @@ func SortIndices(ctx *exec.KernelCtx, columns []*arrow.Chunked, keys []SortKey) 
 	}
 
 	nRows := int(length)
+	// For large, single-key integer sorts, copying the fixed-width keys once
+	// lets us reuse the stable radix sort and avoid a per-row chunk lookup.
+	if len(keys) == 1 && nRows >= radixSortMinRows && len(columns[0].Chunks()) > 1 {
+		col := columns[0]
+		id := col.DataType().ID()
+		switch id {
+		case arrow.INT8, arrow.INT16, arrow.INT32, arrow.INT64,
+			arrow.UINT8, arrow.UINT16, arrow.UINT32, arrow.UINT64,
+			arrow.DATE32, arrow.DATE64, arrow.TIME32, arrow.TIME64, arrow.TIMESTAMP, arrow.DURATION:
+			values, err := array.Concatenate(col.Chunks(), exec.GetAllocator(ctx.Ctx))
+			if err != nil {
+				return nil, err
+			}
+			defer values.Release()
+			single := arrow.NewChunked(col.DataType(), []arrow.Array{values})
+			defer single.Release()
+			columns = []*arrow.Chunked{single}
+		}
+	}
 	var (
 		alignedOffsets []int
 		aligned        bool
@@ -478,10 +497,11 @@ func SortIndices(ctx *exec.KernelCtx, columns []*arrow.Chunked, keys []SortKey) 
 			k0 := keys[0]
 			c0 := comparators[0]
 			if nRows >= radixSortMinRows {
-				// Integer and total-order float radix sorting require no validity nulls.
-				if !c0.columnHasValidityNulls() &&
-					(sortIndicesSingleIntRadix(ctx, chunks[0], indices, k0.Order) ||
-						(k0.FloatTotalOrder && sortIndicesSingleFloatTotalOrderRadix(ctx, chunks[0], indices, k0.Order))) {
+				// Integer radix sorting places validity nulls itself; total-order
+				// float radix sorting requires no validity nulls.
+				if sortIndicesSingleIntRadix(ctx, chunks[0], indices, k0.Order, k0.NullPlacement) ||
+					(!c0.columnHasValidityNulls() && k0.FloatTotalOrder &&
+						sortIndicesSingleFloatTotalOrderRadix(ctx, chunks[0], indices, k0.Order)) {
 					out.Buffers[1].WrapBuffer(buf)
 					return out, nil
 				}

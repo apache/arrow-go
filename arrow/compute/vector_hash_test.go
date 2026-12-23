@@ -26,6 +26,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/compute"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -405,6 +406,28 @@ func TestUniqueFixedSizeBinary(t *testing.T) {
 }
 
 func TestUniqueDecimal(t *testing.T) {
+	t.Run("decimal32", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		values := []decimal.Decimal32{12, 12, 11, 12}
+		expected := []decimal.Decimal32{12, 0, 11}
+
+		checkUniqueFW(t, mem, &arrow.Decimal32Type{Precision: 2, Scale: 0},
+			values, expected, []bool{true, false, true, true}, []bool{true, false, true})
+	})
+
+	t.Run("decimal64", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		values := []decimal.Decimal64{12, 12, 11, 12}
+		expected := []decimal.Decimal64{12, 0, 11}
+
+		checkUniqueFW(t, mem, &arrow.Decimal64Type{Precision: 2, Scale: 0},
+			values, expected, []bool{true, false, true, true}, []bool{true, false, true})
+	})
+
 	t.Run("decimal128", func(t *testing.T) {
 		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 		defer mem.AssertSize(t, 0)
@@ -1315,6 +1338,44 @@ func TestDictionaryEncodeFunctionValidation(t *testing.T) {
 			fn, ok := compute.GetFunctionRegistry().GetFunction(name)
 			require.True(t, ok)
 			require.NoError(t, fn.Validate())
+		})
+	}
+}
+
+func TestDictionaryEncodeDecimal(t *testing.T) {
+	types := []arrow.DataType{
+		&arrow.Decimal32Type{Precision: 5, Scale: 2},
+		&arrow.Decimal64Type{Precision: 12, Scale: 2},
+		&arrow.Decimal128Type{Precision: 12, Scale: 2},
+		&arrow.Decimal256Type{Precision: 12, Scale: 2},
+	}
+
+	for _, dt := range types {
+		t.Run(dt.String(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			ctx := compute.WithAllocator(context.Background(), mem)
+
+			input, _, err := array.FromJSON(mem, dt, strings.NewReader(`["1.25", null, "-3.50", "1.25", null]`))
+			require.NoError(t, err)
+			defer input.Release()
+			inDatum := &compute.ArrayDatum{Value: input.Data()}
+
+			expDict, _, err := array.FromJSON(mem, dt, strings.NewReader(`["1.25", "-3.50"]`))
+			require.NoError(t, err)
+			defer expDict.Release()
+			expIdx, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[0, null, 1, 0, null]`))
+			require.NoError(t, err)
+			defer expIdx.Release()
+
+			out, err := compute.DictionaryEncode(ctx, compute.DictionaryEncodeOptions{}, inDatum)
+			require.NoError(t, err)
+			defer out.Release()
+
+			got := out.(*compute.ArrayDatum).MakeArray().(*array.Dictionary)
+			defer got.Release()
+			assert.Truef(t, array.Equal(expDict, got.Dictionary()), "dict: expected %s, got %s", expDict, got.Dictionary())
+			assert.Truef(t, array.Equal(expIdx, got.Indices()), "indices: expected %s, got %s", expIdx, got.Indices())
 		})
 	}
 }

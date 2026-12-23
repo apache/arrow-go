@@ -78,10 +78,21 @@ func (a *Float16) setData(data *Data) {
 }
 
 func (a *Float16) GetOneForMarshal(i int) interface{} {
-	if a.IsValid(i) {
-		return a.values[i].Float32()
+	if a.IsNull(i) {
+		return nil
 	}
-	return nil
+
+	v := a.values[i]
+	switch {
+	case v.IsNaN():
+		return "NaN"
+	case v.IsInf() && !v.Signbit():
+		return "+Inf"
+	case v.IsInf() && v.Signbit():
+		return "-Inf"
+	default:
+		return v.Float32()
+	}
 }
 
 func (a *Float16) ValueAsAny(i int) any {
@@ -93,22 +104,8 @@ func (a *Float16) ValueAsAny(i int) any {
 
 func (a *Float16) MarshalJSON() ([]byte, error) {
 	vals := make([]interface{}, a.Len())
-	for i, v := range a.values {
-		if !a.IsValid(i) {
-			vals[i] = nil
-			continue
-		}
-
-		switch {
-		case v.IsNaN():
-			vals[i] = "NaN"
-		case v.IsInf() && !v.Signbit():
-			vals[i] = "+Inf"
-		case v.IsInf() && v.Signbit():
-			vals[i] = "-Inf"
-		default:
-			vals[i] = v.Float32()
-		}
+	for i := range a.values {
+		vals[i] = a.GetOneForMarshal(i)
 	}
 	return json.Marshal(vals)
 }

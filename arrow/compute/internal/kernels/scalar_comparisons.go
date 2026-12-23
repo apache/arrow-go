@@ -32,7 +32,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/arrow/scalar"
-	"github.com/apache/arrow-go/v18/internal/bitutils"
 )
 
 type binaryKernel func(left, right, out []byte, offset int)
@@ -226,9 +225,19 @@ func genGoCompareKernel[T arrow.FixedWidthType](op *cmpOp[T]) *CompareData {
 	}
 }
 
-type decCmp[T dec.Decimal128 | dec.Decimal256] struct {
+type decCmp[T dec.DecimalTypes] struct {
 	Gt func(T, T) bool
 	Ge func(T, T) bool
+}
+
+var dec32Cmp = decCmp[dec.Decimal32]{
+	Gt: func(a, b dec.Decimal32) bool { return a > b },
+	Ge: func(a, b dec.Decimal32) bool { return a >= b },
+}
+
+var dec64Cmp = decCmp[dec.Decimal64]{
+	Gt: func(a, b dec.Decimal64) bool { return a > b },
+	Ge: func(a, b dec.Decimal64) bool { return a >= b },
 }
 
 var dec128Cmp = decCmp[dec.Decimal128]{
@@ -241,7 +250,7 @@ var dec256Cmp = decCmp[dec.Decimal256]{
 	Ge: func(a, b dec.Decimal256) bool { return a.GreaterEqual(b) },
 }
 
-func getCmpDec[T dec.Decimal128 | dec.Decimal256](op CompareOperator, fns decCmp[T]) *cmpOp[T] {
+func getCmpDec[T dec.DecimalTypes](op CompareOperator, fns decCmp[T]) *cmpOp[T] {
 	switch op {
 	case CmpEQ:
 		return &cmpOp[T]{
@@ -368,11 +377,25 @@ func getCmpDec[T dec.Decimal128 | dec.Decimal256](op CompareOperator, fns decCmp
 	return nil
 }
 
-func genDecimalCompareKernel[T dec.Decimal128 | dec.Decimal256](op CompareOperator) (ex exec.ArrayKernelExec, data exec.KernelState) {
+func genDecimalCompareKernel[T dec.DecimalTypes](op CompareOperator) (ex exec.ArrayKernelExec, data exec.KernelState) {
 	ex = compareKernel[T]
 
 	var def T
 	switch any(def).(type) {
+	case dec.Decimal32:
+		cmp := getCmpDec(op, dec32Cmp)
+		data = &CompareData{
+			funcAA: comparePrimitiveArrayArray(cmp.arrArr),
+			funcAS: comparePrimitiveArrayScalar(cmp.arrScalar),
+			funcSA: comparePrimitiveScalarArray(cmp.scalarArr),
+		}
+	case dec.Decimal64:
+		cmp := getCmpDec(op, dec64Cmp)
+		data = &CompareData{
+			funcAA: comparePrimitiveArrayArray(cmp.arrArr),
+			funcAS: comparePrimitiveArrayScalar(cmp.arrScalar),
+			funcSA: comparePrimitiveScalarArray(cmp.scalarArr),
+		}
 	case dec.Decimal128:
 		cmp := getCmpDec(op, dec128Cmp)
 		data = &CompareData{
@@ -550,7 +573,7 @@ func numericCompareKernel[T arrow.NumericType](ty exec.InputType, op CompareOper
 	return
 }
 
-func decimalCompareKernel[T dec.Decimal128 | dec.Decimal256](ty exec.InputType, op CompareOperator) (kn exec.ScalarKernel) {
+func decimalCompareKernel[T dec.DecimalTypes](ty exec.InputType, op CompareOperator) (kn exec.ScalarKernel) {
 	ex, data := genDecimalCompareKernel[T](op)
 	kn = exec.NewScalarKernelWithSig(&exec.KernelSignature{
 		InputTypes: []exec.InputType{ty, ty},
@@ -601,6 +624,16 @@ func compareTimestampKernel(ty exec.InputType, op CompareOperator) exec.ScalarKe
 	return kn
 }
 
+// Comparing with true preserves the bitmap. Comparing with false inverts it.
+func compareBoolScalar(in bitutil.Bitmap, value bool, out bitutil.Bitmap) error {
+	transfer := bitutil.CopyBitmap
+	if !value {
+		transfer = bitutil.InvertBitmap
+	}
+	transfer(in.Data, int(in.Offset), int(out.Len), out.Data, int(out.Offset))
+	return nil
+}
+
 var (
 	boolEQ = binaryBoolOps{
 		arrArr: func(_ *exec.KernelCtx, lhs, rhs, out bitutil.Bitmap) error {
@@ -608,22 +641,10 @@ var (
 			return nil
 		},
 		arrScalar: func(_ *exec.KernelCtx, lhs bitutil.Bitmap, rhs bool, out bitutil.Bitmap) error {
-			rdr := bitutil.NewBitmapReader(lhs.Data, int(lhs.Offset), int(lhs.Len))
-			bitutils.GenerateBitsUnrolled(out.Data, out.Offset, out.Len, func() (out bool) {
-				out = rdr.Set() == rhs
-				rdr.Next()
-				return
-			})
-			return nil
+			return compareBoolScalar(lhs, rhs, out)
 		},
 		scalarArr: func(_ *exec.KernelCtx, lhs bool, rhs, out bitutil.Bitmap) error {
-			rdr := bitutil.NewBitmapReader(rhs.Data, int(rhs.Offset), int(rhs.Len))
-			bitutils.GenerateBitsUnrolled(out.Data, out.Offset, out.Len, func() (out bool) {
-				out = lhs == rdr.Set()
-				rdr.Next()
-				return
-			})
-			return nil
+			return compareBoolScalar(rhs, lhs, out)
 		},
 	}
 	boolNE = binaryBoolOps{
@@ -632,22 +653,10 @@ var (
 			return nil
 		},
 		arrScalar: func(_ *exec.KernelCtx, lhs bitutil.Bitmap, rhs bool, out bitutil.Bitmap) error {
-			rdr := bitutil.NewBitmapReader(lhs.Data, int(lhs.Offset), int(lhs.Len))
-			bitutils.GenerateBitsUnrolled(out.Data, out.Offset, out.Len, func() (out bool) {
-				out = rdr.Set() != rhs
-				rdr.Next()
-				return
-			})
-			return nil
+			return compareBoolScalar(lhs, !rhs, out)
 		},
 		scalarArr: func(_ *exec.KernelCtx, lhs bool, rhs, out bitutil.Bitmap) error {
-			rdr := bitutil.NewBitmapReader(rhs.Data, int(rhs.Offset), int(rhs.Len))
-			bitutils.GenerateBitsUnrolled(out.Data, out.Offset, out.Len, func() (out bool) {
-				out = lhs != rdr.Set()
-				rdr.Next()
-				return
-			})
-			return nil
+			return compareBoolScalar(rhs, !lhs, out)
 		},
 	}
 )
@@ -705,8 +714,12 @@ func CompareKernels(op CompareOperator) []exec.ScalarKernel {
 			outType, ex, nil))
 	}
 
+	in32, in64 := exec.NewIDInput(arrow.DECIMAL32), exec.NewIDInput(arrow.DECIMAL64)
 	in128, in256 := exec.NewIDInput(arrow.DECIMAL128), exec.NewIDInput(arrow.DECIMAL256)
-	kns = append(kns, decimalCompareKernel[dec.Decimal128](in128, op),
+	kns = append(kns,
+		decimalCompareKernel[dec.Decimal32](in32, op),
+		decimalCompareKernel[dec.Decimal64](in64, op),
+		decimalCompareKernel[dec.Decimal128](in128, op),
 		decimalCompareKernel[dec.Decimal256](in256, op))
 
 	inFSB := exec.NewIDInput(arrow.FIXED_SIZE_BINARY)

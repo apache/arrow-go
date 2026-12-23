@@ -17,6 +17,10 @@
 #include <arch.h>
 #include <stdint.h>
 
+// The loop is scalar, so AVX2 and SSE4 builds would be the same.
+#undef FULL_NAME
+#define FULL_NAME(x) x##_amd64
+
 #define CREATE_TRANSPOSE(SRC, DEST) \
     void FULL_NAME(transpose_ ## SRC ## _ ## DEST)(const SRC ## _t* src, DEST ## _t* dest, int length, const int32_t* transpose_map) { \
         while (length >= 4) {                                       \
@@ -34,24 +38,21 @@
         }                                                           \
     }
 
-#define CREATE_TRANSPOSE_ALL_DEST(DEST) \
-    CREATE_TRANSPOSE(uint8, DEST)     \
-    CREATE_TRANSPOSE(int8, DEST)      \
-    CREATE_TRANSPOSE(uint16, DEST)    \
-    CREATE_TRANSPOSE(int16, DEST)     \
-    CREATE_TRANSPOSE(uint32, DEST)    \
-    CREATE_TRANSPOSE(int32, DEST)     \
-    CREATE_TRANSPOSE(uint64, DEST)    \
-    CREATE_TRANSPOSE(int64, DEST)
+// Signed and unsigned destinations store the same bits, and 64-bit sources
+// need no extension, so these are all the functions that are needed.
+#define CREATE_TRANSPOSE_ALL_SRC(DEST) \
+    CREATE_TRANSPOSE(uint8, DEST)      \
+    CREATE_TRANSPOSE(int8, DEST)       \
+    CREATE_TRANSPOSE(uint16, DEST)     \
+    CREATE_TRANSPOSE(int16, DEST)      \
+    CREATE_TRANSPOSE(uint32, DEST)     \
+    CREATE_TRANSPOSE(int32, DEST)      \
+    CREATE_TRANSPOSE(uint64, DEST)
 
 #define CREATE_TRANSPOSE_ALL()        \
-    CREATE_TRANSPOSE_ALL_DEST(uint8)  \
-    CREATE_TRANSPOSE_ALL_DEST(int8)   \
-    CREATE_TRANSPOSE_ALL_DEST(uint16) \
-    CREATE_TRANSPOSE_ALL_DEST(int16)  \
-    CREATE_TRANSPOSE_ALL_DEST(uint32) \
-    CREATE_TRANSPOSE_ALL_DEST(int32)  \
-    CREATE_TRANSPOSE_ALL_DEST(uint64) \
-    CREATE_TRANSPOSE_ALL_DEST(int64)
+    CREATE_TRANSPOSE_ALL_SRC(uint8)   \
+    CREATE_TRANSPOSE_ALL_SRC(uint16)  \
+    CREATE_TRANSPOSE_ALL_SRC(uint32)  \
+    CREATE_TRANSPOSE_ALL_SRC(uint64)
 
 CREATE_TRANSPOSE_ALL()

@@ -21,6 +21,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/bits"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -51,15 +53,19 @@ type StatProvider interface {
 // EncodedStatistics are raw statistics with encoded values that will be written
 // to the parquet file, or was read from the parquet file.
 type EncodedStatistics struct {
-	HasMax           bool
-	Max              []byte
-	HasMin           bool
-	Min              []byte
-	Signed           bool
-	HasNullCount     bool
-	NullCount        int64
-	HasDistinctCount bool
-	DistinctCount    int64
+	HasMax             bool
+	Max                []byte
+	HasMin             bool
+	Min                []byte
+	Signed             bool
+	HasNullCount       bool
+	NullCount          int64
+	HasDistinctCount   bool
+	DistinctCount      int64
+	HasIsMinValueExact bool
+	IsMinValueExact    bool
+	HasIsMaxValueExact bool
+	IsMaxValueExact    bool
 
 	AllNullValue bool
 }
@@ -82,10 +88,14 @@ func (e *EncodedStatistics) ApplyStatSizeLimits(length int) {
 	if len(e.Max) > length {
 		e.HasMax = false
 		e.Max = nil
+		e.HasIsMaxValueExact = false
+		e.IsMaxValueExact = false
 	}
 	if len(e.Min) > length {
 		e.HasMin = false
 		e.Min = nil
+		e.HasIsMinValueExact = false
+		e.IsMinValueExact = false
 	}
 }
 
@@ -122,6 +132,148 @@ func (e *EncodedStatistics) SetDistinctCount(val int64) *EncodedStatistics {
 	return e
 }
 
+// SetIsMinValueExact sets IsMinValueExact to exact and marks HasIsMinValueExact true.
+func (e *EncodedStatistics) SetIsMinValueExact(exact bool) *EncodedStatistics {
+	e.IsMinValueExact = exact
+	e.HasIsMinValueExact = true
+	return e
+}
+
+// SetIsMaxValueExact sets IsMaxValueExact to exact and marks HasIsMaxValueExact true.
+func (e *EncodedStatistics) SetIsMaxValueExact(exact bool) *EncodedStatistics {
+	e.IsMaxValueExact = exact
+	e.HasIsMaxValueExact = true
+	return e
+}
+
+// Truncate shortens Min and Max values that exceed maxBytes for eligible
+// unsigned-order BYTE_ARRAY columns: STRING/ENUM columns are truncated on valid
+// UTF-8 rune boundaries, and untyped BYTE_ARRAY columns are truncated as raw
+// bytes. Structured logical types whose validity would be broken by prefix
+// truncation (such as JSON and BSON) and all other physical/sort types are left
+// unchanged. When a bound is truncated, its corresponding IsMinValueExact or
+// IsMaxValueExact flag is set to false. Bounds that cannot be shortened within
+// maxBytes (such as all-0xFF raw binary max or invalid UTF-8) are left unchanged.
+func (e *EncodedStatistics) Truncate(descr *schema.Column, maxBytes int) {
+	if maxBytes <= 0 {
+		return
+	}
+	mode := byteArrayTruncateMode(descr)
+	if mode == truncateNone {
+		return
+	}
+
+	if e.HasMin && len(e.Min) > maxBytes {
+		if mode == truncateUTF8 {
+			if trunc, ok := truncateMinUTF8(e.Min, maxBytes); ok {
+				e.Min = trunc
+				e.SetIsMinValueExact(false)
+			}
+		} else {
+			e.Min = bytes.Clone(e.Min[:maxBytes])
+			e.SetIsMinValueExact(false)
+		}
+	}
+	if e.HasMax && len(e.Max) > maxBytes {
+		var (
+			trunc []byte
+			ok    bool
+		)
+		if mode == truncateUTF8 {
+			trunc, ok = truncateMaxUTF8(e.Max, maxBytes)
+		} else {
+			trunc, ok = truncateMaxBinary(e.Max, maxBytes)
+		}
+		if ok {
+			e.Max = trunc
+			e.SetIsMaxValueExact(false)
+		}
+	}
+}
+
+type truncateMode uint8
+
+const (
+	truncateNone truncateMode = iota
+	truncateBinary
+	truncateUTF8
+)
+
+func byteArrayTruncateMode(descr *schema.Column) truncateMode {
+	if descr == nil || descr.PhysicalType() != parquet.Types.ByteArray || descr.SortOrder() != schema.SortUNSIGNED {
+		return truncateNone
+	}
+	switch descr.LogicalType().(type) {
+	case schema.StringLogicalType, *schema.StringLogicalType,
+		schema.EnumLogicalType, *schema.EnumLogicalType:
+		return truncateUTF8
+	case nil, schema.NoLogicalType, *schema.NoLogicalType:
+		switch descr.ConvertedType() {
+		case schema.ConvertedTypes.UTF8, schema.ConvertedTypes.Enum:
+			return truncateUTF8
+		case schema.ConvertedTypes.None, schema.ConvertedTypes.NA:
+			return truncateBinary
+		}
+	}
+	return truncateNone
+}
+
+func truncateMaxBinary(b []byte, maxBytes int) ([]byte, bool) {
+	for i := maxBytes - 1; i >= 0; i-- {
+		if b[i] < 0xFF {
+			out := bytes.Clone(b[:i+1])
+			out[i]++
+			return out, true
+		}
+	}
+	return b, false
+}
+
+func utf8PrefixCut(b []byte, maxBytes int) (int, bool) {
+	if !utf8.Valid(b) {
+		return 0, false
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(b[cut]) {
+		cut--
+	}
+	return cut, cut > 0
+}
+
+func truncateMinUTF8(b []byte, maxBytes int) ([]byte, bool) {
+	cut, ok := utf8PrefixCut(b, maxBytes)
+	if !ok {
+		return b, false
+	}
+	return bytes.Clone(b[:cut]), true
+}
+
+func truncateMaxUTF8(b []byte, maxBytes int) ([]byte, bool) {
+	cut, ok := utf8PrefixCut(b, maxBytes)
+	if !ok {
+		return b, false
+	}
+	for pos := cut; pos > 0; {
+		r, size := utf8.DecodeLastRune(b[:pos])
+		off := pos - size
+		next := r + 1
+		if next >= 0xD800 && next <= 0xDFFF {
+			next = 0xE000
+		}
+		if next <= utf8.MaxRune {
+			nextLen := utf8.RuneLen(next)
+			if off+nextLen <= maxBytes {
+				out := make([]byte, off+nextLen)
+				copy(out, b[:off])
+				utf8.EncodeRune(out[off:], next)
+				return out, true
+			}
+		}
+		pos = off
+	}
+	return b, false
+}
+
 func (e *EncodedStatistics) ToThrift() (stats *format.Statistics) {
 	stats = format.NewStatistics()
 	if e.HasMin {
@@ -130,12 +282,20 @@ func (e *EncodedStatistics) ToThrift() (stats *format.Statistics) {
 		if e.Signed {
 			stats.Min = e.Min
 		}
+		if e.HasIsMinValueExact {
+			v := e.IsMinValueExact
+			stats.IsMinValueExact = &v
+		}
 	}
 	if e.HasMax {
 		stats.MaxValue = e.Max
 		// if sort order is SIGNED then old max value must be set to
 		if e.Signed {
 			stats.Max = e.Max
+		}
+		if e.HasIsMaxValueExact {
+			v := e.IsMaxValueExact
+			stats.IsMaxValueExact = &v
 		}
 	}
 	if e.HasNullCount {
@@ -236,10 +396,64 @@ func (s *statistics) NumValues() int64       { return s.nvalues }
 func (s *statistics) Reset() {
 	s.stats.NullCount = 0
 	s.stats.DistinctCount = 0
+	s.stats.HasIsMinValueExact = false
+	s.stats.IsMinValueExact = false
+	s.stats.HasIsMaxValueExact = false
+	s.stats.IsMaxValueExact = false
 	s.nvalues = 0
 	s.hasMinMax = false
 	s.hasDistinctCount = false
 	s.hasNullCount = false
+}
+
+type exactStatProvider interface {
+	IsSetIsMinValueExact() bool
+	GetIsMinValueExact() bool
+	IsSetIsMaxValueExact() bool
+	GetIsMaxValueExact() bool
+}
+
+func (s *statistics) setExactness(encoded StatProvider) {
+	ep, ok := encoded.(exactStatProvider)
+	if !ok {
+		return
+	}
+	if encoded.IsSetMin() && ep.IsSetIsMinValueExact() {
+		s.stats.SetIsMinValueExact(ep.GetIsMinValueExact())
+	}
+	if encoded.IsSetMax() && ep.IsSetIsMaxValueExact() {
+		s.stats.SetIsMaxValueExact(ep.GetIsMaxValueExact())
+	}
+}
+
+// mergeExactness reconciles min/max exactness flags when merging rhs into s.
+// minCmp < 0 means rhs.min < s.min (rhs replaces s.min); maxCmp > 0 means
+// rhs.max > s.max (rhs replaces s.max); 0 means equal bounds.
+func (s *statistics) mergeExactness(rhs *statistics, minCmp, maxCmp int) {
+	mergeExactFlag(&s.stats.HasIsMinValueExact, &s.stats.IsMinValueExact,
+		rhs.stats.HasIsMinValueExact, rhs.stats.IsMinValueExact, minCmp)
+	mergeExactFlag(&s.stats.HasIsMaxValueExact, &s.stats.IsMaxValueExact,
+		rhs.stats.HasIsMaxValueExact, rhs.stats.IsMaxValueExact, -maxCmp)
+}
+
+func mergeExactFlag(dstHas, dstExact *bool, srcHas, srcExact bool, cmp int) {
+	switch {
+	case cmp < 0:
+		*dstHas = srcHas
+		*dstExact = srcExact
+	case cmp == 0:
+		switch {
+		case (*dstHas && *dstExact) || (srcHas && srcExact):
+			*dstHas = true
+			*dstExact = true
+		case (*dstHas && !*dstExact) || (srcHas && !srcExact):
+			*dstHas = true
+			*dstExact = false
+		default:
+			*dstHas = false
+			*dstExact = false
+		}
+	}
 }
 
 // base merge function for base non-typed stat object so we don't have to
@@ -488,6 +702,78 @@ func (s *ByteArrayStatistics) less(a, b parquet.ByteArray) bool {
 	return signedByteLess([]byte(a), []byte(b))
 }
 
+func byteArrayMinMax(values []parquet.ByteArray, order schema.SortOrder) (minVal, maxVal parquet.ByteArray) {
+	if order == schema.SortUNSIGNED {
+		for _, v := range values {
+			if v == nil {
+				continue
+			}
+			if minVal == nil {
+				minVal = v
+				maxVal = v
+			} else if bytes.Compare(v, minVal) < 0 {
+				minVal = v
+			} else if bytes.Compare(v, maxVal) > 0 {
+				maxVal = v
+			}
+		}
+		return minVal, maxVal
+	}
+
+	for _, v := range values {
+		if v == nil {
+			continue
+		}
+		if minVal == nil {
+			minVal = v
+			maxVal = v
+		} else if signedByteLess(v, minVal) {
+			minVal = v
+		} else if signedByteLess(maxVal, v) {
+			maxVal = v
+		}
+	}
+	return minVal, maxVal
+}
+
+func byteArrayMinMaxSpaced(values []parquet.ByteArray, validBits []byte, validBitsOffset int64, bitSetReader *bitutils.SetBitRunReader, order schema.SortOrder) (minVal, maxVal parquet.ByteArray) {
+	if *bitSetReader == nil {
+		*bitSetReader = bitutils.NewSetBitRunReader(validBits, validBitsOffset, int64(len(values)))
+	} else {
+		(*bitSetReader).Reset(validBits, validBitsOffset, int64(len(values)))
+	}
+
+	unsigned := order == schema.SortUNSIGNED
+	for {
+		run := (*bitSetReader).NextRun()
+		if run.Length == 0 {
+			break
+		}
+		runMin, runMax := byteArrayMinMax(values[int(run.Pos):int(run.Pos+run.Length)], order)
+		if runMin == nil {
+			continue
+		}
+		if minVal == nil {
+			minVal, maxVal = runMin, runMax
+		} else if unsigned {
+			if bytes.Compare(runMin, minVal) < 0 {
+				minVal = runMin
+			}
+			if bytes.Compare(runMax, maxVal) > 0 {
+				maxVal = runMax
+			}
+		} else {
+			if signedByteLess(runMin, minVal) {
+				minVal = runMin
+			}
+			if signedByteLess(maxVal, runMax) {
+				maxVal = runMax
+			}
+		}
+	}
+	return minVal, maxVal
+}
+
 func (s *FixedLenByteArrayStatistics) less(a, b parquet.FixedLenByteArray) bool {
 	if s.order == schema.SortUNSIGNED {
 		return bytes.Compare(a, b) == -1
@@ -500,10 +786,18 @@ func (Float16Statistics) less(a, b parquet.FixedLenByteArray) bool {
 	return float16.FromLEBytes(a).Less(float16.FromLEBytes(b))
 }
 
-func (BooleanStatistics) cleanStat(minMax minmaxPairBoolean) *minmaxPairBoolean { return &minMax }
-func (Int32Statistics) cleanStat(minMax minmaxPairInt32) *minmaxPairInt32       { return &minMax }
-func (Int64Statistics) cleanStat(minMax minmaxPairInt64) *minmaxPairInt64       { return &minMax }
-func (Int96Statistics) cleanStat(minMax minmaxPairInt96) *minmaxPairInt96       { return &minMax }
+func (BooleanStatistics) cleanStat(minMax minmaxPairBoolean) (minmaxPairBoolean, bool) {
+	return minMax, true
+}
+func (Int32Statistics) cleanStat(minMax minmaxPairInt32) (minmaxPairInt32, bool) {
+	return minMax, true
+}
+func (Int64Statistics) cleanStat(minMax minmaxPairInt64) (minmaxPairInt64, bool) {
+	return minMax, true
+}
+func (Int96Statistics) cleanStat(minMax minmaxPairInt96) (minmaxPairInt96, bool) {
+	return minMax, true
+}
 
 // in the case of floating point types, the following rules are applied as per parquet-mr:
 // - if any of min/max is NaN, return nothing
@@ -512,13 +806,13 @@ func (Int96Statistics) cleanStat(minMax minmaxPairInt96) *minmaxPairInt96       
 //
 // https://issues.apache.org/jira/browse/PARQUET-1222 tracks the official documenting of
 // a well-defined order for floats and doubles.
-func (Float32Statistics) cleanStat(minMax minmaxPairFloat32) *minmaxPairFloat32 {
+func (Float32Statistics) cleanStat(minMax minmaxPairFloat32) (minmaxPairFloat32, bool) {
 	if math.IsNaN(float64(minMax[0])) || math.IsNaN(float64(minMax[1])) {
-		return nil
+		return minmaxPairFloat32{}, false
 	}
 
 	if minMax[0] > minMax[1] {
-		return nil
+		return minmaxPairFloat32{}, false
 	}
 
 	var zero float32 = 0
@@ -530,16 +824,16 @@ func (Float32Statistics) cleanStat(minMax minmaxPairFloat32) *minmaxPairFloat32 
 		minMax[1] = -minMax[1]
 	}
 
-	return &minMax
+	return minMax, true
 }
 
-func (Float64Statistics) cleanStat(minMax minmaxPairFloat64) *minmaxPairFloat64 {
+func (Float64Statistics) cleanStat(minMax minmaxPairFloat64) (minmaxPairFloat64, bool) {
 	if math.IsNaN(minMax[0]) || math.IsNaN(minMax[1]) {
-		return nil
+		return minmaxPairFloat64{}, false
 	}
 
 	if minMax[0] > minMax[1] {
-		return nil
+		return minmaxPairFloat64{}, false
 	}
 
 	var zero float64 = 0
@@ -551,19 +845,19 @@ func (Float64Statistics) cleanStat(minMax minmaxPairFloat64) *minmaxPairFloat64 
 		minMax[1] = -minMax[1]
 	}
 
-	return &minMax
+	return minMax, true
 }
 
-func (Float16Statistics) cleanStat(minMax minmaxPairFloat16) *minmaxPairFloat16 {
+func (Float16Statistics) cleanStat(minMax minmaxPairFloat16) (minmaxPairFloat16, bool) {
 	min := float16.FromLEBytes(minMax[0][:])
 	max := float16.FromLEBytes(minMax[1][:])
 
 	if min.IsNaN() || max.IsNaN() {
-		return nil
+		return minmaxPairFloat16{}, false
 	}
 
 	if min.Greater(max) {
-		return nil
+		return minmaxPairFloat16{}, false
 	}
 
 	zero := float16.New(0)
@@ -574,21 +868,136 @@ func (Float16Statistics) cleanStat(minMax minmaxPairFloat16) *minmaxPairFloat16 
 		minMax[1] = max.Negate().ToLEBytes()
 	}
 
-	return &minMax
+	return minMax, true
 }
 
-func (ByteArrayStatistics) cleanStat(minMax minmaxPairByteArray) *minmaxPairByteArray {
+func (ByteArrayStatistics) cleanStat(minMax minmaxPairByteArray) (minmaxPairByteArray, bool) {
 	if minMax[0] == nil || minMax[1] == nil {
-		return nil
+		return minmaxPairByteArray{}, false
 	}
-	return &minMax
+	return minMax, true
 }
 
-func (FixedLenByteArrayStatistics) cleanStat(minMax minmaxPairFixedLenByteArray) *minmaxPairFixedLenByteArray {
+func (FixedLenByteArrayStatistics) cleanStat(minMax minmaxPairFixedLenByteArray) (minmaxPairFixedLenByteArray, bool) {
 	if minMax[0] == nil || minMax[1] == nil {
-		return nil
+		return minmaxPairFixedLenByteArray{}, false
 	}
-	return &minMax
+	return minMax, true
+}
+
+// minMaxOrderedSpaced computes the min and max of valid elements in values.
+// Contiguous runs of valid elements (including runs spanning consecutive
+// all-ones bitmap words) are handed to minMaxRun so SIMD kernels accelerate
+// dense and low-null columns, while short runs and sparse/mixed words stay
+// inline to avoid per-run call overhead.
+func minMaxOrderedSpaced[T int32 | int64 | uint32 | uint64](
+	values []T, validBits []byte, validBitsOffset int64, defMin, defMax T, minMaxRun func([]T) (T, T),
+) (minv, maxv T) {
+	const simdRunMinLen = 16
+
+	minv, maxv = defMin, defMax
+	n := len(values)
+	if n == 0 {
+		return minv, maxv
+	}
+
+	flushRun := func(start, end int) {
+		if end-start >= simdRunMinLen {
+			localMin, localMax := minMaxRun(values[start:end])
+			minv = min(minv, localMin)
+			maxv = max(maxv, localMax)
+			return
+		}
+		for _, v := range values[start:end] {
+			minv = min(minv, v)
+			maxv = max(maxv, v)
+		}
+	}
+
+	scanWord := func(word uint64, base []T) {
+		for word != 0 {
+			tz := bits.TrailingZeros64(word)
+			v := base[tz]
+			minv = min(minv, v)
+			maxv = max(maxv, v)
+			word &= word - 1
+		}
+	}
+
+	byteOffset := int(validBitsOffset >> 3)
+	bitOffset := uint(validBitsOffset & 7)
+	pos := 0
+	runStart := -1
+
+	flushLead := func(word uint64) uint64 {
+		if runStart < 0 {
+			runStart = pos
+		}
+		leadOnes := bits.TrailingZeros64(^word)
+		flushRun(runStart, pos+leadOnes)
+		runStart = -1
+		return word &^ ((uint64(1) << uint(leadOnes)) - 1)
+	}
+
+	if bitOffset != 0 {
+		avail := min(8-int(bitOffset), n)
+		word := uint64(validBits[byteOffset]>>bitOffset) & ((uint64(1) << uint(avail)) - 1)
+		scanWord(word, values[:avail])
+		pos = avail
+		byteOffset++
+	}
+
+	for n-pos >= 64 {
+		word := binary.LittleEndian.Uint64(validBits[byteOffset:])
+		if word == ^uint64(0) {
+			if runStart < 0 {
+				runStart = pos
+			}
+			pos += 64
+			byteOffset += 8
+			continue
+		}
+		if word == 0 {
+			if runStart >= 0 {
+				flushRun(runStart, pos)
+				runStart = -1
+			}
+			pos += 64
+			byteOffset += 8
+			continue
+		}
+
+		if runStart >= 0 || word&1 != 0 {
+			word = flushLead(word)
+		}
+		if int64(word) < 0 {
+			trailOnes := bits.LeadingZeros64(^word)
+			runStart = pos + 64 - trailOnes
+			word &= (uint64(1) << uint(64-trailOnes)) - 1
+		}
+		if word != 0 {
+			scanWord(word, values[pos:pos+64])
+		}
+		pos += 64
+		byteOffset += 8
+	}
+
+	if rem := n - pos; rem > 0 {
+		var word uint64
+		remBytes := (rem + 7) >> 3
+		for i := range remBytes {
+			word |= uint64(validBits[byteOffset+i]) << (uint(i) * 8)
+		}
+		word &= (uint64(1) << uint(rem)) - 1
+		if runStart >= 0 || word&1 != 0 {
+			word = flushLead(word)
+		}
+		scanWord(word, values[pos:])
+	} else if runStart >= 0 {
+		flushRun(runStart, pos)
+	}
+
+	return minv, maxv
 }
 
 func fixedStatByteWidth(typ parquet.Type) (int, bool) {

@@ -17,6 +17,7 @@
 package compress
 
 import (
+	"fmt"
 	"io"
 
 	"github.com/klauspost/compress/snappy"
@@ -41,6 +42,18 @@ func (snappyCodec) Decode(dst, src []byte) []byte {
 }
 
 func (snappyCodec) DecodeWithError(dst, src []byte) ([]byte, error) {
+	// A snappy block records its decoded length up front, and snappy.Decode
+	// allocates that much when dst is too small. Bound it by a non-nil dst
+	// like the other codecs instead of trusting the header.
+	if dst != nil {
+		n, err := snappy.DecodedLen(src)
+		if err != nil {
+			return nil, err
+		}
+		if n > len(dst) {
+			return nil, fmt.Errorf("codec: snappy: decoded data exceeds destination size %d", len(dst))
+		}
+	}
 	return snappy.Decode(dst, src)
 }
 

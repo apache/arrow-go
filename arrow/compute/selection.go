@@ -51,6 +51,12 @@ are handled based on FilterOptions.`,
 					arrow.ErrNotImplemented)
 			}
 
+			// the filter kernels expect the filter to have the same length as
+			// the values, so a scalar filter only works for a scalar input
+			if filter.Kind() == KindScalar && args[0].Kind() != KindScalar {
+				return nil, fmt.Errorf("%w: scalar filter is only supported for scalar values", arrow.ErrNotImplemented)
+			}
+
 			switch args[0].Kind() {
 			case KindRecord:
 				filtOpts, ok := opts.(*FilterOptions)
@@ -891,6 +897,16 @@ func FilterTable(ctx context.Context, tbl arrow.Table, filter Datum, opts *Filte
 	for i := range outCols {
 		outCols[i] = make([]arrow.Array, nChunks)
 	}
+	// the chunked outputs retain these, so release our references when done
+	defer func() {
+		for _, chunks := range outCols {
+			for _, c := range chunks {
+				if c != nil {
+					c.Release()
+				}
+			}
+		}
+	}()
 	var outNumRows int64
 	var cancel context.CancelFunc
 	ctx, cancel = context.WithCancel(ctx)
@@ -904,6 +920,8 @@ func FilterTable(ctx context.Context, tbl arrow.Table, filter Datum, opts *Filte
 		filterSpan.SetMembers(filterChunk.Data())
 		indices, err := kernels.GetTakeIndices(mem, &filterSpan, opts.NullSelection)
 		if err != nil {
+			cancel()
+			_ = eg.Wait()
 			return nil, err
 		}
 		defer indices.Release()

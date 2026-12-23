@@ -102,3 +102,98 @@ func makeWideInt32Table(mem memory.Allocator, numColumns, numRows int) arrow.Tab
 	}
 	return table
 }
+
+func BenchmarkFileReaderReopen(b *testing.B) {
+	const (
+		numColumns   = 64
+		numRows      = 256
+		rowGroupSize = 128
+	)
+
+	mem := memory.DefaultAllocator
+	tbl := makeWideInt32Table(mem, numColumns, numRows)
+	defer tbl.Release()
+
+	var buf bytes.Buffer
+	arrowProps := pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema())
+	if err := pqarrow.WriteTable(tbl, &buf, rowGroupSize, nil, arrowProps); err != nil {
+		b.Fatal(err)
+	}
+	parquetData := buf.Bytes()
+
+	pfInit, err := file.NewParquetReader(bytes.NewReader(parquetData))
+	if err != nil {
+		b.Fatal(err)
+	}
+	cachedMeta := pfInit.MetaData()
+	cachedManifest, err := pqarrow.NewSchemaManifest(cachedMeta.Schema, cachedMeta.KeyValueMetadata(), nil)
+	if err != nil {
+		_ = pfInit.Close()
+		b.Fatal(err)
+	}
+	if err := pfInit.Close(); err != nil {
+		b.Fatal(err)
+	}
+
+	readProps := pqarrow.ArrowReadProperties{Parallel: false}
+	ctx := context.Background()
+	colIndices := []int{0}
+	rowGroups := []int{0}
+
+	workloads := []struct {
+		name           string
+		readSingleCols bool
+	}{
+		{name: "OpenAndSchema", readSingleCols: false},
+		{name: "OpenAndSingleColumn", readSingleCols: true},
+	}
+
+	openers := []struct {
+		name        string
+		useManifest bool
+	}{
+		{name: "NewFileReader", useManifest: false},
+		{name: "NewFileReaderWithManifest", useManifest: true},
+	}
+
+	for _, workload := range workloads {
+		for _, opener := range openers {
+			b.Run(workload.name+"/"+opener.name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					pf, err := file.NewParquetReader(bytes.NewReader(parquetData), file.WithMetadata(cachedMeta))
+					if err != nil {
+						b.Fatal(err)
+					}
+
+					var fr *pqarrow.FileReader
+					if opener.useManifest {
+						fr, err = pqarrow.NewFileReaderWithManifest(pf, cachedManifest, readProps, mem)
+					} else {
+						fr, err = pqarrow.NewFileReader(pf, readProps, mem)
+					}
+					if err != nil {
+						_ = pf.Close()
+						b.Fatal(err)
+					}
+
+					if workload.readSingleCols {
+						out, err := fr.ReadRowGroups(ctx, colIndices, rowGroups)
+						if err != nil {
+							_ = pf.Close()
+							b.Fatal(err)
+						}
+						out.Release()
+					} else if _, err := fr.Schema(); err != nil {
+						_ = pf.Close()
+						b.Fatal(err)
+					}
+
+					if err := pf.Close(); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}

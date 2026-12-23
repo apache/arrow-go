@@ -134,17 +134,18 @@ func WithLazyQuotes(useLazyQuotes bool) Option {
 	}
 }
 
-// DefaultNullValues is the set of values considered as NULL values by default
-// when Reader is configured to handle NULL values.
+// DefaultNullValues lists the null markers used by WithNullReader when no
+// explicit markers are supplied.
 var DefaultNullValues = []string{"", "NULL", "null"}
 
-// WithNullReader sets options for a CSV Reader pertaining to NULL value
-// handling. If stringsCanBeNull is true, then a string that matches one of the
-// nullValues set will be interpreted as NULL. Numeric columns will be checked
-// for nulls in all cases. If no nullValues arguments are passed in, the
-// defaults set in NewReader() will be kept.
+// WithNullReader enables null marker recognition in NewReader and
+// NewInferringReader. With no nullValues it uses DefaultNullValues.
+// Explicit values replace that set. String columns recognize markers only
+// when stringsCanBeNull is true.
 //
-// When no NULL values is given, the default set is taken from DefaultNullValues.
+// Without this option, fields are parsed according to their column type.
+// For example, "NULL" is invalid for an integer but valid base64 for a
+// binary column. An empty binary field represents an empty byte slice.
 //
 // Quoted items inside a list value are never interpreted as NULL.
 func WithNullReader(stringsCanBeNull bool, nullValues ...string) Option {
@@ -302,7 +303,7 @@ func readTypeSupported(dt arrow.DataType) bool {
 	case *arrow.TimestampType:
 	case *arrow.Date32Type, *arrow.Date64Type:
 	case *arrow.Time32Type, *arrow.Time64Type:
-	case *arrow.Decimal128Type, *arrow.Decimal256Type:
+	case *arrow.Decimal32Type, *arrow.Decimal64Type, *arrow.Decimal128Type, *arrow.Decimal256Type:
 	case *arrow.MapType:
 		return false
 	case arrow.ListLikeType:

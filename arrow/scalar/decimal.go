@@ -67,8 +67,7 @@ func (s *decimalScalar[T]) String() string {
 	return string(val.(*String).Value.Bytes())
 }
 
-// CastTo casts to string or to a decimal type at least as wide as the
-// scalar's own type.
+// CastTo casts to string or to a decimal type that can hold the value.
 func (s *decimalScalar[T]) CastTo(to arrow.DataType) (Scalar, error) {
 	if !s.Valid {
 		return MakeNullScalar(to), nil
@@ -83,16 +82,21 @@ func (s *decimalScalar[T]) CastTo(to arrow.DataType) (Scalar, error) {
 		return NewStringScalar(str), nil
 	}
 
-	toDec, ok := to.(arrow.DecimalType)
-	if !ok || toDec.BitWidth() < dt.BitWidth() {
-		return nil, fmt.Errorf("cannot cast non-nil %s scalar to type %s", s.Type, to)
+	if to, ok := to.(arrow.DecimalType); ok {
+		return castDecimal(s.Value, dt.GetScale(), to)
 	}
-	newVal, err := toDecimal256(s.Value).Rescale(dt.GetScale(), toDec.GetScale())
+	return nil, fmt.Errorf("cannot cast non-nil %s scalar to type %s", s.Type, to)
+}
+
+// castDecimal rescales v to the type to. It returns an error if that drops
+// nonzero digits or if the result does not fit in the new precision.
+func castDecimal[T decimal.DecimalTypes](v T, scale int32, to arrow.DecimalType) (Scalar, error) {
+	newVal, err := toDecimal256(v).Rescale(scale, to.GetScale())
 	if err != nil {
 		return nil, err
 	}
-	if !newVal.FitsInPrecision(toDec.GetPrecision()) {
-		return nil, fmt.Errorf("%s value %v will not fit in new precision %d", to, newVal, toDec.GetPrecision())
+	if !newVal.FitsInPrecision(to.GetPrecision()) {
+		return nil, fmt.Errorf("%s value %v will not fit in new precision %d", to, newVal, to.GetPrecision())
 	}
 
 	switch to.ID() {

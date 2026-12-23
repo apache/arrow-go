@@ -42,3 +42,9 @@ func TestNewColumnChunkMetaDataReturnsErrorForMissingMetadata(t *testing.T) {
 	require.EqualError(t, err, "column chunk metadata is missing")
 	require.Nil(t, meta)
 }
+
+func TestNewFileCryptoMetaDataRejectsUnsupportedAlgorithm(t *testing.T) {
+	// Empty EncryptionAlgorithm union on wire (field 1: struct = STOP).
+	_, err := NewFileCryptoMetaData([]byte{0x1c, 0x00, 0x00})
+	require.ErrorContains(t, err, "unsupported or missing encryption algorithm")
+}

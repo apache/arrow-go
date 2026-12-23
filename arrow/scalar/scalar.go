@@ -337,6 +337,9 @@ func (s *Decimal128) CastTo(to arrow.DataType) (Scalar, error) {
 		return NewStringScalar(str), nil
 	}
 
+	if to, ok := to.(arrow.DecimalType); ok {
+		return castDecimal(s.Value, dt.Scale, to)
+	}
 	return nil, fmt.Errorf("cannot cast non-nil decimal128 scalar to type %s", to)
 }
 
@@ -396,6 +399,9 @@ func (s *Decimal256) CastTo(to arrow.DataType) (Scalar, error) {
 		return NewStringScalar(str), nil
 	}
 
+	if to, ok := to.(arrow.DecimalType); ok {
+		return castDecimal(s.Value, dt.Scale, to)
+	}
 	return nil, fmt.Errorf("cannot cast non-nil decimal256 scalar to type %s", to)
 }
 
@@ -592,6 +598,12 @@ func init() {
 	numericMap[arrow.FLOAT16] = f
 }
 
+func getListScalar(arr array.ListLike, idx int) *List {
+	start, end := arr.ValueOffsets(idx)
+	// The child slice alone doesn't carry the parent field metadata or map ordering.
+	return &List{scalar{arr.DataType(), true}, array.NewSlice(arr.ListValues(), start, end)}
+}
+
 // GetScalar creates a scalar object from the value at a given index in the
 // passed in array, returns an error if unable to do so.
 func GetScalar(arr arrow.Array, idx int) (Scalar, error) {
@@ -672,15 +684,9 @@ func GetScalar(arr arrow.Array, idx int) (Scalar, error) {
 	case *array.Uint64:
 		return NewUint64Scalar(arr.Value(idx)), nil
 	case *array.List:
-		start, end := arr.ValueOffsets(idx)
-		slice := array.NewSlice(arr.ListValues(), start, end)
-		defer slice.Release()
-		return NewListScalar(slice), nil
+		return getListScalar(arr, idx), nil
 	case *array.LargeList:
-		start, end := arr.ValueOffsets(idx)
-		slice := array.NewSlice(arr.ListValues(), start, end)
-		defer slice.Release()
-		return NewLargeListScalar(slice), nil
+		return &LargeList{getListScalar(arr, idx)}, nil
 	case *array.ListView:
 		start, end := arr.ValueOffsets(idx)
 		slice := array.NewSlice(arr.ListValues(), start, end)
@@ -692,10 +698,7 @@ func GetScalar(arr arrow.Array, idx int) (Scalar, error) {
 		defer slice.Release()
 		return NewLargeListViewScalarWithType(slice, arr.DataType()), nil
 	case *array.Map:
-		start, end := arr.ValueOffsets(idx)
-		slice := array.NewSlice(arr.ListValues(), start, end)
-		defer slice.Release()
-		return NewMapScalar(slice), nil
+		return &Map{getListScalar(arr, idx)}, nil
 	case *array.MonthInterval:
 		return NewMonthIntervalScalar(arr.Value(idx)), nil
 	case *array.MonthDayNanoInterval:
@@ -819,9 +822,10 @@ func MakeArrayFromScalar(sc Scalar, length int, mem memory.Allocator) (arrow.Arr
 		return nil, fmt.Errorf("%w: array length must be non-negative, got %d", arrow.ErrInvalid, length)
 	}
 
-	// Null union scalars still carry a type code, so only other types
-	// shortcut to an all null array.
-	if length == 0 || (!sc.IsValid() && !arrow.IsUnion(sc.DataType().ID())) {
+	// Null unions still carry a type code. A null run also needs a run
+	// end that fits its integer type, just like a non-null run.
+	id := sc.DataType().ID()
+	if length == 0 || (!sc.IsValid() && !arrow.IsUnion(id) && id != arrow.RUN_END_ENCODED) {
 		return MakeArrayOfNull(sc.DataType(), length, mem), nil
 	}
 
@@ -1151,12 +1155,21 @@ func MakeArrayFromScalar(sc Scalar, length int, mem memory.Allocator) (arrow.Arr
 			endBytes = (*[8]byte)(unsafe.Pointer(&v))[:]
 		}
 
-		endBuf := createBuffer(endBytes)
+		// The repeated scalar forms one run, regardless of its logical length.
+		endBuf := memory.NewResizableBuffer(mem)
 		defer endBuf.Release()
+		endBuf.Resize(len(endBytes))
+		copy(endBuf.Bytes(), endBytes)
 
-		valueArr, err := MakeArrayFromScalar(s.Value, 1, mem)
-		if err != nil {
-			return nil, err
+		var valueArr arrow.Array
+		if s.IsValid() {
+			var err error
+			valueArr, err = MakeArrayFromScalar(s.Value, 1, mem)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			valueArr = array.MakeArrayOfNull(mem, dt.Encoded(), 1)
 		}
 		defer valueArr.Release()
 

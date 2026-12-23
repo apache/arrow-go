@@ -34,6 +34,7 @@ type ArrowWriterProperties struct {
 	allowTruncatedTimestamps bool
 	storeSchema              bool
 	noMapLogicalType         bool
+	writeFiniteVector        bool
 	maxConcurrency           int
 	// compliantNestedTypes     bool
 }
@@ -111,6 +112,30 @@ func WithTruncatedTimestamps(allow bool) WriterOption {
 func WithStoreSchema() WriterOption {
 	return func(c *config) {
 		c.props.storeSchema = true
+	}
+}
+
+// WithFiniteVectorLogicalType enables experimental FINITE_VECTOR writes for
+// every eligible fixed-size list in the file. The option is off by default.
+// A fixed-size list is eligible when its size is positive and its elements
+// are booleans, integers, floats, or decimals. Other fixed-size lists are
+// written as plain LIST. A present vector cannot contain null elements, NaN,
+// or infinity.
+//
+// Write, WriteBuffered, and WriteTable check for invalid vectors before
+// writing any data from the batch or table.
+//
+// WriteColumnData, WriteColumnChunked, and WriteArrowToColumn check vectors
+// as they write each column. If they find an invalid vector after writing
+// starts, the file may be left without the footer it needs to open.
+//
+// Older Arrow Go versions may panic when reading an unrecognized FINITE_VECTOR
+// annotation. Arrow Go versions with the unknown logical type fix can skip
+// the annotation. Readers that honor the legacy LIST tag can read the column
+// as a plain list.
+func WithFiniteVectorLogicalType() WriterOption {
+	return func(c *config) {
+		c.props.writeFiniteVector = true
 	}
 }
 
@@ -197,7 +222,7 @@ type ArrowReadProperties struct {
 	// when Parallel is true. Ignored when Parallel is false.
 	// When <= 0, concurrency is uncapped (one goroutine per column/field).
 	// When == 1, reads take the serial path without spawning goroutines.
-	// At each fan-out level the budget is divided across active sibling workers
+	// At each fan-out level the budget is divided across sibling workers
 	// so nested structs can use leftover concurrency without exceeding MaxConcurrency.
 	// When PreBuffer is enabled, pre-buffering I/O is governed separately by CacheOptions.MaxConcurrency.
 	MaxConcurrency int

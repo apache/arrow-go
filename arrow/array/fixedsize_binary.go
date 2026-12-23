@@ -25,7 +25,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
-	"github.com/apache/arrow-go/v18/internal/json"
 )
 
 // A type which represents an immutable sequence of fixed-length binary strings.
@@ -107,15 +106,7 @@ func (a *FixedSizeBinary) ValueAsAny(i int) any {
 }
 
 func (a *FixedSizeBinary) MarshalJSON() ([]byte, error) {
-	vals := make([]interface{}, a.Len())
-	for i := 0; i < a.Len(); i++ {
-		if a.IsValid(i) {
-			vals[i] = a.Value(i)
-		} else {
-			vals[i] = nil
-		}
-	}
-	return json.Marshal(vals)
+	return appendJSONArray(nil, a)
 }
 
 func arrayEqualFixedSizeBinary(left, right *FixedSizeBinary) bool {

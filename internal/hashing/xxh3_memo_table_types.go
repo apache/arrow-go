@@ -123,6 +123,7 @@ func fixHash(v uint64) uint64 {
 }
 
 func valuesEqual[T fixedLenMemoTypes](a, b T) bool {
+	// Compile-time integer vs. float check, constant-folded per type (integer 1/2 == 0, float 1/2 == 0.5).
 	if T(1)/T(2) == 0 {
 		return a == b
 	}
