@@ -82,6 +82,11 @@ type CustomClientMiddleware interface {
 }
 
 type ClientPostCallMiddleware interface {
+	// CallCompleted reports the final error of a call. For an established
+	// stream, if the caller's context is already done and the gRPC status
+	// matches, err is [context.Canceled] or [context.DeadlineExceeded].
+	// Unary calls and failures to start a stream pass through the original
+	// error, which may be a gRPC status.
 	CallCompleted(ctx context.Context, err error)
 }
 
