@@ -3740,6 +3740,7 @@ func TestTemporalArithmeticMixedUnits(t *testing.T) {
 		{"sub", timestamp(arrow.Microsecond), duration(arrow.Second), timestamp(arrow.Microsecond), `[-6999995, null]`},
 		{"sub", timestamp(arrow.Second), timestamp(arrow.Nanosecond), duration(arrow.Nanosecond), `[4999999993, null]`},
 		{"add", duration(arrow.Second), duration(arrow.Nanosecond), duration(arrow.Nanosecond), `[5000000007, null]`},
+		{"add", arrow.FixedWidthTypes.Duration_s, duration(arrow.Nanosecond), duration(arrow.Nanosecond), `[5000000007, null]`},
 	} {
 		t.Run(fmt.Sprintf("%s %s %s", tt.left, tt.op, tt.right), func(t *testing.T) {
 			leftType, rightType := tt.left.String(), tt.right.String()
@@ -3770,4 +3771,22 @@ func TestTemporalArithmeticMixedUnits(t *testing.T) {
 			require.Equal(t, rightType, right.DataType().String())
 		})
 	}
+	t.Run("scalar datum", func(t *testing.T) {
+		leftType, rightType := timestamp(arrow.Second), duration(arrow.Millisecond)
+		leftTypeStr, rightTypeStr := leftType.String(), rightType.String()
+		left := scalar.NewTimestampScalar(5, leftType)
+		right := scalar.NewDurationScalar(7, rightType)
+
+		out, err := compute.Add(ctx, compute.ArithmeticOptions{}, compute.NewDatum(left), compute.NewDatum(right))
+		require.NoError(t, err)
+		defer out.Release()
+		assertScalarEquals(t, scalar.NewTimestampScalar(5007, timestamp(arrow.Millisecond)), out.(*compute.ScalarDatum).Value)
+
+		// the inputs keep their types
+		require.Equal(t, leftTypeStr, leftType.String())
+		require.Equal(t, rightTypeStr, rightType.String())
+	})
+
+	// the shared process-wide type keeps its unit
+	require.Equal(t, arrow.Second, arrow.FixedWidthTypes.Duration_s.(*arrow.DurationType).Unit)
 }

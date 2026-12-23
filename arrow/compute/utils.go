@@ -149,9 +149,9 @@ func commonTemporalResolution(vals ...arrow.DataType) (arrow.TimeUnit, bool) {
 
 func replaceTemporalTypes(unit arrow.TimeUnit, vals ...arrow.DataType) {
 	for i, v := range vals {
+		// the type is shared with the caller's data, so don't modify it
 		switch dt := v.(type) {
 		case *arrow.TimestampType:
-			// the type is shared with the caller's data, so don't modify it
 			vals[i] = &arrow.TimestampType{Unit: unit, TimeZone: dt.TimeZone}
 		case *arrow.Time32Type, *arrow.Time64Type:
 			if unit > arrow.Millisecond {
