@@ -3788,3 +3788,74 @@ func BenchmarkScalarArithmetic(b *testing.B) {
 		})
 	}
 }
+
+func TestTemporalArithmeticMixedUnits(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	timestamp := func(unit arrow.TimeUnit) arrow.DataType {
+		return &arrow.TimestampType{Unit: unit, TimeZone: "UTC"}
+	}
+	duration := func(unit arrow.TimeUnit) arrow.DataType { return &arrow.DurationType{Unit: unit} }
+
+	for _, tt := range []struct {
+		op                    string
+		left, right, expected arrow.DataType
+		result                string
+	}{
+		{"add", timestamp(arrow.Second), duration(arrow.Millisecond), timestamp(arrow.Millisecond), `[5007, null]`},
+		{"add", duration(arrow.Millisecond), timestamp(arrow.Second), timestamp(arrow.Millisecond), `[7005, null]`},
+		{"sub", timestamp(arrow.Microsecond), duration(arrow.Second), timestamp(arrow.Microsecond), `[-6999995, null]`},
+		{"sub", timestamp(arrow.Second), timestamp(arrow.Nanosecond), duration(arrow.Nanosecond), `[4999999993, null]`},
+		{"add", duration(arrow.Second), duration(arrow.Nanosecond), duration(arrow.Nanosecond), `[5000000007, null]`},
+		{"add", arrow.FixedWidthTypes.Duration_s, duration(arrow.Nanosecond), duration(arrow.Nanosecond), `[5000000007, null]`},
+	} {
+		t.Run(fmt.Sprintf("%s %s %s", tt.left, tt.op, tt.right), func(t *testing.T) {
+			leftType, rightType := tt.left.String(), tt.right.String()
+
+			left, _, err := array.FromJSON(mem, tt.left, strings.NewReader(`[5, null]`))
+			require.NoError(t, err)
+			defer left.Release()
+			right, _, err := array.FromJSON(mem, tt.right, strings.NewReader(`[7, 7]`))
+			require.NoError(t, err)
+			defer right.Release()
+			expected, _, err := array.FromJSON(mem, tt.expected, strings.NewReader(tt.result))
+			require.NoError(t, err)
+			defer expected.Release()
+
+			fn := compute.Add
+			if tt.op == "sub" {
+				fn = compute.Subtract
+			}
+			out, err := fn(ctx, compute.ArithmeticOptions{}, compute.NewDatumWithoutOwning(left), compute.NewDatumWithoutOwning(right))
+			require.NoError(t, err)
+			defer out.Release()
+			actual := out.(*compute.ArrayDatum).MakeArray()
+			defer actual.Release()
+			assertArraysEqual(t, expected, actual)
+
+			// the inputs keep their types
+			require.Equal(t, leftType, left.DataType().String())
+			require.Equal(t, rightType, right.DataType().String())
+		})
+	}
+	t.Run("scalar datum", func(t *testing.T) {
+		leftType, rightType := timestamp(arrow.Second), duration(arrow.Millisecond)
+		leftTypeStr, rightTypeStr := leftType.String(), rightType.String()
+		left := scalar.NewTimestampScalar(5, leftType)
+		right := scalar.NewDurationScalar(7, rightType)
+
+		out, err := compute.Add(ctx, compute.ArithmeticOptions{}, compute.NewDatum(left), compute.NewDatum(right))
+		require.NoError(t, err)
+		defer out.Release()
+		assertScalarEquals(t, scalar.NewTimestampScalar(5007, timestamp(arrow.Millisecond)), out.(*compute.ScalarDatum).Value)
+
+		// the inputs keep their types
+		require.Equal(t, leftTypeStr, leftType.String())
+		require.Equal(t, rightTypeStr, rightType.String())
+	})
+
+	// the shared process-wide type keeps its unit
+	require.Equal(t, arrow.Second, arrow.FixedWidthTypes.Duration_s.(*arrow.DurationType).Unit)
+}
