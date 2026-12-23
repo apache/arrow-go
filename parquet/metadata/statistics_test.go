@@ -1588,12 +1588,7 @@ func decimalCol(t *testing.T, order schema.SortOrder, prec int32, typeLen int, o
 	return descr
 }
 
-type arrowDecimalTest[T any] interface {
-	decimal.Decimal128 | decimal.Decimal256
-	BigInt() *big.Int
-}
-
-type decimalDenseCase[T arrowDecimalTest[T]] struct {
+type decimalDenseCase[T decimal.DecimalTypes] struct {
 	name             string
 	order            schema.SortOrder
 	prec             int32
@@ -1602,7 +1597,7 @@ type decimalDenseCase[T arrowDecimalTest[T]] struct {
 	wantMin, wantMax T
 }
 
-type decimalSuiteConfig[T arrowDecimalTest[T]] struct {
+type decimalSuiteConfig[T decimal.DecimalTypes] struct {
 	maxBytes       int
 	maxPrec        int32
 	spacedTypeLen  int
@@ -1622,6 +1617,7 @@ type decimalSuiteConfig[T arrowDecimalTest[T]] struct {
 	castBytes      func([]T) []byte
 	fromData       func(arrow.ArrayData) arrow.Array
 	fromI64        func(int64) T
+	toBigInt       func(T) *big.Int
 }
 
 func assertDecimalMatchesRef(
@@ -1673,13 +1669,14 @@ func assertDecimalUpdateErrorAtomic(t *testing.T, descr *schema.Column, arr arro
 	assert.Equal(t, int64(0), stats.NumValues())
 }
 
-func checkDecimalSpacedOffsets[T arrowDecimalTest[T]](
+func checkDecimalSpacedOffsets[T decimal.DecimalTypes](
 	t *testing.T,
 	descr *schema.Column,
 	dt arrow.DataType,
 	offsets []int,
 	negPoison, posPoison T,
 	makeVal func(int) T,
+	toBigInt func(T) *big.Int,
 	castBytes func([]T) []byte,
 	makeArr func(arrow.ArrayData) arrow.Array,
 ) {
@@ -1700,7 +1697,7 @@ func checkDecimalSpacedOffsets[T arrowDecimalTest[T]](
 			if i%4 != 0 {
 				v := makeVal(i)
 				rawVals[off+i] = v
-				bi := v.BigInt()
+				bi := toBigInt(v)
 				validAll = append(validAll, bi)
 				if i >= 5 && i < 45 {
 					validSlice = append(validSlice, bi)
@@ -1725,7 +1722,7 @@ func checkDecimalSpacedOffsets[T arrowDecimalTest[T]](
 	}
 }
 
-func runDecimalStatsSuite[T arrowDecimalTest[T]](t *testing.T, cfg decimalSuiteConfig[T]) {
+func runDecimalStatsSuite[T decimal.DecimalTypes](t *testing.T, cfg decimalSuiteConfig[T]) {
 	mem := memory.DefaultAllocator
 
 	t.Run("dense signed unsigned and unknown order", func(t *testing.T) {
@@ -1735,9 +1732,9 @@ func runDecimalStatsSuite[T arrowDecimalTest[T]](t *testing.T, cfg decimalSuiteC
 				arr := cfg.makeArray(t, cfg.makeType(tc.prec, 2), tc.vals, nil)
 				bigs := make([]*big.Int, len(tc.vals))
 				for i, v := range tc.vals {
-					bigs[i] = v.BigInt()
+					bigs[i] = cfg.toBigInt(v)
 				}
-				assertDecimalMatchesRef(t, descr, arr, bigs, tc.wantMin.BigInt(), tc.wantMax.BigInt())
+				assertDecimalMatchesRef(t, descr, arr, bigs, cfg.toBigInt(tc.wantMin), cfg.toBigInt(tc.wantMax))
 			})
 		}
 
@@ -1757,7 +1754,7 @@ func runDecimalStatsSuite[T arrowDecimalTest[T]](t *testing.T, cfg decimalSuiteC
 			descr := decimalCol(t, order, cfg.spacedPrec, cfg.spacedTypeLen, true)
 			checkDecimalSpacedOffsets(
 				t, descr, dt, cfg.spacedOffsets,
-				cfg.negPoison, cfg.posPoison, cfg.makeSpacedVal,
+				cfg.negPoison, cfg.posPoison, cfg.makeSpacedVal, cfg.toBigInt,
 				cfg.castBytes, cfg.fromData,
 			)
 		}
@@ -1835,6 +1832,64 @@ func makeDec256Arr(t *testing.T, dt arrow.DataType, vals []decimal.Decimal256, v
 	return arr
 }
 
+func runSmallDecimalStatsSuite[T decimal.Decimal32 | decimal.Decimal64](
+	t *testing.T, id arrow.Type, width int, castBytes func([]T) []byte, minVal, maxVal T,
+) {
+	precision := int32(decimal.MaxPrecision[T]())
+	runDecimalStatsSuite(t, decimalSuiteConfig[T]{
+		maxBytes:      width,
+		maxPrec:       precision,
+		spacedTypeLen: 2,
+		spacedPrec:    4,
+		spacedOffsets: []int{0, 3, 65},
+		negPoison:     minVal,
+		posPoison:     maxVal,
+		makeSpacedVal: func(i int) T { return T((i%7-3)*1000 - i*37) },
+		overflowLen:   1,
+		overflowPrec:  2,
+		overflowPos:   128,
+		overflowNeg:   -129,
+		denseCases: []decimalDenseCase[T]{
+			{"signed narrow", schema.SortSIGNED, 4, 2, []T{1, 256, -1, 0, -257}, -257, 256},
+			{"signed one byte", schema.SortSIGNED, 2, 1, []T{0, 127, -128, -1}, -128, 127},
+			// Exercise the physical width, including extrema beyond the declared precision.
+			{"signed full width", schema.SortSIGNED, precision, width, []T{1, minVal, maxVal, -1}, minVal, maxVal},
+			{"unsigned narrow", schema.SortUNSIGNED, 4, 2, []T{256, -1, 1, 0, 128}, 0, -1},
+			{"unsigned full width", schema.SortUNSIGNED, precision, width, []T{-1, maxVal, minVal, 1}, 1, -1},
+		},
+		makeType: func(prec, scale int32) arrow.DataType {
+			dt, err := arrow.NewDecimalType(id, prec, scale)
+			require.NoError(t, err)
+			return dt
+		},
+		makeArray: func(t *testing.T, dt arrow.DataType, vals []T, valid []bool) arrow.Array {
+			b := array.NewBuilder(memory.DefaultAllocator, dt)
+			defer b.Release()
+			b.(interface{ AppendValues([]T, []bool) }).AppendValues(vals, valid)
+			arr := b.NewArray()
+			t.Cleanup(arr.Release)
+			return arr
+		},
+		makeAllNullArr: func(t *testing.T, dt arrow.DataType, n int) arrow.Array {
+			arr := array.MakeArrayOfNull(memory.DefaultAllocator, dt, n)
+			t.Cleanup(arr.Release)
+			return arr
+		},
+		castBytes: castBytes,
+		fromData:  array.MakeFromData,
+		fromI64:   func(v int64) T { return T(v) },
+		toBigInt:  func(v T) *big.Int { return big.NewInt(int64(v)) },
+	})
+}
+
+func TestFixedLenByteArrayUpdateFromArrowDecimal32(t *testing.T) {
+	runSmallDecimalStatsSuite(t, arrow.DECIMAL32, arrow.Decimal32SizeBytes, arrow.Decimal32Traits.CastToBytes, math.MinInt32, math.MaxInt32)
+}
+
+func TestFixedLenByteArrayUpdateFromArrowDecimal64(t *testing.T) {
+	runSmallDecimalStatsSuite(t, arrow.DECIMAL64, arrow.Decimal64SizeBytes, arrow.Decimal64Traits.CastToBytes, math.MinInt64, math.MaxInt64)
+}
+
 func TestFixedLenByteArrayUpdateFromArrowDecimal128(t *testing.T) {
 	d := decimal.Decimal128FromI64
 	n := decimal.NewDecimal128
@@ -1875,6 +1930,7 @@ func TestFixedLenByteArrayUpdateFromArrowDecimal128(t *testing.T) {
 		castBytes: arrow.Decimal128Traits.CastToBytes,
 		fromData:  func(data arrow.ArrayData) arrow.Array { return array.NewDecimal128Data(data) },
 		fromI64:   d,
+		toBigInt:  decimal.Decimal128.BigInt,
 	})
 
 	t.Run("unsupported arrow type leaves counts unchanged", func(t *testing.T) {
@@ -1927,5 +1983,6 @@ func TestFixedLenByteArrayUpdateFromArrowDecimal256(t *testing.T) {
 		castBytes: arrow.Decimal256Traits.CastToBytes,
 		fromData:  func(data arrow.ArrayData) arrow.Array { return array.NewDecimal256Data(data) },
 		fromI64:   d,
+		toBigInt:  decimal.Decimal256.BigInt,
 	})
 }
