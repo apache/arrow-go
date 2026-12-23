@@ -167,14 +167,42 @@ func (c *Client) GetExecuteSubstraitSchema(ctx context.Context, plan SubstraitPl
 	return schemaForCommand(ctx, c, &cmd, opts...)
 }
 
+// waitForEnd skips any remaining messages and returns the error the call ended
+// with. gRPC keeps a stream and its goroutine alive until Recv returns an error
+// (io.EOF on success) or the context is cancelled.
+func waitForEnd(stream pb.FlightService_DoPutClient) error {
+	for {
+		if _, err := stream.Recv(); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
+}
+
+// readUpdateResult reads the result of an update and waits for the call to end.
+// If the server fails after sending the result, the received count is returned
+// together with the error to signal partial work, as executeIngest does.
+func readUpdateResult(stream pb.FlightService_DoPutClient) (int64, error) {
+	res, err := stream.Recv()
+	if err != nil {
+		return 0, err
+	}
+
+	var updateResult pb.DoPutUpdateResult
+	if err := proto.Unmarshal(res.GetAppMetadata(), &updateResult); err != nil {
+		return 0, err
+	}
+
+	return updateResult.GetRecordCount(), waitForEnd(stream)
+}
+
 // ExecuteUpdate is for executing an update query and only returns the number of affected rows.
 func (c *Client) ExecuteUpdate(ctx context.Context, query string, opts ...grpc.CallOption) (n int64, err error) {
 	var (
-		cmd          pb.CommandStatementUpdate
-		desc         *flight.FlightDescriptor
-		stream       pb.FlightService_DoPutClient
-		res          *pb.PutResult
-		updateResult pb.DoPutUpdateResult
+		cmd    pb.CommandStatementUpdate
+		desc   *flight.FlightDescriptor
+		stream pb.FlightService_DoPutClient
 	)
 
 	cmd.Query = query
@@ -182,6 +210,8 @@ func (c *Client) ExecuteUpdate(ctx context.Context, query string, opts ...grpc.C
 		return
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if stream, err = c.Client.DoPut(ctx, opts...); err != nil {
 		return
 	}
@@ -194,23 +224,13 @@ func (c *Client) ExecuteUpdate(ctx context.Context, query string, opts ...grpc.C
 		return
 	}
 
-	if res, err = stream.Recv(); err != nil {
-		return
-	}
-
-	if err = proto.Unmarshal(res.GetAppMetadata(), &updateResult); err != nil {
-		return
-	}
-
-	return updateResult.GetRecordCount(), nil
+	return readUpdateResult(stream)
 }
 
 func (c *Client) ExecuteSubstraitUpdate(ctx context.Context, plan SubstraitPlan, opts ...grpc.CallOption) (n int64, err error) {
 	var (
-		desc         *flight.FlightDescriptor
-		stream       pb.FlightService_DoPutClient
-		res          *pb.PutResult
-		updateResult pb.DoPutUpdateResult
+		desc   *flight.FlightDescriptor
+		stream pb.FlightService_DoPutClient
 	)
 
 	cmd := pb.CommandStatementSubstraitPlan{
@@ -220,6 +240,8 @@ func (c *Client) ExecuteSubstraitUpdate(ctx context.Context, plan SubstraitPlan,
 		return
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if stream, err = c.Client.DoPut(ctx, opts...); err != nil {
 		return
 	}
@@ -232,15 +254,7 @@ func (c *Client) ExecuteSubstraitUpdate(ctx context.Context, plan SubstraitPlan,
 		return
 	}
 
-	if res, err = stream.Recv(); err != nil {
-		return
-	}
-
-	if err = proto.Unmarshal(res.GetAppMetadata(), &updateResult); err != nil {
-		return
-	}
-
-	return updateResult.GetRecordCount(), nil
+	return readUpdateResult(stream)
 }
 
 // ExecuteIngest is for executing a bulk ingestion and only returns the number of affected rows.
@@ -282,6 +296,8 @@ func (c *Client) executeIngest(ctx context.Context, rdr array.RecordReader, reqO
 		return 0, err
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if stream, err = c.Client.DoPut(ctx, opts...); err != nil {
 		return 0, err
 	}
@@ -334,14 +350,7 @@ func (c *Client) executeIngest(ctx context.Context, rdr array.RecordReader, reqO
 	// Drain the stream. If ingestion was successful, no more messages should arrive.
 	// If there was a failure, the next message contains the error and the DoPutUpdateResult
 	// we recieved indicates a partial ingestion if the RecordCount is non-zero.
-	for {
-		_, err := stream.Recv()
-		if err == io.EOF {
-			return updateResult.GetRecordCount(), nil
-		} else if err != nil {
-			return updateResult.GetRecordCount(), err
-		}
-	}
+	return updateResult.GetRecordCount(), waitForEnd(stream)
 }
 
 // GetCatalogs requests the list of catalogs from the server and
@@ -830,15 +839,15 @@ func (tx *Txn) ExecuteUpdate(ctx context.Context, query string, opts ...grpc.Cal
 			Query:         query,
 			TransactionId: tx.txn,
 		}
-		desc         *flight.FlightDescriptor
-		stream       pb.FlightService_DoPutClient
-		res          *pb.PutResult
-		updateResult pb.DoPutUpdateResult
+		desc   *flight.FlightDescriptor
+		stream pb.FlightService_DoPutClient
 	)
 	if desc, err = descForCommand(cmd); err != nil {
 		return
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if stream, err = tx.c.Client.DoPut(ctx, opts...); err != nil {
 		return
 	}
@@ -851,15 +860,7 @@ func (tx *Txn) ExecuteUpdate(ctx context.Context, query string, opts ...grpc.Cal
 		return
 	}
 
-	if res, err = stream.Recv(); err != nil {
-		return
-	}
-
-	if err = proto.Unmarshal(res.GetAppMetadata(), &updateResult); err != nil {
-		return
-	}
-
-	return updateResult.GetRecordCount(), nil
+	return readUpdateResult(stream)
 }
 
 func (tx *Txn) ExecuteSubstraitUpdate(ctx context.Context, plan SubstraitPlan, opts ...grpc.CallOption) (n int64, err error) {
@@ -868,10 +869,8 @@ func (tx *Txn) ExecuteSubstraitUpdate(ctx context.Context, plan SubstraitPlan, o
 	}
 
 	var (
-		desc         *flight.FlightDescriptor
-		stream       pb.FlightService_DoPutClient
-		res          *pb.PutResult
-		updateResult pb.DoPutUpdateResult
+		desc   *flight.FlightDescriptor
+		stream pb.FlightService_DoPutClient
 	)
 
 	cmd := pb.CommandStatementSubstraitPlan{
@@ -883,6 +882,8 @@ func (tx *Txn) ExecuteSubstraitUpdate(ctx context.Context, plan SubstraitPlan, o
 		return
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if stream, err = tx.c.Client.DoPut(ctx, opts...); err != nil {
 		return
 	}
@@ -895,15 +896,7 @@ func (tx *Txn) ExecuteSubstraitUpdate(ctx context.Context, plan SubstraitPlan, o
 		return
 	}
 
-	if res, err = stream.Recv(); err != nil {
-		return
-	}
-
-	if err = proto.Unmarshal(res.GetAppMetadata(), &updateResult); err != nil {
-		return
-	}
-
-	return updateResult.GetRecordCount(), nil
+	return readUpdateResult(stream)
 }
 
 func (tx *Txn) Prepare(ctx context.Context, query string, opts ...grpc.CallOption) (prep *PreparedStatement, err error) {
@@ -1223,12 +1216,10 @@ func (p *PreparedStatement) ExecuteUpdate(ctx context.Context, opts ...grpc.Call
 	}
 
 	var (
-		execCmd      = &pb.CommandPreparedStatementUpdate{PreparedStatementHandle: p.handle}
-		desc         *flight.FlightDescriptor
-		pstream      pb.FlightService_DoPutClient
-		wr           *flight.Writer
-		res          *pb.PutResult
-		updateResult pb.DoPutUpdateResult
+		execCmd = &pb.CommandPreparedStatementUpdate{PreparedStatementHandle: p.handle}
+		desc    *flight.FlightDescriptor
+		pstream pb.FlightService_DoPutClient
+		wr      *flight.Writer
 	)
 
 	desc, err = descForCommand(execCmd)
@@ -1236,6 +1227,8 @@ func (p *PreparedStatement) ExecuteUpdate(ctx context.Context, opts ...grpc.Call
 		return
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if pstream, err = p.client.Client.DoPut(ctx, opts...); err != nil {
 		return
 	}
@@ -1267,15 +1260,7 @@ func (p *PreparedStatement) ExecuteUpdate(ctx context.Context, opts ...grpc.Call
 	// Ignore CloseSend's error: if the server already tore the stream down the
 	// send side is gone, and the authoritative status is delivered by Recv.
 	_ = pstream.CloseSend()
-	if res, err = pstream.Recv(); err != nil {
-		return
-	}
-
-	if err = proto.Unmarshal(res.GetAppMetadata(), &updateResult); err != nil {
-		return
-	}
-
-	return updateResult.GetRecordCount(), nil
+	return readUpdateResult(pstream)
 }
 
 func (p *PreparedStatement) hasBindParameters() bool {
@@ -1284,6 +1269,8 @@ func (p *PreparedStatement) hasBindParameters() bool {
 
 func (p *PreparedStatement) bindParameters(ctx context.Context, desc *pb.FlightDescriptor, opts ...grpc.CallOption) (*flight.FlightDescriptor, error) {
 	if p.hasBindParameters() {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
 		pstream, err := p.client.Client.DoPut(ctx, opts...)
 		if err != nil {
 			return nil, err
@@ -1358,6 +1345,9 @@ func (p *PreparedStatement) captureDoPutPreparedStatementHandle(pstream pb.Fligh
 		return nil
 	}
 	if err = proto.Unmarshal(result.GetAppMetadata(), &preparedStatementResult); err != nil {
+		return err
+	}
+	if err = waitForEnd(pstream); err != nil {
 		return err
 	}
 	handle := preparedStatementResult.GetPreparedStatementHandle()

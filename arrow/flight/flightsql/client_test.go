@@ -530,7 +530,8 @@ func (s *FlightSqlClientSuite) TestPreparedStatementExecuteUpdateWithIsUpdateTru
 		return fd.FlightDescriptor == nil
 	})).Return(nil).Once()
 	mockedPut.On("CloseSend").Return(nil)
-	mockedPut.On("Recv").Return(&pb.PutResult{AppMetadata: resdata}, nil)
+	mockedPut.On("Recv").Return(&pb.PutResult{AppMetadata: resdata}, nil).Once()
+	mockedPut.On("Recv").Return(&pb.PutResult{}, io.EOF).Once()
 	s.mockClient.On("DoPut", s.callOpts).Return(mockedPut, nil)
 
 	prepared, err := s.sqlClient.Prepare(context.TODO(), query, s.callOpts...)
@@ -604,7 +605,8 @@ func (s *FlightSqlClientSuite) TestPreparedStatementExecuteParamBinding() {
 		return fd.FlightDescriptor == nil
 	})).Return(nil).Once()
 	mockedPut.On("CloseSend").Return(nil)
-	mockedPut.On("Recv").Return(putResult, nil)
+	mockedPut.On("Recv").Return(putResult, nil).Once()
+	mockedPut.On("Recv").Return(&pb.PutResult{}, io.EOF).Once()
 
 	infoCmd := &pb.CommandPreparedStatementQuery{PreparedStatementHandle: []byte(updatedHandle)}
 	desc := getDesc(infoCmd)
@@ -686,7 +688,8 @@ func (s *FlightSqlClientSuite) TestPreparedStatementExecuteReaderBinding() {
 		return fd.FlightDescriptor == nil
 	})).Return(nil).Times(3)
 	mockedPut.On("CloseSend").Return(nil)
-	mockedPut.On("Recv").Return(putResult, nil)
+	mockedPut.On("Recv").Return(putResult, nil).Once()
+	mockedPut.On("Recv").Return(&pb.PutResult{}, io.EOF).Once()
 
 	infoCmd := &pb.CommandPreparedStatementQuery{PreparedStatementHandle: []byte(query)}
 	desc := getDesc(infoCmd)
@@ -913,7 +916,8 @@ func (s *FlightSqlClientSuite) TestExecuteUpdate() {
 		return proto.Equal(desc, fd.FlightDescriptor)
 	})).Return(nil)
 	mockedPut.On("CloseSend").Return(nil)
-	mockedPut.On("Recv").Return(&pb.PutResult{AppMetadata: resdata}, nil)
+	mockedPut.On("Recv").Return(&pb.PutResult{AppMetadata: resdata}, nil).Once()
+	mockedPut.On("Recv").Return(&pb.PutResult{}, io.EOF).Once()
 	s.mockClient.On("DoPut", s.callOpts).Return(mockedPut, nil)
 
 	num, err := s.sqlClient.ExecuteUpdate(context.TODO(), query, s.callOpts...)

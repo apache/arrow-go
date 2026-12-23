@@ -18,9 +18,12 @@ package flightsql_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -35,6 +38,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -1364,4 +1368,167 @@ func TestStatelessServerSessionCookies(t *testing.T) {
 	// Inform the client that the new session's cookie should be deleted
 	require.Len(t, trailer.Get("set-cookie"), 1)
 	require.Equal(t, "arrow_flight_session=; Max-Age=0", trailer.Get("set-cookie")[0])
+}
+
+// updateServer accepts every update and prepared statement.
+type updateServer struct {
+	flightsql.BaseServer
+}
+
+func (*updateServer) BeginTransaction(context.Context, flightsql.ActionBeginTransactionRequest) ([]byte, error) {
+	return []byte("txn"), nil
+}
+
+func (*updateServer) CreatePreparedStatement(context.Context, flightsql.ActionCreatePreparedStatementRequest) (flightsql.ActionCreatePreparedStatementResult, error) {
+	return flightsql.ActionCreatePreparedStatementResult{Handle: []byte("handle")}, nil
+}
+
+func (*updateServer) DoPutCommandStatementUpdate(context.Context, flightsql.StatementUpdate) (int64, error) {
+	return 5, nil
+}
+
+func (*updateServer) DoPutCommandSubstraitPlan(context.Context, flightsql.StatementSubstraitPlan) (int64, error) {
+	return 5, nil
+}
+
+func (*updateServer) DoPutPreparedStatementUpdate(context.Context, flightsql.PreparedStatementUpdate, flight.MessageReader) (int64, error) {
+	return 5, nil
+}
+
+func (*updateServer) DoPutPreparedStatementQuery(context.Context, flightsql.PreparedStatementQuery, flight.MessageReader, flight.MetadataWriter) ([]byte, error) {
+	return []byte("bound"), nil
+}
+
+func (*updateServer) GetFlightInfoPreparedStatement(_ context.Context, _ flightsql.PreparedStatementQuery, desc *flight.FlightDescriptor) (*flight.FlightInfo, error) {
+	return &flight.FlightInfo{FlightDescriptor: desc}, nil
+}
+
+// doPutStats counts the DoPut calls a client starts and finishes. A call that is
+// never finished keeps its goroutine and buffers.
+type doPutStats struct {
+	started, finished, failed atomic.Int32
+}
+
+type doPutKey struct{}
+
+func (s *doPutStats) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
+	return context.WithValue(ctx, doPutKey{}, strings.HasSuffix(info.FullMethodName, "/DoPut"))
+}
+
+func (s *doPutStats) HandleRPC(ctx context.Context, rpc stats.RPCStats) {
+	if !ctx.Value(doPutKey{}).(bool) {
+		return
+	}
+	switch rpc := rpc.(type) {
+	case *stats.Begin:
+		s.started.Add(1)
+	case *stats.End:
+		s.finished.Add(1)
+		if rpc.Error != nil {
+			s.failed.Add(1)
+		}
+	}
+}
+
+func (*doPutStats) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }
+func (*doPutStats) HandleConn(context.Context, stats.ConnStats)                       {}
+
+func TestClientFinishesDoPut(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{{Name: "n", Type: arrow.PrimitiveTypes.Int32}}, nil)
+
+	var failAfterResult atomic.Bool
+	srv := flight.NewServerWithMiddleware(nil, grpc.ChainStreamInterceptor(
+		func(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+			err := handler(srv, stream)
+			if err == nil && failAfterResult.Load() && strings.HasSuffix(info.FullMethod, "/DoPut") {
+				if err := stream.SendMsg(&pb.PutResult{}); err != nil {
+					return err
+				}
+				return status.Error(codes.Aborted, "commit failed")
+			}
+			return err
+		}))
+	srv.RegisterFlightService(flightsql.NewFlightServer(&updateServer{}))
+	require.NoError(t, srv.Init("localhost:0"))
+	go func() { _ = srv.Serve() }()
+	defer srv.Shutdown()
+
+	var calls doPutStats
+	cl, err := flightsql.NewClient(srv.Addr().String(), nil, nil, append(dialOpts, grpc.WithStatsHandler(&calls))...)
+	require.NoError(t, err)
+	defer cl.Close()
+
+	ctx := context.Background()
+	txn, err := cl.BeginTransaction(ctx)
+	require.NoError(t, err)
+
+	params, _, err := array.RecordFromJSON(memory.DefaultAllocator, schema, strings.NewReader(`[{"n": 1}]`))
+	require.NoError(t, err)
+	defer params.Release()
+	prep, err := cl.Prepare(ctx, "query")
+	require.NoError(t, err)
+	prep.SetParameters(params)
+	defer prep.SetParameters(nil)
+
+	plan := flightsql.SubstraitPlan{Plan: []byte("plan")}
+	for _, tt := range []struct {
+		name string
+		run  func() (int64, error)
+	}{
+		{"ExecuteUpdate", func() (int64, error) { return cl.ExecuteUpdate(ctx, "query") }},
+		{"ExecuteSubstraitUpdate", func() (int64, error) { return cl.ExecuteSubstraitUpdate(ctx, plan) }},
+		{"Txn.ExecuteUpdate", func() (int64, error) { return txn.ExecuteUpdate(ctx, "query") }},
+		{"Txn.ExecuteSubstraitUpdate", func() (int64, error) { return txn.ExecuteSubstraitUpdate(ctx, plan) }},
+		{"PreparedStatement.ExecuteUpdate", func() (int64, error) { return prep.ExecuteUpdate(ctx) }},
+		{"PreparedStatement.Execute", func() (int64, error) {
+			_, err := prep.Execute(ctx)
+			return 5, err
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			started, finished := calls.started.Load(), calls.finished.Load()
+			n, err := tt.run()
+			require.NoError(t, err)
+			require.EqualValues(t, 5, n)
+			require.Equal(t, started+1, calls.started.Load())
+			require.Equal(t, finished+1, calls.finished.Load(), "the call was never finished")
+			require.Zero(t, calls.failed.Load())
+		})
+	}
+
+	t.Run("ExecuteIngest with a failing reader", func(t *testing.T) {
+		finished := calls.finished.Load()
+		readErr := errors.New("read failed")
+		rdr := array.ReaderFromIter(schema, func(yield func(arrow.RecordBatch, error) bool) { yield(nil, readErr) })
+		defer rdr.Release()
+		_, err := cl.ExecuteIngest(ctx, rdr, &flightsql.ExecuteIngestOpts{
+			TableDefinitionOptions: &flightsql.TableDefinitionOptions{},
+			Table:                  "table",
+		})
+		require.ErrorIs(t, err, readErr)
+		// a cancelled call finishes in the background
+		require.Eventually(t, func() bool { return calls.finished.Load() == finished+1 }, 5*time.Second, time.Millisecond)
+	})
+
+	t.Run("error after the result", func(t *testing.T) {
+		failAfterResult.Store(true)
+		for _, tt := range []struct {
+			name string
+			run  func() (int64, error)
+		}{
+			{"ExecuteUpdate", func() (int64, error) { return cl.ExecuteUpdate(ctx, "query") }},
+			{"ExecuteSubstraitUpdate", func() (int64, error) { return cl.ExecuteSubstraitUpdate(ctx, plan) }},
+			{"Txn.ExecuteUpdate", func() (int64, error) { return txn.ExecuteUpdate(ctx, "query") }},
+			{"Txn.ExecuteSubstraitUpdate", func() (int64, error) { return txn.ExecuteSubstraitUpdate(ctx, plan) }},
+			{"PreparedStatement.ExecuteUpdate", func() (int64, error) { return prep.ExecuteUpdate(ctx) }},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				n, err := tt.run()
+				require.Equal(t, codes.Aborted, status.Code(err))
+				require.EqualValues(t, 5, n)
+			})
+		}
+		_, err := prep.Execute(ctx)
+		require.Equal(t, codes.Aborted, status.Code(err))
+	})
 }
