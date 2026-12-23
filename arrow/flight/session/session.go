@@ -112,10 +112,10 @@ func (session *serverSession) GetSessionOption(name string) *flight.SessionOptio
 }
 
 func (session *serverSession) GetSessionOptions() map[string]*flight.SessionOptionValue {
-	options := make(map[string]*flight.SessionOptionValue, len(session.options))
-
 	session.mu.RLock()
 	defer session.mu.RUnlock()
+
+	options := make(map[string]*flight.SessionOptionValue, len(session.options))
 	for k, v := range session.options {
 		options[k] = proto.Clone(v).(*flight.SessionOptionValue)
 	}

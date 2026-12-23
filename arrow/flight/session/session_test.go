@@ -17,6 +17,8 @@
 package session
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow/flight"
@@ -37,4 +39,30 @@ func TestServerSessionClonesOptionValues(t *testing.T) {
 	got := session.GetSessionOption("key")
 	got.GetStringListValue().Values[0] = "modified output"
 	assert.Equal(t, []string{"original"}, session.GetSessionOption("key").GetStringListValue().GetValues())
+}
+
+func TestServerSessionGetSessionOptionsConcurrent(t *testing.T) {
+	session := serverSession{options: make(map[string]*flight.SessionOptionValue)}
+	values, err := flight.NewSessionOptionValues(map[string]any{"v": "x"})
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(2)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				key := fmt.Sprintf("k-%d-%d", id, i%8)
+				session.SetSessionOption(key, values["v"])
+				session.EraseSessionOption(key)
+			}
+		}(g)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				_ = session.GetSessionOptions()
+			}
+		}()
+	}
+	wg.Wait()
 }
