@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"sync"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -207,9 +208,19 @@ type ipcDecoder struct {
 	schema *arrow.Schema
 	// fields dictTypeMap
 	memo           dictutils.Memo
+	memoMu         sync.Mutex // resolving dictionaries updates memo, and RecordBatchAt may run concurrently
 	mem            memory.Allocator
 	swapEndianness bool
 	zstd           zstdDecoders
+}
+
+func (d *ipcDecoder) resolveDictionaries(data arrow.ArrayData, pos dictutils.FieldPos) error {
+	if d.memo.Mapper.NumFields() == 0 {
+		return nil
+	}
+	d.memoMu.Lock()
+	defer d.memoMu.Unlock()
+	return dictutils.ResolveFieldDict(&d.memo, data, pos, d.mem)
 }
 
 // FileReader is an Arrow file reader.
@@ -640,7 +651,7 @@ func (d *ipcDecoder) newRecordBatch(meta, body *memory.Buffer) arrow.RecordBatch
 		data := ctx.loadArray(d.schema.Field(i).Type)
 		defer data.Release()
 
-		if err := dictutils.ResolveFieldDict(&d.memo, data, pos.Child(int32(i)), d.mem); err != nil {
+		if err := d.resolveDictionaries(data, pos.Child(int32(i))); err != nil {
 			panic(err)
 		}
 
