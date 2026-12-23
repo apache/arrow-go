@@ -766,15 +766,18 @@ func populateLeaf(colIndex int, field *arrow.Field, currentLevels file.LevelInfo
 }
 
 func listToSchemaField(n *schema.GroupNode, currentLevels file.LevelInfo, ctx *schemaTree, parent, out *SchemaField) error {
-	if n.NumFields() != 1 {
-		return errors.New("LIST groups must have only 1 child")
-	}
-
 	if n.RepetitionType() == parquet.Repetitions.Repeated {
 		return errors.New("LIST groups must not be repeated")
 	}
 
 	currentLevels.Increment(n)
+	return populateListField(n, currentLevels, ctx, parent, out)
+}
+
+func populateListField(n *schema.GroupNode, currentLevels file.LevelInfo, ctx *schemaTree, parent, out *SchemaField) error {
+	if n.NumFields() != 1 {
+		return errors.New("LIST groups must have only 1 child")
+	}
 
 	out.Children = makeSchemaFields(n.NumFields())
 	ctx.LinkParent(out, parent)
@@ -787,7 +790,11 @@ func listToSchemaField(n *schema.GroupNode, currentLevels file.LevelInfo, ctx *s
 
 	repeatedAncestorDef := currentLevels.IncrementRepeated()
 	if listNode.Type() == schema.Group {
-		// Resolve 3-level encoding
+		// In a nested two-level encoding, a repeated single-child group
+		// annotated as LIST represents the inner list. This annotation
+		// takes precedence over the array and <name>_tuple naming rules.
+		//
+		// Otherwise, resolve 3-level encoding
 		//
 		// required/optional group name=whatever {
 		//   repeated group name=list {
@@ -813,7 +820,12 @@ func listToSchemaField(n *schema.GroupNode, currentLevels file.LevelInfo, ctx *s
 		//   If the name is array or ends in _tuple, this should be a list of struct
 		//   even for single child elements.
 		listGroup := listNode.(*schema.GroupNode)
-		if listGroup.NumFields() == 1 && (listGroup.Name() != "array" && listGroup.Name() != n.Name()+"_tuple") {
+		if listGroup.NumFields() == 1 && listGroup.LogicalType().Equals(schema.NewListLogicalType()) {
+			// IncrementRepeated above already counted this group.
+			if err := populateListField(listGroup, currentLevels, ctx, out, &out.Children[0]); err != nil {
+				return err
+			}
+		} else if listGroup.NumFields() == 1 && (listGroup.Name() != "array" && listGroup.Name() != n.Name()+"_tuple") {
 			// list of primitive type
 			if err := nodeToSchemaField(listGroup.Field(0), currentLevels, ctx, out, &out.Children[0]); err != nil {
 				return err
