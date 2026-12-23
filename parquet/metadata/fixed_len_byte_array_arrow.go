@@ -19,7 +19,6 @@ package metadata
 import (
 	"encoding/binary"
 	"fmt"
-	"math/big"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -71,9 +70,9 @@ func (s *FixedLenByteArrayStatistics) setMinMaxFromArrowFixedWidthSpaced(values 
 }
 
 type arrowDecimal[T any] interface {
-	decimal.Decimal128 | decimal.Decimal256
-	Less(T) bool
-	BigInt() *big.Int
+	decimal.DecimalTypes
+	Cmp(T) int
+	ToString(int32) string
 }
 
 type decimalStatsOps[T arrowDecimal[T]] struct {
@@ -86,6 +85,28 @@ type decimalStatsOps[T arrowDecimal[T]] struct {
 }
 
 var (
+	decimal32Ops = decimalStatsOps[decimal.Decimal32]{
+		maxBytes:     arrow.Decimal32SizeBytes,
+		typeName:     "decimal32",
+		scanSigned:   scanSmallDecimalSigned[decimal.Decimal32],
+		scanUnsigned: minMaxSmallDecimalUnsignedRun[decimal.Decimal32],
+		unsignedLess: smallDecimalUnsignedLess[decimal.Decimal32],
+		putBE: func(v decimal.Decimal32) (buf [arrow.Decimal256SizeBytes]byte) {
+			binary.BigEndian.PutUint32(buf[:], uint32(v))
+			return buf
+		},
+	}
+	decimal64Ops = decimalStatsOps[decimal.Decimal64]{
+		maxBytes:     arrow.Decimal64SizeBytes,
+		typeName:     "decimal64",
+		scanSigned:   scanSmallDecimalSigned[decimal.Decimal64],
+		scanUnsigned: minMaxSmallDecimalUnsignedRun[decimal.Decimal64],
+		unsignedLess: smallDecimalUnsignedLess[decimal.Decimal64],
+		putBE: func(v decimal.Decimal64) (buf [arrow.Decimal256SizeBytes]byte) {
+			binary.BigEndian.PutUint64(buf[:], uint64(v))
+			return buf
+		},
+	}
 	decimal128Ops = decimalStatsOps[decimal.Decimal128]{
 		maxBytes:     arrow.Decimal128SizeBytes,
 		typeName:     "decimal128",
@@ -126,26 +147,32 @@ func (s *FixedLenByteArrayStatistics) updateFromArrow(values arrow.Array, update
 		} else {
 			s.setMinMaxFromArrowFixedWidth(data, width)
 		}
-		applyCounts()
-		return nil
+	case arrow.DECIMAL32:
+		arr := values.(*array.Decimal32)
+		if err := setMinMaxFromArrowDecimal(s, arr, arr.Values(), decimal32Ops); err != nil {
+			return err
+		}
+	case arrow.DECIMAL64:
+		arr := values.(*array.Decimal64)
+		if err := setMinMaxFromArrowDecimal(s, arr, arr.Values(), decimal64Ops); err != nil {
+			return err
+		}
 	case arrow.DECIMAL128:
 		arr := values.(*array.Decimal128)
 		if err := setMinMaxFromArrowDecimal(s, arr, arr.Values(), decimal128Ops); err != nil {
 			return err
 		}
-		applyCounts()
-		return nil
 	case arrow.DECIMAL256:
 		arr := values.(*array.Decimal256)
 		if err := setMinMaxFromArrowDecimal(s, arr, arr.Values(), decimal256Ops); err != nil {
 			return err
 		}
-		applyCounts()
-		return nil
 	default:
-		return fmt.Errorf("%w: only fixed size binary, decimal128, and decimal256 arrays are supported to update stats from arrow",
+		return fmt.Errorf("%w: only fixed size binary and decimal arrays are supported to update stats from arrow",
 			arrow.ErrInvalid)
 	}
+	applyCounts()
+	return nil
 }
 
 func decimalFitsBigEndian(buf []byte, offset int) bool {
@@ -184,9 +211,52 @@ func encodeDecimalFit[T arrowDecimal[T]](v T, typeLen int, ops decimalStatsOps[T
 	raw := buf[:ops.maxBytes]
 	offset := ops.maxBytes - typeLen
 	if !decimalFitsBigEndian(raw, offset) {
-		return nil, fmt.Errorf("%w: %s value %s does not fit in %d bytes", arrow.ErrInvalid, ops.typeName, v.BigInt(), typeLen)
+		return nil, fmt.Errorf("%w: %s value %s does not fit in %d bytes", arrow.ErrInvalid, ops.typeName, v.ToString(0), typeLen)
 	}
 	return raw[offset:], nil
+}
+
+type smallDecimal interface {
+	decimal.Decimal32 | decimal.Decimal64
+}
+
+func scanSmallDecimalSigned[T smallDecimal](vals []T, reader bitutils.SetBitRunReader) (minVal, maxVal T, ok bool) {
+	scan := func(run []T) {
+		if !ok {
+			minVal, maxVal, ok = run[0], run[0], true
+		}
+		for _, v := range run {
+			minVal = min(minVal, v)
+			maxVal = max(maxVal, v)
+		}
+	}
+	if reader == nil {
+		scan(vals)
+	} else {
+		for run := reader.NextRun(); run.Length != 0; run = reader.NextRun() {
+			scan(vals[run.Pos : run.Pos+run.Length])
+		}
+	}
+	return
+}
+
+func smallDecimalUnsignedLess[T smallDecimal](a, b T) bool {
+	// Sign extension preserves the unsigned ordering of the narrower values.
+	return uint64(a) < uint64(b)
+}
+
+func minMaxSmallDecimalUnsignedRun[T smallDecimal](vals []T) (minVal, maxVal, sMin, sMax T) {
+	minVal, maxVal, sMin, sMax = vals[0], vals[0], vals[0], vals[0]
+	for _, v := range vals[1:] {
+		if smallDecimalUnsignedLess(v, minVal) {
+			minVal = v
+		} else if smallDecimalUnsignedLess(maxVal, v) {
+			maxVal = v
+		}
+		sMin = min(sMin, v)
+		sMax = max(sMax, v)
+	}
+	return
 }
 
 func decimal128UnsignedLess(a, b decimal.Decimal128) bool {
@@ -365,10 +435,10 @@ func setMinMaxFromArrowDecimal[T arrowDecimal[T]](s *FixedLenByteArrayStatistics
 				if ops.unsignedLess(maxVal, rMax) {
 					maxVal = rMax
 				}
-				if rsMin.Less(sMin) {
+				if rsMin.Cmp(sMin) < 0 {
 					sMin = rsMin
 				}
-				if sMax.Less(rsMax) {
+				if sMax.Cmp(rsMax) < 0 {
 					sMax = rsMax
 				}
 			}
