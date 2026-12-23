@@ -23,6 +23,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/csv"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -194,4 +195,38 @@ func TestOpaqueTypeBatchRoundTrip(t *testing.T) {
 
 	assert.Truef(t, array.RecordEqual(batch, written), "expected: %s, got: %s",
 		batch, written)
+}
+
+func TestOpaqueArrayValueStr(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	typ := extensions.NewOpaqueType(arrow.BinaryTypes.String, "geometry", "adbc.postgresql")
+	storage, _, err := array.FromJSON(mem, arrow.BinaryTypes.String,
+		strings.NewReader(`["first", "foobar", null]`))
+	require.NoError(t, err)
+	defer storage.Release()
+
+	arr := array.NewExtensionArrayWithStorage(typ, storage)
+	defer arr.Release()
+
+	assert.Equal(t, "first", arr.ValueStr(0))
+	assert.Equal(t, "foobar", arr.ValueStr(1))
+	assert.Equal(t, array.NullValueStr, arr.ValueStr(2))
+
+	sliced := array.NewSlice(arr, 1, 3)
+	defer sliced.Release()
+	assert.Equal(t, "foobar", sliced.ValueStr(0))
+	assert.Equal(t, array.NullValueStr, sliced.ValueStr(1))
+
+	schema := arrow.NewSchema([]arrow.Field{{Name: "g", Type: typ, Nullable: true}}, nil)
+	batch := array.NewRecordBatch(schema, []arrow.Array{sliced}, -1)
+	defer batch.Release()
+
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf, schema)
+	require.NoError(t, w.Write(batch))
+	require.NoError(t, w.Flush())
+	require.NoError(t, w.Error())
+	assert.Equal(t, "foobar\nNULL\n", buf.String())
 }

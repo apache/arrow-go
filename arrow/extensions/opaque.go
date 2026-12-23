@@ -100,6 +100,10 @@ type OpaqueArray struct {
 	array.ExtensionArrayBase
 }
 
+func (a *OpaqueArray) ValueStr(i int) string {
+	return a.Storage().ValueStr(i)
+}
+
 var (
 	_ arrow.ExtensionType  = (*OpaqueType)(nil)
 	_ array.ExtensionArray = (*OpaqueArray)(nil)
