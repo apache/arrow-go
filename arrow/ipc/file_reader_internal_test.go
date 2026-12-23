@@ -73,7 +73,8 @@ func TestLoadRecordBatchReturnsMalformedMetadataErrors(t *testing.T) {
 }
 
 func TestFileReaderConcurrentDictionaryDeltas(t *testing.T) {
-	mem := memory.NewGoAllocator()
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
 	dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
 	schema := arrow.NewSchema([]arrow.Field{{Name: "d", Type: dictType}}, nil)
 
