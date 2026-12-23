@@ -369,3 +369,65 @@ func TestReadDictionaryHonorsMessageMetadataVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestExtensionOverDictionary(t *testing.T) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(t, 0)
+
+	dictType := &arrow.DictionaryType{
+		IndexType: arrow.PrimitiveTypes.Int8,
+		ValueType: arrow.BinaryTypes.String,
+		Ordered:   true,
+	}
+	extType := extensions.NewOpaqueType(dictType, "label", "test")
+
+	dictBuilder := array.NewDictionaryBuilder(pool, dictType).(*array.BinaryDictionaryBuilder)
+	defer dictBuilder.Release()
+	require.NoError(t, dictBuilder.AppendString("a"))
+	dictBuilder.AppendNull()
+	require.NoError(t, dictBuilder.AppendString("b"))
+	require.NoError(t, dictBuilder.AppendString("a"))
+	storage := dictBuilder.NewArray()
+	defer storage.Release()
+
+	extArr := array.NewExtensionArrayWithStorage(extType, storage)
+	defer extArr.Release()
+
+	schema := arrow.NewSchema([]arrow.Field{{Name: "f0", Type: extType, Nullable: true}}, nil)
+	batch := array.NewRecordBatch(schema, []arrow.Array{extArr}, int64(extArr.Len()))
+	defer batch.Release()
+
+	t.Run("stream", func(t *testing.T) {
+		var buf bytes.Buffer
+		wr := NewWriter(&buf, WithAllocator(pool), WithSchema(schema))
+		require.NoError(t, wr.Write(batch))
+		require.NoError(t, wr.Close())
+
+		rdr, err := NewReader(&buf, WithAllocator(pool))
+		require.NoError(t, err)
+		defer rdr.Release()
+
+		require.True(t, rdr.Next())
+		rec := rdr.RecordBatch()
+		require.True(t, array.RecordEqual(batch, rec), "expected: %s\ngot: %s", batch, rec)
+		assert.True(t, rec.Schema().Field(0).Type.(*extensions.OpaqueType).StorageType().(*arrow.DictionaryType).Ordered)
+	})
+
+	t.Run("file", func(t *testing.T) {
+		var buf bytes.Buffer
+		wr, err := NewFileWriter(&buf, WithAllocator(pool), WithSchema(schema))
+		require.NoError(t, err)
+		require.NoError(t, wr.Write(batch))
+		require.NoError(t, wr.Close())
+
+		rdr, err := NewFileReader(bytes.NewReader(buf.Bytes()), WithAllocator(pool))
+		require.NoError(t, err)
+		defer rdr.Close()
+
+		rec, err := rdr.RecordBatchAt(0)
+		require.NoError(t, err)
+		defer rec.Release()
+		require.True(t, array.RecordEqual(batch, rec), "expected: %s\ngot: %s", batch, rec)
+		assert.True(t, rec.Schema().Field(0).Type.(*extensions.OpaqueType).StorageType().(*arrow.DictionaryType).Ordered)
+	})
+}
