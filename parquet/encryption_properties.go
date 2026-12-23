@@ -400,7 +400,11 @@ func WithColumnKeys(decrypt ColumnPathToDecryptionPropsMap) FileDecryptionOption
 	}
 }
 
-// WithKeyRetriever sets a key retriever callback. It's also possible to set explicit footer or column keys.
+// WithKeyRetriever sets a callback to look up keys by their metadata.
+// Explicit keys supplied with [WithFooterKey] or [WithColumnKeys] take
+// precedence. For a column encrypted with its own key, the reader skips
+// the callback if the key metadata is absent or empty. Supply that column's
+// key by path with [WithColumnKeys].
 func WithKeyRetriever(retriever DecryptionKeyRetriever) FileDecryptionOption {
 	return func(cfg *fileDecryptConfig) {
 		if retriever != nil {
