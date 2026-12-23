@@ -794,6 +794,7 @@ type FilterKernelWithString struct {
 
 func (f *FilterKernelWithString) TestFilterString() {
 	f.Run(f.dt.String(), func() {
+		f.assertFilterJSON(f.dt, `[]`, `[]`, `[]`)
 		f.assertFilterJSON(f.dt, `["YQ==", "Yg==", "Yw=="]`, `[false, true, false]`, `["Yg=="]`)
 		f.assertFilterJSON(f.dt, `[null, "Yg==", "Yw=="]`, `[false, true, false]`, `["Yg=="]`)
 		f.assertFilterJSON(f.dt, `["YQ==", "Yg==", "Yw=="]`, `[null, true, false]`, `[null, "Yg=="]`)
@@ -807,6 +808,7 @@ type FilterKernelWithList struct {
 func (f *FilterKernelWithList) TestListInt32() {
 	dt := arrow.ListOf(arrow.PrimitiveTypes.Int32)
 	listJSON := `[[], [1, 2], null, [3]]`
+	f.assertFilterJSON(dt, `[]`, `[]`, `[]`)
 	f.assertFilterJSON(dt, listJSON, `[false, false, false, false]`, `[]`)
 	f.assertFilterJSON(dt, listJSON, `[false, true, true, null]`, `[[1, 2], null, null]`)
 	f.assertFilterJSON(dt, listJSON, `[false, false, true, null]`, `[null, null]`)
@@ -845,6 +847,7 @@ func (f *FilterKernelWithList) TestListListInt32() {
 func (f *FilterKernelWithList) TestLargeListInt32() {
 	dt := arrow.LargeListOf(arrow.PrimitiveTypes.Int32)
 	listJSON := `[[], [1, 2], null, [3]]`
+	f.assertFilterJSON(dt, `[]`, `[]`, `[]`)
 	f.assertFilterJSON(dt, listJSON, `[false, false, false, false]`, `[]`)
 	f.assertFilterJSON(dt, listJSON, `[false, true, true, null]`, `[[1, 2], null, null]`)
 }
@@ -3508,4 +3511,41 @@ func BenchmarkTakeListPartitionPattern(b *testing.B) {
 	}
 
 	b.ReportMetric(float64(numRows*b.N)/b.Elapsed().Seconds(), "rows/sec")
+}
+
+func TestTakeEmptyOffsetsBuffer(t *testing.T) {
+	// zero-length arrays may have no offsets buffer (e.g. read from IPC)
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	for _, dt := range []arrow.DataType{
+		arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString,
+		arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary,
+		arrow.ListOf(arrow.PrimitiveTypes.Int32), arrow.LargeListOf(arrow.PrimitiveTypes.Int32),
+	} {
+		t.Run(dt.String(), func(t *testing.T) {
+			var data arrow.ArrayData
+			if lt, ok := dt.(arrow.ListLikeType); ok {
+				child := array.NewData(lt.Elem(), 0, make([]*memory.Buffer, 2), nil, 0, 0)
+				defer child.Release()
+				data = array.NewData(dt, 0, make([]*memory.Buffer, 2), []arrow.ArrayData{child}, 0, 0)
+			} else {
+				data = array.NewData(dt, 0, make([]*memory.Buffer, 3), nil, 0, 0)
+			}
+			defer data.Release()
+			values := array.MakeFromData(data)
+			defer values.Release()
+			require.NoError(t, array.ValidateFull(values))
+
+			indices := array.NewInt32Builder(mem).NewArray()
+			defer indices.Release()
+
+			ctx := compute.WithAllocator(context.Background(), mem)
+			out, err := compute.TakeArray(ctx, values, indices)
+			require.NoError(t, err)
+			defer out.Release()
+			assert.Zero(t, out.Len())
+			assert.Truef(t, arrow.TypeEqual(dt, out.DataType()), "got type %s", out.DataType())
+		})
+	}
 }

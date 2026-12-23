@@ -92,6 +92,9 @@ func (a *String) ValueLen(i int) int {
 }
 
 func (a *String) ValueOffsets() []int32 {
+	if len(a.offsets) == 0 {
+		return []int32{0}
+	}
 	beg := a.data.offset
 	end := beg + a.data.length + 1
 	return a.offsets[beg:end]
@@ -100,7 +103,7 @@ func (a *String) ValueOffsets() []int32 {
 func (a *String) ValueBytes() []byte {
 	beg := a.data.offset
 	end := beg + a.data.length
-	if a.data.buffers[2] != nil {
+	if a.data.buffers[2] != nil && len(a.offsets) > 0 {
 		return a.array.data.buffers[2].Bytes()[a.offsets[beg]:a.offsets[end]]
 	}
 	return nil
@@ -310,6 +313,9 @@ func (a *LargeString) ValueLen(i int) int {
 }
 
 func (a *LargeString) ValueOffsets() []int64 {
+	if len(a.offsets) == 0 {
+		return []int64{0}
+	}
 	beg := a.data.offset
 	end := beg + a.data.length + 1
 	return a.offsets[beg:end]
@@ -318,7 +324,7 @@ func (a *LargeString) ValueOffsets() []int64 {
 func (a *LargeString) ValueBytes() []byte {
 	beg := a.data.offset
 	end := beg + a.data.length
-	if a.data.buffers[2] != nil {
+	if a.data.buffers[2] != nil && len(a.offsets) > 0 {
 		return a.array.data.buffers[2].Bytes()[a.offsets[beg]:a.offsets[end]]
 	}
 	return nil

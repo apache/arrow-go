@@ -815,3 +815,27 @@ func TestViewBuilderReleasesOwnedBlocks(t *testing.T) {
 		})
 	})
 }
+
+func TestValueOffsetsBytesEmptyOffsetsBuffer(t *testing.T) {
+	// a zero-length array may have no offsets buffer (e.g. read from IPC)
+	for _, dt := range []arrow.DataType{
+		arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString,
+		arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary,
+	} {
+		t.Run(dt.String(), func(t *testing.T) {
+			data := NewData(dt, 0, make([]*memory.Buffer, 3), nil, 0, 0)
+			defer data.Release()
+			arr := MakeFromData(data)
+			defer arr.Release()
+			assert.NoError(t, ValidateFull(arr))
+
+			switch a := arr.(type) {
+			case interface{ ValueOffsets() []int32 }:
+				assert.Equal(t, []int32{0}, a.ValueOffsets())
+			case interface{ ValueOffsets() []int64 }:
+				assert.Equal(t, []int64{0}, a.ValueOffsets())
+			}
+			assert.Empty(t, arr.(interface{ ValueBytes() []byte }).ValueBytes())
+		})
+	}
+}
