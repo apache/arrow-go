@@ -203,7 +203,7 @@ func (b *NullBuilder) UnmarshalOne(dec *json.Decoder) error {
 	default:
 		return &json.UnmarshalTypeError{
 			Value:  fmt.Sprint(t),
-			Type:   reflect.TypeOf(nil),
+			Type:   reflect.TypeFor[arrow.NullType](),
 			Offset: dec.InputOffset(),
 		}
 	}
