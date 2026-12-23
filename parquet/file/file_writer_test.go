@@ -1774,6 +1774,80 @@ func TestFlushWithFooterKeepsPageIndexBuilderAppendable(t *testing.T) {
 	}
 }
 
+func TestFlushWithFooterDoesNotRewriteBloomFilters(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		adaptive bool
+	}{
+		{name: "fixed", adaptive: false},
+		{name: "adaptive", adaptive: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			var sink bytes.Buffer
+			opts := []parquet.WriterProperty{
+				parquet.WithAllocator(mem),
+				parquet.WithDictionaryDefault(false),
+				parquet.WithBloomFilterEnabled(true),
+			}
+			if tc.adaptive {
+				opts = append(opts, parquet.WithAdaptiveBloomFilterEnabled(true))
+			}
+
+			writer, err := file.NewParquetWriterWithError(&sink, newSingleColumnSchema(t),
+				file.WithWriterProps(parquet.NewWriterProperties(opts...)))
+			require.NoError(t, err)
+
+			writeRowGroup := func(value int32) {
+				rgw, err := writer.AppendRowGroupChecked()
+				require.NoError(t, err)
+				cw, err := rgw.NextColumn()
+				require.NoError(t, err)
+				_, err = cw.(*file.Int32ColumnChunkWriter).WriteBatch([]int32{value}, []int16{1}, nil)
+				require.NoError(t, err)
+				require.NoError(t, rgw.Close())
+			}
+
+			writeRowGroup(11)
+			require.NoError(t, writer.FlushWithFooter())
+
+			metaMid, err := writer.FileMetadata()
+			require.NoError(t, err)
+			cc0Mid, err := metaMid.RowGroup(0).ColumnChunk(0)
+			require.NoError(t, err)
+			rg0OffsetAfterFlush := cc0Mid.BloomFilterOffset()
+			require.Greater(t, rg0OffsetAfterFlush, int64(0))
+
+			writeRowGroup(22)
+			require.NoError(t, writer.Close())
+
+			reader, err := file.NewParquetReader(bytes.NewReader(sink.Bytes()))
+			require.NoError(t, err)
+			defer reader.Close()
+			require.Equal(t, 2, reader.NumRowGroups())
+
+			cc0Final, err := reader.MetaData().RowGroup(0).ColumnChunk(0)
+			require.NoError(t, err)
+			assert.Equal(t, rg0OffsetAfterFlush, cc0Final.BloomFilterOffset(),
+				"row group 0 bloom filter must not be rewritten on subsequent flush")
+
+			bfr := reader.GetBloomFilterReader()
+			for rg, wantVal := range []int32{11, 22} {
+				rgbf, err := bfr.RowGroup(rg)
+				require.NoError(t, err)
+				require.NoError(t, rgbf.VisitColumnBloomFilter(0, func(bf metadata.BloomFilter) error {
+					require.NotNil(t, bf)
+					tbf := metadata.TypedBloomFilter[int32]{BloomFilter: bf}
+					assert.True(t, tbf.Check(wantVal))
+					return nil
+				}))
+			}
+		})
+	}
+}
+
 func TestNewParquetWriterWithError_Success(t *testing.T) {
 	var buf bytes.Buffer
 	writer, err := file.NewParquetWriterWithError(&buf, newSingleColumnSchema(t))
