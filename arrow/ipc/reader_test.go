@@ -20,11 +20,14 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math/bits"
+	"sync"
 	"testing"
 	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/endian"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -204,6 +207,124 @@ func TestMappedReaderDictionary(t *testing.T) {
 	require.NoError(t, err)
 	defer got.Release()
 	require.True(t, array.RecordEqual(record, got))
+}
+
+func TestMappedFileReaderDoesNotMutateForeignEndianInput(t *testing.T) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(t, 0)
+
+	order := endian.BigEndian
+	if endian.NativeEndian == order {
+		order = endian.LittleEndian
+	}
+
+	t.Run("primitive and dictionary", func(t *testing.T) {
+		dictType := &arrow.DictionaryType{
+			IndexType: arrow.PrimitiveTypes.Int32,
+			ValueType: arrow.PrimitiveTypes.Int64,
+		}
+		schema := arrow.NewSchema([]arrow.Field{
+			{Name: "value", Type: arrow.PrimitiveTypes.Int32},
+			{Name: "dict", Type: dictType},
+		}, nil).WithEndianness(order)
+
+		const (
+			wantVal  = int32(1)
+			wantDict = uint64(0x0102030405060708)
+		)
+
+		ib := array.NewInt32Builder(pool)
+		defer ib.Release()
+		ib.Append(int32(bits.ReverseBytes32(uint32(wantVal))))
+		valArr := ib.NewArray()
+		defer valArr.Release()
+
+		idxB := array.NewInt32Builder(pool)
+		defer idxB.Release()
+		idxB.Append(int32(bits.ReverseBytes32(0)))
+		idxArr := idxB.NewArray()
+		defer idxArr.Release()
+
+		dictValB := array.NewInt64Builder(pool)
+		defer dictValB.Release()
+		dictValB.Append(int64(bits.ReverseBytes64(wantDict)))
+		dictValArr := dictValB.NewArray()
+		defer dictValArr.Release()
+
+		dictArr := array.NewDictionaryArray(dictType, idxArr, dictValArr)
+		defer dictArr.Release()
+
+		rec := array.NewRecordBatch(schema, []arrow.Array{valArr, dictArr}, 1)
+		defer rec.Release()
+
+		var buf bytes.Buffer
+		w, err := NewFileWriter(&buf, WithAllocator(pool), WithSchema(schema))
+		require.NoError(t, err)
+		require.NoError(t, w.Write(rec))
+		require.NoError(t, w.Close())
+
+		raw := bytes.Clone(buf.Bytes())
+		original := bytes.Clone(raw)
+
+		rdr, err := NewMappedFileReader(raw, WithAllocator(pool))
+		require.NoError(t, err)
+		defer rdr.Close()
+		require.Equal(t, original, raw, "opening mapped file must not mutate dictionary bytes")
+
+		for i := range 2 {
+			got, err := rdr.RecordBatchAt(0)
+			require.NoError(t, err)
+			assert.Equal(t, wantVal, got.Column(0).(*array.Int32).Value(0), "read %d", i+1)
+			gotDict := got.Column(1).(*array.Dictionary)
+			assert.Equal(t, 0, gotDict.GetValueIndex(0), "read %d", i+1)
+			assert.Equal(t, int64(wantDict), gotDict.Dictionary().(*array.Int64).Value(0), "read %d", i+1)
+			got.Release()
+			assert.Equal(t, original, raw, "read %d must not mutate mapped bytes", i+1)
+		}
+	})
+
+	t.Run("concurrent RecordBatchAt", func(t *testing.T) {
+		schema := arrow.NewSchema([]arrow.Field{
+			{Name: "value", Type: arrow.PrimitiveTypes.Int32},
+		}, nil).WithEndianness(order)
+
+		const wantVal = int32(0x01020304)
+		b := array.NewRecordBuilder(pool, schema)
+		defer b.Release()
+		b.Field(0).(*array.Int32Builder).Append(int32(bits.ReverseBytes32(uint32(wantVal))))
+		rec := b.NewRecordBatch()
+		defer rec.Release()
+
+		var buf bytes.Buffer
+		w, err := NewFileWriter(&buf, WithAllocator(pool), WithSchema(schema))
+		require.NoError(t, err)
+		require.NoError(t, w.Write(rec))
+		require.NoError(t, w.Close())
+
+		raw := bytes.Clone(buf.Bytes())
+		original := bytes.Clone(raw)
+
+		rdr, err := NewMappedFileReader(raw, WithAllocator(pool))
+		require.NoError(t, err)
+		defer rdr.Close()
+
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 32 {
+					got, err := rdr.RecordBatchAt(0)
+					if assert.NoError(t, err) {
+						assert.Equal(t, wantVal, got.Column(0).(*array.Int32).Value(0))
+						got.Release()
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		require.Equal(t, original, raw)
+	})
 }
 
 func BenchmarkIPC(b *testing.B) {
