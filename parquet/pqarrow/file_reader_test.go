@@ -373,6 +373,80 @@ func TestGetFieldReadersPrunesNestedFields(t *testing.T) {
 	}
 }
 
+func TestGetFieldReadersPrunesUnselectedMap(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "s", Nullable: true, Type: arrow.StructOf(
+			arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+			arrow.Field{Name: "m", Type: arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32), Nullable: true},
+		)},
+	}, nil)
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	rb := array.NewRecordBuilder(mem, schema)
+	defer rb.Release()
+	sb := rb.Field(0).(*array.StructBuilder)
+	sb.Append(true)
+	sb.FieldBuilder(0).(*array.Int32Builder).Append(1)
+	mb := sb.FieldBuilder(1).(*array.MapBuilder)
+	mb.Append(true)
+	mb.KeyBuilder().(*array.StringBuilder).Append("k")
+	mb.ItemBuilder().(*array.Int32Builder).Append(2)
+	record := rb.NewRecordBatch()
+	defer record.Release()
+
+	var buf bytes.Buffer
+	writer, err := pqarrow.NewFileWriter(schema, &buf, nil, pqarrow.DefaultWriterProps())
+	require.NoError(t, err)
+	require.NoError(t, writer.Write(record))
+	require.NoError(t, writer.Close())
+
+	a := arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true})
+	m := arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32)
+	for _, parallel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("parallel=%t", parallel), func(t *testing.T) {
+			parquetReader, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()))
+			require.NoError(t, err)
+			defer parquetReader.Close()
+			reader, err := pqarrow.NewFileReader(parquetReader,
+				pqarrow.ArrowReadProperties{Parallel: parallel}, mem)
+			require.NoError(t, err)
+
+			pqSchema := parquetReader.MetaData().Schema
+			aIdx := pqSchema.ColumnIndexByName("s.a")
+			require.GreaterOrEqual(t, aIdx, 0)
+			keyIdx := pqSchema.ColumnIndexByName("s.m.key_value.key")
+			require.GreaterOrEqual(t, keyIdx, 0)
+
+			// Selecting only s.a must not include the unselected map.
+			rr, err := reader.GetRecordReader(context.Background(), []int{aIdx}, nil)
+			require.NoError(t, err)
+			require.True(t, rr.Next())
+			batch := rr.RecordBatch()
+			require.True(t, arrow.TypeEqual(a, batch.Schema().Field(0).Type),
+				"want %s, got %s", a, batch.Schema().Field(0).Type)
+			require.True(t, arrow.TypeEqual(a, batch.Column(0).DataType()),
+				"column want %s, got %s", a, batch.Column(0).DataType())
+			require.NoError(t, array.ValidateRecordFull(batch))
+			require.False(t, rr.Next())
+			require.NoError(t, rr.Err())
+			rr.Release()
+
+			// Selecting one leaf of the map still reads the complete map.
+			rr, err = reader.GetRecordReader(context.Background(), []int{keyIdx}, nil)
+			require.NoError(t, err)
+			require.True(t, rr.Next())
+			batch = rr.RecordBatch()
+			want := arrow.StructOf(arrow.Field{Name: "m", Type: m, Nullable: true})
+			require.True(t, arrow.TypeEqual(want, batch.Column(0).DataType()),
+				"column want %s, got %s", want, batch.Column(0).DataType())
+			require.NoError(t, array.ValidateRecordFull(batch))
+			require.False(t, rr.Next())
+			require.NoError(t, rr.Err())
+			rr.Release()
+		})
+	}
+}
+
 func TestGetFieldReaderReturnsNilReaderOnError(t *testing.T) {
 	schema := arrow.NewSchema([]arrow.Field{
 		{Name: "first", Type: arrow.PrimitiveTypes.Int32},

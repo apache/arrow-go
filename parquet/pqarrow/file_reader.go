@@ -716,27 +716,13 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 	return rr, nil
 }
 
-// hasSelectedReader reports whether field holds a selected leaf. Maps are always
-// built once reached, matching getReader's disabled leaf filtering for them.
+// hasSelectedReader reports whether field holds a selected leaf.
 func hasSelectedReader(field *SchemaField, rctx readerCtx) bool {
 	if !rctx.filterLeaves {
 		return true
 	}
 	if len(field.Children) == 0 {
 		return field.IsLeaf() && rctx.includesLeaf(field.ColIndex)
-	}
-	if field.Field != nil {
-		typ := field.Field.Type
-		for {
-			ext, ok := typ.(arrow.ExtensionType)
-			if !ok {
-				break
-			}
-			typ = ext.StorageType()
-		}
-		if _, ok := typ.(*arrow.MapType); ok {
-			return true
-		}
 	}
 	for i := range field.Children {
 		if hasSelectedReader(&field.Children[i], rctx) {
@@ -863,6 +849,9 @@ func (fr *FileReader) getReader(ctx context.Context, field *SchemaField, arrowFi
 		// Disable leaf filtering when reading a map's key-value struct.
 		childCtx := ctx
 		if _, isMap := arrowField.Type.(*arrow.MapType); isMap {
+			if rctx.filterLeaves && !hasSelectedReader(&child, rctx) {
+				return nil, nil
+			}
 			mapRctx := rctx
 			mapRctx.filterLeaves = false // Don't filter leaves for map key-value struct
 			childCtx = context.WithValue(ctx, rdrCtxKey{}, mapRctx)
