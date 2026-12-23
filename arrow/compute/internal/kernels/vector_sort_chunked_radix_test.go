@@ -149,7 +149,7 @@ func TestSortIndicesChunkedIntegersMatchComparatorPath(t *testing.T) {
 				got := append([]uint64(nil), arrow.GetData[uint64](res.Buffers[1].Buf)[:n]...)
 				res.Release()
 
-				comp, err := createChunkedComparator(chunks, n, logicalRowMap{}, key.FloatTotalOrder)
+				comp, err := createChunkedComparator(dt, chunks, n, logicalRowMap{}, key.FloatTotalOrder)
 				if err != nil {
 					t.Fatal(err)
 				}

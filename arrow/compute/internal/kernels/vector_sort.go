@@ -154,6 +154,9 @@ func extensionStorageFixedSizeBinaryChunks(chunks []arrow.Array) ([]arrow.Array,
 }
 
 func newFixedSizeBinaryComparator(chunks []arrow.Array, numRows int, vn bool, rowMap logicalRowMap) (columnComparator, error) {
+	if len(chunks) == 0 {
+		return newPhysicalSortFixedSizeBinaryColumn(chunks, numRows, vn, rowMap), nil
+	}
 	f0, ok := chunks[0].(*array.FixedSizeBinary)
 	if !ok {
 		return nil, fmt.Errorf("%w: expected *array.FixedSizeBinary chunk", arrow.ErrInvalid)
@@ -175,16 +178,13 @@ func newFixedSizeBinaryComparator(chunks []arrow.Array, numRows int, vn bool, ro
 
 // createChunkedComparator builds a column comparator for these chunks (one Arrow type for all chunks).
 // rowMap may be shared by aligned multi-key columns. floatTotalOrder enables or disables IEEE 754 totalOrder for floats.
-func createChunkedComparator(chunks []arrow.Array, numRows int, rowMap logicalRowMap, floatTotalOrder bool) (columnComparator, error) {
-	if len(chunks) == 0 {
-		return nil, fmt.Errorf("%w: cannot create comparator for empty chunk list", arrow.ErrInvalid)
-	}
+func createChunkedComparator(dt arrow.DataType, chunks []arrow.Array, numRows int, rowMap logicalRowMap, floatTotalOrder bool) (columnComparator, error) {
 	if totalChunkRows(chunks) != numRows {
 		return nil, fmt.Errorf("%w: chunk row count does not match column length", arrow.ErrInvalid)
 	}
 
 	validityNulls := chunksHaveNulls(chunks)
-	typeID := chunks[0].DataType().ID()
+	typeID := dt.ID()
 	switch typeID {
 	case arrow.INT8:
 		return newPhysicalSortInt8Column(chunks, numRows, validityNulls, rowMap), nil
@@ -256,6 +256,14 @@ func createChunkedComparator(chunks []arrow.Array, numRows int, rowMap logicalRo
 	case arrow.FIXED_SIZE_BINARY:
 		return newFixedSizeBinaryComparator(chunks, numRows, validityNulls, rowMap)
 	case arrow.EXTENSION:
+		ext, ok := dt.(arrow.ExtensionType)
+		if !ok {
+			return nil, fmt.Errorf("%w: extension type must implement arrow.ExtensionType", arrow.ErrInvalid)
+		}
+		if ext.StorageType().ID() != arrow.FIXED_SIZE_BINARY {
+			return nil, fmt.Errorf("%w: sorting extension columns is only supported when storage is fixed_size_binary (got %s)",
+				arrow.ErrNotImplemented, ext.StorageType())
+		}
 		storageChunks, err := extensionStorageFixedSizeBinaryChunks(chunks)
 		if err != nil {
 			return nil, err
@@ -461,16 +469,11 @@ func SortIndices(ctx *exec.KernelCtx, columns []*arrow.Chunked, keys []SortKey) 
 
 	comparators := make([]columnComparator, len(columns))
 	for i, col := range columns {
-		comp, err := createChunkedComparator(col.Chunks(), nRows, sharedRowMap, keys[i].FloatTotalOrder)
+		comp, err := createChunkedComparator(col.DataType(), col.Chunks(), nRows, sharedRowMap, keys[i].FloatTotalOrder)
 		if err != nil {
 			return nil, err
 		}
 		comparators[i] = comp
-	}
-
-	multiComp := &multiColumnComparator{
-		columns: comparators,
-		keys:    keys,
 	}
 
 	out := &exec.ExecResult{}
@@ -479,6 +482,16 @@ func SortIndices(ctx *exec.KernelCtx, columns []*arrow.Chunked, keys []SortKey) 
 	out.Nulls = 0
 
 	buf := ctx.Allocate(int(length) * arrow.Uint64SizeBytes)
+	if length == 0 {
+		out.Buffers[1].WrapBuffer(buf)
+		return out, nil
+	}
+
+	multiComp := &multiColumnComparator{
+		columns: comparators,
+		keys:    keys,
+	}
+
 	indices := arrow.GetData[uint64](buf.Buf())[:length]
 
 	for i := range indices {

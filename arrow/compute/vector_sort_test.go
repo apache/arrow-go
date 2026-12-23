@@ -2335,6 +2335,85 @@ func BenchmarkSortRecordBatch(b *testing.B) {
 	}
 }
 
+func TestSortEmptyNoChunks(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	t.Run("chunked array", func(t *testing.T) {
+		for _, dt := range []arrow.DataType{
+			arrow.PrimitiveTypes.Int64,
+			arrow.BinaryTypes.String,
+			extensions.NewUUIDType(),
+		} {
+			t.Run(dt.String(), func(t *testing.T) {
+				ch := arrow.NewChunked(dt, nil)
+				defer ch.Release()
+
+				idx, err := compute.SortIndicesChunked(ctx, ch, compute.DefaultSortKey())
+				require.NoError(t, err)
+				defer idx.Release()
+				assert.Equal(t, 0, idx.Len())
+				assert.Equal(t, arrow.PrimitiveTypes.Uint64, idx.DataType())
+
+				sorted, err := compute.SortChunked(ctx, ch, compute.DefaultSortKey())
+				require.NoError(t, err)
+				defer sorted.Release()
+				assert.Equal(t, 0, sorted.Len())
+				assert.True(t, arrow.TypeEqual(dt, sorted.DataType()))
+			})
+		}
+	})
+
+	t.Run("table", func(t *testing.T) {
+		sc := arrow.NewSchema([]arrow.Field{
+			{Name: "a", Type: arrow.PrimitiveTypes.Int64},
+			{Name: "b", Type: arrow.BinaryTypes.String},
+		}, nil)
+		tbl := array.NewTableFromRecords(sc, nil)
+		defer tbl.Release()
+
+		keys := []compute.SortKey{
+			{ColumnIndex: 0, Order: compute.SortOrderAscending, NullPlacement: compute.SortNullsAtEnd},
+			{ColumnIndex: 1, Order: compute.SortOrderDescending, NullPlacement: compute.SortNullsAtStart},
+		}
+
+		idx, err := compute.SortIndicesTable(ctx, tbl, keys)
+		require.NoError(t, err)
+		defer idx.Release()
+		assert.Equal(t, 0, idx.Len())
+
+		sorted, err := compute.SortTable(ctx, tbl, keys)
+		require.NoError(t, err)
+		defer sorted.Release()
+		assert.Equal(t, int64(0), sorted.NumRows())
+		assert.True(t, sc.Equal(sorted.Schema()))
+
+		outDatum, err := compute.Sort(ctx, compute.NewDatumWithoutOwning(tbl), compute.SortOptions(keys))
+		require.NoError(t, err)
+		defer outDatum.Release()
+		outTbl := outDatum.(*compute.TableDatum).Value
+		assert.Equal(t, int64(0), outTbl.NumRows())
+		assert.True(t, sc.Equal(outTbl.Schema()))
+	})
+
+	t.Run("unsupported type still errors", func(t *testing.T) {
+		st := arrow.StructOf(arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Int32})
+		ch := arrow.NewChunked(st, nil)
+		defer ch.Release()
+
+		_, err := compute.SortIndicesChunked(ctx, ch, compute.DefaultSortKey())
+		require.ErrorIs(t, err, arrow.ErrNotImplemented)
+
+		ext := extensions.NewOpaqueType(arrow.PrimitiveTypes.Int32, "opaque", "test")
+		chExt := arrow.NewChunked(ext, nil)
+		defer chExt.Release()
+
+		_, err = compute.SortIndicesChunked(ctx, chExt, compute.DefaultSortKey())
+		require.ErrorIs(t, err, arrow.ErrNotImplemented)
+	})
+}
+
 func BenchmarkSortTable(b *testing.B) {
 	const numRows = 100_000
 	keys := []kernels.SortKey{{ColumnIndex: 0, Order: kernels.Ascending, NullPlacement: kernels.NullsAtEnd}}
