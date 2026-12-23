@@ -50,9 +50,12 @@ func (g *GeoStatistics) Valid() bool { return g.b.Valid() }
 // IsEmpty reports whether no non-null geometry was seen.
 func (g *GeoStatistics) IsEmpty() bool { return g.b.Empty() }
 
-// HasBoundingBox reports whether any coordinate was seen. It is false for,
-// e.g., a chunk consisting only of empty points.
-func (g *GeoStatistics) HasBoundingBox() bool { return g.b.HasDim(geospatial.DimX) }
+// HasBoundingBox reports whether both X and Y coordinates were seen. It is
+// false for, e.g., a chunk consisting only of empty points or points with a
+// missing X or Y extent.
+func (g *GeoStatistics) HasBoundingBox() bool {
+	return g.b.HasDim(geospatial.DimX) && g.b.HasDim(geospatial.DimY)
+}
 
 // XMin, XMax, YMin and YMax are the bounds of the X and Y coordinates, only
 // meaningful if HasBoundingBox is true.

@@ -189,6 +189,46 @@ func TestGeoStatisticsNaNIgnored(t *testing.T) {
 	assert.Equal(t, []float64{1, 3, 2, 10}, []float64{bb.Xmin, bb.Xmax, bb.Ymin, bb.Ymax})
 }
 
+func TestGeoStatisticsPartialNaNBoundingBox(t *testing.T) {
+	t.Run("X finite Y NaN omits bbox", func(t *testing.T) {
+		g := newGeoStats(wkbPoint(1, 1.0, math.NaN()))
+		require.True(t, g.Valid())
+		assert.False(t, g.IsEmpty())
+		assert.False(t, g.HasBoundingBox())
+
+		th := g.toThrift()
+		require.NotNil(t, th)
+		assert.Equal(t, []int32{1}, th.GetGeospatialTypes())
+		assert.Nil(t, th.GetBbox())
+		assertSameGeoStats(t, g, geoStatisticsFromThrift(th))
+	})
+
+	t.Run("X NaN Y finite omits bbox", func(t *testing.T) {
+		g := newGeoStats(wkbPoint(1, math.NaN(), 2.0))
+		require.True(t, g.Valid())
+		assert.False(t, g.IsEmpty())
+		assert.False(t, g.HasBoundingBox())
+
+		th := g.toThrift()
+		require.NotNil(t, th)
+		assert.Equal(t, []int32{1}, th.GetGeospatialTypes())
+		assert.Nil(t, th.GetBbox())
+		assertSameGeoStats(t, g, geoStatisticsFromThrift(th))
+	})
+
+	t.Run("separate finite X and Y form valid bbox", func(t *testing.T) {
+		g := newGeoStats(wkbPoint(1, 1.0, math.NaN()), wkbPoint(1, math.NaN(), 2.0))
+		require.True(t, g.Valid())
+		require.True(t, g.HasBoundingBox())
+		assert.Equal(t, []float64{1, 1, 2, 2}, []float64{g.XMin(), g.XMax(), g.YMin(), g.YMax()})
+
+		th := g.toThrift()
+		require.NotNil(t, th)
+		require.NotNil(t, th.GetBbox())
+		assertSameGeoStats(t, g, geoStatisticsFromThrift(th))
+	})
+}
+
 func TestGeoStatisticsUpdateSpaced(t *testing.T) {
 	// The null slots hold bytes that are not WKB, so the statistics would
 	// become invalid if they were read.
