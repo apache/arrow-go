@@ -181,6 +181,8 @@ func waitForEnd(stream pb.FlightService_DoPutClient) error {
 }
 
 // readUpdateResult reads the result of an update and waits for the call to end.
+// If the server fails after sending the result, the received count is returned
+// together with the error to signal partial work, as executeIngest does.
 func readUpdateResult(stream pb.FlightService_DoPutClient) (int64, error) {
 	res, err := stream.Recv()
 	if err != nil {
@@ -192,10 +194,7 @@ func readUpdateResult(stream pb.FlightService_DoPutClient) (int64, error) {
 		return 0, err
 	}
 
-	if err := waitForEnd(stream); err != nil {
-		return 0, err
-	}
-	return updateResult.GetRecordCount(), nil
+	return updateResult.GetRecordCount(), waitForEnd(stream)
 }
 
 // ExecuteUpdate is for executing an update query and only returns the number of affected rows.

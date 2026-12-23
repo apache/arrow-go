@@ -1512,9 +1512,23 @@ func TestClientFinishesDoPut(t *testing.T) {
 
 	t.Run("error after the result", func(t *testing.T) {
 		failAfterResult.Store(true)
-		_, err := cl.ExecuteUpdate(ctx, "query")
-		require.Equal(t, codes.Aborted, status.Code(err))
-		_, err = prep.Execute(ctx)
+		for _, tt := range []struct {
+			name string
+			run  func() (int64, error)
+		}{
+			{"ExecuteUpdate", func() (int64, error) { return cl.ExecuteUpdate(ctx, "query") }},
+			{"ExecuteSubstraitUpdate", func() (int64, error) { return cl.ExecuteSubstraitUpdate(ctx, plan) }},
+			{"Txn.ExecuteUpdate", func() (int64, error) { return txn.ExecuteUpdate(ctx, "query") }},
+			{"Txn.ExecuteSubstraitUpdate", func() (int64, error) { return txn.ExecuteSubstraitUpdate(ctx, plan) }},
+			{"PreparedStatement.ExecuteUpdate", func() (int64, error) { return prep.ExecuteUpdate(ctx) }},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				n, err := tt.run()
+				require.Equal(t, codes.Aborted, status.Code(err))
+				require.EqualValues(t, 5, n)
+			})
+		}
+		_, err := prep.Execute(ctx)
 		require.Equal(t, codes.Aborted, status.Code(err))
 	})
 }
