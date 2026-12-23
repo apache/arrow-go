@@ -2586,6 +2586,28 @@ func (s *ScalarBinaryTemporalArithmeticSuite) TestTime32SubtractChunked() {
 	}
 }
 
+func (s *ScalarBinaryTemporalArithmeticSuite) TestDate32SubtractWideRange() {
+	// Dates more than 24855 days (~68 years) apart have a difference in seconds
+	// that exceeds math.MaxInt32 and must not wrap in 32-bit arithmetic.
+	left := s.getArr(arrow.FixedWidthTypes.Date32, `[20454, -7305, 2147483647, null]`)
+	defer left.Release()
+	right := s.getArr(arrow.FixedWidthTypes.Date32, `[-7305, 20454, -2147483648, 0]`)
+	defer right.Release()
+	expected := s.getArr(arrow.FixedWidthTypes.Duration_s, `[2398377600, -2398377600, 371085174288000, null]`)
+	defer expected.Release()
+
+	for _, checked := range []bool{true, false} {
+		s.Run(fmt.Sprintf("checked=%t", checked), func() {
+			opts := compute.ArithmeticOptions{NoCheckOverflow: !checked}
+			result, err := compute.Subtract(s.ctx, opts,
+				compute.NewDatumWithoutOwning(left), compute.NewDatumWithoutOwning(right))
+			s.Require().NoError(err)
+			defer result.Release()
+			assertDatumsEqual(s.T(), compute.NewDatumWithoutOwning(expected), result, nil, nil)
+		})
+	}
+}
+
 func TestUnaryDispatchBest(t *testing.T) {
 	for _, fn := range []string{"abs"} {
 		for _, suffix := range []string{"", "_unchecked"} {
