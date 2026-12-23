@@ -1033,9 +1033,10 @@ func (b *unionBuilder) newData() *Data {
 	typesBuffer := b.typesBuilder.Finish()
 	defer typesBuffer.Release()
 	childData := make([]arrow.ArrayData, len(b.children))
-	for i, b := range b.children {
-		childData[i] = b.newData()
-		defer childData[i].Release()
+	for i, child := range b.children {
+		arr := child.NewArray()
+		defer arr.Release()
+		childData[i] = arr.Data()
 	}
 
 	return NewData(b.Type(), length, []*memory.Buffer{nil, typesBuffer}, childData, 0, 0)
