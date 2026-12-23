@@ -112,7 +112,7 @@ func (a *MonthInterval) ValueAsAny(i int) any {
 // each value will be an object of the form {"months": #} where
 // # is the numeric value of that index
 func (a *MonthInterval) MarshalJSON() ([]byte, error) {
-	if a.NullN() == 0 {
+	if a.NullN() == 0 && a.Len() > 0 {
 		return json.Marshal(a.values)
 	}
 	vals := make([]interface{}, a.Len())
@@ -435,7 +435,7 @@ func (a *DayTimeInterval) ValueAsAny(i int) any {
 // MarshalJSON will marshal this array to JSON as an array of objects,
 // consisting of the form {"days": #, "milliseconds": #} for each element.
 func (a *DayTimeInterval) MarshalJSON() ([]byte, error) {
-	if a.NullN() == 0 {
+	if a.NullN() == 0 && a.Len() > 0 {
 		return json.Marshal(a.values)
 	}
 	vals := make([]interface{}, a.Len())
@@ -758,7 +758,7 @@ func (a *MonthDayNanoInterval) ValueAsAny(i int) any {
 // MarshalJSON will marshal this array to a JSON array with elements
 // marshalled to the form {"months": #, "days": #, "nanoseconds": #}
 func (a *MonthDayNanoInterval) MarshalJSON() ([]byte, error) {
-	if a.NullN() == 0 {
+	if a.NullN() == 0 && a.Len() > 0 {
 		return json.Marshal(a.values)
 	}
 	vals := make([]interface{}, a.Len())

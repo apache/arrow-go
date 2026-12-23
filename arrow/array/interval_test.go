@@ -18,12 +18,14 @@ package array_test
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMonthIntervalArray(t *testing.T) {
@@ -521,4 +523,27 @@ func TestMonthDayNanoIntervalStringRoundTrip(t *testing.T) {
 	defer arr1.Release()
 
 	assert.True(t, array.Equal(arr, arr1))
+}
+
+func TestEmptyIntervalMarshalJSON(t *testing.T) {
+	for _, dt := range []arrow.DataType{
+		arrow.FixedWidthTypes.MonthInterval,
+		arrow.FixedWidthTypes.DayTimeInterval,
+		arrow.FixedWidthTypes.MonthDayNanoInterval,
+	} {
+		t.Run(dt.String(), func(t *testing.T) {
+			b := array.NewBuilder(memory.DefaultAllocator, dt)
+			arr := b.NewArray()
+			b.Release()
+			defer arr.Release()
+			data, err := arr.MarshalJSON()
+			require.NoError(t, err)
+			assert.Equal(t, "[]", string(data))
+
+			list, _, err := array.FromJSON(memory.DefaultAllocator, arrow.ListOf(dt), strings.NewReader(`[[]]`))
+			require.NoError(t, err)
+			defer list.Release()
+			assert.Equal(t, "[]", list.ValueStr(0))
+		})
+	}
 }
