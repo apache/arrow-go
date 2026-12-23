@@ -24,6 +24,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/parquet"
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -465,10 +466,10 @@ func plannerColumns[T pforInt]() map[string][]T {
 func TestPFORPlannedSizeMatchesEncodedSize(t *testing.T) {
 	for name, values := range plannerColumns[int32]() {
 		checkPlannedSize(t, "int32 "+name, values, func(*pforEncoder[int32]) {})
-		checkPlannedSize(t, "int32 delta off, "+name, values, func(e *pforEncoder[int32]) { e.SetDeltaEnabled(false) })
+		checkPlannedSize(t, "int32 delta off, "+name, values, func(e *pforEncoder[int32]) { require.NoError(t, e.SetDeltaMode(parquet.PFORDeltaDisabled)) })
 	}
 	for name, values := range plannerColumns[int64]() {
 		checkPlannedSize(t, "int64 "+name, values, func(*pforEncoder[int64]) {})
-		checkPlannedSize(t, "int64 delta off, "+name, values, func(e *pforEncoder[int64]) { e.SetDeltaEnabled(false) })
+		checkPlannedSize(t, "int64 delta off, "+name, values, func(e *pforEncoder[int64]) { require.NoError(t, e.SetDeltaMode(parquet.PFORDeltaDisabled)) })
 	}
 }

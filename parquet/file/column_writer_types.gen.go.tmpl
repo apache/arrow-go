@@ -59,7 +59,9 @@ func New{{.Name}}ColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pa
 {{- end}}
 {{- if or (eq .Name "Int32") (eq .Name "Int64")}}
   if pfor, ok := ret.currentEncoder.(encoding.PFOREncoder); ok {
-    pfor.SetDeltaEnabled(props.PFORDeltaEncodingEnabledFor(meta.Descr().Path()))
+    if err := pfor.SetDeltaMode(props.PFORDeltaModeFor(meta.Descr().Path())); err != nil {
+      panic(err)
+    }
   }
 {{- end}}
   if useDict && ret.bloomFilter != nil {

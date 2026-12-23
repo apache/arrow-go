@@ -46,7 +46,9 @@ func NewInt32ColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager 
 	ret := &Int32ColumnChunkWriter{columnWriter: newColumnWriterBase(meta, pager, useDict, enc, props)}
 	ret.currentEncoder = encoding.Int32EncoderTraits.Encoder(format.Encoding(enc), useDict, meta.Descr(), props.Allocator())
 	if pfor, ok := ret.currentEncoder.(encoding.PFOREncoder); ok {
-		pfor.SetDeltaEnabled(props.PFORDeltaEncodingEnabledFor(meta.Descr().Path()))
+		if err := pfor.SetDeltaMode(props.PFORDeltaModeFor(meta.Descr().Path())); err != nil {
+			panic(err)
+		}
 	}
 	if useDict && ret.bloomFilter != nil {
 		ret.currentEncoder.(encoding.DictEncoder).EnableDictionaryReferenceTracking()
@@ -327,7 +329,9 @@ func NewInt64ColumnChunkWriter(meta *metadata.ColumnChunkMetaDataBuilder, pager 
 	ret := &Int64ColumnChunkWriter{columnWriter: newColumnWriterBase(meta, pager, useDict, enc, props)}
 	ret.currentEncoder = encoding.Int64EncoderTraits.Encoder(format.Encoding(enc), useDict, meta.Descr(), props.Allocator())
 	if pfor, ok := ret.currentEncoder.(encoding.PFOREncoder); ok {
-		pfor.SetDeltaEnabled(props.PFORDeltaEncodingEnabledFor(meta.Descr().Path()))
+		if err := pfor.SetDeltaMode(props.PFORDeltaModeFor(meta.Descr().Path())); err != nil {
+			panic(err)
+		}
 	}
 	if useDict && ret.bloomFilter != nil {
 		ret.currentEncoder.(encoding.DictEncoder).EnableDictionaryReferenceTracking()

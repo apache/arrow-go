@@ -175,13 +175,18 @@ func TestWriterPropPFOREncodingOptIn(t *testing.T) {
 
 func TestWriterPropPFORDelta(t *testing.T) {
 	props := parquet.NewWriterProperties()
-	assert.True(t, props.PFORDeltaEncodingEnabled(), "the delta mode is on by default")
-	assert.True(t, props.PFORDeltaEncodingEnabledFor("id"))
+	assert.Equal(t, parquet.PFORDeltaSequential, props.PFORDeltaMode(), "the delta mode is sequential by default")
+	assert.Equal(t, parquet.PFORDeltaSequential, props.PFORDeltaModeFor("id"))
 
-	props = parquet.NewWriterProperties(parquet.WithPFORDeltaEncoding(false), parquet.WithPFORDeltaEncodingFor("ts", true))
-	assert.False(t, props.PFORDeltaEncodingEnabledFor("id"))
-	assert.True(t, props.PFORDeltaEncodingEnabledFor("ts"))
-	assert.True(t, props.PFORDeltaEncodingEnabledPath(parquet.ColumnPathFromString("ts")))
+	props = parquet.NewWriterProperties(
+		parquet.WithPFORDeltaMode(parquet.PFORDeltaDisabled),
+		parquet.WithPFORDeltaModeFor("ts", parquet.PFORDeltaSequential))
+	assert.Equal(t, parquet.PFORDeltaDisabled, props.PFORDeltaModeFor("id"))
+	assert.Equal(t, parquet.PFORDeltaSequential, props.PFORDeltaModeFor("ts"))
+	assert.Equal(t, parquet.PFORDeltaSequential, props.PFORDeltaModePath(parquet.ColumnPathFromString("ts")))
+
+	assert.Panics(t, func() { parquet.NewWriterProperties(parquet.WithPFORDeltaMode(parquet.PFORDeltaMode(99))) })
+	assert.Panics(t, func() { parquet.NewWriterProperties(parquet.WithPFORDeltaModeFor("ts", parquet.PFORDeltaMode(-1))) })
 }
 
 func TestWriterPropALPVectorSize(t *testing.T) {

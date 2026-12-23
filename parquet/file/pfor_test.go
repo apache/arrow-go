@@ -274,7 +274,7 @@ func TestPFORFileDeltaSwitch(t *testing.T) {
 		values[i] = 1_700_000_000_000 + int64(i)*1000
 	}
 	reader := pforWriteRequiredColumns(t, parquet.Types.Int64, []string{"with_delta", "without_delta"}, values,
-		parquet.WithPFORDeltaEncodingFor("without_delta", false))
+		parquet.WithPFORDeltaModeFor("without_delta", parquet.PFORDeltaDisabled))
 	for col, wantDelta := range []bool{true, false} {
 		pforCheckColumn(t, reader, col, values, func(page file.DataPage) {
 			data := page.Data()

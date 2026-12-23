@@ -241,10 +241,23 @@ func newPFOREncoder[T pforInt](e format.Encoding, descr *schema.Column, mem memo
 	}
 }
 
-// SetDeltaEnabled turns the delta mode on or off. It is on by default. Every
-// PFOR reader decodes delta vectors, so turning it off only skips the planning
-// work.
-func (enc *pforEncoder[T]) SetDeltaEnabled(enabled bool) { enc.plan.delta = enabled }
+// SetDeltaMode configures how PFOR vectors handle sequential differences. It
+// defaults to parquet.PFORDeltaSequential, must be called before values are
+// buffered, and is preserved across Reset.
+func (enc *pforEncoder[T]) SetDeltaMode(mode parquet.PFORDeltaMode) error {
+	if enc.bufCount > 0 || len(enc.vectorSizes) > 0 {
+		return errors.New("parquet: PFOR delta mode cannot change once values are buffered")
+	}
+	switch mode {
+	case parquet.PFORDeltaDisabled:
+		enc.plan.delta = false
+	case parquet.PFORDeltaSequential:
+		enc.plan.delta = true
+	default:
+		return fmt.Errorf("parquet: invalid PFOR delta mode: %d", mode)
+	}
+	return nil
+}
 
 func (enc *pforEncoder[T]) Type() parquet.Type { return pforParquetType[T]() }
 
@@ -657,7 +670,7 @@ type (
 
 // PFOREncoder lets a column writer configure either PFOR encoder.
 type PFOREncoder interface {
-	SetDeltaEnabled(enabled bool)
+	SetDeltaMode(mode parquet.PFORDeltaMode) error
 }
 
 var (

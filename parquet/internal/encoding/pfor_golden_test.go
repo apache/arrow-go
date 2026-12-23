@@ -22,6 +22,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/parquet"
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/stretchr/testify/require"
 )
@@ -102,9 +103,9 @@ type pforGoldenFamily[T pforInt] struct {
 	configure func(*pforEncoder[T])
 }
 
-func pforGoldenFamilies[T pforInt]() []pforGoldenFamily[T] {
+func pforGoldenFamilies[T pforInt](t *testing.T) []pforGoldenFamily[T] {
 	return []pforGoldenFamily[T]{
-		{"raw", func(e *pforEncoder[T]) { e.SetDeltaEnabled(false) }},
+		{"raw", func(e *pforEncoder[T]) { require.NoError(t, e.SetDeltaMode(parquet.PFORDeltaDisabled)) }},
 		{"auto", func(*pforEncoder[T]) {}},
 		{"seq", func(e *pforEncoder[T]) { e.plan.forceDelta = true }},
 	}
@@ -116,11 +117,11 @@ func TestPFORGoldenPagesRoundTripByteForByte(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			v32 := pforReadGoldenValues[int32](t, filepath.Join(dir, name+".values"))
 			v64 := pforReadGoldenValues[int64](t, filepath.Join(dir, name+".i64.values"))
-			for _, f := range pforGoldenFamilies[int32]() {
+			for _, f := range pforGoldenFamilies[int32](t) {
 				pforCheckGoldenPage(t, filepath.Join(dir, name+"."+f.suffix+".page"), v32,
 					func(v []int32) []byte { return pforEncodePageWith(t, v, f.configure) })
 			}
-			for _, f := range pforGoldenFamilies[int64]() {
+			for _, f := range pforGoldenFamilies[int64](t) {
 				pforCheckGoldenPage(t, filepath.Join(dir, name+".i64."+f.suffix+".page"), v64,
 					func(v []int64) []byte { return pforEncodePageWith(t, v, f.configure) })
 			}

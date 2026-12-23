@@ -23,6 +23,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/parquet"
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -183,7 +184,7 @@ func TestPFORDeltaDisabled(t *testing.T) {
 	for i := range values {
 		values[i] = int32(i)
 	}
-	page := pforEncodePageWith(t, values, func(e *pforEncoder[int32]) { e.SetDeltaEnabled(false) })
+	page := pforEncodePageWith(t, values, func(e *pforEncoder[int32]) { require.NoError(t, e.SetDeltaMode(parquet.PFORDeltaDisabled)) })
 	require.Equal(t, values, pforDecodePage[int32](t, page, len(values)))
 	assert.False(t, pforIsDelta[int32](page, 0))
 	assert.False(t, pforIsDelta[int32](page, 1))
