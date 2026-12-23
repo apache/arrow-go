@@ -112,9 +112,16 @@ func pforGoldenFamilies[T pforInt](t *testing.T) []pforGoldenFamily[T] {
 }
 
 // Packing mode 1 has INT32 pages only.
-var pforFastLanesGoldenFamilies = []pforGoldenFamily[int32]{
-	{"fl", func(e *pforEncoder[int32]) { e.plan.forceDelta = true; e.SetFastLanesDeltaEnabled(true) }},
-	{"flauto", func(e *pforEncoder[int32]) { e.SetFastLanesDeltaEnabled(true) }},
+func pforFastLanesGoldenFamilies(t *testing.T) []pforGoldenFamily[int32] {
+	return []pforGoldenFamily[int32]{
+		{"fl", func(e *pforEncoder[int32]) {
+			e.plan.forceDelta = true
+			require.NoError(t, e.SetDeltaMode(parquet.PFORDeltaFastLanes))
+		}},
+		{"flauto", func(e *pforEncoder[int32]) {
+			require.NoError(t, e.SetDeltaMode(parquet.PFORDeltaFastLanes))
+		}},
+	}
 }
 
 func TestPFORGoldenPagesRoundTripByteForByte(t *testing.T) {
@@ -123,7 +130,7 @@ func TestPFORGoldenPagesRoundTripByteForByte(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			v32 := pforReadGoldenValues[int32](t, filepath.Join(dir, name+".values"))
 			v64 := pforReadGoldenValues[int64](t, filepath.Join(dir, name+".i64.values"))
-			for _, f := range append(pforGoldenFamilies[int32](t), pforFastLanesGoldenFamilies...) {
+			for _, f := range append(pforGoldenFamilies[int32](t), pforFastLanesGoldenFamilies(t)...) {
 				pforCheckGoldenPage(t, filepath.Join(dir, name+"."+f.suffix+".page"), v32,
 					func(v []int32) []byte { return pforEncodePageWith(t, v, f.configure) })
 			}

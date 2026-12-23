@@ -22,6 +22,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/parquet"
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/utils/fastlanes"
 	"github.com/stretchr/testify/require"
@@ -30,7 +31,7 @@ import (
 func pforFastLanesPage[T pforInt](t *testing.T, values []T, forceDelta bool) []byte {
 	t.Helper()
 	return pforEncodePageWith(t, values, func(e *pforEncoder[T]) {
-		e.SetFastLanesDeltaEnabled(true)
+		require.NoError(t, e.SetDeltaMode(parquet.PFORDeltaFastLanes))
 		e.plan.forceDelta = forceDelta
 	})
 }
@@ -173,18 +174,14 @@ func TestPFORFastLanesWidthZeroWithANonzeroFrame(t *testing.T) {
 	require.Equal(t, want, pforDecodePage[int32](t, page, 1024))
 }
 
-// Without the delta mode a page cannot hold a vector in FL_ORDER, so it stays in
-// packing mode 0, byte for byte the page written without the FastLanes option.
+// With delta disabled a page stays in packing mode 0.
 func TestPFORFastLanesWithDeltaOffThePageIsSequential(t *testing.T) {
 	values := fastLanesColumns(3000)["constant_step"]
-	seq := pforEncodePageWith(t, values, func(e *pforEncoder[int32]) { e.SetDeltaEnabled(false) })
-	fastLanes := pforEncodePageWith(t, values, func(e *pforEncoder[int32]) {
-		e.SetDeltaEnabled(false)
-		e.SetFastLanesDeltaEnabled(true)
+	page := pforEncodePageWith(t, values, func(e *pforEncoder[int32]) {
+		require.NoError(t, e.SetDeltaMode(parquet.PFORDeltaDisabled))
 	})
-	require.Equal(t, byte(pforPackingModeForBitPack), fastLanes[0])
-	require.Equal(t, seq, fastLanes)
-	require.Equal(t, values, pforDecodePage[int32](t, fastLanes, len(values)))
+	require.Equal(t, byte(pforPackingModeForBitPack), page[0])
+	require.Equal(t, values, pforDecodePage[int32](t, page, len(values)))
 }
 
 // With the delta mode on, the page declares packing mode 1 whether or not a
@@ -222,7 +219,7 @@ func TestPFORFastLanesUnsupportedPagesStaySequential(t *testing.T) {
 		page := pforEncodePageWith(t, values, func(e *pforEncoder[int32]) {
 			e.vectorSize = 512
 			e.vectorBuf = make([]int32, 512)
-			e.SetFastLanesDeltaEnabled(true)
+			require.NoError(t, e.SetDeltaMode(parquet.PFORDeltaFastLanes))
 		})
 		require.Equal(t, byte(pforPackingModeForBitPack), page[0])
 		require.Equal(t, values, pforDecodePage[int32](t, page, len(values)))
@@ -331,9 +328,10 @@ func TestPFORFastLanesDecoderRejectsBadPages(t *testing.T) {
 	}
 }
 
-// The packing mode of a page is fixed by its header, so turning FastLanes on
-// after the page has values applies from the next page.
-func TestPFORFastLanesSettingWaitsForTheNextPage(t *testing.T) {
+// The packing mode of a page is fixed before values are buffered, so changing
+// the delta mode mid-page fails; changing it after FlushValues applies to the
+// next page.
+func TestPFORFastLanesDeltaModeRejectedMidPage(t *testing.T) {
 	values := make([]int32, 2048)
 	for i := range values {
 		values[i] = int32(3 * i)
@@ -342,7 +340,7 @@ func TestPFORFastLanesSettingWaitsForTheNextPage(t *testing.T) {
 	defer enc.Release()
 	enc.plan.forceDelta = true
 	enc.Put(values[:1024])
-	enc.SetFastLanesDeltaEnabled(true)
+	require.ErrorContains(t, enc.SetDeltaMode(parquet.PFORDeltaFastLanes), "cannot change once values are buffered")
 	enc.Put(values[1024:])
 	first, err := enc.FlushValues()
 	require.NoError(t, err)
@@ -350,6 +348,7 @@ func TestPFORFastLanesSettingWaitsForTheNextPage(t *testing.T) {
 	require.Equal(t, byte(pforPackingModeForBitPack), first.Bytes()[0])
 	require.Equal(t, values, pforDecodePage[int32](t, slices.Clone(first.Bytes()), len(values)))
 
+	require.NoError(t, enc.SetDeltaMode(parquet.PFORDeltaFastLanes))
 	enc.Put(values)
 	second, err := enc.FlushValues()
 	require.NoError(t, err)
@@ -361,9 +360,11 @@ func TestPFORFastLanesSettingWaitsForTheNextPage(t *testing.T) {
 func TestPFORFastLanesPlannedSizeMatchesEncodedSize(t *testing.T) {
 	for _, n := range []int{1024, 300} {
 		for name, values := range fastLanesColumns(n) {
-			checkPlannedSize(t, name, values, func(e *pforEncoder[int32]) { e.SetFastLanesDeltaEnabled(true) })
+			checkPlannedSize(t, name, values, func(e *pforEncoder[int32]) {
+				require.NoError(t, e.SetDeltaMode(parquet.PFORDeltaFastLanes))
+			})
 			checkPlannedSize(t, name+", forced delta", values, func(e *pforEncoder[int32]) {
-				e.SetFastLanesDeltaEnabled(true)
+				require.NoError(t, e.SetDeltaMode(parquet.PFORDeltaFastLanes))
 				e.plan.forceDelta = true
 			})
 		}

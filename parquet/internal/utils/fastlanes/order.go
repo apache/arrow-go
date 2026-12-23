@@ -29,12 +29,19 @@ package fastlanes
 // flOrder is FastLanes' FL_ORDER table, the paper's tile order 04261537.
 var flOrder = [8]int{0, 4, 2, 6, 1, 5, 3, 7}
 
-// RunStart is the file index of step 0 of lane.
-func RunStart(lane int) int { return (lane%16)*64 + flOrder[lane/16]*8 }
+// RunStart is the file index of step 0 of lane. It panics if lane is outside
+// [0, Lanes).
+func RunStart(lane int) int {
+	if lane < 0 || lane >= Lanes {
+		panic("fastlanes: lane out of range")
+	}
+	return (lane%16)*64 + flOrder[lane/16]*8
+}
 
 func chainRow(step int) int { return (flOrder[step/8]*16 + (step%8)*128) / Lanes }
 
 // Transpose writes a block in file order to its FL_ORDER positions in grid.
+// in and grid must not overlap.
 func Transpose(in, grid []uint32) {
 	checkGrid(in, grid)
 	for lane := 0; lane < Lanes; lane++ {

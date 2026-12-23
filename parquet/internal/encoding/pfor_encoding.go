@@ -296,22 +296,8 @@ func (enc *pforEncoder[T]) SetDeltaMode(mode parquet.PFORDeltaMode) error {
 	default:
 		return fmt.Errorf("parquet: invalid PFOR delta mode: %d", mode)
 	}
-	enc.startPageSettings()
+	enc.pagePackingMode = enc.packingMode()
 	return nil
-}
-
-// SetFastLanesDeltaEnabled selects packing mode 1. It is off by default because
-// a reader that predates the mode rejects the page, and it has no effect on
-// INT64.
-func (enc *pforEncoder[T]) SetFastLanesDeltaEnabled(enabled bool) {
-	enc.fastLanesDeltaEnabled = enabled
-	enc.startPageSettings()
-}
-
-func (enc *pforEncoder[T]) startPageSettings() {
-	if enc.bufCount == 0 && len(enc.vectorSizes) == 0 {
-		enc.pagePackingMode = enc.packingMode()
-	}
 }
 
 // packingMode returns mode 0 for a page that cannot hold a delta vector in

@@ -44,7 +44,8 @@ var (
 
 // PrefixSumAndUntranspose takes the running sum of every lane of grid, a block
 // of differences in FL_ORDER, from the lane's entry in bases, and writes the
-// sums to out in file order. grid is left undefined.
+// sums to out in file order. grid is left undefined; grid, bases, and out must
+// not overlap.
 func PrefixSumAndUntranspose(grid, bases, out []uint32) {
 	checkBases(bases)
 	checkGrid(grid, out)
@@ -72,6 +73,7 @@ func prefixSumInPlace(grid, bases []uint32) {
 // difference, and writes the running sum of every lane, from the lane's entry in
 // bases, to out in file order, in one pass. The decoder uses it for vectors
 // without exceptions, which are patched between the unpack and the sums.
+// packed, bases, and out must not overlap.
 func FusedDecode(bitWidth int, packed []uint32, frame uint32, bases, out []uint32) {
 	checkPacked(packed, bitWidth)
 	checkBases(bases)

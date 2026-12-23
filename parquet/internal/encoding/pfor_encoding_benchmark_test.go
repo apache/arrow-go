@@ -185,8 +185,14 @@ func pforRequireDeltaFlags(b *testing.B, page []byte, numValues int, want bool) 
 // is in the requested packing mode and the planner made every vector a delta
 // vector.
 func pforDeltaBenchPage(b *testing.B, values []int32, fastLanes bool) []byte {
+	mode := parquet.PFORDeltaSequential
+	if fastLanes {
+		mode = parquet.PFORDeltaFastLanes
+	}
 	page := pforBenchPage(b, parquet.Types.Int32, parquet.Encodings.PFOR, values, func(enc encoding.Encoder[int32]) {
-		enc.(encoding.PFOREncoder).SetFastLanesDeltaEnabled(fastLanes)
+		if err := enc.(encoding.PFOREncoder).SetDeltaMode(mode); err != nil {
+			b.Fatal(err)
+		}
 	})
 	wantMode := byte(0)
 	if fastLanes {
@@ -299,7 +305,9 @@ var pforRunningSumSchemes = []struct {
 	{"delta_binary_packed", parquet.Encodings.DeltaBinaryPacked, compress.Codecs.Uncompressed, nil},
 	{"pfor_frame", parquet.Encodings.PFOR, compress.Codecs.Uncompressed, func(b *testing.B, values []int32) []byte {
 		page := pforBenchPage(b, parquet.Types.Int32, parquet.Encodings.PFOR, values, func(enc encoding.Encoder[int32]) {
-			enc.(encoding.PFOREncoder).SetDeltaEnabled(false)
+			if err := enc.(encoding.PFOREncoder).SetDeltaMode(parquet.PFORDeltaDisabled); err != nil {
+				b.Fatal(err)
+			}
 		})
 		if page[0] != 0 {
 			b.Fatalf("packing mode %d, want 0", page[0])
