@@ -581,7 +581,8 @@ func (fv *fieldVisitor) result(field arrow.Field) flatbuffers.UOffsetT {
 
 	var dictFB flatbuffers.UOffsetT
 	if storageType.ID() == arrow.DICTIONARY {
-		idxType := field.Type.(*arrow.DictionaryType).IndexType.(arrow.FixedWidthDataType)
+		dictType := storageType.(*arrow.DictionaryType)
+		idxType := dictType.IndexType.(arrow.FixedWidthDataType)
 
 		dictID, err := fv.memo.GetFieldID(fv.pos.Path())
 		if err != nil {
@@ -598,7 +599,7 @@ func (fv *fieldVisitor) result(field arrow.Field) flatbuffers.UOffsetT {
 		flatbuf.DictionaryEncodingStart(fv.b)
 		flatbuf.DictionaryEncodingAddId(fv.b, dictID)
 		flatbuf.DictionaryEncodingAddIndexType(fv.b, indexTypeOffset)
-		flatbuf.DictionaryEncodingAddIsOrdered(fv.b, field.Type.(*arrow.DictionaryType).Ordered)
+		flatbuf.DictionaryEncodingAddIsOrdered(fv.b, dictType.Ordered)
 		dictFB = flatbuf.DictionaryEncodingEnd(fv.b)
 	}
 
