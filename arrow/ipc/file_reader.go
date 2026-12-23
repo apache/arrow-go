@@ -155,6 +155,7 @@ type mappedReaderImpl struct {
 	data            []byte
 	maxMetadataSize int64
 	maxBodySize     int64
+	copyBody        bool
 }
 
 func (r *mappedReaderImpl) getBytes(offset, length int64) ([]byte, error) {
@@ -167,7 +168,7 @@ func (r *mappedReaderImpl) getBytes(offset, length int64) ([]byte, error) {
 
 func (r *mappedReaderImpl) getFooterEnd() (int64, error) { return int64(len(r.data)), nil }
 
-func (r *mappedReaderImpl) block(_ memory.Allocator, f *footerBlock, i int) (dataBlock, error) {
+func (r *mappedReaderImpl) block(mem memory.Allocator, f *footerBlock, i int) (dataBlock, error) {
 	var blk flatbuf.Block
 	if !f.data.RecordBatches(&blk, i) {
 		return mappedFileBlock{}, fmt.Errorf("arrow/ipc: could not extract file block %d", i)
@@ -177,14 +178,16 @@ func (r *mappedReaderImpl) block(_ memory.Allocator, f *footerBlock, i int) (dat
 	}
 
 	return mappedFileBlock{
-		offset: blk.Offset(),
-		meta:   blk.MetaDataLength(),
-		body:   blk.BodyLength(),
-		data:   r.data,
+		offset:   blk.Offset(),
+		meta:     blk.MetaDataLength(),
+		body:     blk.BodyLength(),
+		data:     r.data,
+		copyBody: r.copyBody,
+		mem:      mem,
 	}, nil
 }
 
-func (r *mappedReaderImpl) dict(_ memory.Allocator, f *footerBlock, i int) (dataBlock, error) {
+func (r *mappedReaderImpl) dict(mem memory.Allocator, f *footerBlock, i int) (dataBlock, error) {
 	var blk flatbuf.Block
 	if !f.data.Dictionaries(&blk, i) {
 		return mappedFileBlock{}, fmt.Errorf("arrow/ipc: could not extract dictionary block %d", i)
@@ -194,10 +197,12 @@ func (r *mappedReaderImpl) dict(_ memory.Allocator, f *footerBlock, i int) (data
 	}
 
 	return mappedFileBlock{
-		offset: blk.Offset(),
-		meta:   blk.MetaDataLength(),
-		body:   blk.BodyLength(),
-		data:   r.data,
+		offset:   blk.Offset(),
+		meta:     blk.MetaDataLength(),
+		body:     blk.BodyLength(),
+		data:     r.data,
+		copyBody: r.copyBody,
+		mem:      mem,
 	}, nil
 }
 
@@ -364,6 +369,10 @@ func (f *FileReader) readSchema(ensureNativeEndian bool) error {
 
 	if ensureNativeEndian && !f.schema.IsNativeEndian() {
 		f.swapEndianness = true
+		if mr, ok := f.r.(*mappedReaderImpl); ok {
+			// The decoder swaps array buffers in place.
+			mr.copyBody = true
+		}
 		f.schema = f.schema.WithEndianness(endian.NativeEndian)
 	}
 
@@ -1045,7 +1054,9 @@ type mappedFileBlock struct {
 	meta   int32
 	body   int64
 
-	data []byte
+	data     []byte
+	copyBody bool
+	mem      memory.Allocator
 }
 
 func (blk mappedFileBlock) Offset() int64 { return blk.offset }
@@ -1071,7 +1082,15 @@ func (blk mappedFileBlock) NewMessage() (*Message, error) {
 	}
 
 	meta = memory.NewBufferBytes(metaBytes[prefix:])
-	body = memory.NewBufferBytes(buf[blk.meta : int64(blk.meta)+blk.body])
+	bodyBytes := buf[blk.meta : int64(blk.meta)+blk.body]
+	if blk.copyBody {
+		body = memory.NewResizableBuffer(blk.mem)
+		defer body.Release()
+		body.Resize(int(blk.body))
+		copy(body.Bytes(), bodyBytes)
+	} else {
+		body = memory.NewBufferBytes(bodyBytes)
+	}
 	msg := NewMessage(meta, body)
 	messageBodyLen := msg.BodyLen()
 	if messageBodyLen != blk.body {
