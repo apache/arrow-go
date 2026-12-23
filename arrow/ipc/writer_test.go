@@ -1709,3 +1709,106 @@ func TestZstdEncoderPool(t *testing.T) {
 type recordingPool struct{ put []any }
 
 func (p *recordingPool) Put(x any) { p.put = append(p.put, x) }
+
+func TestWriterFloatDictionaryExactComparison(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	dictType := &arrow.DictionaryType{
+		IndexType: arrow.PrimitiveTypes.Int32,
+		ValueType: arrow.PrimitiveTypes.Float64,
+	}
+	schema := arrow.NewSchema([]arrow.Field{{Name: "x", Type: dictType}}, nil)
+
+	makeBatch := func(vals []float64) arrow.RecordBatch {
+		vb := array.NewFloat64Builder(mem)
+		defer vb.Release()
+		for _, v := range vals {
+			vb.Append(v)
+		}
+		vArr := vb.NewArray()
+		defer vArr.Release()
+
+		ib := array.NewInt32Builder(mem)
+		defer ib.Release()
+		for i := range vals {
+			ib.Append(int32(i))
+		}
+		iArr := ib.NewArray()
+		defer iArr.Release()
+
+		dArr := array.NewDictionaryArray(dictType, iArr, vArr)
+		defer dArr.Release()
+		return array.NewRecordBatch(schema, []arrow.Array{dArr}, int64(len(vals)))
+	}
+
+	b1 := makeBatch([]float64{1e-6, 2e-6})
+	defer b1.Release()
+	b2 := makeBatch([]float64{7e-6, 9e-6})
+	defer b2.Release()
+	b3 := makeBatch([]float64{7e-6, 9e-6, 1.0})
+	defer b3.Release()
+
+	t.Run("stream replacement", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := NewWriter(&buf, WithAllocator(mem), WithSchema(schema))
+		require.NoError(t, w.Write(b1))
+		require.NoError(t, w.Write(b2))
+		require.NoError(t, w.Close())
+
+		r, err := NewReader(&buf, WithAllocator(mem))
+		require.NoError(t, err)
+		defer r.Release()
+
+		require.True(t, r.Next())
+		assert.True(t, array.RecordEqual(b1, r.RecordBatch()))
+		require.True(t, r.Next())
+		assert.True(t, array.RecordEqual(b2, r.RecordBatch()))
+		assert.False(t, r.Next())
+		assert.NoError(t, r.Err())
+	})
+
+	t.Run("stream delta prefix", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := NewWriter(&buf, WithAllocator(mem), WithSchema(schema), WithDictionaryDeltas(true))
+		require.NoError(t, w.Write(b1))
+		require.NoError(t, w.Write(b3))
+		require.NoError(t, w.Close())
+
+		r, err := NewReader(&buf, WithAllocator(mem))
+		require.NoError(t, err)
+		defer r.Release()
+
+		require.True(t, r.Next())
+		assert.True(t, array.RecordEqual(b1, r.RecordBatch()))
+		require.True(t, r.Next())
+		assert.True(t, array.RecordEqual(b3, r.RecordBatch()))
+		assert.False(t, r.Next())
+		assert.NoError(t, r.Err())
+	})
+
+	t.Run("file writer detects replacement", func(t *testing.T) {
+		var buf bytes.Buffer
+		w, err := NewFileWriter(&buf, WithAllocator(mem), WithSchema(schema))
+		require.NoError(t, err)
+		defer w.Close()
+		require.NoError(t, w.Write(b1))
+		err = w.Write(b2)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "Dictionary replacement detected")
+	})
+
+	t.Run("NaN dictionary values remain equal", func(t *testing.T) {
+		nan1 := makeBatch([]float64{math.NaN(), 1e-6})
+		defer nan1.Release()
+		nan2 := makeBatch([]float64{math.NaN(), 1e-6})
+		defer nan2.Release()
+
+		var buf bytes.Buffer
+		w, err := NewFileWriter(&buf, WithAllocator(mem), WithSchema(schema))
+		require.NoError(t, err)
+		require.NoError(t, w.Write(nan1))
+		require.NoError(t, w.Write(nan2))
+		require.NoError(t, w.Close())
+	})
+}

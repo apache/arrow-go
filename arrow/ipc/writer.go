@@ -258,7 +258,7 @@ func writeDictionaryPayloads(mem memory.Allocator, batch arrow.RecordBatch, isFi
 		}
 	}()
 
-	eqopt := array.WithNaNsEqual(true)
+	eqopts := []array.EqualOption{array.WithNaNsEqual(true), array.WithAbsTolerance(0)}
 	for _, pair := range dictionaries {
 		encoder.reset()
 		var (
@@ -271,7 +271,7 @@ func writeDictionaryPayloads(mem memory.Allocator, batch arrow.RecordBatch, isFi
 				continue
 			}
 			newLen, lastLen := pair.Dict.Len(), lastDict.Len()
-			if lastLen == newLen && array.ApproxEqual(lastDict, pair.Dict, eqopt) {
+			if lastLen == newLen && array.ApproxEqual(lastDict, pair.Dict, eqopts...) {
 				// same dictionary by value
 				// might cost CPU, but required for IPC file format
 				continue
@@ -283,7 +283,7 @@ func writeDictionaryPayloads(mem memory.Allocator, batch arrow.RecordBatch, isFi
 			if newLen > lastLen &&
 				emitDictDeltas &&
 				!hasNestedDict(pair.Dict.Data()) &&
-				(array.SliceApproxEqual(lastDict, 0, int64(lastLen), pair.Dict, 0, int64(lastLen), eqopt)) {
+				(array.SliceApproxEqual(lastDict, 0, int64(lastLen), pair.Dict, 0, int64(lastLen), eqopts...)) {
 				deltaStart = int64(lastLen)
 			}
 		}
