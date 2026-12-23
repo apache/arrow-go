@@ -27,6 +27,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"sync"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -1399,4 +1400,138 @@ func TestEncryptedFileReaderOmittedSupplyAadPrefix(t *testing.T) {
 		require.ErrorContains(t, err, "neither footer key nor column key")
 		assert.Nil(t, col)
 	})
+}
+
+func TestParallelEncryptedFileRead(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	arrowSchema := arrow.NewSchema([]arrow.Field{
+		{Name: "a", Type: arrow.PrimitiveTypes.Int64},
+		{Name: "b", Type: arrow.PrimitiveTypes.Int64},
+		{Name: "c", Type: arrow.PrimitiveTypes.Int64},
+		{Name: "d", Type: arrow.PrimitiveTypes.Int64},
+	}, nil)
+
+	const nRows = 4096
+	rb := array.NewRecordBuilder(mem, arrowSchema)
+	for i := range nRows {
+		for col := range 4 {
+			rb.Field(col).(*array.Int64Builder).Append(int64(i*10 + col))
+		}
+	}
+	rec := rb.NewRecordBatch()
+	rb.Release()
+	defer rec.Release()
+
+	footerKey := "0123456789012345"
+	colKey1 := "1234567890123450"
+	colKey2 := "1234567890123451"
+
+	cases := []struct {
+		name      string
+		alg       parquet.Cipher
+		perColumn bool
+	}{
+		{name: "uniform GCM", alg: parquet.AesGcm},
+		{name: "uniform CTR", alg: parquet.AesCtr},
+		{name: "per-column GCM", alg: parquet.AesGcm, perColumn: true},
+		{name: "per-column CTR", alg: parquet.AesCtr, perColumn: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			encOpts := []parquet.EncryptOption{parquet.WithAlg(tc.alg)}
+			if tc.perColumn {
+				encOpts = append(encOpts, parquet.WithEncryptedColumns(parquet.ColumnPathToEncryptionPropsMap{
+					"a": parquet.NewColumnEncryptionProperties("a", parquet.WithKey(colKey1)),
+					"b": parquet.NewColumnEncryptionProperties("b", parquet.WithKey(colKey2)),
+					"c": parquet.NewColumnEncryptionProperties("c", parquet.WithKey(colKey1)),
+					"d": parquet.NewColumnEncryptionProperties("d", parquet.WithKey(colKey2)),
+				}))
+			}
+
+			var buf bytes.Buffer
+			wProps := parquet.NewWriterProperties(
+				parquet.WithEncryptionProperties(parquet.NewFileEncryptionProperties(footerKey, encOpts...)),
+				parquet.WithDataPageSize(512),
+				parquet.WithMaxRowGroupLength(1024),
+			)
+			fw, err := pqarrow.NewFileWriter(arrowSchema, &buf, wProps, pqarrow.DefaultWriterProps())
+			require.NoError(t, err)
+			require.NoError(t, fw.Write(rec))
+			require.NoError(t, fw.Close())
+
+			newReadProps := func() *parquet.ReaderProperties {
+				decOpts := []parquet.FileDecryptionOption{parquet.WithFooterKey(footerKey)}
+				if tc.perColumn {
+					decOpts = append(decOpts, parquet.WithColumnKeys(parquet.ColumnPathToDecryptionPropsMap{
+						"a": parquet.NewColumnDecryptionProperties("a", parquet.WithDecryptKey(colKey1)),
+						"b": parquet.NewColumnDecryptionProperties("b", parquet.WithDecryptKey(colKey2)),
+						"c": parquet.NewColumnDecryptionProperties("c", parquet.WithDecryptKey(colKey1)),
+						"d": parquet.NewColumnDecryptionProperties("d", parquet.WithDecryptKey(colKey2)),
+					}))
+				}
+				rp := parquet.NewReaderProperties(mem)
+				rp.FileDecryptProps = parquet.NewFileDecryptionProperties(decOpts...)
+				return rp
+			}
+
+			// Parallel ReadTable across columns.
+			pf, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()), file.WithReadProps(newReadProps()))
+			require.NoError(t, err)
+			fr, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{Parallel: true}, mem)
+			require.NoError(t, err)
+			tbl, err := fr.ReadTable(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, int64(nRows), tbl.NumRows())
+			require.Equal(t, int64(4), tbl.NumCols())
+			tbl.Release()
+			require.NoError(t, pf.Close())
+
+			// Concurrent low-level reads across all row groups and columns.
+			pf2, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()), file.WithReadProps(newReadProps()))
+			require.NoError(t, err)
+			var wg sync.WaitGroup
+			errCh := make(chan error, pf2.NumRowGroups()*4)
+			for rg := range pf2.NumRowGroups() {
+				for col := range 4 {
+					wg.Add(1)
+					go func(rg, col int) {
+						defer wg.Done()
+						cr, err := pf2.RowGroup(rg).Column(col)
+						if err != nil {
+							errCh <- err
+							return
+						}
+						defer cr.Close()
+						ir := cr.(*file.Int64ColumnChunkReader)
+						vals := make([]int64, 256)
+						rowOffset := rg * 1024
+						for ir.HasNext() {
+							_, n, err := ir.ReadBatch(int64(len(vals)), vals, nil, nil)
+							if err != nil {
+								errCh <- err
+								return
+							}
+							for i := range n {
+								want := int64((rowOffset+i)*10 + col)
+								if vals[i] != want {
+									errCh <- fmt.Errorf("rg %d col %d row %d: got %d want %d", rg, col, rowOffset+i, vals[i], want)
+									return
+								}
+							}
+							rowOffset += n
+						}
+					}(rg, col)
+				}
+			}
+			wg.Wait()
+			close(errCh)
+			require.NoError(t, pf2.Close())
+			for err := range errCh {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
