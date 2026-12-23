@@ -305,9 +305,10 @@ func fromFloat[T Decimal32 | Decimal64, F float32 | float64](v F, prec, scale in
 		return 0, fmt.Errorf("invalid precision %d for converting float to Decimal", prec)
 	}
 
-	// float64 inputs are scaled exactly, as for Decimal128 and Decimal256.
-	// float32 inputs keep their float32 rounding, as FromFloat32 does there.
-	if f64, isFloat64 := any(v).(float64); isFloat64 && scale >= 0 && scale <= int32(MaxScale[T]()) {
+	// Inputs are scaled exactly, as for Decimal128 and Decimal256. Every float32
+	// is exact in float64.
+	f64 := float64(v)
+	if scale >= 0 && scale <= int32(MaxScale[T]()) {
 		neg := f64 < 0
 		absV := f64
 		if neg {
@@ -329,7 +330,6 @@ func fromFloat[T Decimal32 | Decimal64, F float32 | float64](v F, prec, scale in
 		return 0, fmt.Errorf("cannot convert %f to decimal(precision=%d, scale=%d)", absV, prec, scale)
 	}
 
-	f64 := float64(v)
 	if math.IsNaN(f64) || math.IsInf(f64, 0) {
 		return 0, fmt.Errorf("cannot convert %f to decimal%d", f64, unsafe.Sizeof(T(0))*8)
 	}
@@ -347,11 +347,7 @@ func fromFloat[T Decimal32 | Decimal64, F float32 | float64](v F, prec, scale in
 		return 0, err
 	}
 
-	if float64(F(val)) >= float64(pow10U128[prec].lo) {
-		// rounding to float32 would carry the value past the precision
-		return fromFloat[T](f64, prec, scale)
-	}
-	dec := T(F(val))
+	dec := T(val)
 	if neg {
 		return -dec, nil
 	}
