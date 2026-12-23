@@ -490,6 +490,49 @@ func TestDecimalFromFloat64MatchesExactRounding(t *testing.T) {
 	}
 }
 
+func testFloat32MatchesExactRounding[T interface{ ToString(int32) string }](
+	t *testing.T, maxPrec int32, vals []float32, fromFloat func(float32, int32, int32) (T, error),
+) {
+	limit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(maxPrec)), nil)
+	for _, v := range vals {
+		for scale := int32(0); scale <= maxPrec; scale++ {
+			want := roundScaledRef(float64(v), scale)
+			got, err := fromFloat(v, maxPrec, scale)
+			if new(big.Int).Abs(want).Cmp(limit) >= 0 {
+				require.Error(t, err, "%v scale %d", v, scale)
+				continue
+			}
+			require.NoError(t, err, "%v scale %d", v, scale)
+			require.Equal(t, want.String(), got.ToString(0), "%v scale %d", v, scale)
+		}
+	}
+}
+
+func TestDecimalFromFloat32MatchesExactRounding(t *testing.T) {
+	rng := rand.New(rand.NewPCG(32, 2026))
+	vals := []float32{0, 0.1, 0.5, 1.5, 2.5, 1.25, 123.456, 1 << 24, 123456792, 1e10, 1.8446746e+15,
+		math.SmallestNonzeroFloat32, math.MaxFloat32}
+	for i := 0; i < 1000; i++ {
+		vals = append(vals, float32(math.Ldexp(rng.Float64()+0.5, rng.IntN(200)-100)))
+	}
+	for _, v := range vals {
+		vals = append(vals, -v)
+	}
+
+	t.Run("decimal32", func(t *testing.T) {
+		testFloat32MatchesExactRounding(t, 9, vals, decimal.Decimal32FromFloat[float32])
+	})
+	t.Run("decimal64", func(t *testing.T) {
+		testFloat32MatchesExactRounding(t, 18, vals, decimal.Decimal64FromFloat[float32])
+	})
+	t.Run("decimal128", func(t *testing.T) {
+		testFloat32MatchesExactRounding(t, 38, vals, decimal.Decimal128FromFloat32)
+	})
+	t.Run("decimal256", func(t *testing.T) {
+		testFloat32MatchesExactRounding(t, 76, vals, decimal.Decimal256FromFloat32)
+	})
+}
+
 func BenchmarkDecimalFromFloat64(b *testing.B) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	vals := make([]float64, 1024)

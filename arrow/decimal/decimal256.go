@@ -225,25 +225,7 @@ func fromFloatLiteral256(v string, prec, scale int32) (n Decimal256, err error) 
 }
 
 func Decimal256FromFloat32(v float32, prec, scale int32) (Decimal256, error) {
-	if prec <= 0 || prec > maxPrecision256 {
-		return Decimal256{}, fmt.Errorf("invalid precision %d for converting float to decimal256", prec)
-	}
-	f64 := float64(v)
-	if math.IsNaN(f64) || math.IsInf(f64, 0) {
-		return Decimal256{}, fmt.Errorf("cannot convert %f to decimal256", f64)
-	}
-	if v == 0 {
-		return Decimal256{}, nil
-	}
-
-	if v < 0 {
-		dec, err := fromPositiveFloat32_256(-v, prec, scale)
-		if err != nil {
-			return dec, err
-		}
-		return dec.Negate(), nil
-	}
-	return fromPositiveFloat32_256(v, prec, scale)
+	return Decimal256FromFloat(float64(v), prec, scale)
 }
 
 func Decimal256FromFloat(v float64, prec, scale int32) (Decimal256, error) {
@@ -265,62 +247,6 @@ func Decimal256FromFloat(v float64, prec, scale int32) (Decimal256, error) {
 		return dec.Negate(), nil
 	}
 	return fromPositiveFloat64_256(v, prec, scale)
-}
-
-// this has to exist despite sharing some code with fromPositiveFloat64_256
-// because if we don't do the casts back to float32 in between each
-// step, we end up with a significantly different answer!
-// Aren't floating point values so much fun?
-//
-// example value to use:
-//
-//	v := float32(1.8446746e+15)
-//
-// You'll end up with a different values if you do:
-//
-//	Decimal256FromFloat(float64(v), 20, 4)
-//
-// vs
-//
-//	Decimal256FromFloat32(v, 20, 4)
-//
-// because float64(v) == 1844674629206016 rather than 1844674600000000
-func fromPositiveFloat32_256(v float32, prec, scale int32) (Decimal256, error) {
-	f64 := float64(v)
-	val, err := scalePositiveFloat64_256(f64, prec, scale)
-	if err != nil {
-		return Decimal256{}, err
-	}
-
-	v = float32(val)
-	if math.IsInf(float64(v), 1) {
-		// the scaled value is past the float32 range but can still fit
-		// in a decimal256, so split it as a float64 instead
-		return splitPositiveFloat64_256(val), nil
-	}
-	if float64(v) >= float64PowersOfTen256[prec+76] {
-		// rounding to float32 would carry the value past the precision
-		return fromPositiveFloat64_256(f64, prec, scale)
-	}
-
-	var arr [4]float32
-	arr[3] = float32(math.Floor(math.Ldexp(float64(v), -192)))
-	v -= float32(math.Ldexp(float64(arr[3]), 192))
-	arr[2] = float32(math.Floor(math.Ldexp(float64(v), -128)))
-	v -= float32(math.Ldexp(float64(arr[2]), 128))
-	arr[1] = float32(math.Floor(math.Ldexp(float64(v), -64)))
-	v -= float32(math.Ldexp(float64(arr[1]), 64))
-	arr[0] = v
-
-	debug.Assert(arr[3] >= 0, "bad conversion float64 to decimal256")
-	debug.Assert(arr[3] < 1.8446744073709552e+19, "bad conversion float64 to decimal256") // 2**64
-	debug.Assert(arr[2] >= 0, "bad conversion float64 to decimal256")
-	debug.Assert(arr[2] < 1.8446744073709552e+19, "bad conversion float64 to decimal256") // 2**64
-	debug.Assert(arr[1] >= 0, "bad conversion float64 to decimal256")
-	debug.Assert(arr[1] < 1.8446744073709552e+19, "bad conversion float64 to decimal256") // 2**64
-	debug.Assert(arr[0] >= 0, "bad conversion float64 to decimal256")
-	debug.Assert(arr[0] < 1.8446744073709552e+19, "bad conversion float64 to decimal256") // 2**64
-	return Decimal256{[4]uint64{uint64(arr[0]), uint64(arr[1]), uint64(arr[2]), uint64(arr[3])}}, nil
 }
 
 func scalePositiveFloat64_256(v float64, prec, scale int32) (float64, error) {

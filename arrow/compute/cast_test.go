@@ -2077,7 +2077,11 @@ func (c *CastSuite) TestFloatingToDecimal() {
 
 		c.checkCast(arrow.PrimitiveTypes.Float32, decType(20, 4),
 			`[1.8446746e+15, -1.8446746e+15]`,
-			`[1844674627273280.7168, -1844674627273280.7168]`)
+			`[1844674629206016.0000, -1844674629206016.0000]`)
+
+		c.checkCast(arrow.PrimitiveTypes.Float32, decType(38, 10),
+			`[1.5, -1.5, 0.1, 1e10, null]`,
+			`["1.5000000000", "-1.5000000000", "0.1000000015", "10000000000.0000000000", null]`)
 
 		c.checkCast(arrow.PrimitiveTypes.Float64, decType(20, 4),
 			`[1.8446744073709556e+15, -1.8446744073709556e+15]`,

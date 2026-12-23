@@ -178,62 +178,11 @@ func scalePositiveFloat64_128(v float64, prec, scale int32) (float64, error) {
 	return v, nil
 }
 
-// this has to exist despite sharing some code with Decimal128FromFloat
-// because if we don't do the casts back to float32 in between each
-// step, we end up with a significantly different answer!
-// Aren't floating point values so much fun?
-//
-// example value to use:
-//
-//	v := float32(1.8446746e+15)
-//
-// You'll end up with a different values if you do:
-//
-//	Decimal128FromFloat(float64(v), 20, 4)
-//
-// vs
-//
-//	Decimal128FromFloat32(v, 20, 4)
-//
-// because float64(v) == 1844674629206016 rather than 1844674600000000
-func fromPositiveFloat32_128(v float32, prec, scale int32) (Decimal128, error) {
-	val, err := scalePositiveFloat64_128(float64(v), prec, scale)
-	if err != nil {
-		return Decimal128{}, err
-	}
-
-	if float64(float32(val)) >= float64PowersOfTen128[prec+38] {
-		// rounding to float32 would carry the value past the precision
-		return Decimal128FromFloat(float64(v), prec, scale)
-	}
-
-	hi := float32(math.Floor(math.Ldexp(float64(float32(val)), -64)))
-	low := float32(val) - float32(math.Ldexp(float64(hi), 64))
-	return Decimal128{hi: int64(hi), lo: uint64(low)}, nil
-}
-
 // Decimal128FromFloat32 returns a new Decimal128 constructed from the given float32
 // value using the provided precision and scale. Will return an error if the
 // value cannot be accurately represented with the desired precision and scale.
 func Decimal128FromFloat32(v float32, prec, scale int32) (Decimal128, error) {
-	if prec <= 0 || prec > maxPrecision128 {
-		return Decimal128{}, fmt.Errorf("invalid precision %d for converting float to decimal128", prec)
-	}
-	f64 := float64(v)
-	if math.IsNaN(f64) || math.IsInf(f64, 0) {
-		return Decimal128{}, fmt.Errorf("cannot convert %f to decimal128", f64)
-	}
-	if v <= 0 {
-		if v == 0 {
-			return Decimal128{}, nil
-		}
-		dec, err := fromPositiveFloat32_128(-v, prec, scale)
-		if err != nil {
-			return dec, err
-		}
-		return dec.Negate(), nil
-	}
-	return fromPositiveFloat32_128(v, prec, scale)
+	return Decimal128FromFloat(float64(v), prec, scale)
 }
 
 // Decimal128FromFloat returns a new Decimal128 constructed from the given float64
