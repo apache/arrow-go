@@ -2220,6 +2220,75 @@ func (ds *DecimalUnaryArithmeticSuite) TestRoundToMultiple() {
 	}
 }
 
+func TestRoundToMultipleIntegerMultiple(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	for _, tt := range []struct {
+		dt      arrow.DataType
+		in, exp string
+	}{
+		{arrow.PrimitiveTypes.Int32, `[7, 4, null]`, `[9, 6, null]`},
+		{arrow.PrimitiveTypes.Float32, `[7.5, 3, null]`, `[9, 3, null]`},
+		{arrow.PrimitiveTypes.Float64, `[7.5, 3, null]`, `[9, 3, null]`},
+		{&arrow.Decimal128Type{Precision: 5, Scale: 2}, `["7.50", "3.00", null]`, `["9.00", "3.00", null]`},
+		{&arrow.Decimal256Type{Precision: 5, Scale: 2}, `["7.50", "3.00", null]`, `["9.00", "3.00", null]`},
+	} {
+		in, _, err := array.FromJSON(mem, tt.dt, strings.NewReader(tt.in))
+		require.NoError(t, err)
+		defer in.Release()
+		outType := tt.dt
+		if arrow.IsInteger(outType.ID()) {
+			outType = arrow.PrimitiveTypes.Float64
+		}
+		exp, _, err := array.FromJSON(mem, outType, strings.NewReader(tt.exp))
+		require.NoError(t, err)
+		defer exp.Release()
+
+		for _, multiple := range []scalar.Scalar{
+			scalar.NewInt8Scalar(3), scalar.NewInt32Scalar(3), scalar.NewInt64Scalar(3), scalar.NewUint64Scalar(3),
+		} {
+			t.Run(tt.dt.String()+"/"+multiple.DataType().String(), func(t *testing.T) {
+				out, err := compute.CallFunction(ctx, "round_to_multiple",
+					compute.RoundToMultipleOptions{Multiple: multiple, Mode: compute.RoundUp},
+					&compute.ArrayDatum{Value: in.Data()})
+				require.NoError(t, err)
+				defer out.Release()
+				got := out.(*compute.ArrayDatum).MakeArray()
+				defer got.Release()
+				assert.Truef(t, array.Equal(exp, got), "expected: %s\ngot: %s", exp, got)
+			})
+		}
+
+		for _, zero := range []scalar.Scalar{
+			scalar.NewInt32Scalar(0), scalar.NewUint8Scalar(0), scalar.NewUint16Scalar(0),
+			scalar.NewUint32Scalar(0), scalar.NewUint64Scalar(0),
+		} {
+			_, err := compute.CallFunction(ctx, "round_to_multiple",
+				compute.RoundToMultipleOptions{Multiple: zero, Mode: compute.RoundUp},
+				&compute.ArrayDatum{Value: in.Data()})
+			assert.ErrorContains(t, err, "rounding multiple must be positive", "%s zero for %s", zero.DataType(), tt.dt)
+		}
+
+		if arrow.IsDecimal(tt.dt.ID()) {
+			// 1000.00 needs six digits
+			_, err := compute.CallFunction(ctx, "round_to_multiple",
+				compute.RoundToMultipleOptions{Multiple: scalar.NewInt32Scalar(1000), Mode: compute.RoundUp},
+				&compute.ArrayDatum{Value: in.Data()})
+			assert.ErrorIs(t, err, arrow.ErrInvalid)
+			assert.ErrorContains(t, err, "rounding multiple 1000 cannot be represented as "+tt.dt.String())
+			assert.ErrorContains(t, err, "will not fit in new precision 5")
+
+			// 0.001 becomes 0.00
+			_, err = compute.CallFunction(ctx, "round_to_multiple",
+				compute.RoundToMultipleOptions{Multiple: scalar.NewFloat64Scalar(0.001), Mode: compute.RoundUp},
+				&compute.ArrayDatum{Value: in.Data()})
+			assert.ErrorContains(t, err, "rounding multiple is zero")
+		}
+	}
+}
+
 func (ds *DecimalUnaryArithmeticSuite) TestRoundToMultipleTowardsInfinity() {
 	fn := "round_to_multiple"
 	options := compute.RoundToMultipleOptions{Mode: compute.RoundTowardsInfinity}

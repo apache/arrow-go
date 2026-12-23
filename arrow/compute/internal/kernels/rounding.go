@@ -114,8 +114,14 @@ func isPositive(s scalar.Scalar) bool {
 		return s.Value.Greater(dec.Decimal256{})
 	case *scalar.Int8:
 		return s.Value > 0
-	case *scalar.Uint8, *scalar.Uint16, *scalar.Uint32, *scalar.Uint64:
-		return true
+	case *scalar.Uint8:
+		return s.Value > 0
+	case *scalar.Uint16:
+		return s.Value > 0
+	case *scalar.Uint32:
+		return s.Value > 0
+	case *scalar.Uint64:
+		return s.Value > 0
 	case *scalar.Int16:
 		return s.Value > 0
 	case *scalar.Int32:
@@ -154,25 +160,33 @@ func InitRoundToMultipleState(_ *exec.KernelCtx, args exec.KernelInitArgs) (exec
 		return nil, fmt.Errorf("%w: rounding multiple must be positive", arrow.ErrInvalid)
 	}
 
-	// ensure the rounding multiple option matches the kernel's output type.
-	// the output type is not available here, so we use the following rule:
-	// if "multiple" is neither a floating-point nor decimal type,
-	// then cast to float64, else cast to the kernel's input type.
-	var toType arrow.DataType
-	if !arrow.IsFloating(mult.DataType().ID()) && !arrow.IsDecimal(mult.DataType().ID()) {
-		toType = arrow.PrimitiveTypes.Float64
-	} else {
-		toType = args.Inputs[0]
+	// The kernel reads the multiple as its own input type. Integer inputs have
+	// already been promoted to float64 here.
+	toType := args.Inputs[0]
+	castErr := func(err error) error {
+		return fmt.Errorf("%w: rounding multiple %s cannot be represented as %s: %w", arrow.ErrInvalid, rs.Multiple, toType, err)
 	}
-
+	if arrow.IsInteger(mult.DataType().ID()) && arrow.IsDecimal(toType.ID()) {
+		// A direct cast needs room for every value of the integer type. Go
+		// through a decimal that holds any integer, so only this value has to fit.
+		wide, err := mult.CastTo(&arrow.Decimal128Type{Precision: 20})
+		if err != nil {
+			return nil, castErr(err)
+		}
+		mult = wide
+	}
 	if !arrow.TypeEqual(mult.DataType(), toType) {
 		castedMultiple, err := mult.CastTo(toType)
 		if err != nil {
-			return nil, err
+			return nil, castErr(err)
 		}
-
-		rs.Multiple = castedMultiple
+		mult = castedMultiple
+		// a small multiple can round to zero in the new type
+		if !isPositive(mult) {
+			return nil, fmt.Errorf("%w: rounding multiple is zero as %s", arrow.ErrInvalid, toType)
+		}
 	}
+	rs.Multiple = mult
 
 	return rs, nil
 }
