@@ -372,9 +372,13 @@ type statistics struct {
 	encoder encoding.TypedEncoder
 }
 
-// StatisticsCollectionLimit returns the collection limit for statistics that
-// will be truncated before applying maxSize. Use the larger truncation length
-// when page and column chunk statistics share the same extrema.
+// StatisticsCollectionLimit returns the byte limit to pass to [NewStatisticsWithSizeLimit]
+// for a final encoded size limit of maxSize bytes. If several outputs share
+// extrema, pass the largest truncation length they use, or zero for no truncation.
+//
+// With a positive truncateLength, raw binary columns retain the larger of
+// maxSize and truncateLength. UTF-8 truncation requires complete values for
+// validation, so the result is -1 (unlimited). Otherwise the result is maxSize.
 func StatisticsCollectionLimit(descr *schema.Column, maxSize, truncateLength int64) int64 {
 	if truncateLength > 0 {
 		switch byteArrayTruncateMode(descr) {
@@ -388,9 +392,16 @@ func StatisticsCollectionLimit(descr *schema.Column, maxSize, truncateLength int
 	return maxSize
 }
 
-// EncodeStatisticsWithTruncation encodes statistics with the same truncation
-// rules as EncodedStatistics.Truncate. For bounded binary statistics it can
-// also derive inexact bounds from a retained prefix of at least maxBytes.
+// EncodeStatisticsWithTruncation encodes stats and applies [EncodedStatistics.Truncate].
+// A nonpositive maxBytes returns the result of Encode unchanged.
+//
+// For raw binary extrema clipped during collection, a retained prefix of at
+// least maxBytes bytes can supply an inexact bound. A shorter prefix falls
+// back to Encode followed by Truncate, leaving that extremum absent. An upper
+// bound is also omitted if all of the first maxBytes bytes are 0xFF.
+//
+// Call [EncodedStatistics.ApplyStatSizeLimits] on the result to enforce a
+// separate limit on the encoded bounds.
 func EncodeStatisticsWithTruncation(stats TypedStatistics, maxBytes int) (EncodedStatistics, error) {
 	enc, err := stats.Encode()
 	if err != nil || maxBytes <= 0 {
