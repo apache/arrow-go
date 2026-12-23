@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -544,5 +545,72 @@ func TestChunkedTableRoundTrip(t *testing.T) {
 	defer stringArr.Release()
 	for i := 0; i < stringArr.Len(); i++ {
 		assert.Equal(t, allStringValues[i], stringArr.Value(i))
+	}
+}
+
+type dirtyAllocator struct {
+	memory.Allocator
+}
+
+func (d dirtyAllocator) Allocate(size int) []byte {
+	b := d.Allocator.Allocate(size)
+	for i := range b {
+		b[i] = 0xAB
+	}
+	return b
+}
+
+func (d dirtyAllocator) Reallocate(size int, b []byte) []byte {
+	old := len(b)
+	nb := d.Allocator.Reallocate(size, b)
+	for i := old; i < len(nb); i++ {
+		nb[i] = 0xAB
+	}
+	return nb
+}
+
+func TestListReaderInitializesOffsetsWithDirtyAllocator(t *testing.T) {
+	checked := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer checked.AssertSize(t, 0)
+
+	cases := []struct {
+		name string
+		typ  arrow.DataType
+		json string
+	}{
+		{"list", arrow.ListOf(arrow.PrimitiveTypes.Int32), `[[1,2],[],null,[3]]`},
+		{"large_list", arrow.LargeListOf(arrow.PrimitiveTypes.Int32), `[[1,2],[],null,[3]]`},
+		{"fixed_size_list", arrow.FixedSizeListOfNonNullable(2, arrow.PrimitiveTypes.Int32), `[[1,2],null,[3,4]]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := arrow.NewSchema([]arrow.Field{{Name: "l", Type: tc.typ, Nullable: true}}, nil)
+			arr, _, err := array.FromJSON(checked, tc.typ, strings.NewReader(tc.json))
+			require.NoError(t, err)
+			defer arr.Release()
+			rec := array.NewRecordBatch(schema, []arrow.Array{arr}, int64(arr.Len()))
+			defer rec.Release()
+
+			var buf bytes.Buffer
+			w, err := NewFileWriter(schema, &buf, parquet.NewWriterProperties(parquet.WithDictionaryDefault(false)),
+				NewArrowWriterProperties(WithStoreSchema()))
+			require.NoError(t, err)
+			require.NoError(t, w.Write(rec))
+			require.NoError(t, w.Close())
+
+			pr, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()))
+			require.NoError(t, err)
+			defer pr.Close()
+			fr, err := NewFileReader(pr, ArrowReadProperties{}, dirtyAllocator{checked})
+			require.NoError(t, err)
+			tbl, err := fr.ReadTable(context.Background())
+			require.NoError(t, err)
+			defer tbl.Release()
+			require.EqualValues(t, 1, tbl.NumCols())
+			col := tbl.Column(0).Data().Chunk(0)
+			require.Equal(t, tc.typ.ID(), col.DataType().ID())
+			require.NoError(t, array.ValidateFull(col))
+			require.Equal(t, arr.String(), col.String())
+		})
 	}
 }
