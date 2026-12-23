@@ -19,6 +19,7 @@ package encryption
 import (
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -62,15 +63,17 @@ type FileDecryptor interface {
 }
 
 type fileDecryptor struct {
+	mu sync.Mutex
+
 	// the properties contains the key retriever for us to get keys
 	// from the key metadata
 	props *parquet.FileDecryptionProperties
 	// concatenation of aad_prefix (if exists) and aad_file_unique
 	fileAad                 string
-	columnDataMap           map[string]Decryptor
-	columnMetaDataMap       map[string]Decryptor
-	footerMetadataDecryptor Decryptor
-	footerDataDecryptor     Decryptor
+	columnDataMap           map[string]*decryptor
+	columnMetaDataMap       map[string]*decryptor
+	footerMetadataDecryptor *decryptor
+	footerDataDecryptor     *decryptor
 	alg                     parquet.Cipher
 	footerKeyMetadata       string
 	metaDecryptor           *aesDecryptor
@@ -90,8 +93,8 @@ func NewFileDecryptor(props *parquet.FileDecryptionProperties, fileAad string, a
 		alg:               alg,
 		footerKeyMetadata: keymetadata,
 		mem:               mem,
-		columnDataMap:     make(map[string]Decryptor),
-		columnMetaDataMap: make(map[string]Decryptor),
+		columnDataMap:     make(map[string]*decryptor),
+		columnMetaDataMap: make(map[string]*decryptor),
 	}
 }
 
@@ -99,6 +102,12 @@ func (d *fileDecryptor) FileAad() string                               { return 
 func (d *fileDecryptor) Properties() *parquet.FileDecryptionProperties { return d.props }
 func (d *fileDecryptor) Algorithm() parquet.Cipher                     { return d.alg }
 func (d *fileDecryptor) GetFooterKey() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.getFooterKeyLocked()
+}
+
+func (d *fileDecryptor) getFooterKeyLocked() string {
 	footerKey := d.props.FooterKey()
 	if footerKey == "" {
 		if d.footerKeyMetadata == "" {
@@ -137,58 +146,62 @@ func (d *fileDecryptor) GetColumnDataDecryptor(columnPath, columnKeyMetadata, aa
 }
 
 func (d *fileDecryptor) WipeOutDecryptionKeys() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.props.WipeOutDecryptionKeys()
 }
 
 func (d *fileDecryptor) getFooterDecryptor(aad string, metadata bool) Decryptor {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
 	if metadata {
 		if d.footerMetadataDecryptor != nil {
-			return d.footerMetadataDecryptor
+			return d.footerMetadataDecryptor.cloneWithAad(aad)
 		}
 	} else {
 		if d.footerDataDecryptor != nil {
-			return d.footerDataDecryptor
+			return d.footerDataDecryptor.cloneWithAad(aad)
 		}
 	}
 
-	footerKey := d.GetFooterKey()
+	footerKey := d.getFooterKeyLocked()
 
 	// Create both data and metadata decryptors to avoid redundant retrieval of key
 	// from the key_retriever.
-	aesMetaDecrypt := d.getMetaAesDecryptor()
-	aesDataDecrypt := d.getDataAesDecryptor()
+	aesMetaDecrypt := d.getMetaAesDecryptorLocked()
+	aesDataDecrypt := d.getDataAesDecryptorLocked()
 
 	d.footerMetadataDecryptor = &decryptor{
 		decryptor: aesMetaDecrypt,
 		key:       []byte(footerKey),
 		fileAad:   []byte(d.fileAad),
-		aad:       []byte(aad),
 		mem:       d.mem,
 	}
 	d.footerDataDecryptor = &decryptor{
 		decryptor: aesDataDecrypt,
 		key:       []byte(footerKey),
 		fileAad:   []byte(d.fileAad),
-		aad:       []byte(aad),
 		mem:       d.mem,
 	}
 
 	if metadata {
-		return d.footerMetadataDecryptor
+		return d.footerMetadataDecryptor.cloneWithAad(aad)
 	}
-	return d.footerDataDecryptor
+	return d.footerDataDecryptor.cloneWithAad(aad)
 }
 
 func (d *fileDecryptor) getColumnDecryptor(columnPath, columnMeta, aad string, metadata bool) (Decryptor, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
 	if metadata {
 		if res, ok := d.columnMetaDataMap[columnPath]; ok {
-			res.UpdateAad(aad)
-			return res, nil
+			return res.cloneWithAad(aad), nil
 		}
 	} else {
 		if res, ok := d.columnDataMap[columnPath]; ok {
-			res.UpdateAad(aad)
-			return res, nil
+			return res.cloneWithAad(aad), nil
 		}
 	}
 
@@ -204,38 +217,36 @@ func (d *fileDecryptor) getColumnDecryptor(columnPath, columnMeta, aad string, m
 		return nil, fmt.Errorf("parquet: hidden column, no decryption key available for encrypted column %q", columnPath)
 	}
 
-	aesDataDecrypt := d.getDataAesDecryptor()
-	aesMetaDecrypt := d.getMetaAesDecryptor()
+	aesDataDecrypt := d.getDataAesDecryptorLocked()
+	aesMetaDecrypt := d.getMetaAesDecryptorLocked()
 
 	d.columnDataMap[columnPath] = &decryptor{
 		decryptor: aesDataDecrypt,
 		key:       []byte(columnKey),
 		fileAad:   []byte(d.fileAad),
-		aad:       []byte(aad),
 		mem:       d.mem,
 	}
 	d.columnMetaDataMap[columnPath] = &decryptor{
 		decryptor: aesMetaDecrypt,
 		key:       []byte(columnKey),
 		fileAad:   []byte(d.fileAad),
-		aad:       []byte(aad),
 		mem:       d.mem,
 	}
 
 	if metadata {
-		return d.columnMetaDataMap[columnPath], nil
+		return d.columnMetaDataMap[columnPath].cloneWithAad(aad), nil
 	}
-	return d.columnDataMap[columnPath], nil
+	return d.columnDataMap[columnPath].cloneWithAad(aad), nil
 }
 
-func (d *fileDecryptor) getMetaAesDecryptor() *aesDecryptor {
+func (d *fileDecryptor) getMetaAesDecryptorLocked() *aesDecryptor {
 	if d.metaDecryptor == nil {
 		d.metaDecryptor = newAesDecryptor(d.alg, true)
 	}
 	return d.metaDecryptor
 }
 
-func (d *fileDecryptor) getDataAesDecryptor() *aesDecryptor {
+func (d *fileDecryptor) getDataAesDecryptorLocked() *aesDecryptor {
 	if d.dataDecryptor == nil {
 		d.dataDecryptor = newAesDecryptor(d.alg, false)
 	}
@@ -264,6 +275,16 @@ type decryptor struct {
 	fileAad   []byte
 	aad       []byte
 	mem       memory.Allocator
+}
+
+func (d *decryptor) cloneWithAad(aad string) *decryptor {
+	return &decryptor{
+		decryptor: d.decryptor,
+		key:       d.key,
+		fileAad:   d.fileAad,
+		aad:       []byte(aad),
+		mem:       d.mem,
+	}
 }
 
 func (d *decryptor) Allocator() memory.Allocator { return d.mem }
