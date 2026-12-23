@@ -1986,3 +1986,115 @@ func TestFixedLenByteArrayUpdateFromArrowDecimal256(t *testing.T) {
 		toBigInt:  decimal.Decimal256.BigInt,
 	})
 }
+
+func TestIntComparatorGetMinMaxSpacedUnsigned(t *testing.T) {
+	t.Run("uint32", func(t *testing.T) {
+		node := schema.MustPrimitive(schema.NewPrimitiveNodeLogical(
+			"u32", parquet.Repetitions.Optional, schema.NewIntLogicalType(32, false),
+			parquet.Types.Int32, -1, -1))
+		comp, err := metadata.NewTypedComparator[int32](schema.NewColumn(node, 1, 0))
+		require.NoError(t, err)
+
+		cases := []struct {
+			name      string
+			vals      []int32
+			validBits []byte
+			offset    int64
+			wantMin   int32
+			wantMax   int32
+		}{
+			{
+				name:      "all positive values across runs",
+				vals:      []int32{10, 99, 20, 30},
+				validBits: []byte{0b0000_1101}, // indices 0, 2, 3
+				wantMin:   10,
+				wantMax:   30,
+			},
+			{
+				name:      "high-bit values only",
+				vals:      []int32{-5, 1, -2},
+				validBits: []byte{0b0000_0101}, // indices 0, 2 -> 0xFFFFFFFB, 0xFFFFFFFE
+				wantMin:   -5,
+				wantMax:   -2,
+			},
+			{
+				name:      "mixed low and high-bit values across runs",
+				vals:      []int32{5, 0, -10, 0, 2, -1},
+				validBits: []byte{0b0011_0101}, // indices 0, 2, 4, 5
+				wantMin:   2,
+				wantMax:   -1,
+			},
+			{
+				name:      "non-zero bitmap offset",
+				vals:      []int32{100, 50, -3},
+				validBits: []byte{0b0010_1000}, // offset 3: indices 0, 2 valid
+				offset:    3,
+				wantMin:   100,
+				wantMax:   -3,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				gotMin, gotMax := comp.GetMinMaxSpaced(tc.vals, tc.validBits, tc.offset)
+				assert.Equal(t, tc.wantMin, gotMin)
+				assert.Equal(t, tc.wantMax, gotMax)
+			})
+		}
+	})
+
+	t.Run("uint64", func(t *testing.T) {
+		node := schema.MustPrimitive(schema.NewPrimitiveNodeLogical(
+			"u64", parquet.Repetitions.Optional, schema.NewIntLogicalType(64, false),
+			parquet.Types.Int64, -1, -1))
+		comp, err := metadata.NewTypedComparator[int64](schema.NewColumn(node, 1, 0))
+		require.NoError(t, err)
+
+		cases := []struct {
+			name      string
+			vals      []int64
+			validBits []byte
+			offset    int64
+			wantMin   int64
+			wantMax   int64
+		}{
+			{
+				name:      "all positive values across runs",
+				vals:      []int64{10, 99, 20, 30},
+				validBits: []byte{0b0000_1101},
+				wantMin:   10,
+				wantMax:   30,
+			},
+			{
+				name:      "high-bit values only",
+				vals:      []int64{-5, 1, -2},
+				validBits: []byte{0b0000_0101},
+				wantMin:   -5,
+				wantMax:   -2,
+			},
+			{
+				name:      "mixed low and high-bit values across runs",
+				vals:      []int64{5, 0, -10, 0, 2, -1},
+				validBits: []byte{0b0011_0101},
+				wantMin:   2,
+				wantMax:   -1,
+			},
+			{
+				name:      "non-zero bitmap offset",
+				vals:      []int64{100, 50, -3},
+				validBits: []byte{0b0010_1000},
+				offset:    3,
+				wantMin:   100,
+				wantMax:   -3,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				gotMin, gotMax := comp.GetMinMaxSpaced(tc.vals, tc.validBits, tc.offset)
+				assert.Equal(t, tc.wantMin, gotMin)
+				assert.Equal(t, tc.wantMax, gotMax)
+			})
+		}
+	})
+}
