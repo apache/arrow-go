@@ -719,8 +719,8 @@ func SubtractDate32(op ArithmeticOp) exec.ArrayKernelExec {
 	const secondsPerDay = 86400
 	switch op {
 	case OpSub:
-		return ScalarBinary(getGoArithmeticBinary(func(a, b arrow.Time32, e *error) (result arrow.Duration) {
-			return arrow.Duration((a - b) * secondsPerDay)
+		return ScalarBinary(getGoArithmeticBinary(func(a, b arrow.Date32, _ *error) arrow.Duration {
+			return (arrow.Duration(a) - arrow.Duration(b)) * secondsPerDay
 		}))
 	case OpSubChecked:
 		return ScalarBinary(getGoArithmeticBinary(func(a, b arrow.Time32, e *error) (result arrow.Duration) {
