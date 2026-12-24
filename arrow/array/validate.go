@@ -218,10 +218,10 @@ func validateNullCount(data *Data) error {
 	return nil
 }
 
-const maxExtensionDepth = 64
+const maxTypeNestingDepth = 64
 
 func storageType(dt arrow.DataType) arrow.DataType {
-	for range maxExtensionDepth {
+	for range maxTypeNestingDepth {
 		ext, ok := dt.(arrow.ExtensionType)
 		if !ok {
 			return dt
@@ -243,6 +243,115 @@ func isNilDataType(dt arrow.DataType) bool {
 	return v.Kind() == reflect.Ptr && v.IsNil()
 }
 
+func validateBuiltinDataType(dt arrow.DataType) error {
+	id := dt.ID()
+	if !isSupportedArrayTypeID(id) {
+		return fmt.Errorf("arrow/array: unsupported data type %s", dt)
+	}
+	var ok bool
+	switch id {
+	case arrow.NULL:
+		_, ok = dt.(*arrow.NullType)
+	case arrow.BOOL:
+		_, ok = dt.(*arrow.BooleanType)
+	case arrow.UINT8:
+		_, ok = dt.(*arrow.Uint8Type)
+	case arrow.INT8:
+		_, ok = dt.(*arrow.Int8Type)
+	case arrow.UINT16:
+		_, ok = dt.(*arrow.Uint16Type)
+	case arrow.INT16:
+		_, ok = dt.(*arrow.Int16Type)
+	case arrow.UINT32:
+		_, ok = dt.(*arrow.Uint32Type)
+	case arrow.INT32:
+		_, ok = dt.(*arrow.Int32Type)
+	case arrow.UINT64:
+		_, ok = dt.(*arrow.Uint64Type)
+	case arrow.INT64:
+		_, ok = dt.(*arrow.Int64Type)
+	case arrow.FLOAT16:
+		_, ok = dt.(*arrow.Float16Type)
+	case arrow.FLOAT32:
+		_, ok = dt.(*arrow.Float32Type)
+	case arrow.FLOAT64:
+		_, ok = dt.(*arrow.Float64Type)
+	case arrow.STRING:
+		_, ok = dt.(*arrow.StringType)
+	case arrow.BINARY:
+		_, ok = dt.(*arrow.BinaryType)
+	case arrow.FIXED_SIZE_BINARY:
+		t, isFSB := dt.(*arrow.FixedSizeBinaryType)
+		if !isFSB {
+			return fmt.Errorf("arrow/array: invalid data type %T for %s", dt, id)
+		}
+		if t.ByteWidth < 0 || t.ByteWidth > math.MaxInt32 || t.BitWidth()/8 != t.ByteWidth {
+			return fmt.Errorf("arrow/array: invalid fixed-size binary width %d", t.ByteWidth)
+		}
+		return nil
+	case arrow.DATE32:
+		_, ok = dt.(*arrow.Date32Type)
+	case arrow.DATE64:
+		_, ok = dt.(*arrow.Date64Type)
+	case arrow.TIMESTAMP:
+		_, ok = dt.(*arrow.TimestampType)
+	case arrow.TIME32:
+		_, ok = dt.(*arrow.Time32Type)
+	case arrow.TIME64:
+		_, ok = dt.(*arrow.Time64Type)
+	case arrow.INTERVAL_MONTHS:
+		_, ok = dt.(*arrow.MonthIntervalType)
+	case arrow.INTERVAL_DAY_TIME:
+		_, ok = dt.(*arrow.DayTimeIntervalType)
+	case arrow.DECIMAL32:
+		_, ok = dt.(*arrow.Decimal32Type)
+	case arrow.DECIMAL64:
+		_, ok = dt.(*arrow.Decimal64Type)
+	case arrow.DECIMAL128:
+		_, ok = dt.(*arrow.Decimal128Type)
+	case arrow.DECIMAL256:
+		_, ok = dt.(*arrow.Decimal256Type)
+	case arrow.LIST:
+		_, ok = dt.(*arrow.ListType)
+	case arrow.STRUCT:
+		_, ok = dt.(*arrow.StructType)
+	case arrow.SPARSE_UNION:
+		_, ok = dt.(*arrow.SparseUnionType)
+	case arrow.DENSE_UNION:
+		_, ok = dt.(*arrow.DenseUnionType)
+	case arrow.DICTIONARY:
+		_, ok = dt.(*arrow.DictionaryType)
+	case arrow.MAP:
+		_, ok = dt.(*arrow.MapType)
+	case arrow.FIXED_SIZE_LIST:
+		_, ok = dt.(*arrow.FixedSizeListType)
+	case arrow.DURATION:
+		_, ok = dt.(*arrow.DurationType)
+	case arrow.LARGE_STRING:
+		_, ok = dt.(*arrow.LargeStringType)
+	case arrow.LARGE_BINARY:
+		_, ok = dt.(*arrow.LargeBinaryType)
+	case arrow.LARGE_LIST:
+		_, ok = dt.(*arrow.LargeListType)
+	case arrow.INTERVAL_MONTH_DAY_NANO:
+		_, ok = dt.(*arrow.MonthDayNanoIntervalType)
+	case arrow.RUN_END_ENCODED:
+		_, ok = dt.(*arrow.RunEndEncodedType)
+	case arrow.LIST_VIEW:
+		_, ok = dt.(*arrow.ListViewType)
+	case arrow.LARGE_LIST_VIEW:
+		_, ok = dt.(*arrow.LargeListViewType)
+	case arrow.BINARY_VIEW:
+		_, ok = dt.(*arrow.BinaryViewType)
+	case arrow.STRING_VIEW:
+		_, ok = dt.(*arrow.StringViewType)
+	}
+	if !ok {
+		return fmt.Errorf("arrow/array: invalid data type %T for %s", dt, id)
+	}
+	return nil
+}
+
 func validateDataType(dt arrow.DataType) error {
 	return validateDataTypeDepth(dt, 0)
 }
@@ -251,10 +360,13 @@ func validateDataTypeDepth(dt arrow.DataType, depth int) error {
 	if isNilDataType(dt) {
 		return fmt.Errorf("arrow/array: array data has no data type")
 	}
-	if depth >= maxExtensionDepth {
-		return fmt.Errorf("arrow/array: extension type nesting exceeds maximum depth")
+	if depth > maxTypeNestingDepth {
+		return fmt.Errorf("arrow/array: type nesting exceeds maximum depth")
 	}
 	if ext, ok := dt.(arrow.ExtensionType); ok {
+		if dt.ID() != arrow.EXTENSION {
+			return fmt.Errorf("arrow/array: extension type %q has invalid ID %s", ext.ExtensionName(), dt.ID())
+		}
 		if err := validateDataTypeDepth(ext.StorageType(), depth+1); err != nil {
 			return fmt.Errorf("arrow/array: extension type %q has invalid storage type: %w", ext.ExtensionName(), err)
 		}
@@ -262,10 +374,16 @@ func validateDataTypeDepth(dt arrow.DataType, depth int) error {
 	} else if dt.ID() == arrow.EXTENSION {
 		return fmt.Errorf("arrow/array: extension data type does not implement arrow.ExtensionType")
 	}
+	if err := validateBuiltinDataType(dt); err != nil {
+		return err
+	}
 	switch t := dt.(type) {
 	case *arrow.DictionaryType:
 		if isNilDataType(t.IndexType) || !arrow.IsInteger(t.IndexType.ID()) {
 			return fmt.Errorf("arrow/array: dictionary type has invalid index type %v", t.IndexType)
+		}
+		if err := validateDataTypeDepth(t.IndexType, depth+1); err != nil {
+			return fmt.Errorf("arrow/array: dictionary type has invalid index type: %w", err)
 		}
 		if err := validateDataTypeDepth(t.ValueType, depth+1); err != nil {
 			return fmt.Errorf("arrow/array: dictionary type has invalid value type: %w", err)
@@ -623,6 +741,9 @@ func validateExtensionArrayType(dt arrow.ExtensionType) error {
 
 func dataHasNulls(d *Data) bool {
 	if d.dtype != nil && storageType(d.dtype).ID() == arrow.NULL {
+		if d.NullN() == UnknownNullCount {
+			d.nulls.Store(int64(d.length))
+		}
 		return d.length > 0
 	}
 	if nulls := d.NullN(); nulls > 0 {
@@ -630,10 +751,13 @@ func dataHasNulls(d *Data) bool {
 	} else if nulls == 0 {
 		return false
 	}
-	if len(d.buffers) == 0 || d.buffers[0] == nil || d.length == 0 {
+	if len(d.buffers) == 0 || d.buffers[0] == nil || d.buffers[0].Len() == 0 || d.length == 0 {
+		d.nulls.Store(0)
 		return false
 	}
-	return bitutil.CountSetBits(d.buffers[0].Bytes(), d.offset, d.length) != d.length
+	nulls := d.length - bitutil.CountSetBits(d.buffers[0].Bytes(), d.offset, d.length)
+	d.nulls.Store(int64(nulls))
+	return nulls > 0
 }
 
 func validateConstructorRequirements(st arrow.DataType, data *Data, end int) error {
@@ -652,15 +776,15 @@ func validateConstructorRequirements(st arrow.DataType, data *Data, end int) err
 		}
 		return nil
 	case arrow.FIXED_SIZE_BINARY:
-		fwt, ok := st.(arrow.FixedWidthDataType)
+		fwt, ok := st.(*arrow.FixedSizeBinaryType)
 		if !ok {
 			return fmt.Errorf("arrow/array: invalid data type %s for fixed-size binary", st)
 		}
 		if len(data.buffers) < 2 {
 			return fmt.Errorf("arrow/array: fixed-size binary array requires at least 2 buffers, got %d", len(data.buffers))
 		}
-		byteWidth := fwt.Bytes()
-		if byteWidth < 0 {
+		byteWidth := fwt.ByteWidth
+		if byteWidth < 0 || byteWidth > math.MaxInt32 || fwt.BitWidth()/8 != byteWidth {
 			return fmt.Errorf("arrow/array: invalid fixed-size binary width %d", byteWidth)
 		}
 		if byteWidth > 0 {

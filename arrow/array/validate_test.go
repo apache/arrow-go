@@ -847,6 +847,19 @@ func (t badIDType) String() string               { return "bad_id" }
 func (t badIDType) Fingerprint() string          { return "" }
 func (t badIDType) Layout() arrow.DataTypeLayout { return arrow.DataTypeLayout{} }
 
+type badMismatchedFSBType struct {
+	*arrow.FixedSizeBinaryType
+	bitWidth int
+}
+
+func (t badMismatchedFSBType) BitWidth() int { return t.bitWidth }
+
+type forgedInt32OverUint8Type struct {
+	*arrow.Uint8Type
+}
+
+func (forgedInt32OverUint8Type) ID() arrow.Type { return arrow.INT32 }
+
 func TestValidateDataAndLeakFreeErrors(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
@@ -867,6 +880,56 @@ func TestValidateDataAndLeakFreeErrors(t *testing.T) {
 	assert.ErrorContains(t, ValidateData(NewData(badIDType{id: 63}, 0, nil, nil, 0, 0)), "unsupported data type")
 	assert.ErrorContains(t, ValidateData(NewData(badIDType{id: arrow.INT32}, 1, nil, nil, 0, 0)), "invalid data type")
 	assert.ErrorContains(t, ValidateData(NewData(badIDType{id: arrow.LIST}, 1, nil, nil, 0, 0)), "invalid data type")
+
+	// Forged built-in datatype implementations must be rejected before arrow.TypeEqual or constructors run.
+	forgedListChild := NewData(badIDType{id: arrow.LIST}, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	forgedListStruct := NewData(arrow.StructOf(arrow.Field{Name: "l", Type: arrow.ListOf(arrow.PrimitiveTypes.Int32), Nullable: true}),
+		0, []*memory.Buffer{nil}, []arrow.ArrayData{forgedListChild}, 0, 0)
+	forgedListChild.Release()
+	defer forgedListStruct.Release()
+	assert.ErrorContains(t, ValidateData(forgedListStruct), "invalid data type")
+	assert.ErrorContains(t, ValidateDataFull(forgedListStruct), "invalid data type")
+
+	forgedDictVal := NewData(badIDType{id: arrow.LIST}, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	forgedDictIdx := makeBuf([]byte{0, 0, 0, 0})
+	forgedDict := NewData(&arrow.DictionaryType{
+		IndexType: arrow.PrimitiveTypes.Int32,
+		ValueType: arrow.ListOf(arrow.PrimitiveTypes.Int32),
+	}, 0, []*memory.Buffer{nil, forgedDictIdx}, nil, 0, 0)
+	forgedDict.SetDictionary(forgedDictVal)
+	forgedDictVal.Release()
+	forgedDictIdx.Release()
+	defer forgedDict.Release()
+	assert.ErrorContains(t, ValidateData(forgedDict), "invalid data type")
+	assert.ErrorContains(t, ValidateDataFull(forgedDict), "invalid data type")
+
+	oneByteBuf := makeBuf([]byte{0x01})
+	mismatchedFSB := NewData(badMismatchedFSBType{
+		FixedSizeBinaryType: &arrow.FixedSizeBinaryType{ByteWidth: 1},
+		bitWidth:            16,
+	}, 1, []*memory.Buffer{nil, oneByteBuf}, nil, 0, 0)
+	defer mismatchedFSB.Release()
+	assert.ErrorContains(t, ValidateData(mismatchedFSB), "invalid data type")
+	assert.ErrorContains(t, ValidateDataFull(mismatchedFSB), "invalid data type")
+
+	forgedInt32 := NewData(forgedInt32OverUint8Type{Uint8Type: arrow.PrimitiveTypes.Uint8.(*arrow.Uint8Type)},
+		1, []*memory.Buffer{nil, oneByteBuf}, nil, 0, 0)
+	defer forgedInt32.Release()
+	assert.ErrorContains(t, ValidateData(forgedInt32), "invalid data type")
+	assert.ErrorContains(t, ValidateDataFull(forgedInt32), "invalid data type")
+
+	validDictStr, _, err := FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["a"]`))
+	require.NoError(t, err)
+	defer validDictStr.Release()
+	forgedIdxDict := NewData(&arrow.DictionaryType{
+		IndexType: forgedInt32OverUint8Type{Uint8Type: arrow.PrimitiveTypes.Uint8.(*arrow.Uint8Type)},
+		ValueType: arrow.BinaryTypes.String,
+	}, 1, []*memory.Buffer{nil, oneByteBuf}, nil, 0, 0)
+	forgedIdxDict.SetDictionary(validDictStr.Data())
+	oneByteBuf.Release()
+	defer forgedIdxDict.Release()
+	assert.ErrorContains(t, ValidateData(forgedIdxDict), "invalid data type")
+	assert.ErrorContains(t, ValidateDataFull(forgedIdxDict), "invalid data type")
 	assert.ErrorContains(t, ValidateData(NewData(&arrow.MapType{}, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)), "nil internal list type")
 	assert.ErrorContains(t, ValidateData(NewData(&arrow.ExtensionBase{}, 0, nil, nil, 0, 0)), "does not implement arrow.ExtensionType")
 	assert.ErrorContains(t, ValidateData(NewData(arrow.RunEndEncodedOf(nil, nil), 0, nil, nil, 0, 0)), "nil child type")
@@ -1134,17 +1197,33 @@ func TestValidateDataAndLeakFreeErrors(t *testing.T) {
 	defer badMapEntries.Release()
 	assert.ErrorContains(t, ValidateData(badMapEntries), "map entries cannot contain nulls")
 
-	// Valid Map with UnknownNullCount on null-free entries and keys must pass.
-	ukEntries := NewData(mapType.Elem(), 1, []*memory.Buffer{nil}, []arrow.ArrayData{
-		NewData(arrow.BinaryTypes.String, 1, validKeys.Data().Buffers(), nil, UnknownNullCount, 0),
-		items.Data(),
-	}, UnknownNullCount, 0)
+	// Valid Map with UnknownNullCount on null-free entries and keys must pass and cache computed null counts.
+	ukKeyValid := makeBuf([]byte{0b1})
+	ukEntryValid := makeBuf([]byte{0b1})
+	ukKeys := NewData(arrow.BinaryTypes.String, 1, []*memory.Buffer{ukKeyValid, validKeys.Data().Buffers()[1], validKeys.Data().Buffers()[2]}, nil, UnknownNullCount, 0)
+	ukEntries := NewData(mapType.Elem(), 1, []*memory.Buffer{ukEntryValid}, []arrow.ArrayData{ukKeys, items.Data()}, UnknownNullCount, 0)
+	ukKeyValid.Release()
+	ukEntryValid.Release()
 	ukMap := NewData(mapType, 1, []*memory.Buffer{nil, mapOffBuf}, []arrow.ArrayData{ukEntries}, 0, 0)
-	ukEntries.Children()[0].Release()
-	ukEntries.Release()
+	defer ukKeys.Release()
+	defer ukEntries.Release()
 	defer ukMap.Release()
 	assert.NoError(t, ValidateData(ukMap))
+	assert.Equal(t, 0, ukEntries.NullN())
+	assert.Equal(t, 0, ukKeys.NullN())
 	assert.NoError(t, ValidateDataFull(ukMap))
+
+	// NewMapData directly over UnknownNullCount entries/keys must also cache computed null counts.
+	ukKeys2 := NewData(arrow.BinaryTypes.String, 1, ukKeys.Buffers(), nil, UnknownNullCount, 0)
+	ukEntries2 := NewData(mapType.Elem(), 1, ukEntries.Buffers(), []arrow.ArrayData{ukKeys2, items.Data()}, UnknownNullCount, 0)
+	ukMap2 := NewData(mapType, 1, []*memory.Buffer{nil, mapOffBuf}, []arrow.ArrayData{ukEntries2}, 0, 0)
+	mapArr2 := NewMapData(ukMap2)
+	mapArr2.Release()
+	assert.Equal(t, 0, ukEntries2.NullN())
+	assert.Equal(t, 0, ukKeys2.NullN())
+	ukKeys2.Release()
+	ukEntries2.Release()
+	ukMap2.Release()
 
 	// Map<Null, Int32> with 1 entry has a null key and must fail (both valid nulls=1 and corrupt nulls=0).
 	nullMapType := arrow.MapOf(arrow.Null, arrow.PrimitiveTypes.Int32)
@@ -1205,12 +1284,37 @@ func TestValidateDataAndLeakFreeErrors(t *testing.T) {
 	assert.ErrorContains(t, ValidateData(ptrHopData), "via non-struct field")
 
 	var deepExt arrow.DataType = arrow.PrimitiveTypes.Int32
-	for range maxExtensionDepth + 1 {
+	for range maxTypeNestingDepth + 1 {
 		deepExt = newNestedExtType(deepExt)
 	}
 	deepExtData := NewData(deepExt, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
 	defer deepExtData.Release()
-	assert.ErrorContains(t, ValidateData(deepExtData), "exceeds maximum depth")
+	assert.ErrorContains(t, ValidateData(deepExtData), "type nesting exceeds maximum depth")
+
+	// 64 nested struct levels match IPC's kMaxNestingDepth and must pass; 65 must fail.
+	makeNestedStructData := func(depth int) *Data {
+		d := NewData(arrow.PrimitiveTypes.Int32, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+		for range depth {
+			parent := NewData(arrow.StructOf(arrow.Field{Name: "f", Type: d.DataType(), Nullable: true}),
+				0, []*memory.Buffer{nil}, []arrow.ArrayData{d}, 0, 0)
+			d.Release()
+			d = parent
+		}
+		return d
+	}
+	okDepthData := makeNestedStructData(maxTypeNestingDepth)
+	defer okDepthData.Release()
+	assert.NoError(t, ValidateData(okDepthData))
+	assert.NoError(t, ValidateDataFull(okDepthData))
+	okDepthArr := MakeFromData(okDepthData)
+	assert.NoError(t, Validate(okDepthArr))
+	assert.NoError(t, ValidateFull(okDepthArr))
+	okDepthArr.Release()
+
+	tooDeepData := makeNestedStructData(maxTypeNestingDepth + 1)
+	defer tooDeepData.Release()
+	assert.ErrorContains(t, ValidateData(tooDeepData), "type nesting exceeds maximum depth")
+	assert.ErrorContains(t, ValidateDataFull(tooDeepData), "type nesting exceeds maximum depth")
 
 	nestedBadStrExt := newNestedExtType(newNestedExtType(arrow.BinaryTypes.String))
 	nestedBadStrData := NewData(nestedBadStrExt, 2, badStr.Buffers(), nil, 0, 0)
