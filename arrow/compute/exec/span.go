@@ -506,6 +506,7 @@ func (a *ArraySpan) SetMembers(data arrow.ArrayData) {
 }
 
 func (a *ArraySpan) setMembers(data arrow.ArrayData, takeOwnership bool) {
+	a.Release()
 	a.Type = data.DataType()
 	a.Len = int64(data.Len())
 	if a.Type.ID() == arrow.NULL {

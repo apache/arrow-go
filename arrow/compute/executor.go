@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -1036,6 +1037,11 @@ func (v *vectorExecutor) Execute(ctx context.Context, batch *ExecBatch, data cha
 		var output []*exec.ArraySpan
 		output, err = final(v.ctx, v.results)
 		if err != nil {
+			for _, r := range output {
+				if r != nil {
+					r.Release()
+				}
+			}
 			return err
 		}
 
@@ -1249,6 +1255,9 @@ func (v *vectorExecutor) execChunked(batch *ExecBatch, out chan<- Datum) error {
 
 	for _, r := range result {
 		v.emitResult(r, out)
+	}
+	if !slices.Contains(result, output) {
+		output.Release()
 	}
 	return nil
 }

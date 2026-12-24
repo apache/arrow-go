@@ -1100,6 +1100,15 @@ func TestArraySpan_MakeDataNilEmptyDictionary(t *testing.T) {
 	require.NoError(t, array.ValidateFull(reused))
 	assert.Nil(t, reused.(*array.Dictionary).Dictionary())
 
+	// Rebinding an owned span (TakeOwnership -> empty nil-dictionary) must release prior owned buffers and child.
+	var ownedSpan exec.ArraySpan
+	ownedSpan.TakeOwnership(populated.Data())
+	ownedSpan.TakeOwnership(emptyData)
+	reusedOwned := ownedSpan.MakeArray()
+	defer reusedOwned.Release()
+	require.NoError(t, array.ValidateFull(reusedOwned))
+	assert.Nil(t, reusedOwned.(*array.Dictionary).Dictionary())
+
 	t.Run("release_after_make_data_with_owned_child", func(t *testing.T) {
 		nestedMem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 		defer nestedMem.AssertSize(t, 0)
