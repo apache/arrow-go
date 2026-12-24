@@ -182,9 +182,8 @@ func (r *Reader) readSchema(schema *arrow.Schema) error {
 		return fmt.Errorf("arrow/ipc: could not decode schema from message schema: %w", err)
 	}
 
-	// check the provided schema match the one read from stream.
 	if schema != nil && !schema.Equal(r.schema) {
-		return errInconsistentSchema
+		return fmt.Errorf("arrow/ipc: inconsistent schema for reading (got: %v, want: %v)", r.schema, schema)
 	}
 
 	if r.ensureNativeEndian && !r.schema.IsNativeEndian() {

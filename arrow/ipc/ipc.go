@@ -143,7 +143,9 @@ func WithAllocator(mem memory.Allocator) Option {
 	}
 }
 
-// WithSchema specifies the Arrow schema to be used for reading or writing.
+// WithSchema sets the schema for writers. Readers use [arrow.Schema.Equal]
+// to check the schema read from the file or stream against the supplied
+// schema, if non-nil. A stream must still begin with a schema message.
 func WithSchema(schema *arrow.Schema) Option {
 	return func(cfg *config) {
 		cfg.schema = schema
@@ -215,9 +217,9 @@ func WithEnsureNativeEndian(v bool) Option {
 	}
 }
 
-// WithDelayedReadSchema alters the ipc.Reader behavior to delay attempting
-// to read the schema from the stream until the first call to Next instead
-// of immediately attempting to read a schema from the stream when created.
+// WithDelayReadSchema controls when a [Reader] reads and checks the stream
+// schema. By default it does so at construction. If enabled, the check runs
+// on the first call to [Reader.Schema], [Reader.Next] or [Reader.Read].
 func WithDelayReadSchema(v bool) Option {
 	return func(cfg *config) {
 		cfg.noAutoSchema = v
