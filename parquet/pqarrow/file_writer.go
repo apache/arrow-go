@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/flight"
@@ -478,8 +479,7 @@ func (fw *FileWriter) validateRecordVectors(rec arrow.RecordBatch) error {
 	})
 }
 
-// validateVectorColumns uses the writer's level builder to visit only the
-// element ranges that will be written, including when vectors are nested.
+// validateVectorColumns checks every column before any of them is written.
 func (fw *FileWriter) validateVectorColumns(chunksForColumn func(int) []arrow.Array) error {
 	if !fw.arrowProps.writeFiniteVector {
 		return nil
@@ -488,51 +488,51 @@ func (fw *FileWriter) validateVectorColumns(chunksForColumn func(int) []arrow.Ar
 	firstLeaf := 0
 	for i := range fw.schema.NumFields() {
 		leafCount := calcLeafCount(fw.schema.Field(i).Type)
-		vectorLeaves := finiteVectorLeaves(fw.manifest.descr, firstLeaf, leafCount)
-		if vectorLeaves != nil {
-			field, err := fw.manifest.GetColumnField(firstLeaf)
-			if err != nil {
-				return err
-			}
-			nullable := nullableRoot(fw.manifest, field)
-			for _, chunk := range chunksForColumn(i) {
-				if chunk.Len() == 0 {
-					continue
-				}
-				if err := fw.validateVectorChunk(chunk, nullable, firstLeaf, vectorLeaves); err != nil {
-					return err
-				}
-			}
+		if err := fw.validateVectorChunks(chunksForColumn(i), firstLeaf, leafCount, 0, math.MaxInt64); err != nil {
+			return err
 		}
 		firstLeaf += leafCount
 	}
 	return nil
 }
 
-func (fw *FileWriter) validateVectorChunk(chunk arrow.Array, nullable bool, firstLeaf int, vectorLeaves []bool) error {
-	builder, err := newMultipathLevelBuilder(chunk, nullable, vectorLeaves)
+// validateVectorChunks checks size rows from offset of the column starting at
+// Parquet leaf firstLeaf. Errors number rows from the start of the first chunk.
+func (fw *FileWriter) validateVectorChunks(chunks []arrow.Array, firstLeaf, leafCount int, offset, size int64) error {
+	// newArrowColumnWriter reports a column that does not fit the schema.
+	if firstLeaf+leafCount > fw.manifest.descr.NumColumns() {
+		return nil
+	}
+	vectorLeaves := finiteVectorLeaves(fw.manifest.descr, firstLeaf, leafCount)
+	if vectorLeaves == nil {
+		return nil
+	}
+	field, err := fw.manifest.GetColumnField(firstLeaf)
 	if err != nil {
 		return err
 	}
-	defer builder.Release()
-	if builder.leafCount() != len(vectorLeaves) {
-		return fmt.Errorf("data type leaf_count != builder leaf_count: %d - %d", len(vectorLeaves), builder.leafCount())
-	}
+	nullable := nullableRoot(fw.manifest, field)
+	checker := finiteVectorChecker{descr: fw.manifest.descr, firstLeaf: firstLeaf, vectorLeaves: vectorLeaves}
 
-	ctx := arrowWriteContext{props: fw.arrowProps}
-	for leaf, isVector := range vectorLeaves {
-		if !isVector {
-			continue
+	rowBase := int64(0)
+	for _, chunk := range chunks {
+		length := int64(chunk.Len())
+		start := min(max(offset-rowBase, 0), length)
+		end := start + min(size, length-start)
+		if end > start {
+			// The level builder rejects unsupported input, such as a sibling
+			// dictionary holding nulls. Run it before anything is written.
+			builder, err := newMultipathLevelBuilder(chunk, nullable, vectorLeaves)
+			if err != nil {
+				return err
+			}
+			builder.Release()
 		}
-		result, err := builder.write(leaf, &ctx)
-		if err != nil {
+		if err := checker.check(chunk, nullable, start, end, rowBase); err != nil {
 			return err
 		}
-		err = validateFiniteVectorRanges(fw.manifest.descr.Column(firstLeaf+leaf), &result)
-		result.Release()
-		if err != nil {
-			return err
-		}
+		size -= end - start
+		rowBase += length
 	}
 	return nil
 }
@@ -611,7 +611,7 @@ func (fw *FileWriter) writeColumnsParallel(columns []*arrow.Chunked, offset, siz
 			continue
 		}
 		for leafIdx := range writers[i].leafCount {
-			job, err := writers[i].leafJob(leafIdx, true)
+			job, err := writers[i].leafJob(leafIdx)
 			if err != nil {
 				return err
 			}
@@ -731,12 +731,17 @@ func (fw *FileWriter) writeColumnChunked(data *arrow.Chunked, offset, size int64
 	if fw.closed {
 		return fmt.Errorf("invalid write call: FileWriter is already closed")
 	}
+	if !vectorsValidated && fw.arrowProps.writeFiniteVector {
+		if err := fw.validateVectorChunks(data.Chunks(), fw.colIdx, calcLeafCount(data.DataType()), offset, size); err != nil {
+			return err
+		}
+	}
 	acw, err := newArrowColumnWriter(data, offset, size, fw.manifest, fw.rgw, fw.colIdx, fw.chunkers)
 	if err != nil {
 		return err
 	}
 	fw.colIdx += acw.leafCount
-	return acw.Write(&fw.arrowProps, vectorsValidated)
+	return acw.Write(&fw.arrowProps)
 }
 
 // WriteColumnData writes the entire array to the file as the next columns. Like WriteColumnChunked

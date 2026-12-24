@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -297,11 +298,10 @@ func newArrowColumnWriter(data *arrow.Chunked, offset, size int64, manifest *Sch
 }
 
 type leafWriteJob struct {
-	builders         []*multipathLevelBuilder
-	leafIdx          int
-	cw               file.ColumnChunkWriter
-	chunker          *cdc.Chunker
-	vectorsValidated bool
+	builders []*multipathLevelBuilder
+	leafIdx  int
+	cw       file.ColumnChunkWriter
+	chunker  *cdc.Chunker
 }
 
 func (job leafWriteJob) execute(props *ArrowWriterProperties) error {
@@ -330,7 +330,7 @@ func (job leafWriteJob) writeChunk(arrCtx *arrowWriteContext, bldr *multipathLev
 	}
 	defer values.Release()
 
-	return writeArrowToColumn(arrCtx, job.cw, job.chunker, values, res.defLevels, res.repLevels, res.leafIsNullable, job.vectorsValidated)
+	return writeArrowToColumn(arrCtx, job.cw, job.chunker, values, res.defLevels, res.repLevels, res.leafIsNullable, true)
 }
 
 func (acw *arrowColumnWriter) Release() {
@@ -340,7 +340,7 @@ func (acw *arrowColumnWriter) Release() {
 	acw.builders = nil
 }
 
-func (acw *arrowColumnWriter) leafJob(leafIdx int, vectorsValidated bool) (leafWriteJob, error) {
+func (acw *arrowColumnWriter) leafJob(leafIdx int) (leafWriteJob, error) {
 	var (
 		cw  file.ColumnChunkWriter
 		err error
@@ -361,18 +361,17 @@ func (acw *arrowColumnWriter) leafJob(leafIdx int, vectorsValidated bool) (leafW
 	}
 
 	return leafWriteJob{
-		builders:         acw.builders,
-		leafIdx:          leafIdx,
-		cw:               cw,
-		chunker:          chunker,
-		vectorsValidated: vectorsValidated,
+		builders: acw.builders,
+		leafIdx:  leafIdx,
+		cw:       cw,
+		chunker:  chunker,
 	}, nil
 }
 
-func (acw *arrowColumnWriter) Write(props *ArrowWriterProperties, vectorsValidated bool) error {
+func (acw *arrowColumnWriter) Write(props *ArrowWriterProperties) error {
 	defer acw.Release()
 	for leafIdx := 0; leafIdx < acw.leafCount; leafIdx++ {
-		job, err := acw.leafJob(leafIdx, vectorsValidated)
+		job, err := acw.leafJob(leafIdx)
 		if err != nil {
 			return err
 		}
@@ -422,8 +421,8 @@ func WriteArrowToColumn(ctx context.Context, cw file.ColumnChunkWriter, leafArr 
 // data page is closed between consecutive chunks.
 func writeArrowToColumn(arrCtx *arrowWriteContext, cw file.ColumnChunkWriter, chunker *cdc.Chunker, leafArr arrow.Array, defLevels, repLevels []int16, leafFieldNullable, vectorsValidated bool) error {
 	if !vectorsValidated && isFiniteVectorLeaf(cw.Descr().SchemaNode()) {
-		if err := validateFiniteVectorValues(cw.Descr(), leafArr); err != nil {
-			return err
+		if err := checkFiniteVectorValues(leafArr, cw.Descr().LogicalType(), 0, leafArr.Len()); err != nil {
+			return &finiteVectorError{column: cw.Descr().Path(), row: -1, err: err}
 		}
 	}
 	// Leaf nulls are canonical when there is only a single null element after a list
@@ -517,33 +516,115 @@ func isFiniteVectorLeaf(node schema.Node) bool {
 	return ok
 }
 
-func validateFiniteVectorRanges(col *schema.Column, result *multipathLevelResult) error {
-	for _, rng := range result.postListVisitedElems {
-		values := array.NewSlice(result.leafArr, rng.start, rng.end)
-		err := validateFiniteVectorValues(col, values)
-		values.Release()
-		if err != nil {
+// finiteVectorChecker checks the vector elements that will be written, without
+// building definition and repetition levels.
+type finiteVectorChecker struct {
+	descr        *schema.Schema
+	firstLeaf    int
+	vectorLeaves []bool
+}
+
+// check rejects the first row in [start, end) of arr holding a null or
+// non-finite element. rowBase is the input row number of arr's first row.
+func (c *finiteVectorChecker) check(arr arrow.Array, nullable bool, start, end, rowBase int64) error {
+	failed := c.checkRange(arr, nullable, 0, start, end)
+	if failed == nil {
+		return nil
+	}
+	// Only a failed write pays for locating the row.
+	for row := start; row < end; row++ {
+		if err := c.checkRange(arr, nullable, 0, row, row+1); err != nil {
+			err.row = rowBase + row
 			return err
 		}
 	}
-	return nil
+	return failed
 }
 
-func validateFiniteVectorValues(col *schema.Column, values arrow.Array) error {
-	if err := checkFiniteVectorValues(values, col.LogicalType()); err != nil {
-		return fmt.Errorf("FINITE_VECTOR column %q: %w", col.Path(), err)
+// checkRange visits slots [start, end) of arr, whose first leaf is leaf. It
+// skips null slots of nullable fields, as the level builder does.
+func (c *finiteVectorChecker) checkRange(arr arrow.Array, nullable bool, leaf int, start, end int64) *finiteVectorError {
+	for arr.DataType().ID() == arrow.EXTENSION {
+		arr = arr.(array.ExtensionArray).Storage()
 	}
-	return nil
+
+	var visit func(start, end int64) *finiteVectorError
+	switch arr := arr.(type) {
+	case *array.Struct:
+		visit = func(start, end int64) *finiteVectorError {
+			childLeaf := leaf
+			for i, f := range arr.DataType().(*arrow.StructType).Fields() {
+				n := calcLeafCount(f.Type)
+				if slices.Contains(c.vectorLeaves[childLeaf:childLeaf+n], true) {
+					if err := c.checkRange(arr.Field(i), f.Nullable, childLeaf, start, end); err != nil {
+						return err
+					}
+				}
+				childLeaf += n
+			}
+			return nil
+		}
+	case array.ListLike:
+		elemNullable := arr.DataType().(arrow.ListLikeType).ElemField().Nullable
+		visit = func(start, end int64) *finiteVectorError {
+			first, _ := arr.ValueOffsets(int(start))
+			_, last := arr.ValueOffsets(int(end - 1))
+			return c.checkRange(arr.ListValues(), elemNullable, leaf, first, last)
+		}
+	default:
+		if !c.vectorLeaves[leaf] {
+			return nil
+		}
+		col := c.descr.Column(c.firstLeaf + leaf)
+		if err := checkFiniteVectorValues(arr, col.LogicalType(), int(start), int(end)); err != nil {
+			return &finiteVectorError{column: col.Path(), row: -1, err: err}
+		}
+		return nil
+	}
+
+	if start == end {
+		return nil
+	}
+	if !nullable || arr.NullN() == 0 {
+		return visit(start, end)
+	}
+	runs := bitutils.NewSetBitRunReader(arr.NullBitmapBytes(), int64(arr.Data().Offset())+start, end-start)
+	for {
+		run := runs.NextRun()
+		if run.Length == 0 {
+			return nil
+		}
+		if err := visit(start+run.Pos, start+run.Pos+run.Length); err != nil {
+			return err
+		}
+	}
 }
 
-func checkFiniteVectorValues(values arrow.Array, logical schema.LogicalType) error {
+// finiteVectorError names the column and, when known, the input row.
+type finiteVectorError struct {
+	column string
+	row    int64
+	err    error
+}
+
+func (e *finiteVectorError) Error() string {
+	if e.row < 0 {
+		return fmt.Sprintf("FINITE_VECTOR column %q: %s", e.column, e.err)
+	}
+	return fmt.Sprintf("FINITE_VECTOR column %q, row %d: %s", e.column, e.row, e.err)
+}
+
+func (e *finiteVectorError) Unwrap() error { return e.err }
+
+func checkFiniteVectorValues(values arrow.Array, logical schema.LogicalType, start, end int) error {
 	for values.DataType().ID() == arrow.EXTENSION {
 		values = values.(array.ExtensionArray).Storage()
 	}
 	if values.DataType().ID() == arrow.DICTIONARY {
 		return fmt.Errorf("%w: dictionary arrays are not supported for FINITE_VECTOR elements", arrow.ErrInvalid)
 	}
-	if values.NullN() > 0 {
+	if values.NullN() > 0 && (values.NullBitmapBytes() == nil ||
+		bitutil.CountSetBits(values.NullBitmapBytes(), values.Data().Offset()+start, end-start) != end-start) {
 		return fmt.Errorf("%w: contains a null element", arrow.ErrInvalid)
 	}
 	finite := true
@@ -556,7 +637,7 @@ func checkFiniteVectorValues(values arrow.Array, logical schema.LogicalType) err
 		if typed.DataType().(*arrow.FixedSizeBinaryType).ByteWidth != arrow.Float16SizeBytes {
 			return fmt.Errorf("%w: FLOAT16 elements must be two bytes wide", arrow.ErrInvalid)
 		}
-		for i := range typed.Len() {
+		for i := start; i < end; i++ {
 			value := float16.FromBits(binary.LittleEndian.Uint16(typed.Value(i)))
 			if value.IsNaN() || value.IsInf() {
 				finite = false
@@ -564,16 +645,16 @@ func checkFiniteVectorValues(values arrow.Array, logical schema.LogicalType) err
 			}
 		}
 	case *array.Float16:
-		for _, value := range typed.Values() {
+		for _, value := range typed.Values()[start:end] {
 			if value.IsNaN() || value.IsInf() {
 				finite = false
 				break
 			}
 		}
 	case *array.Float32:
-		finite = allFinite(typed.Values())
+		finite = allFinite(typed.Values()[start:end])
 	case *array.Float64:
-		finite = allFinite(typed.Values())
+		finite = allFinite(typed.Values()[start:end])
 	}
 	if !finite {
 		return fmt.Errorf("%w: contains a non-finite element", arrow.ErrInvalid)
