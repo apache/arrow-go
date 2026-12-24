@@ -354,12 +354,8 @@ func TestClientStreamCompletion(t *testing.T) {
 				}
 			}
 
-			// When both notifications are ready, select can pick either one.
-			iterations := 1
-			if tc.finishErr != nil && (tc.wantErr == context.Canceled || tc.wantErr == context.DeadlineExceeded) {
-				iterations = 20
-			}
-			for range iterations {
+			// Repeat because select can pick either notification when both are ready.
+			for range 20 {
 				synctest.Test(t, run)
 			}
 		})
