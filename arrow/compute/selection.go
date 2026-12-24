@@ -541,6 +541,21 @@ func filterWithTake(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecRes
 	return nil
 }
 
+func finishDictionarySelection(ctx *exec.KernelCtx, dictArr *array.Dictionary, selectedIndices arrow.Array, out *exec.ExecResult) {
+	// Retain the result buffers directly without constructing a temporary dictionary array.
+	out.TakeOwnership(selectedIndices.Data())
+	out.Type = dictArr.DataType()
+	out.ResizeChildren(1)
+	if dict := dictArr.Data().Dictionary(); dict != nil && dict != (*array.Data)(nil) {
+		out.Dictionary().TakeOwnership(dict)
+	} else {
+		dt := dictArr.DataType().(*arrow.DictionaryType)
+		emptyDict := array.MakeArrayOfNull(GetAllocator(ctx.Ctx), dt.ValueType, 0)
+		defer emptyDict.Release()
+		out.Dictionary().TakeOwnership(emptyDict.Data())
+	}
+}
+
 // dictionaryFilter is a special case for filtering a dictionary array
 //
 // The shared dictionary is reused as-is and never compacted, so the result may retain values
@@ -572,11 +587,7 @@ func dictionaryFilter(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecR
 	}
 	defer filteredIndices.Release()
 
-	// Retain the result buffers directly without constructing a temporary dictionary array.
-	out.TakeOwnership(filteredIndices.Data())
-	out.Type = dictArr.DataType()
-	out.ResizeChildren(1)
-	out.Dictionary().TakeOwnership(dictArr.Data().Dictionary())
+	finishDictionarySelection(ctx, dictArr, filteredIndices, out)
 	return nil
 }
 
@@ -632,12 +643,7 @@ func dictionaryTake(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecRes
 	}
 	defer takenIndices.Release()
 
-	// create a new dictionary array - the indices are the 'taken' indices,
-	// and the dictionary is a pointer to the original dictionary.
-	result := array.NewDictionaryArray(dictArr.DataType(), takenIndices, dictArr.Dictionary())
-	defer result.Release()
-
-	out.TakeOwnership(result.Data())
+	finishDictionarySelection(ctx, dictArr, takenIndices, out)
 	return nil
 }
 

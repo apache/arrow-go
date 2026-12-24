@@ -872,11 +872,13 @@ func uniqueFinalizeDictionary(ctx *exec.KernelCtx, result []*exec.ArraySpan) (ou
 
 	hash, ok := ctx.State.(*dictionaryHashState)
 	if !ok {
+		out[0].Release()
 		return nil, fmt.Errorf("%w: state should be *dictionaryHashState", arrow.ErrInvalid)
 	}
 
 	dict, err := ensureHashDictionary(ctx, hash)
 	if err != nil {
+		out[0].Release()
 		return nil, err
 	}
 	out[0].SetDictionary(dict)

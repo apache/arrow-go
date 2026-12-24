@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -677,7 +678,9 @@ func (s *scalarExecutor) executeSingleSpan(input *exec.ExecSpan, out *exec.ExecR
 		out.Nulls = out.Len
 	case s.kernel.GetNullHandling() == exec.NullIntersection:
 		if !s.elideValidityBitmap {
-			propagateNulls(s.ctx, input, out)
+			if err := propagateNulls(s.ctx, input, out); err != nil {
+				return err
+			}
 		}
 	case s.kernel.GetNullHandling() == exec.NullNoOutput:
 		out.Nulls = 0
@@ -945,6 +948,12 @@ type vectorExecutor struct {
 	allScalars bool
 }
 
+func (v *vectorExecutor) Clear() {
+	v.nonAggExecImpl.Clear()
+	clear(v.results)
+	v.results = v.results[:0]
+}
+
 func (v *vectorExecutor) Execute(ctx context.Context, batch *ExecBatch, data chan<- Datum) (err error) {
 	final := v.kernel.(*exec.VectorKernel).Finalize
 	if final != nil {
@@ -953,6 +962,15 @@ func (v *vectorExecutor) Execute(ctx context.Context, batch *ExecBatch, data cha
 		} else {
 			v.results = v.results[:0]
 		}
+		defer func() {
+			if err != nil {
+				for _, r := range v.results {
+					if r != nil {
+						r.Release()
+					}
+				}
+			}
+		}()
 	}
 	// some vector kernels have a separate code path for handling chunked
 	// arrays (VectorKernel.ExecChunked) so we check for any chunked
@@ -968,6 +986,9 @@ func (v *vectorExecutor) Execute(ctx context.Context, batch *ExecBatch, data cha
 
 	if v.kernel.(*exec.VectorKernel).CanExecuteChunkWise {
 		v.allScalars, v.iter, err = iterateExecSpans(batch, v.ectx.ChunkSize, true)
+		if err != nil {
+			return
+		}
 		v.iterLen = batch.Len
 
 		var (
@@ -1013,8 +1034,14 @@ func (v *vectorExecutor) Execute(ctx context.Context, batch *ExecBatch, data cha
 	if final != nil {
 		// intermediate results require post-processing after execution is
 		// completed (possibly involving some accumulated state)
-		output, err := final(v.ctx, v.results)
+		var output []*exec.ArraySpan
+		output, err = final(v.ctx, v.results)
 		if err != nil {
+			for _, r := range output {
+				if r != nil {
+					r.Release()
+				}
+			}
 			return err
 		}
 
@@ -1163,16 +1190,19 @@ func (v *vectorExecutor) exec(span *exec.ExecSpan, data chan<- Datum) (err error
 	out := v.prepareOutput(int(span.Len))
 	if v.kernel.GetNullHandling() == exec.NullIntersection {
 		if err = propagateNulls(v.ctx, span, out); err != nil {
+			out.Release()
 			return
 		}
 	}
 	if err = v.kernel.Exec(v.ctx, span, out); err != nil {
+		out.Release()
 		return
 	}
-	return v.emitResult(out, data)
+	v.emitResult(out, data)
+	return nil
 }
 
-func (v *vectorExecutor) emitResult(result *exec.ArraySpan, data chan<- Datum) (err error) {
+func (v *vectorExecutor) emitResult(result *exec.ArraySpan, data chan<- Datum) {
 	if v.kernel.(*exec.VectorKernel).Finalize == nil {
 		d := result.MakeData()
 		defer d.Release()
@@ -1180,7 +1210,6 @@ func (v *vectorExecutor) emitResult(result *exec.ArraySpan, data chan<- Datum) (
 	} else {
 		v.results = append(v.results, result)
 	}
-	return nil
 }
 
 func (v *vectorExecutor) execChunked(batch *ExecBatch, out chan<- Datum) error {
@@ -1190,8 +1219,8 @@ func (v *vectorExecutor) execChunked(batch *ExecBatch, out chan<- Datum) error {
 
 	output := v.prepareOutput(int(batch.Len))
 	input := make([]*arrow.Chunked, len(batch.Values))
-	for i, v := range batch.Values {
-		switch val := v.(type) {
+	for i, val := range batch.Values {
+		switch val := val.(type) {
 		case *ArrayDatum:
 			chks := val.Chunks()
 			input[i] = arrow.NewChunked(val.Type(), chks)
@@ -1200,11 +1229,18 @@ func (v *vectorExecutor) execChunked(batch *ExecBatch, out chan<- Datum) error {
 		case *ChunkedDatum:
 			input[i] = val.Value
 		default:
+			output.Release()
 			return fmt.Errorf("%w: handling with exec chunked", arrow.ErrNotImplemented)
 		}
 	}
 	result, err := v.kernel.(*exec.VectorKernel).ExecChunked(v.ctx, input, output)
 	if err != nil {
+		output.Release()
+		for _, r := range result {
+			if r != nil {
+				r.Release()
+			}
+		}
 		return err
 	}
 
@@ -1218,9 +1254,10 @@ func (v *vectorExecutor) execChunked(batch *ExecBatch, out chan<- Datum) error {
 	}
 
 	for _, r := range result {
-		if err := v.emitResult(r, out); err != nil {
-			return err
-		}
+		v.emitResult(r, out)
+	}
+	if !slices.Contains(result, output) {
+		output.Release()
 	}
 	return nil
 }
