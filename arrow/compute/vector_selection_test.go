@@ -2268,6 +2268,157 @@ func TestDictionarySelectionLengthAndBounds(t *testing.T) {
 	})
 }
 
+func TestTakeAndFilterListWithNilEmptyDictionary(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
+	listType := arrow.ListOf(dictType)
+
+	// Construct List<Dictionary> with empty lists and a null whose inner dictionary data is nil.
+	emptyDictData := array.NewData(dictType, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	defer emptyDictData.Release()
+	offsetsBuf := memory.NewResizableBuffer(mem)
+	offsetsBuf.Resize(4 * arrow.Int32SizeBytes)
+	defer offsetsBuf.Release()
+	validityBuf := memory.NewResizableBuffer(mem)
+	validityBuf.Resize(1)
+	validityBuf.Bytes()[0] = 0b101
+	defer validityBuf.Release()
+
+	listData := array.NewData(listType, 3, []*memory.Buffer{validityBuf, offsetsBuf}, []arrow.ArrayData{emptyDictData}, 1, 0)
+	defer listData.Release()
+	listArr := array.MakeFromData(listData)
+	defer listArr.Release()
+	require.NoError(t, array.ValidateFull(listArr))
+
+	indices, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[2, 1, null, 0]`))
+	require.NoError(t, err)
+	defer indices.Release()
+
+	taken, err := compute.TakeArray(ctx, listArr, indices)
+	require.NoError(t, err)
+	defer taken.Release()
+	require.NoError(t, array.ValidateFull(taken))
+	assert.Equal(t, 4, taken.Len())
+	assert.Equal(t, 2, taken.NullN())
+	assert.True(t, taken.IsValid(0))
+	assert.True(t, taken.IsNull(1))
+	assert.True(t, taken.IsNull(2))
+	assert.True(t, taken.IsValid(3))
+
+	filter, _, err := array.FromJSON(mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(`[true, false, true]`))
+	require.NoError(t, err)
+	defer filter.Release()
+
+	filtered, err := compute.FilterArray(ctx, listArr, filter, *compute.DefaultFilterOptions())
+	require.NoError(t, err)
+	defer filtered.Release()
+	require.NoError(t, array.ValidateFull(filtered))
+	assert.Equal(t, 2, filtered.Len())
+	assert.Zero(t, filtered.NullN())
+
+	t.Run("take_null_index_from_empty_nil_dictionary", func(t *testing.T) {
+		nullIdx, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[null]`))
+		require.NoError(t, err)
+		defer nullIdx.Release()
+
+		t.Run("plain", func(t *testing.T) {
+			dictArr := array.MakeFromData(emptyDictData)
+			defer dictArr.Release()
+
+			got, err := compute.TakeArray(ctx, dictArr, nullIdx)
+			require.NoError(t, err)
+			defer got.Release()
+			require.NoError(t, array.ValidateFull(got))
+			assert.Equal(t, 1, got.Len())
+			assert.Equal(t, 1, got.NullN())
+			require.NotNil(t, got.(*array.Dictionary).Dictionary())
+			assert.Zero(t, got.(*array.Dictionary).Dictionary().Len())
+		})
+
+		t.Run("struct", func(t *testing.T) {
+			structType := arrow.StructOf(arrow.Field{Name: "d", Type: dictType, Nullable: true})
+			structData := array.NewData(structType, 0, []*memory.Buffer{nil}, []arrow.ArrayData{emptyDictData}, 0, 0)
+			defer structData.Release()
+			structArr := array.MakeFromData(structData)
+			defer structArr.Release()
+			require.NoError(t, array.ValidateFull(structArr))
+
+			got, err := compute.TakeArray(ctx, structArr, nullIdx)
+			require.NoError(t, err)
+			defer got.Release()
+			require.NoError(t, array.ValidateFull(got))
+			assert.Equal(t, 1, got.Len())
+			assert.Equal(t, 1, got.NullN())
+			childDict := got.(*array.Struct).Field(0).(*array.Dictionary).Dictionary()
+			require.NotNil(t, childDict)
+			assert.Zero(t, childDict.Len())
+		})
+
+		t.Run("fixed_size_list", func(t *testing.T) {
+			fslType := arrow.FixedSizeListOf(2, dictType)
+			fslData := array.NewData(fslType, 0, []*memory.Buffer{nil}, []arrow.ArrayData{emptyDictData}, 0, 0)
+			defer fslData.Release()
+			fslArr := array.MakeFromData(fslData)
+			defer fslArr.Release()
+			require.NoError(t, array.ValidateFull(fslArr))
+
+			got, err := compute.TakeArray(ctx, fslArr, nullIdx)
+			require.NoError(t, err)
+			defer got.Release()
+			require.NoError(t, array.ValidateFull(got))
+			assert.Equal(t, 1, got.Len())
+			assert.Equal(t, 1, got.NullN())
+			childDict := got.(*array.FixedSizeList).ListValues().(*array.Dictionary).Dictionary()
+			require.NotNil(t, childDict)
+			assert.Zero(t, childDict.Len())
+		})
+	})
+}
+
+func TestTakeUnsupportedNestedReleasesOutputBuffers(t *testing.T) {
+	t.Run("struct_with_string_view", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		ctx := compute.WithAllocator(context.Background(), mem)
+
+		dt := arrow.StructOf(
+			arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+			arrow.Field{Name: "text", Type: arrow.BinaryTypes.StringView, Nullable: true},
+		)
+		values, _, err := array.FromJSON(mem, dt, strings.NewReader(`[{"id": 1, "text": "alpha"}, null, {"id": 2, "text": "longer than twelve bytes"}]`))
+		require.NoError(t, err)
+		defer values.Release()
+
+		indices, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[2, null, 0]`))
+		require.NoError(t, err)
+		defer indices.Release()
+
+		_, err = compute.TakeArray(ctx, values, indices)
+		require.ErrorIs(t, err, arrow.ErrNotImplemented)
+	})
+
+	t.Run("list_of_string_view", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		ctx := compute.WithAllocator(context.Background(), mem)
+
+		dt := arrow.ListOf(arrow.BinaryTypes.StringView)
+		values, _, err := array.FromJSON(mem, dt, strings.NewReader(`[["alpha", "longer than twelve bytes"], null, []]`))
+		require.NoError(t, err)
+		defer values.Release()
+
+		indices, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[0, null, 2]`))
+		require.NoError(t, err)
+		defer indices.Release()
+
+		_, err = compute.TakeArray(ctx, values, indices)
+		require.ErrorIs(t, err, arrow.ErrNotImplemented)
+	})
+}
+
 func TestTakeChecksDenseSlicedIndices(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)

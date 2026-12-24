@@ -19,9 +19,13 @@
 package compute
 
 import (
+	"context"
+	"errors"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stretchr/testify/require"
 )
@@ -82,4 +86,176 @@ func TestIterateExecSpansPromotesAllScalars(t *testing.T) {
 	_, pos, ok = iter()
 	require.False(t, ok)
 	require.EqualValues(t, 1, pos)
+}
+
+func TestVectorExecutorErrorReleasesBuffers(t *testing.T) {
+	boom := errors.New("boom")
+
+	t.Run("chunkwise_later_chunk_error_releases_accumulated_results", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		b := array.NewInt32Builder(mem)
+		b.AppendValues([]int32{1, 2}, nil)
+		c1 := b.NewArray()
+		defer c1.Release()
+		b.AppendValues([]int32{3, 4}, nil)
+		c2 := b.NewArray()
+		defer c2.Release()
+		b.Release()
+
+		chkd := arrow.NewChunked(arrow.PrimitiveTypes.Int32, []arrow.Array{c1, c2})
+		defer chkd.Release()
+
+		calls := 0
+		k := exec.NewVectorKernel(
+			[]exec.InputType{exec.NewExactInput(arrow.PrimitiveTypes.Int32)},
+			exec.NewOutputType(arrow.PrimitiveTypes.Int32),
+			func(_ *exec.KernelCtx, _ *exec.ExecSpan, _ *exec.ExecResult) error {
+				calls++
+				if calls == 2 {
+					return boom
+				}
+				return nil
+			},
+			nil,
+		)
+		k.MemAlloc = exec.MemPrealloc
+		k.NullHandling = exec.NullComputedPrealloc
+		k.Finalize = func(_ *exec.KernelCtx, res []*exec.ArraySpan) ([]*exec.ArraySpan, error) {
+			return res, nil
+		}
+
+		ctx := WithAllocator(context.Background(), mem)
+		kctx := &exec.KernelCtx{Ctx: ctx, Kernel: &k}
+		ve := &vectorExecutor{}
+		require.NoError(t, ve.Init(kctx, exec.KernelInitArgs{Kernel: &k, Inputs: []arrow.DataType{arrow.PrimitiveTypes.Int32}}))
+		defer ve.Clear()
+
+		out := make(chan Datum, 4)
+		err := ve.Execute(ctx, &ExecBatch{Values: []Datum{&ChunkedDatum{Value: chkd}}, Len: int64(chkd.Len())}, out)
+		require.ErrorIs(t, err, boom)
+	})
+
+	t.Run("exec_chunked_error_releases_preallocated_output", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		b := array.NewInt32Builder(mem)
+		b.AppendValues([]int32{1, 2}, nil)
+		c1 := b.NewArray()
+		defer c1.Release()
+		b.Release()
+
+		chkd := arrow.NewChunked(arrow.PrimitiveTypes.Int32, []arrow.Array{c1})
+		defer chkd.Release()
+
+		k := exec.NewVectorKernel(
+			[]exec.InputType{exec.NewExactInput(arrow.PrimitiveTypes.Int32)},
+			exec.NewOutputType(arrow.PrimitiveTypes.Int32),
+			nil,
+			nil,
+		)
+		k.CanExecuteChunkWise = false
+		k.MemAlloc = exec.MemPrealloc
+		k.NullHandling = exec.NullComputedPrealloc
+		k.ExecChunked = func(_ *exec.KernelCtx, _ []*arrow.Chunked, _ *exec.ExecResult) ([]*exec.ExecResult, error) {
+			return nil, boom
+		}
+
+		ctx := WithAllocator(context.Background(), mem)
+		kctx := &exec.KernelCtx{Ctx: ctx, Kernel: &k}
+		ve := &vectorExecutor{}
+		require.NoError(t, ve.Init(kctx, exec.KernelInitArgs{Kernel: &k, Inputs: []arrow.DataType{arrow.PrimitiveTypes.Int32}}))
+		defer ve.Clear()
+
+		out := make(chan Datum, 4)
+		err := ve.Execute(ctx, &ExecBatch{Values: []Datum{&ChunkedDatum{Value: chkd}}, Len: int64(chkd.Len())}, out)
+		require.ErrorIs(t, err, boom)
+	})
+
+	t.Run("finalize_error_releases_accumulated_results", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		b := array.NewInt32Builder(mem)
+		b.AppendValues([]int32{1, 2}, nil)
+		c1 := b.NewArray()
+		defer c1.Release()
+		b.AppendValues([]int32{3, 4}, nil)
+		c2 := b.NewArray()
+		defer c2.Release()
+		b.Release()
+
+		chkd := arrow.NewChunked(arrow.PrimitiveTypes.Int32, []arrow.Array{c1, c2})
+		defer chkd.Release()
+
+		k := exec.NewVectorKernel(
+			[]exec.InputType{exec.NewExactInput(arrow.PrimitiveTypes.Int32)},
+			exec.NewOutputType(arrow.PrimitiveTypes.Int32),
+			func(_ *exec.KernelCtx, _ *exec.ExecSpan, _ *exec.ExecResult) error {
+				return nil
+			},
+			nil,
+		)
+		k.MemAlloc = exec.MemPrealloc
+		k.NullHandling = exec.NullComputedPrealloc
+		k.Finalize = func(_ *exec.KernelCtx, _ []*exec.ArraySpan) ([]*exec.ArraySpan, error) {
+			return nil, boom
+		}
+
+		ctx := WithAllocator(context.Background(), mem)
+		kctx := &exec.KernelCtx{Ctx: ctx, Kernel: &k}
+		ve := &vectorExecutor{}
+		require.NoError(t, ve.Init(kctx, exec.KernelInitArgs{Kernel: &k, Inputs: []arrow.DataType{arrow.PrimitiveTypes.Int32}}))
+		defer ve.Clear()
+
+		out := make(chan Datum, 4)
+		err := ve.Execute(ctx, &ExecBatch{Values: []Datum{&ChunkedDatum{Value: chkd}}, Len: int64(chkd.Len())}, out)
+		require.ErrorIs(t, err, boom)
+	})
+
+	t.Run("exec_chunked_error_releases_partial_results_with_nil_slot", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+
+		b := array.NewInt32Builder(mem)
+		b.AppendValues([]int32{1, 2}, nil)
+		c1 := b.NewArray()
+		defer c1.Release()
+		b.Release()
+
+		chkd := arrow.NewChunked(arrow.PrimitiveTypes.Int32, []arrow.Array{c1})
+		defer chkd.Release()
+
+		k := exec.NewVectorKernel(
+			[]exec.InputType{exec.NewExactInput(arrow.PrimitiveTypes.Int32)},
+			exec.NewOutputType(arrow.PrimitiveTypes.Int32),
+			nil,
+			nil,
+		)
+		k.CanExecuteChunkWise = false
+		k.MemAlloc = exec.MemPrealloc
+		k.NullHandling = exec.NullComputedPrealloc
+		k.ExecChunked = func(_ *exec.KernelCtx, _ []*arrow.Chunked, _ *exec.ExecResult) ([]*exec.ExecResult, error) {
+			buf := memory.NewResizableBuffer(mem)
+			buf.Resize(8)
+			partial := &exec.ArraySpan{
+				Type: arrow.PrimitiveTypes.Int32,
+				Len:  2,
+			}
+			partial.Buffers[1].WrapBuffer(buf)
+			return []*exec.ExecResult{partial, nil}, boom
+		}
+
+		ctx := WithAllocator(context.Background(), mem)
+		kctx := &exec.KernelCtx{Ctx: ctx, Kernel: &k}
+		ve := &vectorExecutor{}
+		require.NoError(t, ve.Init(kctx, exec.KernelInitArgs{Kernel: &k, Inputs: []arrow.DataType{arrow.PrimitiveTypes.Int32}}))
+		defer ve.Clear()
+
+		out := make(chan Datum, 4)
+		err := ve.Execute(ctx, &ExecBatch{Values: []Datum{&ChunkedDatum{Value: chkd}}, Len: int64(chkd.Len())}, out)
+		require.ErrorIs(t, err, boom)
+	})
 }

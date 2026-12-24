@@ -1072,6 +1072,94 @@ func TestArraySpan_FillFromScalarListViewSizeLimit(t *testing.T) {
 	assert.Equal(t, int64(size+1), sizeOf(large))
 }
 
+func TestArraySpan_MakeDataNilEmptyDictionary(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
+	emptyData := array.NewData(dt, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	defer emptyData.Release()
+
+	var span exec.ArraySpan
+	span.SetMembers(emptyData)
+	out := span.MakeArray()
+	defer out.Release()
+	require.NoError(t, array.ValidateFull(out))
+	assert.Zero(t, out.Len())
+	assert.Nil(t, out.(*array.Dictionary).Dictionary())
+
+	// Reusing a span from a populated dictionary to an empty nil-dictionary must clear the stale child.
+	populated, err := array.DictArrayFromJSON(mem, dt, `[0]`, `["a"]`)
+	require.NoError(t, err)
+	defer populated.Release()
+
+	span.SetMembers(populated.Data())
+	span.SetMembers(emptyData)
+	reused := span.MakeArray()
+	defer reused.Release()
+	require.NoError(t, array.ValidateFull(reused))
+	assert.Nil(t, reused.(*array.Dictionary).Dictionary())
+
+	t.Run("release_after_make_data_with_owned_child", func(t *testing.T) {
+		nestedMem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer nestedMem.AssertSize(t, 0)
+
+		parentBuf := memory.NewResizableBuffer(nestedMem)
+		parentBuf.Resize(1)
+		parentBuf.Bytes()[0] = 1
+		childBuf := memory.NewResizableBuffer(nestedMem)
+		childBuf.Resize(4)
+
+		structType := arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true})
+		owned := exec.ArraySpan{
+			Type:     structType,
+			Len:      1,
+			Children: []exec.ArraySpan{{Type: arrow.PrimitiveTypes.Int32, Len: 1}},
+		}
+		owned.Buffers[0].WrapBuffer(parentBuf)
+		owned.Children[0].Buffers[1].WrapBuffer(childBuf)
+
+		allocBefore := nestedMem.CurrentAlloc()
+		require.Greater(t, allocBefore, 0)
+
+		made := owned.MakeData()
+		assert.Nil(t, owned.Buffers[0].Buf)
+		assert.Nil(t, owned.Children[0].Buffers[1].Buf)
+
+		// Repeated Release after MakeData must not prematurely free parent or child buffers.
+		owned.Release()
+		owned.Release()
+		assert.Equal(t, allocBefore, nestedMem.CurrentAlloc())
+
+		made.Release()
+	})
+
+	t.Run("release_frees_owned_child_buffers", func(t *testing.T) {
+		nestedMem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer nestedMem.AssertSize(t, 0)
+
+		parentBuf := memory.NewResizableBuffer(nestedMem)
+		parentBuf.Resize(1)
+		childBuf := memory.NewResizableBuffer(nestedMem)
+		childBuf.Resize(4)
+
+		structType := arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true})
+		owned := exec.ArraySpan{
+			Type:     structType,
+			Len:      1,
+			Children: []exec.ArraySpan{{Type: arrow.PrimitiveTypes.Int32, Len: 1}},
+		}
+		owned.Buffers[0].WrapBuffer(parentBuf)
+		owned.Children[0].Buffers[1].WrapBuffer(childBuf)
+
+		owned.Release()
+		assert.Nil(t, owned.Buffers[0].Buf)
+		assert.Nil(t, owned.Children[0].Buffers[1].Buf)
+		assert.Zero(t, nestedMem.CurrentAlloc())
+		owned.Release()
+	})
+}
+
 func TestArraySpan_FillFromScalarRoundTripsViews(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)

@@ -99,8 +99,8 @@ type ArraySpan struct {
 // to ensure it releases any self-allocated buffers, it will
 // not call release on buffers it doesn't own (SelfAlloc != true)
 func (a *ArraySpan) Release() {
-	for _, c := range a.Children {
-		c.Release()
+	for i := range a.Children {
+		a.Children[i].Release()
 	}
 	a.releaseBuffers()
 }
@@ -109,6 +109,9 @@ func (a *ArraySpan) releaseBuffers() {
 	for i := 0; i < len(a.Buffers)+len(a.ExtraBuffers); i++ {
 		if b := a.buffer(i); b.SelfAlloc && b.Owner != nil {
 			b.Owner.Release()
+			b.Buf = nil
+			b.Owner = nil
+			b.SelfAlloc = false
 		}
 	}
 }
@@ -185,9 +188,11 @@ func (a *ArraySpan) MakeData() arrow.ArrayData {
 
 	if dt.ID() == arrow.DICTIONARY {
 		result := array.NewData(a.Type, length, bufs, nil, nulls, off)
-		dict := a.Dictionary().MakeData()
-		defer dict.Release()
-		result.SetDictionary(dict)
+		if len(a.Children) > 0 && a.Dictionary().Type != nil {
+			dict := a.Dictionary().MakeData()
+			defer dict.Release()
+			result.SetDictionary(dict)
+		}
 		return result
 	} else if dt.ID() == arrow.DENSE_UNION || dt.ID() == arrow.SPARSE_UNION {
 		bufs[0] = nil
@@ -199,8 +204,8 @@ func (a *ArraySpan) MakeData() arrow.ArrayData {
 
 	if len(a.Children) > 0 {
 		children = make([]arrow.ArrayData, len(a.Children))
-		for i, c := range a.Children {
-			d := c.MakeData()
+		for i := range a.Children {
+			d := a.Children[i].MakeData()
 			defer d.Release()
 			children[i] = d
 		}
@@ -544,8 +549,10 @@ func (a *ArraySpan) setMembers(data arrow.ArrayData, takeOwnership bool) {
 	if typeID == arrow.DICTIONARY {
 		a.ResizeChildren(1)
 		dict := data.Dictionary()
-		if dict != (*array.Data)(nil) {
+		if dict != nil && dict != (*array.Data)(nil) {
 			a.Children[0].setMembers(dict, takeOwnership)
+		} else {
+			a.Children[0] = ArraySpan{}
 		}
 	} else {
 		a.ResizeChildren(len(data.Children()))
