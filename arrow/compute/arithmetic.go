@@ -356,8 +356,8 @@ instead returns NaN, use function "sqrt_unchecked"`,
 	signDoc = FunctionDoc{
 		Summary: "Get the signedness of the arguments element-wise",
 		Description: `Output is -1 if <0, 1 if >0 and 0 for 0.
-NaN values return NaN. Integral values return signedness as Int8,
-and floating-point values return it with the same type as the input values.`,
+NaN values return NaN. Integral inputs return Int8, decimal inputs return
+Int64, and floating-point inputs return the same type as the input.`,
 		ArgNames: []string{"x"},
 	}
 	bitWiseNotDoc = FunctionDoc{

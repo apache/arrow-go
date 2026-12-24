@@ -167,13 +167,20 @@ func GetArithmeticUnaryFixedIntOutKernels(otype arrow.DataType, op ArithmeticOp)
 			ArithmeticExec(ty.ID(), otype.ID(), op), nil))
 	}
 
+	decimalOut := exec.NewOutputType(arrow.PrimitiveTypes.Int64)
+	if op == OpSign {
+		kernels = append(kernels, exec.NewScalarKernel(
+			[]exec.InputType{exec.NewIDInput(arrow.DECIMAL32)}, decimalOut,
+			ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal32, _ *error) int64 { return int64(v.Sign()) }), nil))
+		kernels = append(kernels, exec.NewScalarKernel(
+			[]exec.InputType{exec.NewIDInput(arrow.DECIMAL64)}, decimalOut,
+			ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal64, _ *error) int64 { return int64(v.Sign()) }), nil))
+	}
 	kernels = append(kernels, exec.NewScalarKernel(
-		[]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)},
-		exec.NewOutputType(arrow.PrimitiveTypes.Int64),
+		[]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)}, decimalOut,
 		getArithmeticDecimal[dec.Decimal128](op), nil))
 	kernels = append(kernels, exec.NewScalarKernel(
-		[]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)},
-		exec.NewOutputType(arrow.PrimitiveTypes.Int64),
+		[]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)}, decimalOut,
 		getArithmeticDecimal[dec.Decimal256](op), nil))
 
 	return append(kernels, NullExecKernel(1))
