@@ -430,7 +430,9 @@ func TestCopyBinaryViewDataSplitsBuffers(t *testing.T) {
 	headers[2].SetString(p1)
 	headers[2].SetIndexOffset(0, 20)
 
-	bufs, err := copyBinaryViewData(mem, &span, headers, 40, 32)
+	bufs, err := copyBinaryViewData(mem, func(idx int32) *exec.BufferSpan {
+		return viewSpanDataBuffer(&span, idx)
+	}, headers, 40, 32)
 	require.NoError(t, err)
 	defer func() {
 		for _, b := range bufs {

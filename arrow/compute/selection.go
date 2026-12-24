@@ -392,9 +392,15 @@ type listArr interface {
 	ListValues() arrow.Array
 }
 
+func releaseAndResetResult(out *exec.ExecResult) {
+	out.Release()
+	*out = exec.ExecResult{Type: out.Type}
+}
+
 func selectListImpl(fn exec.ArrayKernelExec) exec.ArrayKernelExec {
 	return func(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
 		if err := fn(ctx, batch, out); err != nil {
+			releaseAndResetResult(out)
 			return err
 		}
 
@@ -404,10 +410,14 @@ func selectListImpl(fn exec.ArrayKernelExec) exec.ArrayKernelExec {
 		defer values.Release()
 
 		childIndices := out.Children[0].MakeArray()
+		// MakeArray transfers ownership of childIndices buffers out of out.Children[0]
+		// without clearing SelfAlloc; zero the child span so error cleanup cannot double-release.
+		out.Children[0] = exec.ArraySpan{}
 		defer childIndices.Release()
 
 		takenChild, err := TakeArrayOpts(ctx.Ctx, values.ListValues(), childIndices, kernels.TakeOptions{BoundsCheck: false})
 		if err != nil {
+			releaseAndResetResult(out)
 			return err
 		}
 		defer takenChild.Release()
@@ -420,6 +430,7 @@ func selectListImpl(fn exec.ArrayKernelExec) exec.ArrayKernelExec {
 func selectMapImpl(fn exec.ArrayKernelExec) exec.ArrayKernelExec {
 	return func(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
 		if err := fn(ctx, batch, out); err != nil {
+			releaseAndResetResult(out)
 			return err
 		}
 
@@ -429,6 +440,7 @@ func selectMapImpl(fn exec.ArrayKernelExec) exec.ArrayKernelExec {
 		defer values.Release()
 
 		childIndices := out.Children[0].MakeArray()
+		out.Children[0] = exec.ArraySpan{}
 		defer childIndices.Release()
 
 		// Take the entire struct child as a unit, preserving all field metadata
@@ -439,6 +451,7 @@ func selectMapImpl(fn exec.ArrayKernelExec) exec.ArrayKernelExec {
 
 		takenStruct, err := TakeArrayOpts(ctx.Ctx, structChild, childIndices, kernels.TakeOptions{BoundsCheck: false})
 		if err != nil {
+			releaseAndResetResult(out)
 			return err
 		}
 		defer takenStruct.Release()
@@ -451,6 +464,7 @@ func selectMapImpl(fn exec.ArrayKernelExec) exec.ArrayKernelExec {
 func denseUnionImpl(fn exec.ArrayKernelExec) exec.ArrayKernelExec {
 	return func(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
 		if err := fn(ctx, batch, out); err != nil {
+			releaseAndResetResult(out)
 			return err
 		}
 
@@ -465,6 +479,7 @@ func denseUnionImpl(fn exec.ArrayKernelExec) exec.ArrayKernelExec {
 			eg.Go(func() error {
 				arr := typedValues.Field(i)
 				childIndices := out.Children[i].MakeArray()
+				out.Children[i] = exec.ArraySpan{}
 				defer childIndices.Release()
 				taken, err := TakeArrayOpts(cctx, arr, childIndices, kernels.TakeOptions{})
 				if err != nil {
@@ -476,7 +491,11 @@ func denseUnionImpl(fn exec.ArrayKernelExec) exec.ArrayKernelExec {
 			})
 		}
 
-		return eg.Wait()
+		if err := eg.Wait(); err != nil {
+			releaseAndResetResult(out)
+			return err
+		}
+		return nil
 	}
 }
 
@@ -583,6 +602,7 @@ func dictionaryFilter(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecR
 func structTake(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
 	// generate top level validity bitmap
 	if err := kernels.TakeExec(kernels.StructImpl)(ctx, batch, out); err != nil {
+		releaseAndResetResult(out)
 		return err
 	}
 
@@ -611,7 +631,11 @@ func structTake(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult)
 		})
 	}
 
-	return eg.Wait()
+	if err := eg.Wait(); err != nil {
+		releaseAndResetResult(out)
+		return err
+	}
+	return nil
 }
 
 // dictionaryTake is a special case for taking from a dictionary array.

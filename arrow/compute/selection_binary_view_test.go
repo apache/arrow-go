@@ -21,6 +21,7 @@ package compute_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -260,9 +261,9 @@ func TestBinaryViewMultiBufferRemap(t *testing.T) {
 	defer mem.AssertSize(t, 0)
 	ctx := compute.WithAllocator(context.Background(), mem)
 
-	payload0 := "buffer_zero_unreferenced_payload"
-	payload1 := "buffer_one_referenced_payload_ok"
-	payload2 := "buffer_two_referenced_payload_ok"
+	payload0 := strings.Repeat("buffer_zero_unreferenced_0000000", 2) // 64 bytes
+	payload1 := strings.Repeat("buffer_one_referenced_ok_1111111", 2) // 64 bytes
+	payload2 := strings.Repeat("buffer_two_referenced_ok_2222222", 2) // 64 bytes
 
 	buf0 := makeDataBuf(mem, payload0)
 	buf1 := makeDataBuf(mem, payload1)
@@ -374,6 +375,48 @@ func TestBinaryViewSharedPayloadNoAmplification(t *testing.T) {
 	require.Len(t, compacted.Data().Buffers(), 3)
 	assert.Equal(t, 24, compacted.Data().Buffers()[2].Len())
 	assert.Equal(t, payload[10:34], compacted.(*array.StringView).Value(0))
+
+	// A 24B SliceBuffer of a 4096B parent must count the parent's root capacity (4096B),
+	// so selecting one 24B view copies instead of pinning the 4096B parent.
+	sliceA := memory.SliceBuffer(buf, 10, 24)
+	sliceB := memory.SliceBuffer(buf, 100, 24)
+	var sh0, sh1 arrow.ViewHeader
+	sh0.SetString(payload[10:34])
+	sh0.SetIndexOffset(0, 0)
+	sh1.SetString(payload[100:124])
+	sh1.SetIndexOffset(1, 0)
+	slicedArr := makeRawStringView(mem, nil, []arrow.ViewHeader{sh0, sh1}, sliceA, sliceB)
+	sliceA.Release()
+	sliceB.Release()
+	defer slicedArr.Release()
+
+	oneIdx := mustFromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[0]`)
+	defer oneIdx.Release()
+	copiedSlice, err := compute.TakeArray(ctx, slicedArr, oneIdx)
+	require.NoError(t, err)
+	defer copiedSlice.Release()
+	require.Len(t, copiedSlice.Data().Buffers(), 3)
+	assert.Nil(t, copiedSlice.Data().Buffers()[2].Parent())
+	assert.Equal(t, 24, copiedSlice.Data().Buffers()[2].Len())
+	assert.Equal(t, payload[10:34], copiedSlice.(*array.StringView).Value(0))
+
+	// Two SliceBuffers sharing the same 4096B parent deduplicate the root capacity once,
+	// so 171 alternating takes (4104B >= 4096B) retain both slices instead of copying.
+	ib := array.NewInt32Builder(mem)
+	for i := 0; i < 171; i++ {
+		ib.Append(int32(i % 2))
+	}
+	altIdx := ib.NewArray()
+	ib.Release()
+	defer altIdx.Release()
+	retainedSlices, err := compute.TakeArray(ctx, slicedArr, altIdx)
+	require.NoError(t, err)
+	defer retainedSlices.Release()
+	require.Len(t, retainedSlices.Data().Buffers(), 4)
+	assert.Same(t, sliceA, retainedSlices.Data().Buffers()[2])
+	assert.Same(t, sliceB, retainedSlices.Data().Buffers()[3])
+	assert.Equal(t, payload[10:34], retainedSlices.(*array.StringView).Value(0))
+	assert.Equal(t, payload[100:124], retainedSlices.(*array.StringView).Value(1))
 }
 
 func TestBinaryViewNestedSelection(t *testing.T) {
@@ -605,4 +648,367 @@ func TestBinaryViewMalformedMetadata(t *testing.T) {
 			assert.ErrorIs(t, err, arrow.ErrInvalid)
 		})
 	}
+}
+
+func TestBinaryViewSelectionValidationAndNestedErrorCleanup(t *testing.T) {
+	t.Run("truncated_and_empty_unknown_nulls_selection", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		ctx := compute.WithAllocator(context.Background(), mem)
+
+		vals := mustFromJSON(t, mem, arrow.BinaryTypes.StringView,
+			`["a0","a1","a2","a3","a4","a5","a6","a7","outline_value_nine"]`)
+		defer vals.Release()
+		valDatum := compute.NewDatum(vals)
+		defer valDatum.Release()
+
+		// 9 elements require 2 validity bytes; 1 byte must return ErrInvalid instead of panicking.
+		truncFltData := array.NewData(arrow.FixedWidthTypes.Boolean, 9,
+			[]*memory.Buffer{memory.NewBufferBytes([]byte{0xff}), memory.NewBufferBytes([]byte{0xff, 0x01})},
+			nil, 1, 0)
+		defer truncFltData.Release()
+		truncFltDatum := compute.NewDatum(truncFltData)
+		defer truncFltDatum.Release()
+		out, err := compute.Filter(ctx, valDatum, truncFltDatum, *compute.DefaultFilterOptions())
+		if out != nil {
+			out.Release()
+		}
+		assert.ErrorIs(t, err, arrow.ErrInvalid)
+
+		idxRaw := make([]int32, 9)
+		truncIdxData := array.NewData(arrow.PrimitiveTypes.Int32, 9,
+			[]*memory.Buffer{memory.NewBufferBytes([]byte{0xff}), memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(idxRaw))},
+			nil, 1, 0)
+		defer truncIdxData.Release()
+		truncIdxDatum := compute.NewDatum(truncIdxData)
+		defer truncIdxDatum.Release()
+		out, err = compute.Take(ctx, *compute.DefaultTakeOptions(), valDatum, truncIdxDatum)
+		if out != nil {
+			out.Release()
+		}
+		assert.ErrorIs(t, err, arrow.ErrInvalid)
+
+		// Non-nil 0-byte validity bitmap with UnknownNullCount must normalize cleanly in Filter and Take.
+		emptyValidFltData := array.NewData(arrow.FixedWidthTypes.Boolean, 9,
+			[]*memory.Buffer{memory.NewBufferBytes([]byte{}), memory.NewBufferBytes([]byte{0x01, 0x01})},
+			nil, array.UnknownNullCount, 0)
+		defer emptyValidFltData.Release()
+		emptyValidFltDatum := compute.NewDatum(emptyValidFltData)
+		defer emptyValidFltDatum.Release()
+		for _, behavior := range []compute.NullSelectionBehavior{compute.SelectionDropNulls, compute.SelectionEmitNulls} {
+			got, err := compute.Filter(ctx, valDatum, emptyValidFltDatum, compute.FilterOptions{NullSelection: behavior})
+			require.NoError(t, err)
+			gotArr := got.(*compute.ArrayDatum).MakeArray()
+			got.Release()
+			assert.Equal(t, 2, gotArr.Len())
+			assert.Equal(t, "a0", gotArr.(*array.StringView).Value(0))
+			assert.Equal(t, "outline_value_nine", gotArr.(*array.StringView).Value(1))
+			gotArr.Release()
+		}
+
+		emptyValidIdxData := array.NewData(arrow.PrimitiveTypes.Int32, 2,
+			[]*memory.Buffer{memory.NewBufferBytes([]byte{}), memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{8, 0}))},
+			nil, array.UnknownNullCount, 0)
+		defer emptyValidIdxData.Release()
+		emptyValidIdxDatum := compute.NewDatum(emptyValidIdxData)
+		defer emptyValidIdxDatum.Release()
+		gotTake, err := compute.Take(ctx, *compute.DefaultTakeOptions(), valDatum, emptyValidIdxDatum)
+		require.NoError(t, err)
+		gotTakeArr := gotTake.(*compute.ArrayDatum).MakeArray()
+		gotTake.Release()
+		assert.Equal(t, "outline_value_nine", gotTakeArr.(*array.StringView).Value(0))
+		assert.Equal(t, "a0", gotTakeArr.(*array.StringView).Value(1))
+		gotTakeArr.Release()
+	})
+
+	t.Run("nested_child_selection_error_releases_parent", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		ctx := compute.WithAllocator(context.Background(), mem)
+
+		// Malformed StringView child: non-inline header pointing to out-of-range buffer index 1.
+		badHdr := make([]byte, arrow.ViewHeaderSizeBytes)
+		endian.Native.PutUint32(badHdr[0:4], 16)
+		endian.Native.PutUint32(badHdr[8:12], 1)
+		badChild := array.NewData(arrow.BinaryTypes.StringView, 1,
+			[]*memory.Buffer{nil, memory.NewBufferBytes(badHdr), memory.NewBufferBytes([]byte("0123456789abcdef"))},
+			nil, 0, 0)
+		defer badChild.Release()
+
+		idx := mustFromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[0]`)
+		defer idx.Release()
+		idxDatum := compute.NewDatum(idx)
+		defer idxDatum.Release()
+
+		flt := mustFromJSON(t, mem, arrow.FixedWidthTypes.Boolean, `[true]`)
+		defer flt.Release()
+		fltDatum := compute.NewDatum(flt)
+		defer fltDatum.Release()
+
+		checkNestedErr := func(name string, parentData arrow.ArrayData) {
+			t.Run(name, func(t *testing.T) {
+				defer parentData.Release()
+				pd := compute.NewDatum(parentData)
+				defer pd.Release()
+
+				out, err := compute.Take(ctx, *compute.DefaultTakeOptions(), pd, idxDatum)
+				if out != nil {
+					out.Release()
+				}
+				assert.ErrorIs(t, err, arrow.ErrInvalid)
+
+				out, err = compute.Filter(ctx, pd, fltDatum, *compute.DefaultFilterOptions())
+				if out != nil {
+					out.Release()
+				}
+				assert.ErrorIs(t, err, arrow.ErrInvalid)
+			})
+		}
+
+		// List<StringView>
+		listOffs := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1}))
+		checkNestedErr("list", array.NewData(arrow.ListOf(arrow.BinaryTypes.StringView), 1,
+			[]*memory.Buffer{nil, listOffs}, []arrow.ArrayData{badChild}, 0, 0))
+
+		// Struct<i: int32, s: StringView> (first child allocates before second fails)
+		okInt := mustFromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[42]`)
+		defer okInt.Release()
+		structType := arrow.StructOf(
+			arrow.Field{Name: "i", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+			arrow.Field{Name: "s", Type: arrow.BinaryTypes.StringView, Nullable: true},
+		)
+		checkNestedErr("struct", array.NewData(structType, 1,
+			[]*memory.Buffer{nil}, []arrow.ArrayData{okInt.Data(), badChild}, 0, 0))
+
+		// Map<int32, StringView>
+		mapType := arrow.MapOf(arrow.PrimitiveTypes.Int32, arrow.BinaryTypes.StringView)
+		entriesData := array.NewData(mapType.Elem(), 1,
+			[]*memory.Buffer{nil}, []arrow.ArrayData{okInt.Data(), badChild}, 0, 0)
+		mapData := array.NewData(mapType, 1,
+			[]*memory.Buffer{nil, listOffs}, []arrow.ArrayData{entriesData}, 0, 0)
+		entriesData.Release()
+		checkNestedErr("map", mapData)
+
+		// DenseUnion<i: int32, s: StringView>
+		unionType := arrow.DenseUnionOf([]arrow.Field{
+			{Name: "i", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+			{Name: "s", Type: arrow.BinaryTypes.StringView, Nullable: true},
+		}, []arrow.UnionTypeCode{0, 1})
+		typeCodes := memory.NewBufferBytes([]byte{1})
+		offsets := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0}))
+		checkNestedErr("dense_union", array.NewData(unionType, 1,
+			[]*memory.Buffer{nil, typeCodes, offsets}, []arrow.ArrayData{okInt.Data(), badChild}, 0, 0))
+	})
+}
+
+func TestBinaryViewChunkedTake(t *testing.T) {
+	t.Run("multi_chunk_values_and_indices", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		ctx := compute.WithAllocator(context.Background(), mem)
+
+		c0 := mustFromJSON(t, mem, arrow.BinaryTypes.StringView, `["short_0", null, "outline_value_from_chunk_zero"]`)
+		defer c0.Release()
+		cEmpty := mustFromJSON(t, mem, arrow.BinaryTypes.StringView, `[]`)
+		defer cEmpty.Release()
+		c1 := mustFromJSON(t, mem, arrow.BinaryTypes.StringView, `["outline_value_from_chunk_one", "inline_1", null]`)
+		defer c1.Release()
+
+		chunkedVals := arrow.NewChunked(arrow.BinaryTypes.StringView, []arrow.Array{c0, cEmpty, c1})
+		defer chunkedVals.Release()
+		valDatum := compute.NewDatum(chunkedVals)
+		defer valDatum.Release()
+
+		for _, idxType := range []arrow.DataType{
+			arrow.PrimitiveTypes.Int8,
+			arrow.PrimitiveTypes.Int32,
+			arrow.PrimitiveTypes.Uint64,
+		} {
+			ic0 := mustFromJSON(t, mem, idxType, `[3, 1, null, 0]`)
+			ic1 := mustFromJSON(t, mem, idxType, `[5, 2, 4]`)
+			chunkedIdx := arrow.NewChunked(idxType, []arrow.Array{ic0, ic1})
+			ic0.Release()
+			ic1.Release()
+			idxDatum := compute.NewDatum(chunkedIdx)
+
+			out, err := compute.Take(ctx, *compute.DefaultTakeOptions(), valDatum, idxDatum)
+			require.NoError(t, err)
+			res := out.(*compute.ChunkedDatum).Value
+			require.Len(t, res.Chunks(), 2)
+			for _, ch := range res.Chunks() {
+				require.NoError(t, array.ValidateFull(ch))
+			}
+
+			want0 := mustFromJSON(t, mem, arrow.BinaryTypes.StringView, `["outline_value_from_chunk_one", null, null, "short_0"]`)
+			want1 := mustFromJSON(t, mem, arrow.BinaryTypes.StringView, `[null, "outline_value_from_chunk_zero", "inline_1"]`)
+			assert.Truef(t, array.Equal(want0, res.Chunk(0)), "chunk0 mismatch for %s", idxType)
+			assert.Truef(t, array.Equal(want1, res.Chunk(1)), "chunk1 mismatch for %s", idxType)
+
+			want0.Release()
+			want1.Release()
+			out.Release()
+			idxDatum.Release()
+			chunkedIdx.Release()
+		}
+	})
+
+	t.Run("sparse_and_empty_take_do_not_copy_all_headers", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		ctx := compute.WithAllocator(context.Background(), mem)
+
+		// 2 chunks × 8192 rows = 256 KiB of headers if concatenated.
+		makeChunk := func(prefix string) arrow.Array {
+			b := array.NewStringViewBuilder(mem)
+			defer b.Release()
+			for i := 0; i < 8192; i++ {
+				b.Append(fmt.Sprintf("%s_outline_payload_%05d", prefix, i))
+			}
+			return b.NewArray()
+		}
+		c0 := makeChunk("c0")
+		defer c0.Release()
+		c1 := makeChunk("c1")
+		defer c1.Release()
+
+		chunkedVals := arrow.NewChunked(arrow.BinaryTypes.StringView, []arrow.Array{c0, c1})
+		defer chunkedVals.Release()
+		valDatum := compute.NewDatum(chunkedVals)
+		defer valDatum.Release()
+
+		sparseIdx := mustFromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[16000]`)
+		defer sparseIdx.Release()
+		idxDatum := compute.NewDatum(sparseIdx)
+		defer idxDatum.Release()
+
+		allocBefore := mem.CurrentAlloc()
+		out, err := compute.Take(ctx, *compute.DefaultTakeOptions(), valDatum, idxDatum)
+		require.NoError(t, err)
+		defer out.Release()
+		assert.Less(t, mem.CurrentAlloc()-allocBefore, 4096)
+
+		res := out.(*compute.ChunkedDatum).Value
+		require.Len(t, res.Chunks(), 1)
+		assert.Equal(t, "c1_outline_payload_07808", res.Chunk(0).(*array.StringView).Value(0))
+
+		emptyIdx := mustFromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[]`)
+		defer emptyIdx.Release()
+		emptyDatum := compute.NewDatum(emptyIdx)
+		defer emptyDatum.Release()
+		emptyOut, err := compute.Take(ctx, *compute.DefaultTakeOptions(), valDatum, emptyDatum)
+		require.NoError(t, err)
+		defer emptyOut.Release()
+		assert.Zero(t, emptyOut.(*compute.ChunkedDatum).Value.Len())
+	})
+
+	t.Run("unused_nil_variadic_slot_and_dirty_allocator", func(t *testing.T) {
+		checked := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer checked.AssertSize(t, 0)
+		dirty := &dirtyAllocator{Allocator: checked}
+		ctx := compute.WithAllocator(context.Background(), dirty)
+
+		payload0 := "chunk0_outline_payload_valid"
+		payload1 := "chunk1_outline_payload_valid"
+		buf0 := makeDataBuf(checked, payload0)
+		buf1 := makeDataBuf(checked, payload1)
+		defer buf0.Release()
+		defer buf1.Release()
+
+		var h0, h1 arrow.ViewHeader
+		h0.SetString(payload0)
+		h0.SetIndexOffset(0, 0)
+		h1.SetString(payload1)
+		h1.SetIndexOffset(1, 0)
+
+		// Chunk 0 has an unused nil variadic slot at Buffers[3]; chunk 1 has an unused nil slot at Buffers[2].
+		c0 := makeRawStringView(checked, nil, []arrow.ViewHeader{h0}, buf0, nil)
+		defer c0.Release()
+		c1 := makeRawStringView(checked, nil, []arrow.ViewHeader{h1}, nil, buf1)
+		defer c1.Release()
+
+		chunkedVals := arrow.NewChunked(arrow.BinaryTypes.StringView, []arrow.Array{c0, c1})
+		defer chunkedVals.Release()
+		valDatum := compute.NewDatum(chunkedVals)
+		defer valDatum.Release()
+
+		idx := mustFromJSON(t, checked, arrow.PrimitiveTypes.Int32, `[1, null, 0]`)
+		defer idx.Release()
+		idxDatum := compute.NewDatum(idx)
+		defer idxDatum.Release()
+
+		out, err := compute.Take(ctx, *compute.DefaultTakeOptions(), valDatum, idxDatum)
+		require.NoError(t, err)
+		defer out.Release()
+
+		res := out.(*compute.ChunkedDatum).Value
+		require.Len(t, res.Chunks(), 1)
+		sv := res.Chunk(0).(*array.StringView)
+		require.NoError(t, array.ValidateFull(sv))
+		assert.Equal(t, payload1, sv.Value(0))
+		assert.True(t, sv.IsNull(1))
+		assert.Equal(t, payload0, sv.Value(2))
+
+		// Verify zeroed null header and zeroed trailing validity padding bits under dirtyAllocator.
+		hdrs := arrow.ViewHeaderTraits.CastFromBytes(sv.Data().Buffers()[1].Bytes())
+		assert.Equal(t, arrow.ViewHeader{}, hdrs[1])
+		validByte := sv.Data().Buffers()[0].Bytes()[0]
+		assert.Zero(t, validByte&^byte(0b111))
+	})
+
+	t.Run("error_cleanup_across_chunks", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		ctx := compute.WithAllocator(context.Background(), mem)
+
+		good := mustFromJSON(t, mem, arrow.BinaryTypes.StringView, `["good_outline_payload_value"]`)
+		defer good.Release()
+		badHdr := make([]byte, arrow.ViewHeaderSizeBytes)
+		endian.Native.PutUint32(badHdr[0:4], 16)
+		endian.Native.PutUint32(badHdr[8:12], 1)
+		badData := array.NewData(arrow.BinaryTypes.StringView, 1,
+			[]*memory.Buffer{nil, memory.NewBufferBytes(badHdr), memory.NewBufferBytes([]byte("0123456789abcdef"))},
+			nil, 0, 0)
+		bad := array.MakeFromData(badData)
+		badData.Release()
+		defer bad.Release()
+
+		chunkedVals := arrow.NewChunked(arrow.BinaryTypes.StringView, []arrow.Array{good, bad})
+		defer chunkedVals.Release()
+		valDatum := compute.NewDatum(chunkedVals)
+		defer valDatum.Release()
+
+		// Output chunk 0 succeeds; output chunk 1 fails on malformed view — chunk 0 must be released.
+		ic0 := mustFromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[0]`)
+		ic1 := mustFromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[1]`)
+		chunkedIdx := arrow.NewChunked(arrow.PrimitiveTypes.Int32, []arrow.Array{ic0, ic1})
+		ic0.Release()
+		ic1.Release()
+		defer chunkedIdx.Release()
+		idxDatum := compute.NewDatum(chunkedIdx)
+		defer idxDatum.Release()
+
+		out, err := compute.Take(ctx, *compute.DefaultTakeOptions(), valDatum, idxDatum)
+		if out != nil {
+			out.Release()
+		}
+		assert.ErrorIs(t, err, arrow.ErrInvalid)
+
+		// Truncated index validity bitmap must return ErrInvalid instead of panicking.
+		truncIdxData := array.NewData(arrow.PrimitiveTypes.Int32, 9,
+			[]*memory.Buffer{memory.NewBufferBytes([]byte{0xff}), memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(make([]int32, 9)))},
+			nil, 1, 0)
+		truncIdx := array.MakeFromData(truncIdxData)
+		truncIdxData.Release()
+		defer truncIdx.Release()
+		truncChunked := arrow.NewChunked(arrow.PrimitiveTypes.Int32, []arrow.Array{truncIdx})
+		defer truncChunked.Release()
+		truncDatum := compute.NewDatum(truncChunked)
+		defer truncDatum.Release()
+
+		out, err = compute.Take(ctx, *compute.DefaultTakeOptions(), valDatum, truncDatum)
+		if out != nil {
+			out.Release()
+		}
+		assert.ErrorIs(t, err, arrow.ErrInvalid)
+	})
 }

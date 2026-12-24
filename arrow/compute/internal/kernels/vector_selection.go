@@ -1984,25 +1984,66 @@ func takeExec(ctx *exec.KernelCtx, outputLen int64, values, indices *exec.ArrayS
 type selectionOutputFn func(*exec.KernelCtx, int64, *exec.ArraySpan, *exec.ArraySpan, *exec.ExecResult, func(int64) error, func() error) error
 type selectionImplFn func(*exec.KernelCtx, *exec.ExecSpan, int64, *exec.ExecResult, selectionOutputFn) error
 
+func prepareSelectionSpan(selection *exec.ArraySpan, isFilter bool) (*exec.ArraySpan, bool, error) {
+	if err := validateSpanValidity(selection); err != nil {
+		return nil, false, err
+	}
+	if selection.Len > 0 {
+		if isFilter {
+			needDataBytes := (uint64(selection.Offset) + uint64(selection.Len) + 7) >> 3
+			if uint64(len(selection.Buffers[1].Buf)) < needDataBytes {
+				return nil, false, fmt.Errorf("%w: filter bitmap too small for offset %d and length %d", arrow.ErrInvalid, selection.Offset, selection.Len)
+			}
+		} else if fwt, ok := selection.Type.(arrow.FixedWidthDataType); ok {
+			width := uint64(fwt.Bytes())
+			totalElems := uint64(selection.Offset) + uint64(selection.Len)
+			if width > 0 && (totalElems > math.MaxUint64/width || uint64(len(selection.Buffers[1].Buf)) < totalElems*width) {
+				return nil, false, fmt.Errorf("%w: index buffer too small for offset %d and length %d", arrow.ErrInvalid, selection.Offset, selection.Len)
+			}
+		}
+	}
+	if len(selection.Buffers[0].Buf) == 0 && selection.Buffers[0].Buf != nil {
+		local := *selection
+		local.Buffers[0].Buf = nil
+		return &local, true, nil
+	}
+	return selection, false, nil
+}
+
 func FilterExec(impl selectionImplFn) exec.ArrayKernelExec {
 	return func(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
-		var (
-			selection    = &batch.Values[1].Array
-			outputLength = getFilterOutputSize(selection, ctx.State.(FilterState).NullSelection)
-		)
+		selection, normalized, err := prepareSelectionSpan(&batch.Values[1].Array, true)
+		if err != nil {
+			return err
+		}
+		if normalized {
+			localBatch := *batch
+			localBatch.Values[1].Array = *selection
+			batch = &localBatch
+		}
+		outputLength := getFilterOutputSize(selection, ctx.State.(FilterState).NullSelection)
 		return impl(ctx, batch, outputLength, out, filterExec)
 	}
 }
 
 func TakeExec(impl selectionImplFn) exec.ArrayKernelExec {
 	return func(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
+		selection, normalized, err := prepareSelectionSpan(&batch.Values[1].Array, false)
+		if err != nil {
+			return err
+		}
+		if normalized {
+			localBatch := *batch
+			localBatch.Values[1].Array = *selection
+			batch = &localBatch
+		}
 		if ctx.State.(TakeState).BoundsCheck {
-			if err := checkIndexBounds(&batch.Values[1].Array, uint64(batch.Values[0].Array.Len)); err != nil {
+			if err := checkIndexBounds(selection, uint64(batch.Values[0].Array.Len)); err != nil {
 				return err
 			}
 		}
 
-		return impl(ctx, batch, batch.Values[1].Array.Len, out, takeExec)
+		return impl(ctx, batch, selection.Len, out, takeExec)
 	}
 }
 
@@ -2148,32 +2189,57 @@ func validateViewSpanHeader(values *exec.ArraySpan, numDataBufs int, h *arrow.Vi
 	return srcBuf, nil
 }
 
-func retainBinaryViewBuffers(values *exec.ArraySpan, usedBufs []bool, outHeaders []arrow.ViewHeader, out *exec.ExecResult) {
-	remap := make([]int32, len(usedBufs))
-	numRetained := 0
-	for i, used := range usedBufs {
-		if used {
-			remap[i] = int32(numRetained)
-			numRetained++
-		}
-	}
+type rootBufTracker struct {
+	firstRoot  *memory.Buffer
+	extraRoots map[*memory.Buffer]struct{}
+	totalBytes int64
+}
 
-	if numRetained > 1 {
-		out.ExtraBuffers = make([]exec.BufferSpan, numRetained-1)
-	}
-
-	for srcIdx, used := range usedBufs {
-		if !used {
-			continue
+func (t *rootBufTracker) add(srcBuf *exec.BufferSpan) {
+	var bufBytes int64
+	if srcBuf.Owner != nil {
+		root := srcBuf.Owner
+		for root.Parent() != nil {
+			root = root.Parent()
 		}
-		dstIdx := int(remap[srcIdx])
+		if t.firstRoot == nil {
+			t.firstRoot = root
+		} else if root == t.firstRoot {
+			return
+		} else {
+			if t.extraRoots == nil {
+				t.extraRoots = make(map[*memory.Buffer]struct{}, 4)
+			}
+			if _, seen := t.extraRoots[root]; seen {
+				return
+			}
+			t.extraRoots[root] = struct{}{}
+		}
+		bufBytes = int64(root.Cap())
+	} else {
+		bufBytes = int64(len(srcBuf.Buf))
+	}
+	if bufBytes > math.MaxInt64-t.totalBytes {
+		t.totalBytes = math.MaxInt64
+	} else {
+		t.totalBytes += bufBytes
+	}
+}
+
+func attachRetainedViewBuffers(bufs []*exec.BufferSpan, out *exec.ExecResult) {
+	if len(bufs) == 0 {
+		return
+	}
+	if len(bufs) > 1 {
+		out.ExtraBuffers = make([]exec.BufferSpan, len(bufs)-1)
+	}
+	for dstIdx, src := range bufs {
 		var dst *exec.BufferSpan
 		if dstIdx == 0 {
 			dst = &out.Buffers[2]
 		} else {
 			dst = &out.ExtraBuffers[dstIdx-1]
 		}
-		src := viewSpanDataBuffer(values, int32(srcIdx))
 		if src.Owner != nil {
 			src.Owner.Retain()
 			dst.WrapBuffer(src.Owner)
@@ -2181,6 +2247,19 @@ func retainBinaryViewBuffers(values *exec.ArraySpan, usedBufs []bool, outHeaders
 			dst.WrapBuffer(memory.NewBufferBytes(src.Buf))
 		}
 	}
+}
+
+func retainBinaryViewBuffers(values *exec.ArraySpan, usedBufs []bool, outHeaders []arrow.ViewHeader, out *exec.ExecResult) {
+	remap := make([]int32, len(usedBufs))
+	retained := make([]*exec.BufferSpan, 0, len(usedBufs))
+	for i, used := range usedBufs {
+		if used {
+			remap[i] = int32(len(retained))
+			retained = append(retained, viewSpanDataBuffer(values, int32(i)))
+		}
+	}
+
+	attachRetainedViewBuffers(retained, out)
 
 	for i := range outHeaders {
 		h := &outHeaders[i]
@@ -2194,7 +2273,7 @@ func retainBinaryViewBuffers(values *exec.ArraySpan, usedBufs []bool, outHeaders
 	}
 }
 
-func copyBinaryViewData(mem memory.Allocator, values *exec.ArraySpan, outHeaders []arrow.ViewHeader, totalBytes int64, maxBufBytes int) ([]*memory.Buffer, error) {
+func copyBinaryViewData(mem memory.Allocator, getBuf func(int32) *exec.BufferSpan, outHeaders []arrow.ViewHeader, totalBytes int64, maxBufBytes int) ([]*memory.Buffer, error) {
 	var (
 		dataBufs  []*memory.Buffer
 		curBuf    *memory.Buffer
@@ -2245,7 +2324,7 @@ func copyBinaryViewData(mem memory.Allocator, values *exec.ArraySpan, outHeaders
 				return nil, err
 			}
 		}
-		srcBuf := viewSpanDataBuffer(values, h.BufferIndex())
+		srcBuf := getBuf(h.BufferIndex())
 		boff := int(h.BufferOffset())
 		copy(dst[bufOff:bufOff+n], srcBuf.Buf[boff:boff+n])
 		h.SetIndexOffset(int32(len(dataBufs)), int32(bufOff))
@@ -2261,6 +2340,19 @@ func copyBinaryViewData(mem memory.Allocator, values *exec.ArraySpan, outHeaders
 	result := dataBufs
 	dataBufs = nil
 	return result, nil
+}
+
+func attachCopiedViewBuffers(dataBufs []*memory.Buffer, out *exec.ExecResult) {
+	if len(dataBufs) == 0 {
+		return
+	}
+	out.Buffers[2].WrapBuffer(dataBufs[0])
+	if len(dataBufs) > 1 {
+		out.ExtraBuffers = make([]exec.BufferSpan, len(dataBufs)-1)
+		for i := 1; i < len(dataBufs); i++ {
+			out.ExtraBuffers[i-1].WrapBuffer(dataBufs[i])
+		}
+	}
 }
 
 func BinaryViewImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int64, out *exec.ExecResult, fn selectionOutputFn) error {
@@ -2306,11 +2398,11 @@ func BinaryViewImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int6
 	}()
 
 	var (
-		numDataBufs        = 1 + len(values.ExtraBuffers)
-		usedBufs           = make([]bool, numDataBufs)
-		outPos             int
-		copiedBytes        int64
-		referencedBufBytes int64
+		numDataBufs = 1 + len(values.ExtraBuffers)
+		usedBufs    = make([]bool, numDataBufs)
+		roots       rootBufTracker
+		outPos      int
+		copiedBytes int64
 	)
 
 	err = fn(ctx, outputLength, values, selection, out,
@@ -2332,12 +2424,7 @@ func BinaryViewImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int6
 				bufIdx := int(h.BufferIndex())
 				if !usedBufs[bufIdx] {
 					usedBufs[bufIdx] = true
-					bufLen := int64(len(srcBuf.Buf))
-					if bufLen > math.MaxInt64-referencedBufBytes {
-						referencedBufBytes = math.MaxInt64
-					} else {
-						referencedBufBytes += bufLen
-					}
+					roots.add(srcBuf)
 				}
 			}
 			return nil
@@ -2355,11 +2442,13 @@ func BinaryViewImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int6
 	}
 
 	if copiedBytes > 0 {
-		// Retain referenced source buffers when copying would not shrink payload memory.
-		if copiedBytes >= referencedBufBytes {
+		// Retain referenced source buffers when copying would not shrink retained root memory.
+		if copiedBytes >= roots.totalBytes {
 			retainBinaryViewBuffers(values, usedBufs, outHeaders, out)
 		} else {
-			dataBufs, err := copyBinaryViewData(mem, values, outHeaders, copiedBytes, maxViewDataBufBytes)
+			dataBufs, err := copyBinaryViewData(mem, func(idx int32) *exec.BufferSpan {
+				return viewSpanDataBuffer(values, idx)
+			}, outHeaders, copiedBytes, maxViewDataBufBytes)
 			if err != nil {
 				if out.Buffers[0].Owner != nil {
 					out.Buffers[0].Owner.Release()
@@ -2367,19 +2456,292 @@ func BinaryViewImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int6
 				out.Buffers[0] = exec.BufferSpan{}
 				return err
 			}
-			out.Buffers[2].WrapBuffer(dataBufs[0])
-			if len(dataBufs) > 1 {
-				out.ExtraBuffers = make([]exec.BufferSpan, len(dataBufs)-1)
-				for i := 1; i < len(dataBufs); i++ {
-					out.ExtraBuffers[i-1].WrapBuffer(dataBufs[i])
-				}
-			}
+			attachCopiedViewBuffers(dataBufs, out)
 		}
 	}
 
 	out.Buffers[1].WrapBuffer(headersBuf)
 	headersBuf = nil
 	return nil
+}
+
+type chunkedBinaryViewSource struct {
+	resolver    *exec.ChunkResolver
+	spans       []exec.ArraySpan
+	views       [][]arrow.ViewHeader
+	numDataBufs []int
+	hasNulls    bool
+}
+
+func newChunkedBinaryViewSource(arr *arrow.Chunked) (*chunkedBinaryViewSource, error) {
+	nonEmpty := make([]arrow.Array, 0, len(arr.Chunks()))
+	spans := make([]exec.ArraySpan, 0, len(arr.Chunks()))
+	views := make([][]arrow.ViewHeader, 0, len(arr.Chunks()))
+	numDataBufs := make([]int, 0, len(arr.Chunks()))
+	var hasNulls bool
+
+	for _, chunk := range arr.Chunks() {
+		var span exec.ArraySpan
+		span.SetMembers(chunk.Data())
+		hdrs, err := validateViewSpanMetadata(&span)
+		if err != nil {
+			return nil, err
+		}
+		if len(span.Buffers[0].Buf) == 0 && span.Buffers[0].Buf != nil {
+			span.Buffers[0].Buf = nil
+		}
+		if span.Len == 0 {
+			continue
+		}
+		if span.Buffers[0].Buf != nil && span.Nulls != 0 {
+			hasNulls = true
+		}
+		nonEmpty = append(nonEmpty, chunk)
+		spans = append(spans, span)
+		views = append(views, hdrs)
+		numDataBufs = append(numDataBufs, 1+len(span.ExtraBuffers))
+	}
+
+	return &chunkedBinaryViewSource{
+		resolver:    exec.NewChunkResolver(nonEmpty),
+		spans:       spans,
+		views:       views,
+		numDataBufs: numDataBufs,
+		hasNulls:    hasNulls,
+	}, nil
+}
+
+func (c *chunkedBinaryViewSource) isValidInChunk(chunkIdx, elemIdx int64) bool {
+	bm := c.spans[chunkIdx].Buffers[0].Buf
+	return bm == nil || bitutil.BitIsSet(bm, int(c.spans[chunkIdx].Offset+elemIdx))
+}
+
+type chunkBufRef struct {
+	chunkIdx int64
+	bufIdx   int32
+}
+
+func takeChunkedBinaryViewImpl[IdxT arrow.UintType](ctx *exec.KernelCtx, indices *exec.ArraySpan, values *chunkedBinaryViewSource, out *exec.ExecResult) error {
+	if indices.Len < 0 || indices.Len > int64(MaxViewHeaderCount) {
+		return fmt.Errorf("%w: view header count %d overflows buffer size", arrow.ErrInvalid, indices.Len)
+	}
+
+	mem := exec.GetAllocator(ctx.Ctx)
+	headersBuf, outHeaders, err := AllocViewHeaders(int(indices.Len), mem)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if headersBuf != nil {
+			headersBuf.Release()
+		}
+	}()
+
+	var (
+		indicesValues   = exec.GetSpanValues[IdxT](indices, 1)
+		indicesIsValid  = bitutil.OptionalBitIndexer{Bitmap: indices.Buffers[0].Buf, Offset: int(indices.Offset)}
+		bitCounter      = bitutils.NewOptionalBitBlockCounter(indices.Buffers[0].Buf, indices.Offset, indices.Len)
+		validityBuilder = validityBuilder{mem: mem}
+		valuesHaveNulls = values.hasNulls
+		refBufs         []*exec.BufferSpan
+		ownerMap        map[*memory.Buffer]int32
+		refMap          map[chunkBufRef]int32
+		roots           rootBufTracker
+		copiedBytes     int64
+		pos             int64
+	)
+	defer func() {
+		if validityBuilder.buffer != nil {
+			validityBuilder.buffer.Release()
+		}
+	}()
+
+	validityBuilder.Reserve(indices.Len)
+
+	appendValue := func(chunkIdx, elemIdx, outPos int64) error {
+		span := &values.spans[chunkIdx]
+		h := values.views[chunkIdx][elemIdx]
+		srcBuf, err := validateViewSpanHeader(span, values.numDataBufs[chunkIdx], &h)
+		if err != nil {
+			return err
+		}
+		if srcBuf != nil {
+			n := int64(h.Len())
+			if n > math.MaxInt64-copiedBytes {
+				copiedBytes = math.MaxInt64
+			} else {
+				copiedBytes += n
+			}
+			var dstBufIdx int32
+			if srcBuf.Owner != nil {
+				if ownerMap == nil {
+					ownerMap = make(map[*memory.Buffer]int32, 4)
+				}
+				var ok bool
+				if dstBufIdx, ok = ownerMap[srcBuf.Owner]; !ok {
+					dstBufIdx = int32(len(refBufs))
+					ownerMap[srcBuf.Owner] = dstBufIdx
+					refBufs = append(refBufs, srcBuf)
+					roots.add(srcBuf)
+				}
+			} else {
+				if refMap == nil {
+					refMap = make(map[chunkBufRef]int32, 4)
+				}
+				key := chunkBufRef{chunkIdx: chunkIdx, bufIdx: h.BufferIndex()}
+				var ok bool
+				if dstBufIdx, ok = refMap[key]; !ok {
+					dstBufIdx = int32(len(refBufs))
+					refMap[key] = dstBufIdx
+					refBufs = append(refBufs, srcBuf)
+					roots.add(srcBuf)
+				}
+			}
+			h.SetIndexOffset(dstBufIdx, h.BufferOffset())
+		}
+		outHeaders[outPos] = h
+		return nil
+	}
+
+	for pos < indices.Len {
+		block := bitCounter.NextBlock()
+		indicesHaveNulls := block.Popcnt < block.Len
+		switch {
+		case !indicesHaveNulls && !valuesHaveNulls:
+			validityBuilder.UnsafeAppendN(int64(block.Len), true)
+			for i := 0; i < int(block.Len); i++ {
+				chunkIdx, elemIdx := values.resolver.Resolve(int64(indicesValues[pos]))
+				if err := appendValue(chunkIdx, elemIdx, pos); err != nil {
+					return err
+				}
+				pos++
+			}
+		case block.Popcnt > 0:
+			for i := 0; i < int(block.Len); i++ {
+				if !indicesHaveNulls || indicesIsValid.GetBit(int(pos)) {
+					chunkIdx, elemIdx := values.resolver.Resolve(int64(indicesValues[pos]))
+					if !valuesHaveNulls || values.isValidInChunk(chunkIdx, elemIdx) {
+						validityBuilder.UnsafeAppend(true)
+						if err := appendValue(chunkIdx, elemIdx, pos); err != nil {
+							return err
+						}
+					} else {
+						validityBuilder.UnsafeAppend(false)
+					}
+				} else {
+					validityBuilder.UnsafeAppend(false)
+				}
+				pos++
+			}
+		default:
+			validityBuilder.UnsafeAppendN(int64(block.Len), false)
+			pos += int64(block.Len)
+		}
+	}
+
+	out.Len = indices.Len
+	out.Nulls = int64(validityBuilder.falseCount)
+	if validityBuilder.falseCount > 0 {
+		validBuf := validityBuilder.Finish()
+		if out.Len%8 != 0 {
+			b := validBuf.Bytes()
+			b[len(b)-1] &= (1 << uint(out.Len%8)) - 1
+		}
+		out.Buffers[0].WrapBuffer(validBuf)
+	} else if validityBuilder.buffer != nil {
+		validityBuilder.buffer.Release()
+		validityBuilder.buffer = nil
+	}
+
+	if copiedBytes > 0 {
+		if copiedBytes >= roots.totalBytes {
+			attachRetainedViewBuffers(refBufs, out)
+		} else {
+			dataBufs, err := copyBinaryViewData(mem, func(idx int32) *exec.BufferSpan {
+				return refBufs[idx]
+			}, outHeaders, copiedBytes, maxViewDataBufBytes)
+			if err != nil {
+				if out.Buffers[0].Owner != nil {
+					out.Buffers[0].Owner.Release()
+				}
+				out.Buffers[0] = exec.BufferSpan{}
+				return err
+			}
+			attachCopiedViewBuffers(dataBufs, out)
+		}
+	}
+
+	out.Buffers[1].WrapBuffer(headersBuf)
+	headersBuf = nil
+	return nil
+}
+
+func takeChunkedBinaryViewDispatch[IdxT arrow.UintType](ctx *exec.KernelCtx, values *chunkedBinaryViewSource, indexSpans []exec.ArraySpan, out []*exec.ExecResult) error {
+	for i := range indexSpans {
+		if err := takeChunkedBinaryViewImpl[IdxT](ctx, &indexSpans[i], values, out[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ChunkedBinaryViewTake(ctx *exec.KernelCtx, batch []*arrow.Chunked, out *exec.ExecResult) ([]*exec.ExecResult, error) {
+	values, indices := batch[0], batch[1]
+
+	indexSpans := make([]exec.ArraySpan, len(indices.Chunks()))
+	boundsCheck := ctx.State.(TakeState).BoundsCheck
+	upperLimit := uint64(values.Len())
+	for i, chunk := range indices.Chunks() {
+		indexSpans[i].SetMembers(chunk.Data())
+		sel, normalized, err := prepareSelectionSpan(&indexSpans[i], false)
+		if err != nil {
+			return nil, err
+		}
+		if normalized {
+			indexSpans[i] = *sel
+		}
+		if boundsCheck {
+			if err := checkIndexBounds(&indexSpans[i], upperLimit); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	valuesSource, err := newChunkedBinaryViewSource(values)
+	if err != nil {
+		return nil, err
+	}
+
+	outData := make([]*exec.ExecResult, len(indexSpans))
+	for i := range outData {
+		outData[i] = &exec.ExecResult{Type: out.Type}
+	}
+
+	cleanup := func() {
+		for _, result := range outData {
+			if result != nil {
+				result.Release()
+			}
+		}
+	}
+
+	switch indices.DataType().(arrow.FixedWidthDataType).Bytes() {
+	case 1:
+		err = takeChunkedBinaryViewDispatch[uint8](ctx, valuesSource, indexSpans, outData)
+	case 2:
+		err = takeChunkedBinaryViewDispatch[uint16](ctx, valuesSource, indexSpans, outData)
+	case 4:
+		err = takeChunkedBinaryViewDispatch[uint32](ctx, valuesSource, indexSpans, outData)
+	case 8:
+		err = takeChunkedBinaryViewDispatch[uint64](ctx, valuesSource, indexSpans, outData)
+	default:
+		err = fmt.Errorf("%w: invalid byte width for indices", arrow.ErrIndex)
+	}
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	return outData, nil
 }
 
 func FSBImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int64, out *exec.ExecResult, fn selectionOutputFn) error {
@@ -2727,7 +3089,8 @@ func ChunkedTakeSupported(dt arrow.DataType) bool {
 		return false
 	}
 	return arrow.IsPrimitive(dt.ID()) || arrow.IsBaseBinary(dt.ID()) ||
-		dt.ID() == arrow.DECIMAL32 || dt.ID() == arrow.DECIMAL64
+		dt.ID() == arrow.DECIMAL32 || dt.ID() == arrow.DECIMAL64 ||
+		dt.ID() == arrow.BINARY_VIEW || dt.ID() == arrow.STRING_VIEW
 }
 
 func GetVectorSelectionKernels() (filterkernels, takeKernels []SelectionKernelData) {
@@ -2760,8 +3123,8 @@ func GetVectorSelectionKernels() (filterkernels, takeKernels []SelectionKernelDa
 		{In: exec.NewIDInput(arrow.FIXED_SIZE_BINARY), Exec: TakeExec(FSBImpl)},
 		{In: exec.NewMatchedInput(exec.BinaryLike()), Exec: TakeExec(VarBinaryImpl[int32]), Chunked: ChunkedVarBinaryTake[int32]},
 		{In: exec.NewMatchedInput(exec.LargeBinaryLike()), Exec: TakeExec(VarBinaryImpl[int64]), Chunked: ChunkedVarBinaryTake[int64]},
-		{In: exec.NewIDInput(arrow.BINARY_VIEW), Exec: TakeExec(BinaryViewImpl)},
-		{In: exec.NewIDInput(arrow.STRING_VIEW), Exec: TakeExec(BinaryViewImpl)},
+		{In: exec.NewIDInput(arrow.BINARY_VIEW), Exec: TakeExec(BinaryViewImpl), Chunked: ChunkedBinaryViewTake},
+		{In: exec.NewIDInput(arrow.STRING_VIEW), Exec: TakeExec(BinaryViewImpl), Chunked: ChunkedBinaryViewTake},
 	}
 	return
 }
