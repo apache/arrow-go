@@ -183,7 +183,7 @@ func (r *Reader) readSchema(schema *arrow.Schema) error {
 	}
 
 	if schema != nil && !schema.Equal(r.schema) {
-		return errStreamSchemaMismatch
+		return fmt.Errorf("arrow/ipc: inconsistent schema for reading (got: %v, want: %v)", r.schema, schema)
 	}
 
 	if r.ensureNativeEndian && !r.schema.IsNativeEndian() {

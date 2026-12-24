@@ -116,7 +116,7 @@ func TestReaderWithSchema(t *testing.T) {
 	defer r.Release()
 	assert.True(t, schema.Equal(r.Schema()))
 
-	const mismatch = "stream schema does not match"
+	mismatch := fmt.Sprintf("arrow/ipc: inconsistent schema for reading (got: %v, want: %v)", schema, other)
 	r, err = open(other, false)
 	assert.Nil(t, r)
 	assert.ErrorContains(t, err, mismatch)

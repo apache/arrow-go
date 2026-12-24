@@ -29,7 +29,6 @@ const (
 	errNotArrowFile             = errString("arrow/ipc: not an Arrow file")
 	errInconsistentFileMetadata = errString("arrow/ipc: file is smaller than indicated metadata size")
 	errInconsistentSchema       = errString("arrow/ipc: tried to write record batch with different schema")
-	errStreamSchemaMismatch     = errString("arrow/ipc: stream schema does not match the expected schema")
 	errFileWriterClosed         = errString("arrow/ipc: file writer is already closed")
 	errMaxRecursion             = errString("arrow/ipc: max recursion depth reached")
 	errBigArray                 = errString("arrow/ipc: array larger than 2^31-1 in length")
