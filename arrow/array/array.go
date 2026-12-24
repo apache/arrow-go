@@ -70,6 +70,14 @@ func (a *array) NullN() int {
 }
 
 func (a *array) countNulls() int {
+	if len(a.nullBitmapBytes) == 0 {
+		nulls := 0
+		if a.data.dtype != nil && storageType(a.data.dtype).ID() == arrow.NULL {
+			nulls = a.data.length
+		}
+		a.data.nulls.Store(int64(nulls))
+		return nulls
+	}
 	nulls := a.data.length - bitutil.CountSetBits(a.nullBitmapBytes, a.data.offset, a.data.length)
 	a.data.nulls.Store(int64(nulls))
 	return nulls

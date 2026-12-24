@@ -60,7 +60,7 @@ func (a *Map) validateData(data *Data) {
 		panic("arrow/array: map array child should be struct type")
 	}
 
-	if data.childData[0].NullN() != 0 {
+	if dataHasNulls(data.childData[0].(*Data)) {
 		panic("arrow/array: map array child array should have no nulls")
 	}
 
@@ -68,7 +68,7 @@ func (a *Map) validateData(data *Data) {
 		panic("arrow/array: map array child array should have two fields")
 	}
 
-	if data.childData[0].Children()[0].NullN() != 0 {
+	if dataHasNulls(data.childData[0].Children()[0].(*Data)) {
 		panic("arrow/array: map array keys array should have no nulls")
 	}
 }

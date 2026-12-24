@@ -18,6 +18,8 @@ package array
 
 import (
 	"fmt"
+	"math"
+	"reflect"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
@@ -43,7 +45,7 @@ type Validator interface {
 // Use this to detect corrupted data from untrusted sources such as Arrow Flight
 // or Flight SQL servers before accessing values, which may otherwise panic.
 func Validate(arr arrow.Array) error {
-	return validateArray(arr, false, "")
+	return validateArray(arr, false, "", false)
 }
 
 // ValidateFull performs a thorough O(n) consistency check on arr, returning an
@@ -53,11 +55,42 @@ func Validate(arr arrow.Array) error {
 // when receiving data from untrusted sources where subtle corruption (e.g.
 // non-monotonic offsets) may not be detected by Validate alone.
 func ValidateFull(arr arrow.Array) error {
-	return validateArray(arr, true, "")
+	return validateArray(arr, true, "", false)
 }
 
-func validateArray(arr arrow.Array, full bool, path string) error {
+// ValidateData performs a basic O(1) consistency check on raw ArrayData before
+// constructing a typed Array, returning an error without panicking or leaking
+// buffers when the underlying data is malformed.
+func ValidateData(data arrow.ArrayData) error {
+	return validateData(data, false)
+}
+
+// ValidateDataFull performs a thorough O(n) consistency check on raw ArrayData
+// before constructing a typed Array, returning an error without panicking or
+// leaking buffers when the underlying data is malformed.
+func ValidateDataFull(data arrow.ArrayData) error {
+	return validateData(data, true)
+}
+
+func validateData(data arrow.ArrayData, full bool) error {
+	if err := validateDataPreConstruct(data, "", full); err != nil {
+		return err
+	}
+	arr := MakeFromData(data)
+	defer arr.Release()
+	return validateArray(arr, full, "", true)
+}
+
+func isNilArray(arr arrow.Array) bool {
 	if arr == nil {
+		return true
+	}
+	v := reflect.ValueOf(arr)
+	return v.Kind() == reflect.Ptr && v.IsNil()
+}
+
+func validateArray(arr arrow.Array, full bool, path string, preValidated bool) error {
+	if isNilArray(arr) {
 		return nil
 	}
 
@@ -105,17 +138,31 @@ func validateArray(arr arrow.Array, full bool, path string) error {
 	}
 
 	if ext, ok := arr.(ExtensionArray); ok {
-		return validateArray(ext.Storage(), full, joinValidationPath(path, "storage"))
+		return validateArray(ext.Storage(), full, joinValidationPath(path, "storage"), preValidated)
 	}
 
+	st := storageType(data.DataType())
+	stID := st.ID()
 	for i, childData := range data.Children() {
-		child, err := makeArrayFromData(childData)
-		if err != nil {
-			return validationError(joinValidationPath(path, validationChildPath(data.DataType(), i)), err)
+		childPath := joinValidationPath(path, validationChildPath(st, i))
+		// Struct and SparseUnion pre-construction validated only the sliced child window
+		// when offset != 0 or child.Len() != data.length; validate the full child here.
+		childPreValidated := preValidated &&
+			!((stID == arrow.STRUCT || stID == arrow.SPARSE_UNION) && (data.offset != 0 || childData.Len() != data.length))
+		var (
+			child arrow.Array
+			err   error
+		)
+		if childPreValidated {
+			child = MakeFromData(childData)
+		} else {
+			child, err = makeArrayFromData(childData, childPath, full)
+			if err != nil {
+				return err
+			}
 		}
 
-		childPath := joinValidationPath(path, validationChildPath(data.DataType(), i))
-		err = validateArray(child, full, childPath)
+		err = validateArray(child, full, childPath, true)
 		child.Release()
 		if err != nil {
 			return err
@@ -123,12 +170,21 @@ func validateArray(arr arrow.Array, full bool, path string) error {
 	}
 
 	if dictData := data.dictionary; dictData != nil {
-		dict, err := makeArrayFromData(dictData)
-		if err != nil {
-			return validationError(joinValidationPath(path, "dictionary"), err)
+		dictPath := joinValidationPath(path, "dictionary")
+		var (
+			dict arrow.Array
+			err  error
+		)
+		if preValidated {
+			dict = MakeFromData(dictData)
+		} else {
+			dict, err = makeArrayFromData(dictData, dictPath, full)
+			if err != nil {
+				return err
+			}
 		}
 
-		err = validateArray(dict, full, joinValidationPath(path, "dictionary"))
+		err = validateArray(dict, full, dictPath, true)
 		dict.Release()
 		if err != nil {
 			return err
@@ -162,16 +218,76 @@ func validateNullCount(data *Data) error {
 	return nil
 }
 
+const maxExtensionDepth = 64
+
 func storageType(dt arrow.DataType) arrow.DataType {
-	if ext, ok := dt.(arrow.ExtensionType); ok {
-		return ext.StorageType()
+	for range maxExtensionDepth {
+		ext, ok := dt.(arrow.ExtensionType)
+		if !ok {
+			return dt
+		}
+		st := ext.StorageType()
+		if isNilDataType(st) {
+			return dt
+		}
+		dt = st
 	}
 	return dt
 }
 
-func validateArrayData(data *Data) error {
-	if data == nil || data.dtype == nil {
+func isNilDataType(dt arrow.DataType) bool {
+	if dt == nil {
+		return true
+	}
+	v := reflect.ValueOf(dt)
+	return v.Kind() == reflect.Ptr && v.IsNil()
+}
+
+func validateDataType(dt arrow.DataType) error {
+	return validateDataTypeDepth(dt, 0)
+}
+
+func validateDataTypeDepth(dt arrow.DataType, depth int) error {
+	if isNilDataType(dt) {
 		return fmt.Errorf("arrow/array: array data has no data type")
+	}
+	if depth >= maxExtensionDepth {
+		return fmt.Errorf("arrow/array: extension type nesting exceeds maximum depth")
+	}
+	if ext, ok := dt.(arrow.ExtensionType); ok {
+		if err := validateDataTypeDepth(ext.StorageType(), depth+1); err != nil {
+			return fmt.Errorf("arrow/array: extension type %q has invalid storage type: %w", ext.ExtensionName(), err)
+		}
+		return nil
+	} else if dt.ID() == arrow.EXTENSION {
+		return fmt.Errorf("arrow/array: extension data type does not implement arrow.ExtensionType")
+	}
+	switch t := dt.(type) {
+	case *arrow.DictionaryType:
+		if isNilDataType(t.IndexType) || !arrow.IsInteger(t.IndexType.ID()) {
+			return fmt.Errorf("arrow/array: dictionary type has invalid index type %v", t.IndexType)
+		}
+		if err := validateDataTypeDepth(t.ValueType, depth+1); err != nil {
+			return fmt.Errorf("arrow/array: dictionary type has invalid value type: %w", err)
+		}
+	case *arrow.RunEndEncodedType:
+		if isNilDataType(t.RunEnds()) || isNilDataType(t.Encoded()) {
+			return fmt.Errorf("arrow/array: run-end encoded type has nil child type")
+		}
+	case *arrow.MapType:
+		if reflect.ValueOf(t).Elem().FieldByName("value").IsNil() {
+			return fmt.Errorf("arrow/array: map type has nil internal list type")
+		}
+	}
+	return nil
+}
+
+func validateArrayData(data *Data) error {
+	if data == nil {
+		return fmt.Errorf("arrow/array: array data is nil")
+	}
+	if err := validateDataType(data.dtype); err != nil {
+		return err
 	}
 	if data.offset < 0 {
 		return fmt.Errorf("arrow/array: array offset is negative: %d", data.offset)
@@ -184,14 +300,17 @@ func validateArrayData(data *Data) error {
 		return fmt.Errorf("arrow/array: invalid null count %d for length %d", nulls, data.length)
 	}
 
-	end := int64(data.offset) + int64(data.length)
-	if end < int64(data.offset) {
+	if uint64(data.offset)+uint64(data.length) > uint64(math.MaxInt) {
 		return fmt.Errorf("arrow/array: array offset and length overflow")
 	}
+	end := int64(data.offset) + int64(data.length)
 
 	// REE arrays have no physical buffers. Constructors and IPC may include a
 	// nil placeholder, but builders and C Data imports omit it.
 	id := storageType(data.dtype).ID()
+	if id != arrow.NULL && nulls > 0 && (len(data.buffers) == 0 || data.buffers[0] == nil) {
+		return fmt.Errorf("arrow/array: non-zero null count %d with nil validity bitmap", nulls)
+	}
 	if len(data.buffers) == 0 && id == arrow.RUN_END_ENCODED {
 		return nil
 	}
@@ -201,6 +320,9 @@ func validateArrayData(data *Data) error {
 	// though that slot must be nil and is not part of their type layout.
 	bufferOffset := 0
 	if id == arrow.SPARSE_UNION || id == arrow.DENSE_UNION {
+		if len(data.buffers) == 0 || data.buffers[0] != nil {
+			return fmt.Errorf("arrow/array: union array must have nil validity buffer slot")
+		}
 		bufferOffset = 1
 	}
 	bufferCount := len(data.buffers) - bufferOffset
@@ -233,7 +355,7 @@ func validateArrayData(data *Data) error {
 
 func validateBuffer(buf *memory.Buffer, spec arrow.BufferSpec, end int64, length, index int) error {
 	if buf == nil {
-		if spec.Kind == arrow.KindFixedWidth {
+		if spec.Kind == arrow.KindFixedWidth || (spec.Kind == arrow.KindBitmap && index > 0) {
 			if length > 0 {
 				return fmt.Errorf("arrow/array: buffer %d is nil for non-empty layout kind %v", index, spec.Kind)
 			}
@@ -251,7 +373,7 @@ func validateBuffer(buf *memory.Buffer, spec arrow.BufferSpec, end int64, length
 			return fmt.Errorf("arrow/array: buffer %d is too small for offset %d and length %d", index, end-int64(length), length)
 		}
 	case arrow.KindBitmap:
-		if int64(bitutil.BytesForBits(end)) > bufferLen {
+		if (uint64(end)+7)>>3 > uint64(bufferLen) {
 			return fmt.Errorf("arrow/array: bitmap buffer %d is too small for offset %d and length %d", index, end-int64(length), length)
 		}
 	case arrow.KindVarWidth:
@@ -262,16 +384,31 @@ func validateBuffer(buf *memory.Buffer, spec arrow.BufferSpec, end int64, length
 	return nil
 }
 
+func isNilArrayData(d arrow.ArrayData) bool {
+	if d == nil {
+		return true
+	}
+	ad, ok := d.(*Data)
+	return ok && ad == nil
+}
+
 func validateArrayStructure(data *Data) error {
 	children := data.Children()
-	if nested, ok := data.DataType().(arrow.NestedType); ok {
+	st := storageType(data.DataType())
+	if nested, ok := st.(arrow.NestedType); ok {
 		fields := nested.Fields()
 		if len(children) != len(fields) {
 			return fmt.Errorf("arrow/array: %s expects %d child arrays, got %d", data.DataType(), len(fields), len(children))
 		}
 		for i, child := range children {
-			if child == nil {
+			if isNilArrayData(child) {
 				return fmt.Errorf("arrow/array: child %d of %s is nil", i, data.DataType())
+			}
+			if err := validateDataType(fields[i].Type); err != nil {
+				return fmt.Errorf("arrow/array: declared field %d of %s has invalid type: %w", i, data.DataType().ID(), err)
+			}
+			if err := validateDataType(child.DataType()); err != nil {
+				return fmt.Errorf("arrow/array: child %d of %s has invalid type: %w", i, data.DataType(), err)
 			}
 			if !arrow.TypeEqual(fields[i].Type, child.DataType()) {
 				return fmt.Errorf("arrow/array: child %d of %s has type %s, want %s",
@@ -283,16 +420,23 @@ func validateArrayStructure(data *Data) error {
 	}
 
 	if data.DataType().Layout().HasDict {
-		dt, ok := storageType(data.DataType()).(*arrow.DictionaryType)
+		dt, ok := st.(*arrow.DictionaryType)
 		if !ok {
 			return fmt.Errorf("arrow/array: datatype %s declares dictionary storage but is not a dictionary type", data.DataType())
 		}
-		if dict := data.dictionary; dict != nil && !arrow.TypeEqual(dt.ValueType, dict.DataType()) {
-			return fmt.Errorf("arrow/array: dictionary has type %s, want %s", dict.DataType(), dt.ValueType)
+		if dict := data.dictionary; dict != nil {
+			if err := validateDataType(dict.DataType()); err != nil {
+				return fmt.Errorf("arrow/array: dictionary has invalid type: %w", err)
+			}
+			if !arrow.TypeEqual(dt.ValueType, dict.DataType()) {
+				return fmt.Errorf("arrow/array: dictionary has type %s, want %s", dict.DataType(), dt.ValueType)
+			}
 		}
 		if data.Len() > 0 && data.dictionary == nil {
 			return fmt.Errorf("arrow/array: non-empty dictionary array has no dictionary")
 		}
+	} else if data.dictionary != nil {
+		return fmt.Errorf("arrow/array: %s must not have dictionary data", data.DataType())
 	}
 	return nil
 }
@@ -432,12 +576,253 @@ func validateFixedSizeListArray(a *FixedSizeList) error {
 	return nil
 }
 
-func makeArrayFromData(data arrow.ArrayData) (arr arrow.Array, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("arrow/array: failed to construct child array: %v", r)
+var (
+	extensionArrayBaseType      = reflect.TypeOf(ExtensionArrayBase{})
+	extensionArrayInterfaceType = reflect.TypeOf((*ExtensionArray)(nil)).Elem()
+)
+
+func isSupportedArrayTypeID(id arrow.Type) bool {
+	// Entry 63 in makeArrayFn is the invalidDataType sentinel.
+	return id >= 0 && int(id) < len(makeArrayFn)-1 && makeArrayFn[id] != nil
+}
+
+func validateExtensionArrayType(dt arrow.ExtensionType) error {
+	arrType := dt.ArrayType()
+	if arrType == nil || arrType.Kind() != reflect.Struct {
+		return fmt.Errorf("arrow/array: extension type %q has invalid array type", dt.ExtensionName())
+	}
+	f, ok := arrType.FieldByName("ExtensionArrayBase")
+	if !ok || !f.Anonymous || f.Type != extensionArrayBaseType {
+		return fmt.Errorf("arrow/array: extension array type %s does not embed ExtensionArrayBase", arrType)
+	}
+	cur := arrType
+	for _, idx := range f.Index[:len(f.Index)-1] {
+		sf := cur.Field(idx)
+		if sf.Type.Kind() != reflect.Struct {
+			return fmt.Errorf("arrow/array: extension array type %s embeds ExtensionArrayBase via non-struct field %s", arrType, sf.Name)
 		}
-	}()
+		cur = sf.Type
+	}
+	if !reflect.PointerTo(arrType).Implements(extensionArrayInterfaceType) {
+		return fmt.Errorf("arrow/array: extension array type *%s does not implement ExtensionArray", arrType)
+	}
+	return nil
+}
+
+func dataHasNulls(d *Data) bool {
+	if d.dtype != nil && storageType(d.dtype).ID() == arrow.NULL {
+		return d.length > 0
+	}
+	if nulls := d.NullN(); nulls > 0 {
+		return true
+	} else if nulls == 0 {
+		return false
+	}
+	if len(d.buffers) == 0 || d.buffers[0] == nil || d.length == 0 {
+		return false
+	}
+	return bitutil.CountSetBits(d.buffers[0].Bytes(), d.offset, d.length) != d.length
+}
+
+func validateDataPreConstruct(raw arrow.ArrayData, path string, full bool) error {
+	if isNilArrayData(raw) {
+		return validationError(path, fmt.Errorf("arrow/array: array data is nil"))
+	}
+	data, ok := raw.(*Data)
+	if !ok {
+		return validationError(path, fmt.Errorf("arrow/array: array data has unsupported implementation"))
+	}
+	if err := validateArrayData(data); err != nil {
+		return validationError(path, err)
+	}
+	if err := validateArrayStructure(data); err != nil {
+		return validationError(path, err)
+	}
+
+	dt := data.dtype
+	if !isSupportedArrayTypeID(dt.ID()) {
+		return validationError(path, fmt.Errorf("arrow/array: unsupported data type %s", dt))
+	}
+	for cur := dt; cur.ID() == arrow.EXTENSION; {
+		ext, ok := cur.(arrow.ExtensionType)
+		if !ok {
+			return validationError(path, fmt.Errorf("arrow/array: extension data type %s does not implement arrow.ExtensionType", cur))
+		}
+		if err := validateExtensionArrayType(ext); err != nil {
+			return validationError(path, err)
+		}
+		cur = ext.StorageType()
+		if !isSupportedArrayTypeID(cur.ID()) {
+			return validationError(path, fmt.Errorf("arrow/array: unsupported storage type %s", cur))
+		}
+	}
+
+	st := storageType(dt)
+	id := st.ID()
+	if !isSupportedArrayTypeID(id) {
+		return validationError(path, fmt.Errorf("arrow/array: unsupported storage type %s", st))
+	}
+	if full && id == arrow.NULL && data.NullN() != UnknownNullCount && data.NullN() != data.length {
+		return validationError(path, fmt.Errorf("arrow/array: null count value (%d) does not match actual number of nulls in array (%d)", data.NullN(), data.length))
+	}
+
+	end := data.offset + data.length
+	switch id {
+	case arrow.FIXED_SIZE_BINARY:
+		if _, ok := st.(arrow.FixedWidthDataType); !ok {
+			return validationError(path, fmt.Errorf("arrow/array: invalid data type %s for fixed-size binary", st))
+		}
+	case arrow.FIXED_SIZE_LIST:
+		if _, ok := st.(*arrow.FixedSizeListType); !ok {
+			return validationError(path, fmt.Errorf("arrow/array: invalid data type %s for fixed-size list", st))
+		}
+	case arrow.STRING, arrow.BINARY:
+		if data.length > 0 {
+			if end == math.MaxInt {
+				return validationError(path, fmt.Errorf("arrow/array: offset and length overflow"))
+			}
+			offs := arrow.Int32Traits.CastFromBytes(data.buffers[1].Bytes())
+			if len(offs) < end+1 {
+				return validationError(path, fmt.Errorf("arrow/array: offset buffer must have at least %d values", end+1))
+			}
+			valLen := 0
+			if data.buffers[2] != nil {
+				valLen = data.buffers[2].Len()
+			}
+			if offs[end] < 0 || int(offs[end]) > valLen {
+				return validationError(path, fmt.Errorf("arrow/array: offsets out of bounds of data buffer"))
+			}
+		}
+	case arrow.LARGE_STRING, arrow.LARGE_BINARY:
+		if data.length > 0 {
+			if end == math.MaxInt {
+				return validationError(path, fmt.Errorf("arrow/array: offset and length overflow"))
+			}
+			offs := arrow.Int64Traits.CastFromBytes(data.buffers[1].Bytes())
+			if len(offs) < end+1 {
+				return validationError(path, fmt.Errorf("arrow/array: offset buffer must have at least %d values", end+1))
+			}
+			valLen := 0
+			if data.buffers[2] != nil {
+				valLen = data.buffers[2].Len()
+			}
+			if offs[end] < 0 || offs[end] > int64(valLen) {
+				return validationError(path, fmt.Errorf("arrow/array: offsets out of bounds of data buffer"))
+			}
+		}
+	case arrow.SPARSE_UNION:
+		if _, ok := st.(arrow.UnionType); !ok {
+			return validationError(path, fmt.Errorf("arrow/array: invalid data type %s for sparse union", st))
+		}
+		for i, child := range data.childData {
+			if child.Len() < end {
+				return validationError(path, fmt.Errorf("arrow/array: sparse union child %d length %d < %d", i, child.Len(), end))
+			}
+		}
+	case arrow.DENSE_UNION:
+		if _, ok := st.(arrow.UnionType); !ok {
+			return validationError(path, fmt.Errorf("arrow/array: invalid data type %s for dense union", st))
+		}
+	case arrow.DICTIONARY:
+		if _, ok := st.(*arrow.DictionaryType); !ok {
+			return validationError(path, fmt.Errorf("arrow/array: invalid data type %s for dictionary", st))
+		}
+	}
+
+	// Validate children before inspecting child-specific invariants so buffers are verified first.
+	for i, child := range data.childData {
+		childPath := joinValidationPath(path, validationChildPath(st, i))
+		if (id == arrow.STRUCT || id == arrow.SPARSE_UNION) && (data.offset != 0 || child.Len() != data.length) {
+			childData, ok := child.(*Data)
+			if !ok || childData == nil {
+				return validationError(childPath, fmt.Errorf("arrow/array: array data is nil or unsupported"))
+			}
+			if err := validateArrayData(childData); err != nil {
+				return validationError(childPath, err)
+			}
+			// Mirror Struct.setData / union.setData child slicing so an out-of-bounds
+			// interior offset in the sliced window is rejected before MakeFromData.
+			start := int64(data.offset)
+			sliceEnd := int64(end)
+			childLen := int64(childData.length)
+			if start > childLen {
+				start = childLen
+			}
+			if sliceEnd > childLen {
+				sliceEnd = childLen
+			}
+			if sliceEnd < start {
+				sliceEnd = start
+			}
+			var sliced Data
+			sliced.dtype = childData.dtype
+			sliced.length = int(sliceEnd - start)
+			sliced.offset = childData.offset + int(start)
+			sliced.buffers = childData.buffers
+			sliced.childData = childData.childData
+			sliced.dictionary = childData.dictionary
+			sliced.nulls.Store(UnknownNullCount)
+			if err := validateDataPreConstruct(&sliced, childPath, false); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := validateDataPreConstruct(child, childPath, full); err != nil {
+			return err
+		}
+	}
+
+	switch id {
+	case arrow.MAP:
+		entries := data.childData[0].(*Data)
+		if entries.DataType().ID() != arrow.STRUCT {
+			return validationError(path, fmt.Errorf("arrow/array: map child must be struct"))
+		}
+		if dataHasNulls(entries) {
+			return validationError(path, fmt.Errorf("arrow/array: map entries cannot contain nulls"))
+		}
+		if len(entries.childData) != 2 {
+			return validationError(path, fmt.Errorf("arrow/array: map entries must have 2 fields"))
+		}
+		// Map.setData constructs keys and items from the full child Data in addition
+		// to Struct.setData slicing them when entries is sliced.
+		if entries.offset != 0 || entries.childData[0].Len() != entries.length {
+			if err := validateDataPreConstruct(entries.childData[0], joinValidationPath(path, "map entries -> keys"), false); err != nil {
+				return err
+			}
+		}
+		if entries.offset != 0 || entries.childData[1].Len() != entries.length {
+			if err := validateDataPreConstruct(entries.childData[1], joinValidationPath(path, "map entries -> items"), false); err != nil {
+				return err
+			}
+		}
+		if dataHasNulls(entries.childData[0].(*Data)) {
+			return validationError(path, fmt.Errorf("arrow/array: map keys cannot contain nulls"))
+		}
+	case arrow.RUN_END_ENCODED:
+		reeType, ok := st.(*arrow.RunEndEncodedType)
+		runEnds := data.childData[0].(*Data)
+		if !ok || !reeType.ValidRunEndsType(runEnds.DataType()) {
+			return validationError(path, fmt.Errorf("arrow/array: invalid run ends type %s", runEnds.DataType()))
+		}
+		if dataHasNulls(runEnds) {
+			return validationError(path, fmt.Errorf("arrow/array: run ends array cannot contain nulls"))
+		}
+	case arrow.DICTIONARY:
+		if data.dictionary != nil {
+			if err := validateDataPreConstruct(data.dictionary, joinValidationPath(path, "dictionary"), full); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+func makeArrayFromData(data arrow.ArrayData, path string, full bool) (arr arrow.Array, err error) {
+	if err := validateDataPreConstruct(data, path, full); err != nil {
+		return nil, err
+	}
 	return MakeFromData(data), nil
 }
 

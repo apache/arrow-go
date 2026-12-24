@@ -187,6 +187,9 @@ func (a *String) Validate() error {
 	if a.data.length == 0 {
 		return nil
 	}
+	if len(a.nullBitmapBytes) > 0 && (uint64(a.data.offset)+uint64(a.data.length)+7)>>3 > uint64(len(a.nullBitmapBytes)) {
+		return fmt.Errorf("arrow/array: validity bitmap buffer is too small for offset %d and length %d", a.data.offset, a.data.length)
+	}
 	if a.data.buffers[1] == nil {
 		return fmt.Errorf("arrow/array: non-empty string array has no offsets buffer")
 	}
@@ -230,7 +233,7 @@ func (a *String) ValidateFull() error {
 				offsets[i], a.data.offset+i, len(a.values))
 		}
 		value := a.values[offsets[i-1]:offsets[i]]
-		if !utf8.ValidString(value) {
+		if !a.IsNull(i-1) && !utf8.ValidString(value) {
 			return fmt.Errorf("arrow/array: string at index %d is not valid utf8: %s", a.data.offset+i-1, value)
 		}
 	}
@@ -373,7 +376,7 @@ func (a *LargeString) setData(data *Data) {
 		panic(fmt.Errorf("arrow/array: string offset buffer must have at least %d values", expNumOffsets))
 	}
 
-	if int(a.offsets[expNumOffsets-1]) > len(a.values) {
+	if a.offsets[expNumOffsets-1] > int64(len(a.values)) {
 		panic("arrow/array: string offsets out of bounds of data buffer")
 	}
 }
@@ -407,6 +410,9 @@ func (a *LargeString) MarshalJSON() ([]byte, error) {
 func (a *LargeString) Validate() error {
 	if a.data.length == 0 {
 		return nil
+	}
+	if len(a.nullBitmapBytes) > 0 && (uint64(a.data.offset)+uint64(a.data.length)+7)>>3 > uint64(len(a.nullBitmapBytes)) {
+		return fmt.Errorf("arrow/array: validity bitmap buffer is too small for offset %d and length %d", a.data.offset, a.data.length)
 	}
 	if a.data.buffers[1] == nil {
 		return fmt.Errorf("arrow/array: non-empty large string array has no offsets buffer")
@@ -452,7 +458,7 @@ func (a *LargeString) ValidateFull() error {
 				offsets[i], a.data.offset+i, len(a.values))
 		}
 		value := a.values[offsets[i-1]:offsets[i]]
-		if !utf8.ValidString(value) {
+		if !a.IsNull(i-1) && !utf8.ValidString(value) {
 			return fmt.Errorf("arrow/array: string at index %d is not valid utf8: %s", a.data.offset+i-1, value)
 		}
 	}

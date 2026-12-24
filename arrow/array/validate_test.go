@@ -18,6 +18,7 @@ package array
 
 import (
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -749,4 +750,616 @@ func TestDictionaryIndexBoundsOnlyRunDuringValidateFull(t *testing.T) {
 	err = ValidateFull(dict)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dictionary indices")
+}
+
+type nestedExtArray struct {
+	ExtensionArrayBase
+}
+
+type nestedExtType struct {
+	arrow.ExtensionBase
+}
+
+func newNestedExtType(storage arrow.DataType) *nestedExtType {
+	return &nestedExtType{ExtensionBase: arrow.ExtensionBase{Storage: storage}}
+}
+
+func (t *nestedExtType) ArrayType() reflect.Type { return reflect.TypeOf(nestedExtArray{}) }
+func (t *nestedExtType) ExtensionName() string   { return "test.nested_ext" }
+func (t *nestedExtType) Serialize() string       { return "" }
+func (t *nestedExtType) Deserialize(storage arrow.DataType, _ string) (arrow.ExtensionType, error) {
+	return newNestedExtType(storage), nil
+}
+func (t *nestedExtType) ExtensionEquals(other arrow.ExtensionType) bool {
+	o, ok := other.(*nestedExtType)
+	return ok && arrow.TypeEqual(t.Storage, o.Storage)
+}
+
+type badExtNoEmbedArray struct{}
+
+type badExtNoEmbedType struct {
+	arrow.ExtensionBase
+}
+
+func (t *badExtNoEmbedType) ArrayType() reflect.Type { return reflect.TypeOf(badExtNoEmbedArray{}) }
+func (t *badExtNoEmbedType) ExtensionName() string   { return "test.bad_no_embed" }
+func (t *badExtNoEmbedType) Serialize() string       { return "" }
+func (t *badExtNoEmbedType) Deserialize(storage arrow.DataType, _ string) (arrow.ExtensionType, error) {
+	return &badExtNoEmbedType{ExtensionBase: arrow.ExtensionBase{Storage: storage}}, nil
+}
+func (t *badExtNoEmbedType) ExtensionEquals(other arrow.ExtensionType) bool {
+	_, ok := other.(*badExtNoEmbedType)
+	return ok
+}
+
+type badExtShadowArray struct {
+	ExtensionArrayBase
+}
+
+func (*badExtShadowArray) Len() string { return "wrong signature" }
+
+type badExtShadowType struct {
+	arrow.ExtensionBase
+}
+
+func (t *badExtShadowType) ArrayType() reflect.Type { return reflect.TypeOf(badExtShadowArray{}) }
+func (t *badExtShadowType) ExtensionName() string   { return "test.bad_shadow" }
+func (t *badExtShadowType) Serialize() string       { return "" }
+func (t *badExtShadowType) Deserialize(storage arrow.DataType, _ string) (arrow.ExtensionType, error) {
+	return &badExtShadowType{ExtensionBase: arrow.ExtensionBase{Storage: storage}}, nil
+}
+func (t *badExtShadowType) ExtensionEquals(other arrow.ExtensionType) bool {
+	_, ok := other.(*badExtShadowType)
+	return ok
+}
+
+type badExtPtrHopHelper struct {
+	ExtensionArrayBase
+}
+
+type badExtPtrHopArray struct {
+	*badExtPtrHopHelper
+}
+
+type badExtPtrHopType struct {
+	arrow.ExtensionBase
+}
+
+func (t *badExtPtrHopType) ArrayType() reflect.Type { return reflect.TypeOf(badExtPtrHopArray{}) }
+func (t *badExtPtrHopType) ExtensionName() string   { return "test.bad_ptr_hop" }
+func (t *badExtPtrHopType) Serialize() string       { return "" }
+func (t *badExtPtrHopType) Deserialize(storage arrow.DataType, _ string) (arrow.ExtensionType, error) {
+	return &badExtPtrHopType{ExtensionBase: arrow.ExtensionBase{Storage: storage}}, nil
+}
+func (t *badExtPtrHopType) ExtensionEquals(other arrow.ExtensionType) bool {
+	_, ok := other.(*badExtPtrHopType)
+	return ok
+}
+
+type badIDType struct {
+	arrow.DataType
+	id arrow.Type
+}
+
+func (t badIDType) ID() arrow.Type               { return t.id }
+func (t badIDType) Name() string                 { return "bad_id" }
+func (t badIDType) String() string               { return "bad_id" }
+func (t badIDType) Fingerprint() string          { return "" }
+func (t badIDType) Layout() arrow.DataTypeLayout { return arrow.DataTypeLayout{} }
+
+func TestValidateDataAndLeakFreeErrors(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	makeBuf := func(b []byte) *memory.Buffer {
+		buf := memory.NewResizableBuffer(mem)
+		buf.Resize(len(b))
+		copy(buf.Bytes(), b)
+		return buf
+	}
+
+	assert.NoError(t, Validate((*Int32)(nil)))
+	assert.NoError(t, ValidateFull((*Int32)(nil)))
+	assert.ErrorContains(t, ValidateData(nil), "array data is nil")
+	assert.ErrorContains(t, ValidateDataFull((*Data)(nil)), "array data is nil")
+	assert.ErrorContains(t, ValidateData(NewData(nil, 0, nil, nil, 0, 0)), "no data type")
+	assert.ErrorContains(t, ValidateData(NewData((*arrow.DictionaryType)(nil), 0, nil, nil, 0, 0)), "no data type")
+	assert.ErrorContains(t, ValidateData(NewData(badIDType{id: 63}, 0, nil, nil, 0, 0)), "unsupported data type")
+	assert.ErrorContains(t, ValidateData(NewData(&arrow.MapType{}, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)), "nil internal list type")
+	assert.ErrorContains(t, ValidateData(NewData(&arrow.ExtensionBase{}, 0, nil, nil, 0, 0)), "does not implement arrow.ExtensionType")
+	assert.ErrorContains(t, ValidateData(NewData(arrow.RunEndEncodedOf(nil, nil), 0, nil, nil, 0, 0)), "nil child type")
+
+	// Struct declaring a zero-value &arrow.MapType{} with a valid Map child must not panic in TypeEqual.
+	validMapChild, _, err := FromJSON(mem, arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32), strings.NewReader(`[]`))
+	require.NoError(t, err)
+	defer validMapChild.Release()
+	badDeclaredFieldStruct := NewData(arrow.StructOf(arrow.Field{Name: "m", Type: &arrow.MapType{}, Nullable: true}),
+		0, []*memory.Buffer{nil}, []arrow.ArrayData{validMapChild.Data()}, 0, 0)
+	defer badDeclaredFieldStruct.Release()
+	assert.ErrorContains(t, ValidateData(badDeclaredFieldStruct), "declared field 0")
+
+	// Offset+length overflow and 64-bit bitmap size overflow near MaxInt.
+	tinyBuf := makeBuf([]byte{0xff})
+	defer tinyBuf.Release()
+	ovfData := NewData(arrow.PrimitiveTypes.Int32, 1, []*memory.Buffer{nil, tinyBuf}, nil, 0, math.MaxInt)
+	defer ovfData.Release()
+	assert.ErrorContains(t, ValidateData(ovfData), "offset and length overflow")
+
+	bmOvfBool := NewData(arrow.FixedWidthTypes.Boolean, 1, []*memory.Buffer{tinyBuf, tinyBuf}, nil, 0, math.MaxInt-1)
+	defer bmOvfBool.Release()
+	assert.ErrorContains(t, ValidateData(bmOvfBool), "bitmap buffer")
+	assert.ErrorContains(t, ValidateDataFull(bmOvfBool), "bitmap buffer")
+
+	// Empty boolean with nil values bitmap is valid; non-empty boolean with nil values bitmap is invalid.
+	emptyBool := NewData(arrow.FixedWidthTypes.Boolean, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	defer emptyBool.Release()
+	assert.NoError(t, ValidateData(emptyBool))
+	assert.NoError(t, ValidateDataFull(emptyBool))
+
+	badBool := NewData(arrow.FixedWidthTypes.Boolean, 2, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	defer badBool.Release()
+	assert.ErrorContains(t, ValidateData(badBool), "buffer 1 is nil")
+	assert.ErrorContains(t, ValidateDataFull(badBool), "buffer 1 is nil")
+
+	// Non-zero null count with nil validity bitmap.
+	intVals := makeBuf(arrow.Int32Traits.CastToBytes([]int32{1, 2}))
+	badNulls := NewData(arrow.PrimitiveTypes.Int32, 2, []*memory.Buffer{nil, intVals}, nil, 1, 0)
+	intVals.Release()
+	defer badNulls.Release()
+	assert.ErrorContains(t, ValidateData(badNulls), "non-zero null count")
+	assert.ErrorContains(t, ValidateDataFull(badNulls), "non-zero null count")
+
+	// Raw Null ArrayData with corrupt null count must fail ValidateDataFull without mutating data.
+	badNullArrData := NewData(arrow.Null, 3, []*memory.Buffer{nil}, nil, 0, 0)
+	defer badNullArrData.Release()
+	assert.ErrorContains(t, ValidateDataFull(badNullArrData), "does not match actual number of nulls")
+	assert.Equal(t, 0, badNullArrData.NullN())
+
+	// Nested malformed DictionaryType with nil IndexType must not panic in Layout().
+	badNestedDictType := &arrow.DictionaryType{IndexType: nil, ValueType: arrow.BinaryTypes.String}
+	badStructType := arrow.StructOf(arrow.Field{Name: "d", Type: badNestedDictType, Nullable: true})
+	badChild := NewData(badNestedDictType, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	badStruct := NewData(badStructType, 0, []*memory.Buffer{nil}, []arrow.ArrayData{badChild}, 0, 0)
+	badChild.Release()
+	defer badStruct.Release()
+	assert.ErrorContains(t, ValidateData(badStruct), "invalid index type")
+	assert.ErrorContains(t, ValidateDataFull(badStruct), "invalid index type")
+
+	// Malformed String & LargeString (short offsets, OOB terminal offset, negative terminal offset).
+	shortStrOff := makeBuf(arrow.Int32Traits.CastToBytes([]int32{0, 1})) // len 2 needs 3 offsets
+	strDataBuf := makeBuf([]byte("abc"))
+	defer strDataBuf.Release()
+	shortStr := NewData(arrow.BinaryTypes.String, 2, []*memory.Buffer{nil, shortStrOff, strDataBuf}, nil, 0, 0)
+	shortStrOff.Release()
+	defer shortStr.Release()
+	assert.ErrorContains(t, ValidateData(shortStr), "offset buffer must have at least 3")
+
+	negStrOff := makeBuf(arrow.Int32Traits.CastToBytes([]int32{0, -5}))
+	negStr := NewData(arrow.BinaryTypes.String, 1, []*memory.Buffer{nil, negStrOff, strDataBuf}, nil, 0, 0)
+	negStrOff.Release()
+	defer negStr.Release()
+	assert.ErrorContains(t, ValidateData(negStr), "offsets out of bounds")
+
+	shortLStrOff := makeBuf(arrow.Int64Traits.CastToBytes([]int64{0, 1}))
+	shortLStr := NewData(arrow.BinaryTypes.LargeString, 2, []*memory.Buffer{nil, shortLStrOff, strDataBuf}, nil, 0, 0)
+	shortLStrOff.Release()
+	defer shortLStr.Release()
+	assert.ErrorContains(t, ValidateData(shortLStr), "offset buffer must have at least 3")
+
+	oobLStrOff := makeBuf(arrow.Int64Traits.CastToBytes([]int64{0, 2, 99}))
+	oobLStr := NewData(arrow.BinaryTypes.LargeString, 2, []*memory.Buffer{nil, oobLStrOff, strDataBuf}, nil, 0, 0)
+	oobLStrOff.Release()
+	defer oobLStr.Release()
+	assert.ErrorContains(t, ValidateData(oobLStr), "offsets out of bounds")
+
+	// Negative 64-bit terminal offset whose low 32 bits are positive (would panic on 386 narrowing).
+	negLStrOff := makeBuf(arrow.Int64Traits.CastToBytes([]int64{0, -(1 << 32) + 100}))
+	negLStr := NewData(arrow.BinaryTypes.LargeString, 1, []*memory.Buffer{nil, negLStrOff, strDataBuf}, nil, 0, 0)
+	negLStrOff.Release()
+	defer negLStr.Release()
+	assert.ErrorContains(t, ValidateData(negLStr), "offsets out of bounds")
+
+	badOff := makeBuf(arrow.Int32Traits.CastToBytes([]int32{0, 2, 99}))
+	badStr := NewData(arrow.BinaryTypes.String, 2, []*memory.Buffer{nil, badOff, strDataBuf}, nil, 0, 0)
+	badOff.Release()
+	defer badStr.Release()
+	assert.ErrorContains(t, ValidateData(badStr), "offsets out of bounds")
+	assert.ErrorContains(t, ValidateDataFull(badStr), "offsets out of bounds")
+
+	// Malformed String under a List: exercises child recursion in pre-construct without leaking.
+	listOff := makeBuf(arrow.Int32Traits.CastToBytes([]int32{0, 2}))
+	badList := NewData(arrow.ListOf(arrow.BinaryTypes.String), 1, []*memory.Buffer{nil, listOff}, []arrow.ArrayData{badStr}, 0, 0)
+	listOff.Release()
+	defer badList.Release()
+	assert.ErrorContains(t, ValidateData(badList), "list values")
+
+	// Sliced Struct and SparseUnion with valid full terminal offset [0, 99, 3] but OOB sliced offset 99.
+	interiorOOBOff := makeBuf(arrow.Int32Traits.CastToBytes([]int32{0, 99, 3}))
+	interiorOOBStr := NewData(arrow.BinaryTypes.String, 2, []*memory.Buffer{nil, interiorOOBOff, strDataBuf}, nil, 0, 0)
+	interiorOOBOff.Release()
+	defer interiorOOBStr.Release()
+
+	okInt, _, err := FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[1, 2]`))
+	require.NoError(t, err)
+	defer okInt.Release()
+
+	slicedStructType := arrow.StructOf(
+		arrow.Field{Name: "i", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		arrow.Field{Name: "s", Type: arrow.BinaryTypes.String, Nullable: true},
+	)
+	slicedStruct := NewData(slicedStructType, 1, []*memory.Buffer{nil}, []arrow.ArrayData{okInt.Data(), interiorOOBStr}, 0, 0)
+	defer slicedStruct.Release()
+	assert.ErrorContains(t, ValidateData(slicedStruct), `field "s"`)
+	assert.ErrorContains(t, ValidateDataFull(slicedStruct), `field "s"`)
+
+	// Sliced Struct with offset=1, len=1 over String child [0, 1, 99, 3]: window [1:2) has OOB end 99.
+	offOOBStrOff := makeBuf(arrow.Int32Traits.CastToBytes([]int32{0, 1, 99, 3}))
+	offOOBStr := NewData(arrow.BinaryTypes.String, 3, []*memory.Buffer{nil, offOOBStrOff, strDataBuf}, nil, 0, 0)
+	offOOBStrOff.Release()
+	defer offOOBStr.Release()
+	okInt3, _, err := FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[1, 2, 3]`))
+	require.NoError(t, err)
+	defer okInt3.Release()
+	slicedOffStruct := NewData(slicedStructType, 1, []*memory.Buffer{nil}, []arrow.ArrayData{okInt3.Data(), offOOBStr}, 0, 1)
+	defer slicedOffStruct.Release()
+	assert.ErrorContains(t, ValidateData(slicedOffStruct), `field "s"`)
+
+	// Sliced Struct whose window [0:1) is valid [0, 1] but full child [0, 1, 99] has OOB terminal offset:
+	// must reject during full-child validation without panicking or leaking.
+	validWinBadFullOff := makeBuf(arrow.Int32Traits.CastToBytes([]int32{0, 1, 99}))
+	validWinBadFullStr := NewData(arrow.BinaryTypes.String, 2, []*memory.Buffer{nil, validWinBadFullOff, strDataBuf}, nil, 0, 0)
+	validWinBadFullOff.Release()
+	defer validWinBadFullStr.Release()
+	validWinStruct := NewData(slicedStructType, 1, []*memory.Buffer{nil}, []arrow.ArrayData{okInt.Data(), validWinBadFullStr}, 0, 0)
+	defer validWinStruct.Release()
+	assert.ErrorContains(t, ValidateData(validWinStruct), `field "s"`)
+
+	// Sliced Struct containing a Null child with corrupt null count 0 must fail ValidateDataFull without mutating.
+	corruptNullChild := NewData(arrow.Null, 2, []*memory.Buffer{nil}, nil, 0, 0)
+	defer corruptNullChild.Release()
+	slicedNullStruct := NewData(arrow.StructOf(arrow.Field{Name: "n", Type: arrow.Null, Nullable: true}),
+		1, []*memory.Buffer{nil}, []arrow.ArrayData{corruptNullChild}, 0, 0)
+	defer slicedNullStruct.Release()
+	assert.ErrorContains(t, ValidateDataFull(slicedNullStruct), "does not match actual number of nulls")
+	assert.Equal(t, 0, corruptNullChild.NullN())
+
+	// Stray dictionary attached to a non-dictionary array must be rejected without panicking or leaking.
+	strayDictInt := NewDataWithDictionary(arrow.PrimitiveTypes.Int32, 1, okInt.Data().Buffers(), 0, 0, badStr)
+	defer strayDictInt.Release()
+	assert.ErrorContains(t, ValidateData(strayDictInt), "must not have dictionary data")
+	assert.ErrorContains(t, ValidateDataFull(strayDictInt), "must not have dictionary data")
+
+	// Sliced Map entries where window [0:1) is valid but full keys or items child has OOB terminal offset.
+	mapStrStrType := arrow.MapOf(arrow.BinaryTypes.String, arrow.BinaryTypes.String)
+	validTwoStr, _, err := FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["a", "b"]`))
+	require.NoError(t, err)
+	defer validTwoStr.Release()
+	mapOneOff := makeBuf(arrow.Int32Traits.CastToBytes([]int32{0, 1}))
+	defer mapOneOff.Release()
+	slicedBadKeyEntries := NewData(mapStrStrType.Elem(), 1, []*memory.Buffer{nil}, []arrow.ArrayData{validWinBadFullStr, validTwoStr.Data()}, 0, 0)
+	slicedBadKeyMap := NewData(mapStrStrType, 1, []*memory.Buffer{nil, mapOneOff}, []arrow.ArrayData{slicedBadKeyEntries}, 0, 0)
+	slicedBadKeyEntries.Release()
+	defer slicedBadKeyMap.Release()
+	assert.ErrorContains(t, ValidateData(slicedBadKeyMap), "keys")
+
+	slicedBadItemEntries := NewData(mapStrStrType.Elem(), 1, []*memory.Buffer{nil}, []arrow.ArrayData{validTwoStr.Data(), validWinBadFullStr}, 0, 0)
+	slicedBadItemMap := NewData(mapStrStrType, 1, []*memory.Buffer{nil, mapOneOff}, []arrow.ArrayData{slicedBadItemEntries}, 0, 0)
+	slicedBadItemEntries.Release()
+	defer slicedBadItemMap.Release()
+	assert.ErrorContains(t, ValidateData(slicedBadItemMap), "items")
+
+	tcOne := makeBuf([]byte{0})
+	slicedSUType := arrow.SparseUnionOf([]arrow.Field{{Name: "s", Type: arrow.BinaryTypes.String, Nullable: true}}, []arrow.UnionTypeCode{0})
+	slicedSU := NewData(slicedSUType, 1, []*memory.Buffer{nil, tcOne}, []arrow.ArrayData{interiorOOBStr}, 0, 0)
+	tcOne.Release()
+	defer slicedSU.Release()
+	assert.ErrorContains(t, ValidateData(slicedSU), `field "s"`)
+
+	// Malformed dictionary child inside a Dictionary array: ValidateData, Validate, and ValidateFull must not leak.
+	idxBuf := makeBuf(arrow.Int32Traits.CastToBytes([]int32{0}))
+	dictData := NewDataWithDictionary(&arrow.DictionaryType{
+		IndexType: arrow.PrimitiveTypes.Int32,
+		ValueType: arrow.BinaryTypes.String,
+	}, 1, []*memory.Buffer{nil, idxBuf}, 0, 0, badStr)
+	idxBuf.Release()
+	assert.ErrorContains(t, ValidateData(dictData), "dictionary")
+	dictArr := NewDictionaryData(dictData)
+	dictData.Release()
+	defer dictArr.Release()
+	assert.ErrorContains(t, Validate(dictArr), "dictionary")
+	assert.ErrorContains(t, ValidateFull(dictArr), "dictionary")
+
+	// Empty dictionary with nil dictionary values is valid.
+	emptyDictData := NewData(&arrow.DictionaryType{
+		IndexType: arrow.PrimitiveTypes.Int32,
+		ValueType: arrow.BinaryTypes.String,
+	}, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	defer emptyDictData.Release()
+	assert.NoError(t, ValidateData(emptyDictData))
+	assert.NoError(t, ValidateDataFull(emptyDictData))
+
+	// Malformed Map: null keys, null entries, and Null-typed non-empty keys.
+	mapType := arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32)
+	keysWithNull, _, err := FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`[null]`))
+	require.NoError(t, err)
+	defer keysWithNull.Release()
+	validKeys, _, err := FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["k"]`))
+	require.NoError(t, err)
+	defer validKeys.Release()
+	items, _, err := FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[1]`))
+	require.NoError(t, err)
+	defer items.Release()
+	mapOffBuf := makeBuf(arrow.Int32Traits.CastToBytes([]int32{0, 1}))
+	defer mapOffBuf.Release()
+
+	badKeyEntries := NewData(mapType.Elem(), 1, []*memory.Buffer{nil}, []arrow.ArrayData{keysWithNull.Data(), items.Data()}, 0, 0)
+	badMapKeys := NewData(mapType, 1, []*memory.Buffer{nil, mapOffBuf}, []arrow.ArrayData{badKeyEntries}, 0, 0)
+	badKeyEntries.Release()
+	defer badMapKeys.Release()
+	assert.ErrorContains(t, ValidateData(badMapKeys), "map keys cannot contain nulls")
+
+	zeroValid := makeBuf([]byte{0})
+	badNullEntries := NewData(mapType.Elem(), 1, []*memory.Buffer{zeroValid}, []arrow.ArrayData{validKeys.Data(), items.Data()}, 1, 0)
+	zeroValid.Release()
+	badMapEntries := NewData(mapType, 1, []*memory.Buffer{nil, mapOffBuf}, []arrow.ArrayData{badNullEntries}, 0, 0)
+	badNullEntries.Release()
+	defer badMapEntries.Release()
+	assert.ErrorContains(t, ValidateData(badMapEntries), "map entries cannot contain nulls")
+
+	// Valid Map with UnknownNullCount on null-free entries and keys must pass.
+	ukEntries := NewData(mapType.Elem(), 1, []*memory.Buffer{nil}, []arrow.ArrayData{
+		NewData(arrow.BinaryTypes.String, 1, validKeys.Data().Buffers(), nil, UnknownNullCount, 0),
+		items.Data(),
+	}, UnknownNullCount, 0)
+	ukMap := NewData(mapType, 1, []*memory.Buffer{nil, mapOffBuf}, []arrow.ArrayData{ukEntries}, 0, 0)
+	ukEntries.Children()[0].Release()
+	ukEntries.Release()
+	defer ukMap.Release()
+	assert.NoError(t, ValidateData(ukMap))
+	assert.NoError(t, ValidateDataFull(ukMap))
+
+	// Map<Null, Int32> with 1 entry has a null key and must fail.
+	nullMapType := arrow.MapOf(arrow.Null, arrow.PrimitiveTypes.Int32)
+	nullKeyData := NewData(arrow.Null, 1, []*memory.Buffer{nil}, nil, 0, 0)
+	nullMapEntries := NewData(nullMapType.Elem(), 1, []*memory.Buffer{nil}, []arrow.ArrayData{nullKeyData, items.Data()}, 0, 0)
+	nullMap := NewData(nullMapType, 1, []*memory.Buffer{nil, mapOffBuf}, []arrow.ArrayData{nullMapEntries}, 0, 0)
+	nullKeyData.Release()
+	nullMapEntries.Release()
+	defer nullMap.Release()
+	assert.ErrorContains(t, ValidateData(nullMap), "map keys cannot contain nulls")
+
+	// Malformed SparseUnion (child shorter than parent) and DenseUnion (non-nil validity buffer).
+	tcBuf := makeBuf([]byte{0, 0})
+	shortChild := items.Data() // len 1 < 2
+	suType := arrow.SparseUnionOf([]arrow.Field{{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true}}, []arrow.UnionTypeCode{0})
+	badSU := NewData(suType, 2, []*memory.Buffer{nil, tcBuf}, []arrow.ArrayData{shortChild}, 0, 0)
+	defer badSU.Release()
+	assert.ErrorContains(t, ValidateData(badSU), "sparse union child 0")
+
+	duType := arrow.DenseUnionOf([]arrow.Field{{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true}}, []arrow.UnionTypeCode{0})
+	duOff := makeBuf(arrow.Int32Traits.CastToBytes([]int32{0, 0}))
+	nonNilValid := makeBuf([]byte{0xff})
+	badDU := NewData(duType, 2, []*memory.Buffer{nonNilValid, tcBuf, duOff}, []arrow.ArrayData{shortChild}, 0, 0)
+	tcBuf.Release()
+	duOff.Release()
+	nonNilValid.Release()
+	defer badDU.Release()
+	assert.ErrorContains(t, ValidateData(badDU), "nil validity buffer slot")
+
+	// ExtensionType validation errors: nil storage, missing ExtensionArrayBase embed, shadowed method,
+	// and multi-layer extension wrapping malformed String.
+	nilExt := newNestedExtType(nil)
+	nilExtData := NewData(nilExt, 0, nil, nil, 0, 0)
+	defer nilExtData.Release()
+	assert.ErrorContains(t, ValidateData(nilExtData), "invalid storage type")
+
+	noEmbedExt := &badExtNoEmbedType{ExtensionBase: arrow.ExtensionBase{Storage: arrow.PrimitiveTypes.Int32}}
+	noEmbedData := NewData(noEmbedExt, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	defer noEmbedData.Release()
+	assert.ErrorContains(t, ValidateData(noEmbedData), "does not embed ExtensionArrayBase")
+
+	shadowExt := &badExtShadowType{ExtensionBase: arrow.ExtensionBase{Storage: arrow.PrimitiveTypes.Int32}}
+	shadowData := NewData(shadowExt, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	defer shadowData.Release()
+	assert.ErrorContains(t, ValidateData(shadowData), "does not implement ExtensionArray")
+
+	ptrHopExt := &badExtPtrHopType{ExtensionBase: arrow.ExtensionBase{Storage: arrow.PrimitiveTypes.Int32}}
+	ptrHopData := NewData(ptrHopExt, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	defer ptrHopData.Release()
+	assert.ErrorContains(t, ValidateData(ptrHopData), "via non-struct field")
+
+	var deepExt arrow.DataType = arrow.PrimitiveTypes.Int32
+	for range maxExtensionDepth + 1 {
+		deepExt = newNestedExtType(deepExt)
+	}
+	deepExtData := NewData(deepExt, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	defer deepExtData.Release()
+	assert.ErrorContains(t, ValidateData(deepExtData), "exceeds maximum depth")
+
+	nestedBadStrExt := newNestedExtType(newNestedExtType(arrow.BinaryTypes.String))
+	nestedBadStrData := NewData(nestedBadStrExt, 2, badStr.Buffers(), nil, 0, 0)
+	defer nestedBadStrData.Release()
+	assert.ErrorContains(t, ValidateData(nestedBadStrData), "offsets out of bounds")
+}
+
+func TestValidateFullNullStringInvalidUTF8(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	// Slot 0 is valid "a", slot 1 is null with invalid UTF-8 bytes, slot 2 is valid "ok".
+	// Test both unsliced and sliced (offset=1) to verify bit-index alignment.
+	validity := memory.NewBufferBytes([]byte{0b101})
+	rawBytes := memory.NewBufferBytes([]byte{'a', 0xff, 0xfe, 'o', 'k'})
+
+	strOff := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1, 3, 5}))
+	for _, off := range []int{0, 1} {
+		strData := NewData(arrow.BinaryTypes.String, 3-off, []*memory.Buffer{validity, strOff, rawBytes}, nil, 1, off)
+		assert.NoError(t, ValidateDataFull(strData))
+		strArr := NewStringData(strData)
+		assert.NoError(t, ValidateFull(strArr))
+		assert.NoError(t, strArr.ValidateFull())
+		strArr.Release()
+		strData.Release()
+	}
+
+	// Flipping slot 1 to valid must reject the invalid UTF-8.
+	allValid := memory.NewBufferBytes([]byte{0b111})
+	badStrData := NewData(arrow.BinaryTypes.String, 3, []*memory.Buffer{allValid, strOff, rawBytes}, nil, 0, 0)
+	defer badStrData.Release()
+	assert.ErrorContains(t, ValidateDataFull(badStrData), "not valid utf8")
+
+	// Direct ValidateFull with a truncated validity bitmap must return an error instead of panicking.
+	truncStrOff := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(make([]int32, 10)))
+	truncStrData := NewData(arrow.BinaryTypes.String, 9, []*memory.Buffer{memory.NewBufferBytes([]byte{0xff}), truncStrOff, rawBytes}, nil, 0, 0)
+	truncStrArr := NewStringData(truncStrData)
+	truncStrData.Release()
+	assert.ErrorContains(t, truncStrArr.ValidateFull(), "validity bitmap buffer is too small")
+	truncStrArr.Release()
+
+	lstrOff := memory.NewBufferBytes(arrow.Int64Traits.CastToBytes([]int64{0, 1, 3, 5}))
+	for _, off := range []int{0, 1} {
+		lstrData := NewData(arrow.BinaryTypes.LargeString, 3-off, []*memory.Buffer{validity, lstrOff, rawBytes}, nil, 1, off)
+		assert.NoError(t, ValidateDataFull(lstrData))
+		lstrArr := NewLargeStringData(lstrData)
+		assert.NoError(t, ValidateFull(lstrArr))
+		assert.NoError(t, lstrArr.ValidateFull())
+		lstrArr.Release()
+		lstrData.Release()
+	}
+
+	badLstrData := NewData(arrow.BinaryTypes.LargeString, 3, []*memory.Buffer{allValid, lstrOff, rawBytes}, nil, 0, 0)
+	defer badLstrData.Release()
+	assert.ErrorContains(t, ValidateDataFull(badLstrData), "not valid utf8")
+
+	truncLStrOff := memory.NewBufferBytes(arrow.Int64Traits.CastToBytes(make([]int64, 10)))
+	truncLStrData := NewData(arrow.BinaryTypes.LargeString, 9, []*memory.Buffer{memory.NewBufferBytes([]byte{0xff}), truncLStrOff, rawBytes}, nil, 0, 0)
+	truncLStrArr := NewLargeStringData(truncLStrData)
+	truncLStrData.Release()
+	assert.ErrorContains(t, truncLStrArr.ValidateFull(), "validity bitmap buffer is too small")
+	truncLStrArr.Release()
+}
+
+func TestValidateNestedStorageExtensionType(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	fslType := arrow.FixedSizeListOf(2, arrow.PrimitiveTypes.Int32)
+	fsl, _, err := FromJSON(mem, fslType, strings.NewReader(`[[1, 2], null, [3, 4]]`))
+	require.NoError(t, err)
+	defer fsl.Release()
+
+	extType := newNestedExtType(fslType)
+	extArr := NewExtensionArrayWithStorage(extType, fsl)
+	defer extArr.Release()
+
+	assert.NoError(t, Validate(extArr))
+	assert.NoError(t, ValidateFull(extArr))
+	assert.NoError(t, ValidateData(extArr.Data()))
+	assert.NoError(t, ValidateDataFull(extArr.Data()))
+
+	// Multi-layer nested extension type (ext<ext<FixedSizeList>>).
+	doubleExtType := newNestedExtType(extType)
+	doubleExtArr := NewExtensionArrayWithStorage(doubleExtType, extArr)
+	defer doubleExtArr.Release()
+	assert.NoError(t, Validate(doubleExtArr))
+	assert.NoError(t, ValidateFull(doubleExtArr))
+	assert.NoError(t, ValidateDataFull(doubleExtArr.Data()))
+
+	// Malformed child under nested extension verifies storage-unwrapped validationChildPath.
+	badChild := NewData(arrow.PrimitiveTypes.Int32, 6, []*memory.Buffer{nil, memory.NewBufferBytes([]byte{1, 2})}, nil, 0, 0)
+	badExtFSL := NewData(extType, 3, []*memory.Buffer{nil}, []arrow.ArrayData{badChild}, 0, 0)
+	badChild.Release()
+	defer badExtFSL.Release()
+	assert.ErrorContains(t, ValidateData(badExtFSL), "list values")
+
+	// Also validate nested inside a Dictionary and a Struct.
+	idx, _, err := FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[2, 0]`))
+	require.NoError(t, err)
+	defer idx.Release()
+	dict := NewDictionaryArray(&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: extType}, idx, extArr)
+	defer dict.Release()
+	assert.NoError(t, Validate(dict))
+	assert.NoError(t, ValidateFull(dict))
+	assert.NoError(t, ValidateDataFull(dict.Data()))
+
+	st, err := NewStructArrayWithFields([]arrow.Array{extArr}, []arrow.Field{{Name: "ext", Type: extType, Nullable: true}})
+	require.NoError(t, err)
+	defer st.Release()
+	assert.NoError(t, Validate(st))
+	assert.NoError(t, ValidateFull(st))
+	assert.NoError(t, ValidateDataFull(st.Data()))
+}
+
+func TestValidateRunEndEncodedUnknownNullCount(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	vals, _, err := FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["a", "b"]`))
+	require.NoError(t, err)
+	defer vals.Release()
+
+	reBuf := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{2, 5}))
+	reeType := arrow.RunEndEncodedOf(arrow.PrimitiveTypes.Int32, arrow.BinaryTypes.String)
+
+	// UnknownNullCount with nil bitmap, all-valid bitmap, and 0-buffer REE must pass;
+	// null bit or known non-zero null count must fail ValidateData and ValidateDataFull.
+	for _, tc := range []struct {
+		name       string
+		validity   *memory.Buffer
+		nulls      int
+		reeBuffers []*memory.Buffer
+		wantErr    bool
+	}{
+		{"nil_bitmap", nil, UnknownNullCount, []*memory.Buffer{nil}, false},
+		{"zero_buffers", nil, UnknownNullCount, nil, false},
+		{"all_valid_bitmap", memory.NewBufferBytes([]byte{0b11}), UnknownNullCount, []*memory.Buffer{nil}, false},
+		{"unknown_has_null_bit", memory.NewBufferBytes([]byte{0b01}), UnknownNullCount, []*memory.Buffer{nil}, true},
+		{"known_null_count", memory.NewBufferBytes([]byte{0b01}), 1, []*memory.Buffer{nil}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runEnds := NewData(arrow.PrimitiveTypes.Int32, 2, []*memory.Buffer{tc.validity, reBuf}, nil, tc.nulls, 0)
+			defer runEnds.Release()
+			reeData := NewData(reeType, 5, tc.reeBuffers, []arrow.ArrayData{runEnds, vals.Data()}, 0, 0)
+			defer reeData.Release()
+
+			if tc.wantErr {
+				assert.ErrorContains(t, ValidateData(reeData), "run ends array cannot contain nulls")
+				assert.ErrorContains(t, ValidateDataFull(reeData), "run ends array cannot contain nulls")
+			} else {
+				assert.NoError(t, ValidateData(reeData))
+				assert.NoError(t, ValidateDataFull(reeData))
+			}
+		})
+	}
+
+	// Invalid run-ends type (int8) must be rejected before MakeFromData panics.
+	badREType := arrow.RunEndEncodedOf(arrow.PrimitiveTypes.Int8, arrow.BinaryTypes.String)
+	badRE := NewData(arrow.PrimitiveTypes.Int8, 2, []*memory.Buffer{nil, memory.NewBufferBytes([]byte{2, 5})}, nil, 0, 0)
+	badREE := NewData(badREType, 5, []*memory.Buffer{nil}, []arrow.ArrayData{badRE, vals.Data()}, 0, 0)
+	badRE.Release()
+	defer badREE.Release()
+	assert.ErrorContains(t, ValidateData(badREE), "invalid run ends type")
+}
+
+func TestNullNUnknownNullCountNilBitmap(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	valBuf := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{10, 20, 30}))
+	data := NewData(arrow.PrimitiveTypes.Int32, 3, []*memory.Buffer{nil, valBuf}, nil, UnknownNullCount, 0)
+	arr := NewInt32Data(data)
+	data.Release()
+	defer arr.Release()
+
+	assert.Equal(t, 0, arr.NullN())
+	assert.NoError(t, ValidateFull(arr))
+
+	// Extension over Null with UnknownNullCount must report NullN() == Len() and pass ValidateFull.
+	extNullType := newNestedExtType(arrow.Null)
+	extNullData := NewData(extNullType, 3, []*memory.Buffer{nil}, nil, UnknownNullCount, 0)
+	extNullArr := NewExtensionData(extNullData)
+	extNullData.Release()
+	defer extNullArr.Release()
+	assert.Equal(t, 3, extNullArr.NullN())
+	assert.NoError(t, ValidateFull(extNullArr))
 }

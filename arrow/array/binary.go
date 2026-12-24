@@ -361,7 +361,7 @@ func (a *LargeBinary) setData(data *Data) {
 		panic(fmt.Errorf("arrow/array: large binary offset buffer must have at least %d values", expNumOffsets))
 	}
 
-	if int(a.valueOffsets[expNumOffsets-1]) > len(a.valueBytes) {
+	if a.valueOffsets[expNumOffsets-1] > int64(len(a.valueBytes)) {
 		panic("arrow/array: large binary offsets out of bounds of data buffer")
 	}
 }
