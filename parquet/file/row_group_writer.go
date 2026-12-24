@@ -418,9 +418,17 @@ func (rg *rowGroupWriter) closeWithConcurrency(maxConcurrency int) error {
 }
 
 func validateDictionarySizeFallback(col *schema.Column, props *parquet.WriterProperties) error {
-	if props.DictionarySizeFallbackFor(col.Path()) == parquet.Encodings.DeltaBinaryPacked &&
-		col.PhysicalType() != parquet.Types.Int32 && col.PhysicalType() != parquet.Types.Int64 {
-		return fmt.Errorf("parquet: DELTA_BINARY_PACKED dictionary fallback requires INT32 or INT64 for column %q, got %s", col.Path(), col.PhysicalType())
+	enc := props.DictionarySizeFallbackFor(col.Path())
+	typ := col.PhysicalType()
+	switch enc {
+	case parquet.Encodings.DeltaBinaryPacked:
+		if typ != parquet.Types.Int32 && typ != parquet.Types.Int64 {
+			return fmt.Errorf("parquet: %s dictionary fallback requires INT32 or INT64 for column %q, got %s", enc, col.Path(), typ)
+		}
+	case parquet.Encodings.DeltaByteArray, parquet.Encodings.DeltaLengthByteArray:
+		if typ != parquet.Types.ByteArray {
+			return fmt.Errorf("parquet: %s dictionary fallback requires BYTE_ARRAY for column %q, got %s", enc, col.Path(), typ)
+		}
 	}
 	return nil
 }

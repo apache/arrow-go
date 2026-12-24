@@ -171,7 +171,7 @@ func (enc *DictByteArrayEncoder) NormalizeDict(values arrow.Array) (arrow.Array,
 }
 
 // FallBackTo drains buffered indices through the dictionary into the
-// fallback plain encoder and clears the index buffer.
+// fallback encoder and clears the index buffer.
 func (enc *DictByteArrayEncoder) FallBackTo(fallback TypedEncoder) error {
 	target, ok := fallback.(ByteArrayEncoder)
 	if !ok {

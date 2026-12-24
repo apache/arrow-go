@@ -156,8 +156,23 @@ func TestDictionarySizeFallbackRejectsUnsupportedConfiguration(t *testing.T) {
 	require.PanicsWithValue(t, "parquet: unsupported dictionary size fallback encoding", func() {
 		parquet.NewWriterProperties(parquet.WithDictionarySizeFallbackFor("value", parquet.Encodings.RLEDict))
 	})
-	opt := parquet.WithDictionarySizeFallbackFor("value", parquet.Encodings.DeltaBinaryPacked)
-	require.PanicsWithValue(t, "parquet: DELTA_BINARY_PACKED dictionary fallback requires Parquet version 2", func() {
+	for _, tc := range []struct {
+		enc      parquet.Encoding
+		required string
+	}{
+		{parquet.Encodings.DeltaBinaryPacked, "INT32 or INT64"},
+		{parquet.Encodings.DeltaByteArray, "BYTE_ARRAY"},
+		{parquet.Encodings.DeltaLengthByteArray, "BYTE_ARRAY"},
+	} {
+		t.Run(tc.enc.String(), func(t *testing.T) {
+			testInvalidDictionarySizeFallback(t, tc.enc, tc.required)
+		})
+	}
+}
+
+func testInvalidDictionarySizeFallback(t *testing.T, enc parquet.Encoding, required string) {
+	opt := parquet.WithDictionarySizeFallbackFor("value", enc)
+	require.PanicsWithValue(t, "parquet: "+enc.String()+" dictionary fallback requires Parquet version 2", func() {
 		parquet.NewWriterProperties(opt, parquet.WithVersion(parquet.V1_0))
 	})
 
@@ -169,7 +184,7 @@ func TestDictionarySizeFallbackRejectsUnsupportedConfiguration(t *testing.T) {
 	rg := w.AppendRowGroup()
 	for range 2 {
 		col, err := rg.NextColumn()
-		require.ErrorContains(t, err, "DELTA_BINARY_PACKED dictionary fallback requires INT32 or INT64")
+		require.ErrorContains(t, err, enc.String()+" dictionary fallback requires "+required)
 		require.Nil(t, col)
 		require.Equal(t, -1, rg.CurrentColumn())
 	}

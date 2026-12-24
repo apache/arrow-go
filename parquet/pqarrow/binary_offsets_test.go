@@ -139,12 +139,27 @@ func TestWriteArrowBinaryOffsets(t *testing.T) {
 }
 
 func TestWriteArrowStringDictionaryFallbackWithBloomFilter(t *testing.T) {
+	for _, enc := range []parquet.Encoding{
+		parquet.Encodings.Plain,
+		parquet.Encodings.DeltaByteArray,
+		parquet.Encodings.DeltaLengthByteArray,
+	} {
+		t.Run(enc.String()+"/early", func(t *testing.T) {
+			testStringDictionaryFallback(t, enc, false)
+		})
+		t.Run(enc.String()+"/mixed", func(t *testing.T) {
+			testStringDictionaryFallback(t, enc, true)
+		})
+	}
+}
+
+func testStringDictionaryFallback(t *testing.T, enc parquet.Encoding, mixed bool) {
 	builder := array.NewStringBuilder(memory.DefaultAllocator)
 	defer builder.Release()
 	for _, value := range []string{
 		"first", "", "first", "first",
-		"bravo", "charlie", "", "delta",
-		"after", "", "fallback", "after",
+		"path/a", "path/b", "", "path/c",
+		"path/d", "", "fallback", "path/d",
 	} {
 		if value == "" {
 			builder.AppendNull()
@@ -161,16 +176,22 @@ func TestWriteArrowStringDictionaryFallbackWithBloomFilter(t *testing.T) {
 	table := array.NewTable(schema, []arrow.Column{column}, int64(values.Len()))
 	defer table.Release()
 
-	props := parquet.NewWriterProperties(
+	opts := []parquet.WriterProperty{
 		parquet.WithDictionaryDefault(true),
 		parquet.WithDictionaryCostFallbackFor("value", false),
 		parquet.WithDictionaryPageSizeLimit(24),
 		parquet.WithBatchSize(4),
-		parquet.WithDataPageSize(1),
 		parquet.WithBloomFilterEnabledFor("value", true),
 		parquet.WithBloomFilterNDVFor("value", 6),
-	)
-	data := writeParquetTable(t, table, table.NumRows(), props)
+	}
+	if mixed {
+		// Flush a dictionary-encoded page before the second batch hits the limit.
+		opts = append(opts, parquet.WithDataPageSize(1))
+	}
+	if enc != parquet.Encodings.Plain {
+		opts = append(opts, parquet.WithDictionarySizeFallbackFor("value", enc))
+	}
+	data := writeParquetTable(t, table, table.NumRows(), parquet.NewWriterProperties(opts...))
 	got := readParquetTable(t, data, pqarrow.ArrowReadProperties{})
 	defer got.Release()
 	assertTableColumnsEqual(t, table, got)
@@ -179,6 +200,11 @@ func TestWriteArrowStringDictionaryFallbackWithBloomFilter(t *testing.T) {
 	require.NoError(t, err)
 	defer reader.Close()
 	require.Equal(t, 1, reader.NumRowGroups())
+	chunk, err := reader.MetaData().RowGroup(0).ColumnChunk(0)
+	require.NoError(t, err)
+	require.Equal(t, mixed, chunk.HasDictionaryPage())
+	require.Contains(t, chunk.Encodings(), enc)
+
 	pages, err := reader.RowGroup(0).GetColumnPageReader(0)
 	require.NoError(t, err)
 	defer pages.Close()
@@ -189,9 +215,15 @@ func TestWriteArrowStringDictionaryFallbackWithBloomFilter(t *testing.T) {
 		}
 	}
 	require.NoError(t, pages.Err())
-	require.GreaterOrEqual(t, len(dataEncodings), 2)
-	require.Contains(t, []parquet.Encoding{parquet.Encodings.PlainDict, parquet.Encodings.RLEDict}, dataEncodings[0])
-	require.Equal(t, parquet.Encodings.Plain, dataEncodings[len(dataEncodings)-1])
+	if mixed {
+		require.GreaterOrEqual(t, len(dataEncodings), 2)
+		require.Contains(t, []parquet.Encoding{parquet.Encodings.PlainDict, parquet.Encodings.RLEDict}, dataEncodings[0])
+		dataEncodings = dataEncodings[1:]
+	}
+	require.NotEmpty(t, dataEncodings)
+	for _, got := range dataEncodings {
+		require.Equal(t, enc, got)
+	}
 
 	rowGroup, err := reader.GetBloomFilterReader().RowGroup(0)
 	require.NoError(t, err)
