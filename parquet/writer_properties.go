@@ -83,7 +83,7 @@ type ColumnProperties struct {
 	// DictionarySizeFallback selects the encoding used at the dictionary size limit.
 	DictionarySizeFallback Encoding
 	// DictionaryCostFallback overrides the codec-based default of the
-	// pre-first-page cost-based dictionary fallback; nil keeps the default
+	// first-page cost-based dictionary fallback; nil keeps the default
 	// (enabled only for columns written without page compression). See
 	// WithDictionaryCostFallbackFor.
 	DictionaryCostFallback     *bool
@@ -256,10 +256,10 @@ func WithDictionarySizeFallbackPath(path ColumnPath, enc Encoding) WriterPropert
 }
 
 // WithDictionaryCostFallbackFor controls the cost-based dictionary fallback for the
-// given column path: before the first data page of a column chunk is cut, the writer
-// discards the dictionary and falls back to the plain encoding when the dictionary
-// plus the encoded indices are not smaller than the raw values (mirroring
-// parquet-mr's shouldFallBack). That comparison is done on uncompressed sizes, so by
+// given column path: when the first data page of a column chunk is cut, the writer
+// discards the dictionary and falls back to the plain encoding if the dictionary
+// plus the encoded indices of that page are not smaller than its raw values
+// (mirroring parquet-mr's FallbackValuesWriter, which judges the first page once). That comparison is done on uncompressed sizes, so by
 // default it only runs for columns written without page compression — for columns
 // with a codec configured the dictionary is kept, since near-incompressible
 // dictionary indices routinely beat plain pages that compress well. This option
@@ -1149,7 +1149,7 @@ func (w *WriterProperties) DictionarySizeFallbackFor(path string) Encoding {
 	return w.defColumnProps.DictionarySizeFallback
 }
 
-// DictionaryCostFallbackEnabledFor returns whether the pre-first-page cost-based
+// DictionaryCostFallbackEnabledFor returns whether the first-page cost-based
 // dictionary fallback applies for the given column path: an explicit per-column
 // WithDictionaryCostFallbackFor setting wins, otherwise the fallback is enabled
 // only when the column is written without page compression, since the cost

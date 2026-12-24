@@ -427,7 +427,7 @@ func TestWriteFixedLenArrowDictionaryPages(t *testing.T) {
 			tbl := array.NewTableFromRecords(rec.Schema(), slices.Repeat([]arrow.RecordBatch{rec}, 8))
 			defer tbl.Release()
 
-			// The pre-first-page cost fallback only runs without page compression;
+			// The first-page cost fallback only runs without page compression;
 			// compressed, every fixed-length type keeps its dictionary page.
 			raw := assertRoundTripFLBA(t, tbl, parquet.NewWriterProperties(
 				parquet.WithDictionaryDefault(true), parquet.WithCompression(compress.Codecs.Snappy)))
