@@ -279,6 +279,13 @@ func validateDataTypeDepth(dt arrow.DataType, depth int) error {
 			return fmt.Errorf("arrow/array: map type has nil internal list type")
 		}
 	}
+	if nested, ok := dt.(arrow.NestedType); ok {
+		for i, f := range nested.Fields() {
+			if err := validateDataTypeDepth(f.Type, depth+1); err != nil {
+				return fmt.Errorf("arrow/array: field %d (%q) of %s has invalid type: %w", i, f.Name, dt.ID(), err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -354,6 +361,14 @@ func validateArrayData(data *Data) error {
 }
 
 func validateBuffer(buf *memory.Buffer, spec arrow.BufferSpec, end int64, length, index int) error {
+	if spec.Kind == arrow.KindFixedWidth {
+		if spec.ByteWidth < 0 {
+			return fmt.Errorf("arrow/array: buffer %d has invalid fixed width %d", index, spec.ByteWidth)
+		}
+		if spec.ByteWidth == 0 {
+			return nil
+		}
+	}
 	if buf == nil {
 		if spec.Kind == arrow.KindFixedWidth || (spec.Kind == arrow.KindBitmap && index > 0) {
 			if length > 0 {
@@ -366,9 +381,6 @@ func validateBuffer(buf *memory.Buffer, spec arrow.BufferSpec, end int64, length
 	bufferLen := int64(buf.Len())
 	switch spec.Kind {
 	case arrow.KindFixedWidth:
-		if spec.ByteWidth <= 0 {
-			return fmt.Errorf("arrow/array: buffer %d has invalid fixed width %d", index, spec.ByteWidth)
-		}
 		if end > bufferLen/int64(spec.ByteWidth) {
 			return fmt.Errorf("arrow/array: buffer %d is too small for offset %d and length %d", index, end-int64(length), length)
 		}
@@ -624,6 +636,217 @@ func dataHasNulls(d *Data) bool {
 	return bitutil.CountSetBits(d.buffers[0].Bytes(), d.offset, d.length) != d.length
 }
 
+func validateConstructorRequirements(st arrow.DataType, data *Data, end int) error {
+	switch st.ID() {
+	case arrow.NULL:
+		return nil
+	case arrow.BOOL:
+		if len(data.buffers) < 2 {
+			return fmt.Errorf("arrow/array: boolean array requires at least 2 buffers, got %d", len(data.buffers))
+		}
+		if data.length > 0 && data.buffers[1] == nil {
+			return fmt.Errorf("arrow/array: non-empty boolean array has nil values buffer")
+		}
+		if data.buffers[1] != nil && (uint64(end)+7)>>3 > uint64(data.buffers[1].Len()) {
+			return fmt.Errorf("arrow/array: boolean values buffer too small for offset %d and length %d", data.offset, data.length)
+		}
+		return nil
+	case arrow.FIXED_SIZE_BINARY:
+		fwt, ok := st.(arrow.FixedWidthDataType)
+		if !ok {
+			return fmt.Errorf("arrow/array: invalid data type %s for fixed-size binary", st)
+		}
+		if len(data.buffers) < 2 {
+			return fmt.Errorf("arrow/array: fixed-size binary array requires at least 2 buffers, got %d", len(data.buffers))
+		}
+		byteWidth := fwt.Bytes()
+		if byteWidth < 0 {
+			return fmt.Errorf("arrow/array: invalid fixed-size binary width %d", byteWidth)
+		}
+		if byteWidth > 0 {
+			if data.length > 0 && data.buffers[1] == nil {
+				return fmt.Errorf("arrow/array: non-empty fixed-size binary array has nil values buffer")
+			}
+			if data.buffers[1] != nil && int64(end) > int64(data.buffers[1].Len())/int64(byteWidth) {
+				return fmt.Errorf("arrow/array: fixed-size binary buffer too small for offset %d and length %d", data.offset, data.length)
+			}
+		}
+		return nil
+	case arrow.UINT8, arrow.INT8, arrow.UINT16, arrow.INT16, arrow.UINT32, arrow.INT32,
+		arrow.UINT64, arrow.INT64, arrow.FLOAT16, arrow.FLOAT32, arrow.FLOAT64,
+		arrow.DATE32, arrow.DATE64, arrow.TIME32, arrow.TIME64, arrow.TIMESTAMP,
+		arrow.DURATION, arrow.INTERVAL_MONTHS, arrow.INTERVAL_DAY_TIME,
+		arrow.INTERVAL_MONTH_DAY_NANO, arrow.DECIMAL32, arrow.DECIMAL64,
+		arrow.DECIMAL128, arrow.DECIMAL256:
+		fwt, ok := st.(arrow.FixedWidthDataType)
+		if !ok {
+			return fmt.Errorf("arrow/array: invalid data type %s for fixed-width array", st)
+		}
+		if len(data.buffers) < 2 {
+			return fmt.Errorf("arrow/array: %s array requires at least 2 buffers, got %d", st, len(data.buffers))
+		}
+		byteWidth := fwt.Bytes()
+		if byteWidth <= 0 {
+			return fmt.Errorf("arrow/array: invalid fixed-width byte size %d for %s", byteWidth, st)
+		}
+		if data.length > 0 && data.buffers[1] == nil {
+			return fmt.Errorf("arrow/array: non-empty %s array has nil values buffer", st)
+		}
+		if data.buffers[1] != nil && int64(end) > int64(data.buffers[1].Len())/int64(byteWidth) {
+			return fmt.Errorf("arrow/array: %s values buffer too small for offset %d and length %d", st, data.offset, data.length)
+		}
+		return nil
+	case arrow.STRING, arrow.BINARY:
+		if len(data.buffers) != 3 {
+			return fmt.Errorf("arrow/array: %s array requires 3 buffers, got %d", st, len(data.buffers))
+		}
+		if data.length > 0 {
+			if data.buffers[1] == nil {
+				return fmt.Errorf("arrow/array: non-empty %s array has nil offsets buffer", st)
+			}
+			if end == math.MaxInt {
+				return fmt.Errorf("arrow/array: offset and length overflow")
+			}
+			offs := arrow.Int32Traits.CastFromBytes(data.buffers[1].Bytes())
+			if len(offs) < end+1 {
+				return fmt.Errorf("arrow/array: offset buffer must have at least %d values", end+1)
+			}
+			valLen := 0
+			if data.buffers[2] != nil {
+				valLen = data.buffers[2].Len()
+			}
+			if offs[end] < 0 || int(offs[end]) > valLen {
+				return fmt.Errorf("arrow/array: offsets out of bounds of data buffer")
+			}
+		}
+		return nil
+	case arrow.LARGE_STRING, arrow.LARGE_BINARY:
+		if len(data.buffers) != 3 {
+			return fmt.Errorf("arrow/array: %s array requires 3 buffers, got %d", st, len(data.buffers))
+		}
+		if data.length > 0 {
+			if data.buffers[1] == nil {
+				return fmt.Errorf("arrow/array: non-empty %s array has nil offsets buffer", st)
+			}
+			if end == math.MaxInt {
+				return fmt.Errorf("arrow/array: offset and length overflow")
+			}
+			offs := arrow.Int64Traits.CastFromBytes(data.buffers[1].Bytes())
+			if len(offs) < end+1 {
+				return fmt.Errorf("arrow/array: offset buffer must have at least %d values", end+1)
+			}
+			valLen := 0
+			if data.buffers[2] != nil {
+				valLen = data.buffers[2].Len()
+			}
+			if offs[end] < 0 || offs[end] > int64(valLen) {
+				return fmt.Errorf("arrow/array: offsets out of bounds of data buffer")
+			}
+		}
+		return nil
+	case arrow.BINARY_VIEW, arrow.STRING_VIEW:
+		if len(data.buffers) < 2 {
+			return fmt.Errorf("arrow/array: %s array requires at least 2 buffers, got %d", st, len(data.buffers))
+		}
+		if data.length > 0 && data.buffers[1] == nil {
+			return fmt.Errorf("arrow/array: non-empty %s array has nil view headers buffer", st)
+		}
+		if data.buffers[1] != nil && int64(end) > int64(data.buffers[1].Len())/int64(arrow.ViewHeaderSizeBytes) {
+			return fmt.Errorf("arrow/array: %s view headers buffer too small for offset %d and length %d", st, data.offset, data.length)
+		}
+		return nil
+	case arrow.LIST, arrow.LARGE_LIST:
+		if _, ok := st.(arrow.ListLikeType); !ok {
+			return fmt.Errorf("arrow/array: invalid data type %s for list", st)
+		}
+		if len(data.buffers) < 2 || len(data.childData) != 1 {
+			return fmt.Errorf("arrow/array: %s array requires at least 2 buffers and 1 child", st)
+		}
+		return nil
+	case arrow.LIST_VIEW, arrow.LARGE_LIST_VIEW:
+		if _, ok := st.(arrow.ListLikeType); !ok {
+			return fmt.Errorf("arrow/array: invalid data type %s for list view", st)
+		}
+		if len(data.buffers) < 3 || len(data.childData) != 1 {
+			return fmt.Errorf("arrow/array: %s array requires at least 3 buffers and 1 child", st)
+		}
+		return nil
+	case arrow.FIXED_SIZE_LIST:
+		if _, ok := st.(*arrow.FixedSizeListType); !ok {
+			return fmt.Errorf("arrow/array: invalid data type %s for fixed-size list", st)
+		}
+		if len(data.buffers) < 1 || len(data.childData) != 1 {
+			return fmt.Errorf("arrow/array: fixed-size list array requires at least 1 buffer and 1 child")
+		}
+		return nil
+	case arrow.MAP:
+		if _, ok := st.(*arrow.MapType); !ok {
+			return fmt.Errorf("arrow/array: invalid data type %s for map", st)
+		}
+		if len(data.buffers) < 2 || len(data.childData) != 1 {
+			return fmt.Errorf("arrow/array: map array requires at least 2 buffers and 1 child")
+		}
+		return nil
+	case arrow.STRUCT:
+		stType, ok := st.(*arrow.StructType)
+		if !ok {
+			return fmt.Errorf("arrow/array: invalid data type %s for struct", st)
+		}
+		if len(data.childData) != len(stType.Fields()) {
+			return fmt.Errorf("arrow/array: struct array expects %d children, got %d", len(stType.Fields()), len(data.childData))
+		}
+		return nil
+	case arrow.SPARSE_UNION:
+		ut, ok := st.(arrow.UnionType)
+		if !ok {
+			return fmt.Errorf("arrow/array: invalid data type %s for sparse union", st)
+		}
+		if len(data.buffers) < 2 || data.buffers[0] != nil || len(data.childData) != len(ut.Fields()) {
+			return fmt.Errorf("arrow/array: invalid sparse union layout")
+		}
+		if data.length > 0 && (data.buffers[1] == nil || data.buffers[1].Len() < end) {
+			return fmt.Errorf("arrow/array: sparse union type codes buffer too small")
+		}
+		for i, child := range data.childData {
+			if child.Len() < end {
+				return fmt.Errorf("arrow/array: sparse union child %d length %d < %d", i, child.Len(), end)
+			}
+		}
+		return nil
+	case arrow.DENSE_UNION:
+		ut, ok := st.(arrow.UnionType)
+		if !ok {
+			return fmt.Errorf("arrow/array: invalid data type %s for dense union", st)
+		}
+		if len(data.buffers) != 3 || data.buffers[0] != nil || len(data.childData) != len(ut.Fields()) {
+			return fmt.Errorf("arrow/array: invalid dense union layout")
+		}
+		if data.length > 0 && (data.buffers[1] == nil || data.buffers[1].Len() < end || data.buffers[2] == nil || int64(end) > int64(data.buffers[2].Len())/4) {
+			return fmt.Errorf("arrow/array: dense union buffers too small")
+		}
+		return nil
+	case arrow.DICTIONARY:
+		dictType, ok := st.(*arrow.DictionaryType)
+		if !ok {
+			return fmt.Errorf("arrow/array: invalid data type %s for dictionary", st)
+		}
+		if data.length > 0 && data.dictionary == nil {
+			return fmt.Errorf("arrow/array: non-empty dictionary array has no dictionary")
+		}
+		return validateConstructorRequirements(dictType.IndexType, data, end)
+	case arrow.RUN_END_ENCODED:
+		if _, ok := st.(*arrow.RunEndEncodedType); !ok {
+			return fmt.Errorf("arrow/array: invalid data type %s for run-end encoded", st)
+		}
+		if len(data.childData) != 2 {
+			return fmt.Errorf("arrow/array: run-end encoded array requires 2 children, got %d", len(data.childData))
+		}
+		return nil
+	default:
+		return fmt.Errorf("arrow/array: unsupported storage type %s", st)
+	}
+}
+
 func validateDataPreConstruct(raw arrow.ArrayData, path string, full bool) error {
 	if isNilArrayData(raw) {
 		return validationError(path, fmt.Errorf("arrow/array: array data is nil"))
@@ -662,71 +885,13 @@ func validateDataPreConstruct(raw arrow.ArrayData, path string, full bool) error
 	if !isSupportedArrayTypeID(id) {
 		return validationError(path, fmt.Errorf("arrow/array: unsupported storage type %s", st))
 	}
-	if full && id == arrow.NULL && data.NullN() != UnknownNullCount && data.NullN() != data.length {
+	if id == arrow.NULL && data.NullN() != UnknownNullCount && data.NullN() != data.length {
 		return validationError(path, fmt.Errorf("arrow/array: null count value (%d) does not match actual number of nulls in array (%d)", data.NullN(), data.length))
 	}
 
 	end := data.offset + data.length
-	switch id {
-	case arrow.FIXED_SIZE_BINARY:
-		if _, ok := st.(arrow.FixedWidthDataType); !ok {
-			return validationError(path, fmt.Errorf("arrow/array: invalid data type %s for fixed-size binary", st))
-		}
-	case arrow.FIXED_SIZE_LIST:
-		if _, ok := st.(*arrow.FixedSizeListType); !ok {
-			return validationError(path, fmt.Errorf("arrow/array: invalid data type %s for fixed-size list", st))
-		}
-	case arrow.STRING, arrow.BINARY:
-		if data.length > 0 {
-			if end == math.MaxInt {
-				return validationError(path, fmt.Errorf("arrow/array: offset and length overflow"))
-			}
-			offs := arrow.Int32Traits.CastFromBytes(data.buffers[1].Bytes())
-			if len(offs) < end+1 {
-				return validationError(path, fmt.Errorf("arrow/array: offset buffer must have at least %d values", end+1))
-			}
-			valLen := 0
-			if data.buffers[2] != nil {
-				valLen = data.buffers[2].Len()
-			}
-			if offs[end] < 0 || int(offs[end]) > valLen {
-				return validationError(path, fmt.Errorf("arrow/array: offsets out of bounds of data buffer"))
-			}
-		}
-	case arrow.LARGE_STRING, arrow.LARGE_BINARY:
-		if data.length > 0 {
-			if end == math.MaxInt {
-				return validationError(path, fmt.Errorf("arrow/array: offset and length overflow"))
-			}
-			offs := arrow.Int64Traits.CastFromBytes(data.buffers[1].Bytes())
-			if len(offs) < end+1 {
-				return validationError(path, fmt.Errorf("arrow/array: offset buffer must have at least %d values", end+1))
-			}
-			valLen := 0
-			if data.buffers[2] != nil {
-				valLen = data.buffers[2].Len()
-			}
-			if offs[end] < 0 || offs[end] > int64(valLen) {
-				return validationError(path, fmt.Errorf("arrow/array: offsets out of bounds of data buffer"))
-			}
-		}
-	case arrow.SPARSE_UNION:
-		if _, ok := st.(arrow.UnionType); !ok {
-			return validationError(path, fmt.Errorf("arrow/array: invalid data type %s for sparse union", st))
-		}
-		for i, child := range data.childData {
-			if child.Len() < end {
-				return validationError(path, fmt.Errorf("arrow/array: sparse union child %d length %d < %d", i, child.Len(), end))
-			}
-		}
-	case arrow.DENSE_UNION:
-		if _, ok := st.(arrow.UnionType); !ok {
-			return validationError(path, fmt.Errorf("arrow/array: invalid data type %s for dense union", st))
-		}
-	case arrow.DICTIONARY:
-		if _, ok := st.(*arrow.DictionaryType); !ok {
-			return validationError(path, fmt.Errorf("arrow/array: invalid data type %s for dictionary", st))
-		}
+	if err := validateConstructorRequirements(st, data, end); err != nil {
+		return validationError(path, err)
 	}
 
 	// Validate children before inspecting child-specific invariants so buffers are verified first.
@@ -739,6 +904,9 @@ func validateDataPreConstruct(raw arrow.ArrayData, path string, full bool) error
 			}
 			if err := validateArrayData(childData); err != nil {
 				return validationError(childPath, err)
+			}
+			if storageType(childData.dtype).ID() == arrow.NULL && childData.NullN() != UnknownNullCount && childData.NullN() != childData.length {
+				return validationError(childPath, fmt.Errorf("arrow/array: null count value (%d) does not match actual number of nulls in array (%d)", childData.NullN(), childData.length))
 			}
 			// Mirror Struct.setData / union.setData child slicing so an out-of-bounds
 			// interior offset in the sliced window is rejected before MakeFromData.

@@ -865,18 +865,43 @@ func TestValidateDataAndLeakFreeErrors(t *testing.T) {
 	assert.ErrorContains(t, ValidateData(NewData(nil, 0, nil, nil, 0, 0)), "no data type")
 	assert.ErrorContains(t, ValidateData(NewData((*arrow.DictionaryType)(nil), 0, nil, nil, 0, 0)), "no data type")
 	assert.ErrorContains(t, ValidateData(NewData(badIDType{id: 63}, 0, nil, nil, 0, 0)), "unsupported data type")
+	assert.ErrorContains(t, ValidateData(NewData(badIDType{id: arrow.INT32}, 1, nil, nil, 0, 0)), "invalid data type")
+	assert.ErrorContains(t, ValidateData(NewData(badIDType{id: arrow.LIST}, 1, nil, nil, 0, 0)), "invalid data type")
 	assert.ErrorContains(t, ValidateData(NewData(&arrow.MapType{}, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)), "nil internal list type")
 	assert.ErrorContains(t, ValidateData(NewData(&arrow.ExtensionBase{}, 0, nil, nil, 0, 0)), "does not implement arrow.ExtensionType")
 	assert.ErrorContains(t, ValidateData(NewData(arrow.RunEndEncodedOf(nil, nil), 0, nil, nil, 0, 0)), "nil child type")
 
-	// Struct declaring a zero-value &arrow.MapType{} with a valid Map child must not panic in TypeEqual.
+	// Deeply nested malformed declared type (ListOf(&arrow.MapType{})) paired with valid child
+	// must be caught recursively before arrow.TypeEqual dereferences the malformed MapType.
 	validMapChild, _, err := FromJSON(mem, arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32), strings.NewReader(`[]`))
 	require.NoError(t, err)
 	defer validMapChild.Release()
 	badDeclaredFieldStruct := NewData(arrow.StructOf(arrow.Field{Name: "m", Type: &arrow.MapType{}, Nullable: true}),
 		0, []*memory.Buffer{nil}, []arrow.ArrayData{validMapChild.Data()}, 0, 0)
 	defer badDeclaredFieldStruct.Release()
-	assert.ErrorContains(t, ValidateData(badDeclaredFieldStruct), "declared field 0")
+	assert.ErrorContains(t, ValidateData(badDeclaredFieldStruct), "nil internal list type")
+
+	validListOfMap, _, err := FromJSON(mem, arrow.ListOf(arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32)), strings.NewReader(`[]`))
+	require.NoError(t, err)
+	defer validListOfMap.Release()
+	badNestedDeclaredStruct := NewData(arrow.StructOf(arrow.Field{Name: "lm", Type: arrow.ListOf(&arrow.MapType{}), Nullable: true}),
+		0, []*memory.Buffer{nil}, []arrow.ArrayData{validListOfMap.Data()}, 0, 0)
+	defer badNestedDeclaredStruct.Release()
+	assert.ErrorContains(t, ValidateData(badNestedDeclaredStruct), "nil internal list type")
+	assert.ErrorContains(t, ValidateDataFull(badNestedDeclaredStruct), "nil internal list type")
+
+	// Zero-width FixedSizeBinary arrays with nil or empty value buffers are valid.
+	zeroWidthFSBType := &arrow.FixedSizeBinaryType{ByteWidth: 0}
+	for _, valBuf := range []*memory.Buffer{nil, memory.NewBufferBytes([]byte{})} {
+		fsbData := NewData(zeroWidthFSBType, 2, []*memory.Buffer{nil, valBuf}, nil, 0, 0)
+		assert.NoError(t, ValidateData(fsbData))
+		assert.NoError(t, ValidateDataFull(fsbData))
+		fsbArr := NewFixedSizeBinaryData(fsbData)
+		assert.NoError(t, Validate(fsbArr))
+		assert.NoError(t, ValidateFull(fsbArr))
+		fsbArr.Release()
+		fsbData.Release()
+	}
 
 	// Offset+length overflow and 64-bit bitmap size overflow near MaxInt.
 	tinyBuf := makeBuf([]byte{0xff})
@@ -909,9 +934,11 @@ func TestValidateDataAndLeakFreeErrors(t *testing.T) {
 	assert.ErrorContains(t, ValidateData(badNulls), "non-zero null count")
 	assert.ErrorContains(t, ValidateDataFull(badNulls), "non-zero null count")
 
-	// Raw Null ArrayData with corrupt null count must fail ValidateDataFull without mutating data.
+	// Raw Null ArrayData with corrupt null count must fail both ValidateData and ValidateDataFull
+	// without silently repairing data.NullN().
 	badNullArrData := NewData(arrow.Null, 3, []*memory.Buffer{nil}, nil, 0, 0)
 	defer badNullArrData.Release()
+	assert.ErrorContains(t, ValidateData(badNullArrData), "does not match actual number of nulls")
 	assert.ErrorContains(t, ValidateDataFull(badNullArrData), "does not match actual number of nulls")
 	assert.Equal(t, 0, badNullArrData.NullN())
 
@@ -1020,6 +1047,7 @@ func TestValidateDataAndLeakFreeErrors(t *testing.T) {
 	slicedNullStruct := NewData(arrow.StructOf(arrow.Field{Name: "n", Type: arrow.Null, Nullable: true}),
 		1, []*memory.Buffer{nil}, []arrow.ArrayData{corruptNullChild}, 0, 0)
 	defer slicedNullStruct.Release()
+	assert.ErrorContains(t, ValidateData(slicedNullStruct), "does not match actual number of nulls")
 	assert.ErrorContains(t, ValidateDataFull(slicedNullStruct), "does not match actual number of nulls")
 	assert.Equal(t, 0, corruptNullChild.NullN())
 
@@ -1118,9 +1146,17 @@ func TestValidateDataAndLeakFreeErrors(t *testing.T) {
 	assert.NoError(t, ValidateData(ukMap))
 	assert.NoError(t, ValidateDataFull(ukMap))
 
-	// Map<Null, Int32> with 1 entry has a null key and must fail.
+	// Map<Null, Int32> with 1 entry has a null key and must fail (both valid nulls=1 and corrupt nulls=0).
 	nullMapType := arrow.MapOf(arrow.Null, arrow.PrimitiveTypes.Int32)
-	nullKeyData := NewData(arrow.Null, 1, []*memory.Buffer{nil}, nil, 0, 0)
+	nullKeyCorrupt := NewData(arrow.Null, 1, []*memory.Buffer{nil}, nil, 0, 0)
+	nullMapEntriesCorrupt := NewData(nullMapType.Elem(), 1, []*memory.Buffer{nil}, []arrow.ArrayData{nullKeyCorrupt, items.Data()}, 0, 0)
+	nullMapCorrupt := NewData(nullMapType, 1, []*memory.Buffer{nil, mapOffBuf}, []arrow.ArrayData{nullMapEntriesCorrupt}, 0, 0)
+	nullKeyCorrupt.Release()
+	nullMapEntriesCorrupt.Release()
+	defer nullMapCorrupt.Release()
+	assert.ErrorContains(t, ValidateData(nullMapCorrupt), "does not match actual number of nulls")
+
+	nullKeyData := NewData(arrow.Null, 1, []*memory.Buffer{nil}, nil, UnknownNullCount, 0)
 	nullMapEntries := NewData(nullMapType.Elem(), 1, []*memory.Buffer{nil}, []arrow.ArrayData{nullKeyData, items.Data()}, 0, 0)
 	nullMap := NewData(nullMapType, 1, []*memory.Buffer{nil, mapOffBuf}, []arrow.ArrayData{nullMapEntries}, 0, 0)
 	nullKeyData.Release()
@@ -1208,13 +1244,28 @@ func TestValidateFullNullStringInvalidUTF8(t *testing.T) {
 	defer badStrData.Release()
 	assert.ErrorContains(t, ValidateDataFull(badStrData), "not valid utf8")
 
-	// Direct ValidateFull with a truncated validity bitmap must return an error instead of panicking.
+	// Direct Validate/ValidateFull with a truncated or non-nil zero-byte validity bitmap must fail.
 	truncStrOff := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(make([]int32, 10)))
-	truncStrData := NewData(arrow.BinaryTypes.String, 9, []*memory.Buffer{memory.NewBufferBytes([]byte{0xff}), truncStrOff, rawBytes}, nil, 0, 0)
-	truncStrArr := NewStringData(truncStrData)
-	truncStrData.Release()
-	assert.ErrorContains(t, truncStrArr.ValidateFull(), "validity bitmap buffer is too small")
-	truncStrArr.Release()
+	for _, validBuf := range []*memory.Buffer{memory.NewBufferBytes([]byte{0xff}), memory.NewBufferBytes([]byte{})} {
+		truncStrData := NewData(arrow.BinaryTypes.String, 9, []*memory.Buffer{validBuf, truncStrOff, rawBytes}, nil, 0, 0)
+		truncStrArr := NewStringData(truncStrData)
+		truncStrData.Release()
+		assert.ErrorContains(t, truncStrArr.Validate(), "validity bitmap buffer is too small")
+		assert.ErrorContains(t, truncStrArr.ValidateFull(), "validity bitmap buffer is too small")
+		truncStrArr.Release()
+	}
+
+	// Resetting a nullable String/LargeString to bitmap-free data must clear cached nullBitmapBytes
+	// so invalid UTF-8 in the replacement array is not skipped.
+	nullableStrData := NewData(arrow.BinaryTypes.String, 3, []*memory.Buffer{validity, strOff, rawBytes}, nil, 1, 0)
+	resetStrArr := NewStringData(nullableStrData)
+	nullableStrData.Release()
+	assert.NoError(t, resetStrArr.ValidateFull())
+	noValidBadStrData := NewData(arrow.BinaryTypes.String, 3, []*memory.Buffer{nil, strOff, rawBytes}, nil, 0, 0)
+	resetStrArr.Reset(noValidBadStrData)
+	noValidBadStrData.Release()
+	assert.ErrorContains(t, resetStrArr.ValidateFull(), "not valid utf8")
+	resetStrArr.Release()
 
 	lstrOff := memory.NewBufferBytes(arrow.Int64Traits.CastToBytes([]int64{0, 1, 3, 5}))
 	for _, off := range []int{0, 1} {
@@ -1232,11 +1283,24 @@ func TestValidateFullNullStringInvalidUTF8(t *testing.T) {
 	assert.ErrorContains(t, ValidateDataFull(badLstrData), "not valid utf8")
 
 	truncLStrOff := memory.NewBufferBytes(arrow.Int64Traits.CastToBytes(make([]int64, 10)))
-	truncLStrData := NewData(arrow.BinaryTypes.LargeString, 9, []*memory.Buffer{memory.NewBufferBytes([]byte{0xff}), truncLStrOff, rawBytes}, nil, 0, 0)
-	truncLStrArr := NewLargeStringData(truncLStrData)
-	truncLStrData.Release()
-	assert.ErrorContains(t, truncLStrArr.ValidateFull(), "validity bitmap buffer is too small")
-	truncLStrArr.Release()
+	for _, validBuf := range []*memory.Buffer{memory.NewBufferBytes([]byte{0xff}), memory.NewBufferBytes([]byte{})} {
+		truncLStrData := NewData(arrow.BinaryTypes.LargeString, 9, []*memory.Buffer{validBuf, truncLStrOff, rawBytes}, nil, 0, 0)
+		truncLStrArr := NewLargeStringData(truncLStrData)
+		truncLStrData.Release()
+		assert.ErrorContains(t, truncLStrArr.Validate(), "validity bitmap buffer is too small")
+		assert.ErrorContains(t, truncLStrArr.ValidateFull(), "validity bitmap buffer is too small")
+		truncLStrArr.Release()
+	}
+
+	nullableLStrData := NewData(arrow.BinaryTypes.LargeString, 3, []*memory.Buffer{validity, lstrOff, rawBytes}, nil, 1, 0)
+	resetLStrArr := NewLargeStringData(nullableLStrData)
+	nullableLStrData.Release()
+	assert.NoError(t, resetLStrArr.ValidateFull())
+	noValidBadLStrData := NewData(arrow.BinaryTypes.LargeString, 3, []*memory.Buffer{nil, lstrOff, rawBytes}, nil, 0, 0)
+	resetLStrArr.Reset(noValidBadLStrData)
+	noValidBadLStrData.Release()
+	assert.ErrorContains(t, resetLStrArr.ValidateFull(), "not valid utf8")
+	resetLStrArr.Release()
 }
 
 func TestValidateNestedStorageExtensionType(t *testing.T) {

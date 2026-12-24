@@ -113,6 +113,8 @@ func (a *array) setData(data *Data) {
 
 	if len(data.buffers) > 0 && data.buffers[0] != nil {
 		a.nullBitmapBytes = data.buffers[0].Bytes()
+	} else {
+		a.nullBitmapBytes = nil
 	}
 	a.data = data
 }

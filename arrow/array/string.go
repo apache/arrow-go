@@ -187,7 +187,8 @@ func (a *String) Validate() error {
 	if a.data.length == 0 {
 		return nil
 	}
-	if len(a.nullBitmapBytes) > 0 && (uint64(a.data.offset)+uint64(a.data.length)+7)>>3 > uint64(len(a.nullBitmapBytes)) {
+	if len(a.data.buffers) > 0 && a.data.buffers[0] != nil &&
+		(uint64(a.data.offset)+uint64(a.data.length)+7)>>3 > uint64(a.data.buffers[0].Len()) {
 		return fmt.Errorf("arrow/array: validity bitmap buffer is too small for offset %d and length %d", a.data.offset, a.data.length)
 	}
 	if a.data.buffers[1] == nil {
@@ -411,7 +412,8 @@ func (a *LargeString) Validate() error {
 	if a.data.length == 0 {
 		return nil
 	}
-	if len(a.nullBitmapBytes) > 0 && (uint64(a.data.offset)+uint64(a.data.length)+7)>>3 > uint64(len(a.nullBitmapBytes)) {
+	if len(a.data.buffers) > 0 && a.data.buffers[0] != nil &&
+		(uint64(a.data.offset)+uint64(a.data.length)+7)>>3 > uint64(a.data.buffers[0].Len()) {
 		return fmt.Errorf("arrow/array: validity bitmap buffer is too small for offset %d and length %d", a.data.offset, a.data.length)
 	}
 	if a.data.buffers[1] == nil {
