@@ -879,6 +879,9 @@ func checkIndexBoundsImpl[T arrow.IntType | arrow.UintType](values *exec.ArraySp
 
 	valuesData := exec.GetSpanValues[T](values, 1)
 	bitmap := values.Buffers[0].Buf
+	if len(bitmap) == 0 {
+		bitmap = nil
+	}
 	isOutOfBounds := func(val T) bool {
 		return ((isSigned && val < 0) || val >= 0 && uint64(val) >= upperLimit)
 	}

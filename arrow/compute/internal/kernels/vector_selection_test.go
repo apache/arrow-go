@@ -411,3 +411,117 @@ func TestGetTakeIndicesUint32Coverage(t *testing.T) {
 		})
 	}
 }
+
+func TestCopyBinaryViewDataSplitsBuffers(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	p0 := "aaaaaaaaaaaaaaaaaaaa" // 20 bytes
+	p1 := "bbbbbbbbbbbbbbbbbbbb" // 20 bytes
+	src := memory.NewBufferBytes([]byte(p0 + p1))
+
+	var span exec.ArraySpan
+	span.Buffers[2].SetBuffer(src)
+
+	headers := make([]arrow.ViewHeader, 3)
+	headers[0].SetString(p0)
+	headers[0].SetIndexOffset(0, 0)
+	headers[1].SetString("inline")
+	headers[2].SetString(p1)
+	headers[2].SetIndexOffset(0, 20)
+
+	bufs, err := copyBinaryViewData(mem, &span, headers, 40, 32)
+	require.NoError(t, err)
+	defer func() {
+		for _, b := range bufs {
+			b.Release()
+		}
+	}()
+
+	require.Len(t, bufs, 2)
+	assert.Equal(t, p0, string(bufs[0].Bytes()))
+	assert.Equal(t, p1, string(bufs[1].Bytes()))
+	assert.Equal(t, int32(0), headers[0].BufferIndex())
+	assert.Equal(t, int32(0), headers[0].BufferOffset())
+	assert.True(t, headers[1].IsInline())
+	assert.Equal(t, int32(1), headers[2].BufferIndex())
+	assert.Equal(t, int32(0), headers[2].BufferOffset())
+}
+
+func TestBinaryViewImplCopySplitAndErrorCleanup(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	p0 := "aaaaaaaaaaaaaaaaaaaa"         // 20 bytes
+	p1 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbb" // 28 bytes
+	raw := make([]byte, 100)
+	copy(raw[0:], p0)
+	copy(raw[20:], p1)
+	dataBuf := memory.NewResizableBuffer(mem)
+	dataBuf.Resize(len(raw))
+	copy(dataBuf.Bytes(), raw)
+	defer dataBuf.Release()
+
+	hdrBuf := memory.NewResizableBuffer(mem)
+	hdrBuf.Resize(arrow.ViewHeaderTraits.BytesRequired(2))
+	hdrs := arrow.ViewHeaderTraits.CastFromBytes(hdrBuf.Bytes())
+	hdrs[0].SetString(p0)
+	hdrs[0].SetIndexOffset(0, 0)
+	hdrs[1].SetString(p1)
+	hdrs[1].SetIndexOffset(0, 20)
+	defer hdrBuf.Release()
+
+	valsData := array.NewData(arrow.BinaryTypes.StringView, 2, []*memory.Buffer{nil, hdrBuf, dataBuf}, nil, 0, 0)
+	defer valsData.Release()
+
+	ib := array.NewInt32Builder(mem)
+	ib.Append(0)
+	ib.AppendNull()
+	ib.Append(1)
+	idx := ib.NewArray()
+	ib.Release()
+	defer idx.Release()
+
+	runTake := func(maxBuf int) (exec.ExecResult, error) {
+		orig := maxViewDataBufBytes
+		maxViewDataBufBytes = maxBuf
+		defer func() { maxViewDataBufBytes = orig }()
+
+		var batch exec.ExecSpan
+		batch.Len = int64(idx.Len())
+		batch.Values = make([]exec.ExecValue, 2)
+		batch.Values[0].Array.SetMembers(valsData)
+		batch.Values[1].Array.SetMembers(idx.Data())
+
+		ctx := &exec.KernelCtx{
+			Ctx:   exec.WithAllocator(context.Background(), mem),
+			State: TakeState{BoundsCheck: true},
+		}
+		var out exec.ExecResult
+		out.Type = arrow.BinaryTypes.StringView
+		err := TakeExec(BinaryViewImpl)(ctx, &batch, &out)
+		return out, err
+	}
+
+	t.Run("splits_extra_buffers", func(t *testing.T) {
+		out, err := runTake(32)
+		require.NoError(t, err)
+		arr := out.MakeArray()
+		defer arr.Release()
+
+		require.NoError(t, array.ValidateFull(arr))
+		sv := arr.(*array.StringView)
+		require.Len(t, sv.Data().Buffers(), 4)
+		assert.Equal(t, p0, sv.Value(0))
+		assert.True(t, sv.IsNull(1))
+		assert.Equal(t, p1, sv.Value(2))
+	})
+
+	t.Run("copy_error_releases_validity", func(t *testing.T) {
+		// Limit 24 allows p0 (20B) to allocate the first output buffer, then fails on p1 (28B).
+		out, err := runTake(24)
+		require.ErrorIs(t, err, arrow.ErrInvalid)
+		assert.Nil(t, out.Buffers[0].Owner)
+		assert.Nil(t, out.Buffers[0].Buf)
+	})
+}
