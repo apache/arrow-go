@@ -236,16 +236,20 @@ func WithDictionaryPageSizeLimit(limit int64) WriterProperty {
 	}
 }
 
-// WithDictionarySizeFallbackFor selects the encoding used when the
-// dictionary of an INT32 or INT64 column exceeds the size limit.
-// PLAIN remains the default. DELTA_BINARY_PACKED requires Parquet version 2.
+// WithDictionarySizeFallbackFor selects the encoding used when a column's
+// dictionary reaches the size limit. PLAIN is the default. Parquet version 2
+// also supports DELTA_BINARY_PACKED for INT32 and INT64 columns and
+// DELTA_BYTE_ARRAY or DELTA_LENGTH_BYTE_ARRAY for BYTE_ARRAY columns.
+//
 // The cost-based fallback still uses PLAIN. This option does not enable dictionary encoding.
 func WithDictionarySizeFallbackFor(path string, enc Encoding) WriterProperty {
 	return func(cfg *writerPropConfig) {
-		if enc != Encodings.Plain && enc != Encodings.DeltaBinaryPacked {
+		switch enc {
+		case Encodings.Plain, Encodings.DeltaBinaryPacked, Encodings.DeltaByteArray, Encodings.DeltaLengthByteArray:
+			cfg.dictSizeFallback[path] = enc
+		default:
 			panic("parquet: unsupported dictionary size fallback encoding")
 		}
-		cfg.dictSizeFallback[path] = enc
 	}
 }
 
@@ -978,8 +982,8 @@ func NewWriterProperties(opts ...WriterProperty) *WriterProperties {
 	}
 
 	for key, enc := range cfg.dictSizeFallback {
-		if enc == Encodings.DeltaBinaryPacked && cfg.wr.parquetVersion == V1_0 {
-			panic("parquet: DELTA_BINARY_PACKED dictionary fallback requires Parquet version 2")
+		if enc != Encodings.Plain && cfg.wr.parquetVersion == V1_0 {
+			panic(fmt.Sprintf("parquet: %s dictionary fallback requires Parquet version 2", enc))
 		}
 		get(key).DictionarySizeFallback = enc
 	}
