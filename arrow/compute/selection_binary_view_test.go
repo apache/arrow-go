@@ -417,6 +417,25 @@ func TestBinaryViewSharedPayloadNoAmplification(t *testing.T) {
 	assert.Same(t, sliceB, retainedSlices.Data().Buffers()[3])
 	assert.Equal(t, payload[10:34], retainedSlices.(*array.StringView).Value(0))
 	assert.Equal(t, payload[100:124], retainedSlices.(*array.StringView).Value(1))
+
+	// A Buffer created via NewBufferBytes(large[:24]) has Go backing capacity len(large),
+	// so selecting 24 bytes must copy instead of pinning the large backing array.
+	largeBacking := make([]byte, 4096)
+	copy(largeBacking, payload[10:34])
+	subSliceBuf := memory.NewBufferBytes(largeBacking[:24])
+	var bh0 arrow.ViewHeader
+	bh0.SetString(payload[10:34])
+	bh0.SetIndexOffset(0, 0)
+	subSliceArr := makeRawStringView(mem, nil, []arrow.ViewHeader{bh0}, subSliceBuf)
+	defer subSliceArr.Release()
+
+	copiedBacking, err := compute.TakeArray(ctx, subSliceArr, oneIdx)
+	require.NoError(t, err)
+	defer copiedBacking.Release()
+	require.Len(t, copiedBacking.Data().Buffers(), 3)
+	assert.NotSame(t, subSliceBuf, copiedBacking.Data().Buffers()[2])
+	assert.Less(t, cap(copiedBacking.Data().Buffers()[2].Buf()), len(largeBacking))
+	assert.Equal(t, payload[10:34], copiedBacking.(*array.StringView).Value(0))
 }
 
 func TestBinaryViewNestedSelection(t *testing.T) {
@@ -719,6 +738,48 @@ func TestBinaryViewSelectionValidationAndNestedErrorCleanup(t *testing.T) {
 		assert.Equal(t, "outline_value_nine", gotTakeArr.(*array.StringView).Value(0))
 		assert.Equal(t, "a0", gotTakeArr.(*array.StringView).Value(1))
 		gotTakeArr.Release()
+
+		// Struct<StringView, int32> where int32 has nulls: Take with non-nil empty index bitmap
+		// and Filter with empty UnknownNullCount or truncated filter bitmap must not panic.
+		stType := arrow.StructOf(
+			arrow.Field{Name: "s", Type: arrow.BinaryTypes.StringView, Nullable: true},
+			arrow.Field{Name: "i", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		)
+		stArr := mustFromJSON(t, mem, stType, `[
+			{"s": "a0", "i": 1}, {"s": "a1", "i": null}, {"s": "a2", "i": 3},
+			{"s": "a3", "i": null}, {"s": "a4", "i": 5}, {"s": "a5", "i": 6},
+			{"s": "a6", "i": 7}, {"s": "a7", "i": 8}, {"s": "outline_value_nine", "i": null}
+		]`)
+		defer stArr.Release()
+		stDatum := compute.NewDatum(stArr)
+		defer stDatum.Release()
+
+		stTake, err := compute.Take(ctx, *compute.DefaultTakeOptions(), stDatum, emptyValidIdxDatum)
+		require.NoError(t, err)
+		stTakeArr := stTake.(*compute.ArrayDatum).MakeArray().(*array.Struct)
+		stTake.Release()
+		assert.Equal(t, "outline_value_nine", stTakeArr.Field(0).(*array.StringView).Value(0))
+		assert.True(t, stTakeArr.Field(1).IsNull(0))
+		assert.Equal(t, "a0", stTakeArr.Field(0).(*array.StringView).Value(1))
+		assert.Equal(t, int32(1), stTakeArr.Field(1).(*array.Int32).Value(1))
+		stTakeArr.Release()
+
+		for _, behavior := range []compute.NullSelectionBehavior{compute.SelectionDropNulls, compute.SelectionEmitNulls} {
+			stFlt, err := compute.Filter(ctx, stDatum, emptyValidFltDatum, compute.FilterOptions{NullSelection: behavior})
+			require.NoError(t, err)
+			stFltArr := stFlt.(*compute.ArrayDatum).MakeArray().(*array.Struct)
+			stFlt.Release()
+			assert.Equal(t, 2, stFltArr.Len())
+			assert.Equal(t, "a0", stFltArr.Field(0).(*array.StringView).Value(0))
+			assert.Equal(t, "outline_value_nine", stFltArr.Field(0).(*array.StringView).Value(1))
+			stFltArr.Release()
+		}
+
+		out, err = compute.Filter(ctx, stDatum, truncFltDatum, *compute.DefaultFilterOptions())
+		if out != nil {
+			out.Release()
+		}
+		assert.ErrorIs(t, err, arrow.ErrInvalid)
 	})
 
 	t.Run("nested_child_selection_error_releases_parent", func(t *testing.T) {
@@ -1010,5 +1071,143 @@ func TestBinaryViewChunkedTake(t *testing.T) {
 			out.Release()
 		}
 		assert.ErrorIs(t, err, arrow.ErrInvalid)
+	})
+
+	t.Run("retains_shared_source_buffers_across_chunks", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		ctx := compute.WithAllocator(context.Background(), mem)
+
+		payloadA := strings.Repeat("shared_chunk_payload_a00", 64) // 1536 bytes
+		payloadB := strings.Repeat("shared_chunk_payload_b11", 64) // 1536 bytes
+		sharedBuf := makeDataBuf(mem, payloadA+payloadB)           // 3072 bytes (multiple of 64)
+		extraBuf := makeDataBuf(mem, strings.Repeat("extra_chunk_payload_c222", 64))
+		unusedBuf := makeDataBuf(mem, strings.Repeat("unused_chunk_payload_000", 64))
+
+		var h0, h1, h2 arrow.ViewHeader
+		h0.SetString(payloadA)
+		h0.SetIndexOffset(1, 0) // buffer index 1 in chunk 0 (after unusedBuf)
+		h1.SetString(payloadB)
+		h1.SetIndexOffset(0, int32(len(payloadA))) // buffer index 0 in chunk 1 (same sharedBuf)
+		h2.SetString(strings.Repeat("extra_chunk_payload_c222", 64))
+		h2.SetIndexOffset(1, 0) // buffer index 1 in chunk 1
+
+		c0 := makeRawStringView(mem, nil, []arrow.ViewHeader{h0}, unusedBuf, sharedBuf)
+		c1 := makeRawStringView(mem, nil, []arrow.ViewHeader{h1, h2}, sharedBuf, extraBuf)
+		unusedBuf.Release()
+		sharedBuf.Release()
+		extraBuf.Release()
+
+		chunkedVals := arrow.NewChunked(arrow.BinaryTypes.StringView, []arrow.Array{c0, c1})
+		c0.Release()
+		c1.Release()
+		valDatum := compute.NewDatum(chunkedVals)
+
+		// Repeat indices across both chunks so copiedBytes >> roots.totalBytes (retention path).
+		idx := mustFromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[0, 1, 2, 0, 1, 2, 0, 1, 2]`)
+		defer idx.Release()
+		idxDatum := compute.NewDatum(idx)
+		defer idxDatum.Release()
+
+		out, err := compute.Take(ctx, *compute.DefaultTakeOptions(), valDatum, idxDatum)
+		require.NoError(t, err)
+		defer out.Release()
+
+		// Release chunked inputs before verifying retained buffer identity and readable output.
+		valDatum.Release()
+		chunkedVals.Release()
+
+		res := out.(*compute.ChunkedDatum).Value
+		require.Len(t, res.Chunks(), 1)
+		sv := res.Chunk(0).(*array.StringView)
+		require.NoError(t, array.ValidateFull(sv))
+
+		outBufs := sv.Data().Buffers()
+		// sharedBuf appears in both chunks but must be deduplicated into one output slot, followed by extraBuf.
+		require.Len(t, outBufs, 4)
+		assert.Same(t, sharedBuf, outBufs[2])
+		assert.Same(t, extraBuf, outBufs[3])
+		outHdrs := arrow.ViewHeaderTraits.CastFromBytes(outBufs[1].Bytes())
+		assert.Equal(t, int32(0), outHdrs[0].BufferIndex())
+		assert.Equal(t, int32(0), outHdrs[1].BufferIndex())
+		assert.Equal(t, int32(1), outHdrs[2].BufferIndex())
+		assert.Equal(t, payloadA, sv.Value(0))
+		assert.Equal(t, payloadB, sv.Value(1))
+		assert.Equal(t, strings.Repeat("extra_chunk_payload_c222", 64), sv.Value(2))
+	})
+
+	t.Run("nested_chunked_take_with_nil_variadic_slots", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		ctx := compute.WithAllocator(context.Background(), mem)
+
+		p0 := "nested_chunk0_outline_payload"
+		p1 := "nested_chunk1_outline_payload"
+		b0 := makeDataBuf(mem, p0)
+		b1 := makeDataBuf(mem, p1)
+		defer b0.Release()
+		defer b1.Release()
+
+		var h0, h1 arrow.ViewHeader
+		h0.SetString(p0)
+		h0.SetIndexOffset(0, 0)
+		h1.SetString(p1)
+		h1.SetIndexOffset(1, 0)
+
+		sv0 := makeRawStringView(mem, nil, []arrow.ViewHeader{h0}, b0, nil)
+		defer sv0.Release()
+		sv1 := makeRawStringView(mem, nil, []arrow.ViewHeader{h1}, nil, b1)
+		defer sv1.Release()
+
+		// Multi-chunk List<StringView> with unused nil payload-buffer slots.
+		listOff := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1}))
+		l0Data := array.NewData(arrow.ListOf(arrow.BinaryTypes.StringView), 1, []*memory.Buffer{nil, listOff}, []arrow.ArrayData{sv0.Data()}, 0, 0)
+		l1Data := array.NewData(arrow.ListOf(arrow.BinaryTypes.StringView), 1, []*memory.Buffer{nil, listOff}, []arrow.ArrayData{sv1.Data()}, 0, 0)
+		l0 := array.NewListData(l0Data)
+		l1 := array.NewListData(l1Data)
+		l0Data.Release()
+		l1Data.Release()
+		defer l0.Release()
+		defer l1.Release()
+
+		chunkedList := arrow.NewChunked(l0.DataType(), []arrow.Array{l0, l1})
+		defer chunkedList.Release()
+		listDatum := compute.NewDatum(chunkedList)
+		defer listDatum.Release()
+
+		idx := mustFromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[1, 0]`)
+		defer idx.Release()
+		idxDatum := compute.NewDatum(idx)
+		defer idxDatum.Release()
+
+		gotList, err := compute.Take(ctx, *compute.DefaultTakeOptions(), listDatum, idxDatum)
+		require.NoError(t, err)
+		defer gotList.Release()
+		listRes := gotList.(*compute.ChunkedDatum).Value.Chunk(0).(*array.List)
+		require.NoError(t, array.ValidateFull(listRes))
+		listVals := listRes.ListValues().(*array.StringView)
+		assert.Equal(t, p1, listVals.Value(0))
+		assert.Equal(t, p0, listVals.Value(1))
+
+		// Multi-chunk Struct<s: StringView> with unused nil payload-buffer slots.
+		st0, err := array.NewStructArrayWithFields([]arrow.Array{sv0}, []arrow.Field{{Name: "s", Type: arrow.BinaryTypes.StringView, Nullable: true}})
+		require.NoError(t, err)
+		defer st0.Release()
+		st1, err := array.NewStructArrayWithFields([]arrow.Array{sv1}, []arrow.Field{{Name: "s", Type: arrow.BinaryTypes.StringView, Nullable: true}})
+		require.NoError(t, err)
+		defer st1.Release()
+
+		chunkedStruct := arrow.NewChunked(st0.DataType(), []arrow.Array{st0, st1})
+		defer chunkedStruct.Release()
+		structDatum := compute.NewDatum(chunkedStruct)
+		defer structDatum.Release()
+
+		gotStruct, err := compute.Take(ctx, *compute.DefaultTakeOptions(), structDatum, idxDatum)
+		require.NoError(t, err)
+		defer gotStruct.Release()
+		stRes := gotStruct.(*compute.ChunkedDatum).Value.Chunk(0).(*array.Struct)
+		require.NoError(t, array.ValidateFull(stRes))
+		assert.Equal(t, p1, stRes.Field(0).(*array.StringView).Value(0))
+		assert.Equal(t, p0, stRes.Field(0).(*array.StringView).Value(1))
 	})
 }

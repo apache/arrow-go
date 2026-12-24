@@ -236,6 +236,10 @@ func getTakeIndices[T arrow.IntType | arrow.UintType](mem memory.Allocator, filt
 
 func GetTakeIndices(mem memory.Allocator, filter *exec.ArraySpan, nullSelect NullSelectionBehavior) (arrow.ArrayData, error) {
 	debug.Assert(filter.Type.ID() == arrow.BOOL, "filter should be a boolean array")
+	filter, _, err := prepareSelectionSpan(filter, true)
+	if err != nil {
+		return nil, err
+	}
 	if filter.Len < math.MaxUint16 {
 		return getTakeIndices[uint16](mem, filter, nullSelect), nil
 	} else if filter.Len < math.MaxUint32 {
@@ -2002,9 +2006,9 @@ func prepareSelectionSpan(selection *exec.ArraySpan, isFilter bool) (*exec.Array
 			}
 		}
 	}
-	if len(selection.Buffers[0].Buf) == 0 && selection.Buffers[0].Buf != nil {
+	if len(selection.Buffers[0].Buf) == 0 && (selection.Buffers[0].Buf != nil || selection.Buffers[0].Owner != nil) {
 		local := *selection
-		local.Buffers[0].Buf = nil
+		local.Buffers[0] = exec.BufferSpan{}
 		return &local, true, nil
 	}
 	return selection, false, nil
@@ -2215,9 +2219,9 @@ func (t *rootBufTracker) add(srcBuf *exec.BufferSpan) {
 			}
 			t.extraRoots[root] = struct{}{}
 		}
-		bufBytes = int64(root.Cap())
+		bufBytes = int64(max(root.Cap(), cap(root.Buf())))
 	} else {
-		bufBytes = int64(len(srcBuf.Buf))
+		bufBytes = int64(cap(srcBuf.Buf))
 	}
 	if bufBytes > math.MaxInt64-t.totalBytes {
 		t.totalBytes = math.MaxInt64
@@ -2373,14 +2377,14 @@ func BinaryViewImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int6
 	if err := validateSpanValidity(selection); err != nil {
 		return err
 	}
-	if len(values.Buffers[0].Buf) == 0 && values.Buffers[0].Buf != nil {
+	if len(values.Buffers[0].Buf) == 0 && (values.Buffers[0].Buf != nil || values.Buffers[0].Owner != nil) {
 		localValues := *values
-		localValues.Buffers[0].Buf = nil
+		localValues.Buffers[0] = exec.BufferSpan{}
 		values = &localValues
 	}
-	if len(selection.Buffers[0].Buf) == 0 && selection.Buffers[0].Buf != nil {
+	if len(selection.Buffers[0].Buf) == 0 && (selection.Buffers[0].Buf != nil || selection.Buffers[0].Owner != nil) {
 		localSelection := *selection
-		localSelection.Buffers[0].Buf = nil
+		localSelection.Buffers[0] = exec.BufferSpan{}
 		selection = &localSelection
 	}
 	if outputLength < 0 || outputLength > int64(MaxViewHeaderCount) {
@@ -2487,8 +2491,8 @@ func newChunkedBinaryViewSource(arr *arrow.Chunked) (*chunkedBinaryViewSource, e
 		if err != nil {
 			return nil, err
 		}
-		if len(span.Buffers[0].Buf) == 0 && span.Buffers[0].Buf != nil {
-			span.Buffers[0].Buf = nil
+		if len(span.Buffers[0].Buf) == 0 && (span.Buffers[0].Buf != nil || span.Buffers[0].Owner != nil) {
+			span.Buffers[0] = exec.BufferSpan{}
 		}
 		if span.Len == 0 {
 			continue

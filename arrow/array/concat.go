@@ -687,7 +687,9 @@ func concat(data []arrow.ArrayData, mem memory.Allocator) (arr arrow.ArrayData, 
 			if bufs := d.Buffers()[2:]; !slices.Equal(bufs, prevBufs) {
 				bufOffset = int32(len(out.buffers) - 2)
 				for _, buf := range bufs {
-					buf.Retain()
+					if buf != nil {
+						buf.Retain()
+					}
 					out.buffers = append(out.buffers, buf)
 				}
 				prevBufs = bufs

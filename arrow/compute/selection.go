@@ -397,6 +397,13 @@ func releaseAndResetResult(out *exec.ExecResult) {
 	*out = exec.ExecResult{Type: out.Type}
 }
 
+func makeSelectionArray(span exec.ArraySpan) arrow.Array {
+	if len(span.Buffers[0].Buf) == 0 {
+		span.Buffers[0] = exec.BufferSpan{}
+	}
+	return span.MakeArray()
+}
+
 func selectListImpl(fn exec.ArrayKernelExec) exec.ArrayKernelExec {
 	return func(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
 		if err := fn(ctx, batch, out); err != nil {
@@ -503,7 +510,7 @@ func extensionFilterImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.Ex
 	extArray := batch.Values[0].Array.MakeArray().(array.ExtensionArray)
 	defer extArray.Release()
 
-	selection := batch.Values[1].Array.MakeArray()
+	selection := makeSelectionArray(batch.Values[1].Array)
 	defer selection.Release()
 	result, err := FilterArray(ctx.Ctx, extArray.Storage(), selection, FilterOptions(ctx.State.(kernels.FilterState)))
 	if err != nil {
@@ -520,7 +527,7 @@ func extensionTakeImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.Exec
 	extArray := batch.Values[0].Array.MakeArray().(array.ExtensionArray)
 	defer extArray.Release()
 
-	selection := batch.Values[1].Array.MakeArray()
+	selection := makeSelectionArray(batch.Values[1].Array)
 	defer selection.Release()
 	result, err := TakeArrayOpts(ctx.Ctx, extArray.Storage(), selection, TakeOptions(ctx.State.(kernels.TakeState)))
 	if err != nil {
@@ -582,7 +589,7 @@ func dictionaryFilter(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecR
 	dictArr := batch.Values[0].Array.MakeArray().(*array.Dictionary)
 	defer dictArr.Release()
 
-	selection := batch.Values[1].Array.MakeArray()
+	selection := makeSelectionArray(batch.Values[1].Array)
 	defer selection.Release()
 
 	filteredIndices, err := FilterArray(ctx.Ctx, dictArr.Indices(), selection, filterState)
@@ -614,7 +621,7 @@ func structTake(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult)
 	eg, cctx := errgroup.WithContext(ctx.Ctx)
 	eg.SetLimit(GetExecCtx(ctx.Ctx).NumParallel)
 
-	selection := batch.Values[1].Array.MakeArray()
+	selection := makeSelectionArray(batch.Values[1].Array)
 	defer selection.Release()
 
 	for i := range out.Children {
@@ -646,7 +653,7 @@ func dictionaryTake(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecRes
 	dictArr := batch.Values[0].Array.MakeArray().(*array.Dictionary)
 	defer dictArr.Release()
 
-	selection := batch.Values[1].Array.MakeArray()
+	selection := makeSelectionArray(batch.Values[1].Array)
 	defer selection.Release()
 
 	// run 'take' on the indices array of the dictionary array.
