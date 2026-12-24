@@ -24,6 +24,7 @@ import (
 	sync "sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/internal/arrdata"
@@ -297,6 +298,7 @@ func TestClientStreamCompletion(t *testing.T) {
 	serverErr := errors.New("server error")
 	closeErr := errors.New("connection closed")
 	canceled := status.Error(codes.Canceled, "stream canceled")
+	deadline := status.Error(codes.DeadlineExceeded, "deadline exceeded")
 	for _, tc := range []struct {
 		name                        string
 		recvErr, finishErr, wantErr error
@@ -307,18 +309,23 @@ func TestClientStreamCompletion(t *testing.T) {
 		{"connection closes without receiving", nil, closeErr, closeErr},
 		{"caller and RPC both canceled", nil, canceled, context.Canceled},
 		{"server cancels RPC", nil, canceled, canceled},
+		{"caller and RPC deadline exceeded", nil, deadline, context.DeadlineExceeded},
+		{"server reports deadline exceeded", nil, deadline, deadline},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(t.Context())
+			run := func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 				defer cancel()
 				m := &completionMiddleware{}
 				streamer := func(ctx context.Context, _ *grpc.StreamDesc, _ *grpc.ClientConn, _ string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
 					streamCtx, end := context.WithCancel(ctx)
 					if tc.finishErr != nil {
 						// The RPC can finish before the interceptor gets the stream.
-						if tc.wantErr == context.Canceled {
+						switch tc.wantErr {
+						case context.Canceled:
 							cancel()
+						case context.DeadlineExceeded:
+							<-ctx.Done() // synctest advances the clock to the deadline.
 						}
 						for _, opt := range opts {
 							if done, ok := opt.(grpc.OnFinishCallOption); ok {
@@ -345,7 +352,12 @@ func TestClientStreamCompletion(t *testing.T) {
 				} else {
 					require.Empty(t, m.md)
 				}
-			})
+			}
+
+			// Repeat because select can pick either notification when both are ready.
+			for range 20 {
+				synctest.Test(t, run)
+			}
 		})
 	}
 }

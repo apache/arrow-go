@@ -82,6 +82,20 @@ type CustomClientMiddleware interface {
 }
 
 type ClientPostCallMiddleware interface {
+	// CallCompleted reports the outcome of a call. On success, err is nil,
+	// including when RecvMsg returns [io.EOF] at the end of a stream.
+	//
+	// For an established stream, if the caller's context is already done
+	// and the gRPC status matches, err is [context.Canceled] or
+	// [context.DeadlineExceeded]. While the context is still active, the
+	// stream can report a gRPC status. Unary calls and failures to start
+	// a stream pass through the original error.
+	//
+	// To detect a deadline in either form, use
+	//
+	//	errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded
+	//
+	// For cancellation, use the same check with [context.Canceled] and [codes.Canceled].
 	CallCompleted(ctx context.Context, err error)
 }
 
