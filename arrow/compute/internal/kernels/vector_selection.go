@@ -2136,6 +2136,9 @@ func validateSpanValidity(span *exec.ArraySpan) error {
 	if span.Offset < 0 || span.Len < 0 {
 		return fmt.Errorf("%w: negative offset %d or length %d", arrow.ErrInvalid, span.Offset, span.Len)
 	}
+	if uint64(span.Offset) > uint64(math.MaxInt) || uint64(span.Len) > uint64(math.MaxInt)-uint64(span.Offset) {
+		return fmt.Errorf("%w: offset %d and length %d overflow", arrow.ErrInvalid, span.Offset, span.Len)
+	}
 	if span.Nulls < array.UnknownNullCount || span.Nulls > span.Len {
 		return fmt.Errorf("%w: null count %d out of range for length %d", arrow.ErrInvalid, span.Nulls, span.Len)
 	}

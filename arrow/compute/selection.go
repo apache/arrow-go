@@ -21,6 +21,7 @@ package compute
 import (
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -775,6 +776,9 @@ func allSelectedBooleanFilter(data arrow.ArrayData) bool {
 	if data.DataType().ID() != arrow.BOOL {
 		return false
 	}
+	if data.Offset() < 0 || data.Len() < 0 || uint64(data.Offset()) > uint64(math.MaxInt)-uint64(data.Len()) {
+		return false
+	}
 	if data.Len() == 0 {
 		return true
 	}
@@ -785,11 +789,17 @@ func allSelectedBooleanFilter(data arrow.ArrayData) bool {
 	if len(buffers) < 2 || buffers[1] == nil {
 		return false
 	}
+	needBytes := (uint64(data.Offset()) + uint64(data.Len()) + 7) >> 3
+	if uint64(buffers[1].Len()) < needBytes {
+		return false
+	}
 	// Slices of a nullable mask have an unknown null count, even when
 	// the selected range contains no nulls.
-	if data.NullN() < 0 && len(buffers) > 0 && buffers[0] != nil &&
-		!bitutil.BitmapAllSet(buffers[0].Bytes(), data.Offset(), data.Len()) {
-		return false
+	if data.NullN() < 0 && buffers[0] != nil && buffers[0].Len() > 0 {
+		if uint64(buffers[0].Len()) < needBytes ||
+			!bitutil.BitmapAllSet(buffers[0].Bytes(), data.Offset(), data.Len()) {
+			return false
+		}
 	}
 	return bitutil.BitmapAllSet(buffers[1].Bytes(), data.Offset(), data.Len())
 }
@@ -953,6 +963,12 @@ func FilterTable(ctx context.Context, tbl arrow.Table, filter Datum, opts *Filte
 		if err != nil {
 			cancel()
 			_ = eg.Wait()
+			for j := i; j < nChunks; j++ {
+				inputs[nCols][j].Release()
+				for col := int64(0); col < nCols; col++ {
+					inputs[col][j].Release()
+				}
+			}
 			return nil, err
 		}
 		defer indices.Release()

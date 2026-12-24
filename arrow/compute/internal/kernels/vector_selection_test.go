@@ -21,6 +21,7 @@ package kernels
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -525,5 +526,21 @@ func TestBinaryViewImplCopySplitAndErrorCleanup(t *testing.T) {
 		require.ErrorIs(t, err, arrow.ErrInvalid)
 		assert.Nil(t, out.Buffers[0].Owner)
 		assert.Nil(t, out.Buffers[0].Buf)
+	})
+
+	t.Run("overflow_offset_plus_len_rejected", func(t *testing.T) {
+		var span exec.ArraySpan
+		span.Type = arrow.FixedWidthTypes.Boolean
+		span.Offset = math.MaxInt64
+		span.Len = math.MaxInt64
+		span.Nulls = 0
+		span.Buffers[0].Buf = []byte{0xff}
+		span.Buffers[1].Buf = []byte{0xff}
+
+		out, err := GetTakeIndices(mem, &span, DropNulls)
+		if out != nil {
+			out.Release()
+		}
+		require.ErrorIs(t, err, arrow.ErrInvalid)
 	})
 }

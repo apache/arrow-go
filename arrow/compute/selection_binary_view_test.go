@@ -780,6 +780,67 @@ func TestBinaryViewSelectionValidationAndNestedErrorCleanup(t *testing.T) {
 			out.Release()
 		}
 		assert.ErrorIs(t, err, arrow.ErrInvalid)
+
+		// FilterRecordBatch and FilterTable fast paths with empty UnknownNullCount validity,
+		// truncated mask data, and multi-chunk error cleanup under CheckedAllocator.
+		schema := arrow.NewSchema([]arrow.Field{{Name: "s", Type: arrow.BinaryTypes.StringView, Nullable: true}}, nil)
+		rb := array.NewRecordBatch(schema, []arrow.Array{vals}, int64(vals.Len()))
+		defer rb.Release()
+
+		allTrueEmptyValidData := array.NewData(arrow.FixedWidthTypes.Boolean, 9,
+			[]*memory.Buffer{memory.NewBufferBytes([]byte{}), memory.NewBufferBytes([]byte{0xff, 0x01})},
+			nil, array.UnknownNullCount, 0)
+		allTrueEmptyValid := array.NewBooleanData(allTrueEmptyValidData)
+		allTrueEmptyValidData.Release()
+		defer allTrueEmptyValid.Release()
+
+		gotRB, err := compute.FilterRecordBatch(ctx, rb, allTrueEmptyValid, compute.DefaultFilterOptions())
+		require.NoError(t, err)
+		assert.Equal(t, int64(9), gotRB.NumRows())
+		gotRB.Release()
+
+		truncDataMaskData := array.NewData(arrow.FixedWidthTypes.Boolean, 9,
+			[]*memory.Buffer{nil, memory.NewBufferBytes([]byte{0xff})},
+			nil, 0, 0)
+		truncDataMask := array.NewBooleanData(truncDataMaskData)
+		truncDataMaskData.Release()
+		defer truncDataMask.Release()
+
+		badRB, err := compute.FilterRecordBatch(ctx, rb, truncDataMask, compute.DefaultFilterOptions())
+		if badRB != nil {
+			badRB.Release()
+		}
+		assert.ErrorIs(t, err, arrow.ErrInvalid)
+
+		// Multi-chunk FilterTable: chunk 0 passes, chunk 1 fails mask validation, chunk 2 remains unprocessed.
+		// All rechunked column and filter slices must be released (0 leaked bytes).
+		colC0 := mustFromJSON(t, mem, arrow.BinaryTypes.StringView, `["outline_chunk_zero_a","b"]`)
+		colC1 := mustFromJSON(t, mem, arrow.BinaryTypes.StringView, `["c0","c1","c2","c3","c4","c5","c6","c7","outline_chunk_one_z"]`)
+		colC2 := mustFromJSON(t, mem, arrow.BinaryTypes.StringView, `["outline_chunk_two_ok"]`)
+		colChunked := arrow.NewChunked(arrow.BinaryTypes.StringView, []arrow.Array{colC0, colC1, colC2})
+		colC0.Release()
+		colC1.Release()
+		colC2.Release()
+		col := arrow.NewColumn(schema.Field(0), colChunked)
+		colChunked.Release()
+		tbl := array.NewTable(schema, []arrow.Column{*col}, int64(col.Len()))
+		col.Release()
+		defer tbl.Release()
+
+		fltC0 := mustFromJSON(t, mem, arrow.FixedWidthTypes.Boolean, `[true, false]`)
+		fltC2 := mustFromJSON(t, mem, arrow.FixedWidthTypes.Boolean, `[true]`)
+		fltChunked := arrow.NewChunked(arrow.FixedWidthTypes.Boolean, []arrow.Array{fltC0, truncDataMask, fltC2})
+		fltC0.Release()
+		fltC2.Release()
+		defer fltChunked.Release()
+		fltTblDatum := compute.NewDatum(fltChunked)
+		defer fltTblDatum.Release()
+
+		badTbl, err := compute.FilterTable(ctx, tbl, fltTblDatum, compute.DefaultFilterOptions())
+		if badTbl != nil {
+			badTbl.Release()
+		}
+		assert.ErrorIs(t, err, arrow.ErrInvalid)
 	})
 
 	t.Run("nested_child_selection_error_releases_parent", func(t *testing.T) {
