@@ -494,6 +494,7 @@ func (a *ArraySpan) SetDictionary(span *ArraySpan) {
 // ArrayData can be released without negatively affecting this
 // ArraySpan
 func (a *ArraySpan) TakeOwnership(data arrow.ArrayData) {
+	a.Release()
 	a.setMembers(data, true)
 }
 
@@ -502,11 +503,11 @@ func (a *ArraySpan) TakeOwnership(data arrow.ArrayData) {
 // be fully released while this ArraySpan is in use, otherwise any buffers
 // referenced will be released too
 func (a *ArraySpan) SetMembers(data arrow.ArrayData) {
+	a.Release()
 	a.setMembers(data, false)
 }
 
 func (a *ArraySpan) setMembers(data arrow.ArrayData, takeOwnership bool) {
-	a.Release()
 	a.Type = data.DataType()
 	a.Len = int64(data.Len())
 	if a.Type.ID() == arrow.NULL {

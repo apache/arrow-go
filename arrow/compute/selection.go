@@ -548,13 +548,11 @@ func finishDictionarySelection(ctx *exec.KernelCtx, dictArr *array.Dictionary, s
 	out.ResizeChildren(1)
 	if dict := dictArr.Data().Dictionary(); dict != nil && dict != (*array.Data)(nil) {
 		out.Dictionary().TakeOwnership(dict)
-	} else if selectedIndices.Len() > 0 {
+	} else {
 		dt := dictArr.DataType().(*arrow.DictionaryType)
 		emptyDict := array.MakeArrayOfNull(GetAllocator(ctx.Ctx), dt.ValueType, 0)
 		defer emptyDict.Release()
 		out.Dictionary().TakeOwnership(emptyDict.Data())
-	} else {
-		*out.Dictionary() = exec.ArraySpan{}
 	}
 }
 

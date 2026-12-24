@@ -2375,6 +2375,26 @@ func TestTakeAndFilterListWithNilEmptyDictionary(t *testing.T) {
 			require.NotNil(t, childDict)
 			assert.Zero(t, childDict.Len())
 		})
+
+		t.Run("zero_length_selection_concatenates_cleanly", func(t *testing.T) {
+			emptyIdx, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[]`))
+			require.NoError(t, err)
+			defer emptyIdx.Release()
+
+			dictArr := array.MakeFromData(emptyDictData)
+			defer dictArr.Release()
+			taken, err := compute.TakeArray(ctx, dictArr, emptyIdx)
+			require.NoError(t, err)
+			defer taken.Release()
+			require.NoError(t, array.ValidateFull(taken))
+			require.NotNil(t, taken.(*array.Dictionary).Dictionary())
+
+			concat, err := array.Concatenate([]arrow.Array{taken, taken}, mem)
+			require.NoError(t, err)
+			defer concat.Release()
+			require.NoError(t, array.ValidateFull(concat))
+			assert.Zero(t, concat.Len())
+		})
 	})
 }
 
