@@ -129,6 +129,10 @@ func WithStoreSchema() WriterOption {
 // as they write each column. If they find an invalid vector after writing
 // starts, the file may be left without the footer it needs to open.
 //
+// The error names the column and the zero-based row of the batch, table, or
+// array passed to the FileWriter method. WriteArrowToColumn receives only leaf
+// values, so its error names no row.
+//
 // Older Arrow Go versions may panic when reading an unrecognized FINITE_VECTOR
 // annotation. Arrow Go versions with the unknown logical type fix can skip
 // the annotation. Readers that honor the legacy LIST tag can read the column
