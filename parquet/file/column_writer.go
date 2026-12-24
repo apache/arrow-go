@@ -171,6 +171,10 @@ type columnWriter struct {
 	writeErr             error
 	fallbackToNonDict    bool
 	dictPageWritten      bool
+	// wroteDictIndices records that this chunk took dictionary indices from
+	// an Arrow dictionary array. Those writes record no raw size, so the
+	// first-page cost decision has nothing to compare and is skipped.
+	wroteDictIndices bool
 
 	pages []DataPage
 
@@ -435,6 +439,9 @@ func (w *columnWriter) FlushCurrentPage() error {
 func (w *columnWriter) flushCurrentPage() error {
 	if w.numBufferedValues == 0 {
 		return nil
+	}
+	if err := w.decideDictionaryOnFirstPage(); err != nil {
+		return err
 	}
 
 	var (
@@ -918,6 +925,13 @@ func (w *columnWriter) recordError(err error) error {
 }
 
 func (w *columnWriter) flushPendingPages() error {
+	// The first page may still be buffered here, and its dictionary decision
+	// has to be made before the dictionary page is written.
+	if w.numBufferedValues > 0 {
+		if err := w.decideDictionaryOnFirstPage(); err != nil {
+			return err
+		}
+	}
 	if w.hasDict && !w.fallbackToNonDict && !w.dictPageWritten {
 		if err := w.WriteDictionaryPage(); err != nil {
 			return err

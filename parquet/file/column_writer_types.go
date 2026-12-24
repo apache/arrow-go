@@ -656,6 +656,7 @@ func (w *columnWriter) writeDictIndices(indices arrow.Array, defLevels, repLevel
 	if w.geoStatistics != nil {
 		w.geoStatistics.Invalidate()
 	}
+	w.wroteDictIndices = true
 
 	w.doBatches(int64(length), repLevels, func(offset, batch int64) {
 		info := w.maybeCalculateValidityBits(levelSliceOrNil(defLevels, offset, batch), batch)
@@ -738,32 +739,46 @@ func (w *columnWriter) checkDictionarySizeLimit() {
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
 	if dictEnc.DictEncodedSize() >= int(w.props.DictionaryPageSizeLimit()) {
 		w.fallbackToEncoding(w.props.DictionarySizeFallbackFor(w.descr.Path()))
-		return
 	}
+}
 
-	// Before any dict-encoded data page has been cut, check whether the
-	// dictionary is actually saving space against a PLAIN baseline. Mirrors
-	// parquet-mr's FallbackValuesWriter.shouldFallBack: if the dictionary
-	// plus the encoded indices meet or exceed the raw input bytes, fall back
-	// to PLAIN now and discard the dictionary — avoiding the mid-cardinality
-	// case where a dict page stays in the file alongside PLAIN pages without
-	// any net compression win. The comparison uses uncompressed sizes, which
-	// is only meaningful when pages are stored uncompressed: with a codec
-	// configured, the near-incompressible dict indices routinely beat PLAIN
-	// pages that compress well. The check therefore runs only for columns
-	// written without page compression, unless overridden per column with
-	// WithDictionaryCostFallbackFor.
-	if !w.dictPageWritten && len(w.pages) == 0 && w.props.DictionaryCostFallbackEnabledFor(w.descr.Path()) {
-		rawSize := dictEnc.ObservedRawSize()
-		encodedSize := dictEnc.EstimatedDataEncodedSize()
-		dictSize := int64(dictEnc.DictEncodedSize())
-		// For an all-nulls batch rawSize, dictSize, and encodedSize are all 0,
-		// so this 0 >= 0 path triggers. Harmless: nothing is encoded yet, so
-		// PLAIN vs dict doesn't matter and we avoid an empty dictionary.
-		if dictSize+encodedSize >= rawSize {
-			w.FallbackToPlain()
-		}
+// decideDictionaryOnFirstPage makes the cost-based dictionary decision once,
+// as the first data page of the column chunk is cut, over every value in that
+// page. It mirrors parquet-mr's FallbackValuesWriter.getBytes, which asks
+// isCompressionSatisfying on the first page only: if the dictionary plus the
+// encoded indices are not smaller than the raw input bytes, the page's values
+// are re-encoded as PLAIN and the dictionary is discarded, so the chunk does
+// not carry a dictionary page beside PLAIN pages for no net saving.
+//
+// Judging earlier, after each write batch, fell back on columns parquet-mr
+// keeps dictionary-encoded: a batch of first occurrences is all distinct
+// even when the page repeats them, so the dictionary looked as large as the
+// raw values before any repeat was seen.
+//
+// The comparison uses uncompressed sizes, which is only meaningful when pages
+// are stored uncompressed: with a codec configured, the near-incompressible
+// dict indices routinely beat PLAIN pages that compress well. It therefore
+// runs only for columns written without page compression, unless overridden
+// per column with WithDictionaryCostFallbackFor. The encoded size is the
+// encoder's upper bound on the RLE indices, so near the boundary this falls
+// back slightly sooner than parquet-mr, which measures the encoded bytes.
+func (w *columnWriter) decideDictionaryOnFirstPage() error {
+	if !w.hasDict || w.fallbackToNonDict || w.dictPageWritten || len(w.pages) > 0 || w.wroteDictIndices {
+		return nil
 	}
+	if !w.props.DictionaryCostFallbackEnabledFor(w.descr.Path()) {
+		return nil
+	}
+	dictEnc := w.currentEncoder.(encoding.DictEncoder)
+	rawSize := dictEnc.ObservedRawSize()
+	encodedSize := dictEnc.EstimatedDataEncodedSize()
+	dictSize := int64(dictEnc.DictEncodedSize())
+	// For an all-null page rawSize and dictSize are 0, so this falls back,
+	// as parquet-mr does: nothing is encoded, and no empty dictionary is kept.
+	if dictSize+encodedSize >= rawSize {
+		return w.tryFallbackToEncoding(parquet.Encodings.Plain)
+	}
+	return nil
 }
 
 // FallbackToPlain switches this column from dictionary to PLAIN encoding when
@@ -777,8 +792,16 @@ func (w *columnWriter) FallbackToPlain() {
 }
 
 func (w *columnWriter) fallbackToEncoding(enc parquet.Encoding) {
+	if err := w.tryFallbackToEncoding(enc); err != nil {
+		panic(err)
+	}
+}
+
+// tryFallbackToEncoding is fallbackToEncoding returning its error, for the
+// page flush, which is not under a recover.
+func (w *columnWriter) tryFallbackToEncoding(enc parquet.Encoding) error {
 	if w.currentEncoder.Encoding() != parquet.Encodings.PlainDict {
-		return
+		return nil
 	}
 
 	dictEnc := w.currentEncoder.(encoding.DictEncoder)
@@ -786,23 +809,24 @@ func (w *columnWriter) fallbackToEncoding(enc parquet.Encoding) {
 
 	if len(w.pages) > 0 {
 		if err := w.WriteDictionaryPage(); err != nil {
-			panic(err)
+			return err
 		}
 		if err := w.drainBufferedDataPages(); err != nil {
-			panic(err)
+			return err
 		}
 	} else if err := w.populateBloomFilterFromEncoder(dictEnc); err != nil {
-		panic(err)
+		return err
 	}
 
 	if err := dictEnc.FallBackTo(nextEnc); err != nil {
-		panic(err)
+		return err
 	}
 
 	dictEnc.Release()
 	w.currentEncoder = nextEnc
 	w.encoding = enc
 	w.fallbackToNonDict = true
+	return nil
 }
 
 // NewColumnChunkWriter constructs a column writer of the appropriate type by using the metadata builder

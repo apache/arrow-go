@@ -128,6 +128,64 @@ func TestDictionaryArrayBloomFilter(t *testing.T) {
 	}))
 }
 
+// TestDictionaryArrayKeepsItsDictionaryUncompressed: an Arrow dictionary
+// array is written as its indices, which record no raw size, so the
+// first-page cost-based fallback has nothing to judge and must not run. It
+// would compare a dictionary against zero raw bytes and discard it, though
+// the indices here are far smaller than the values.
+func TestDictionaryArrayKeepsItsDictionaryUncompressed(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	dictionary, _, err := array.FromJSON(mem, arrow.BinaryTypes.String,
+		strings.NewReader(`["alpha-alpha-alpha", "beta-beta-beta-beta", "gamma-gamma-gamma"]`))
+	require.NoError(t, err)
+	defer dictionary.Release()
+	ib := array.NewInt32Builder(mem)
+	defer ib.Release()
+	for i := 0; i < 10000; i++ {
+		ib.Append(int32(i % 3))
+	}
+	indices := ib.NewArray()
+	defer indices.Release()
+
+	dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
+	values := array.NewDictionaryArray(dictType, indices, dictionary)
+	defer values.Release()
+	sc := arrow.NewSchema([]arrow.Field{{Name: "values", Type: dictType, Nullable: true}}, nil)
+
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("forced=%v", force), func(t *testing.T) {
+			opts := []parquet.WriterProperty{
+				parquet.WithAllocator(mem),
+				parquet.WithDictionaryDefault(true),
+			}
+			if force {
+				opts = append(opts, parquet.WithDictionaryCostFallbackFor("values", true))
+			}
+			props := parquet.NewWriterProperties(opts...)
+			require.True(t, props.DictionaryCostFallbackEnabledFor("values"))
+
+			var output bytes.Buffer
+			writer, err := pqarrow.NewFileWriter(sc, &output, props,
+				pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem)))
+			require.NoError(t, err)
+			require.NoError(t, writer.NewRowGroupChecked())
+			require.NoError(t, writer.WriteColumnData(values))
+			require.NoError(t, writer.Close())
+
+			reader, err := file.NewParquetReader(bytes.NewReader(output.Bytes()))
+			require.NoError(t, err)
+			defer reader.Close()
+			md, err := reader.MetaData().RowGroup(0).ColumnChunk(0)
+			require.NoError(t, err)
+			assert.True(t, md.HasDictionaryPage(), "encodings=%v", md.Encodings())
+			// PLAIN is listed for the dictionary page itself.
+			assert.Contains(t, md.Encodings(), parquet.Encodings.RLEDict)
+		})
+	}
+}
+
 func TestDictionaryArrayStatisticsEmptyString(t *testing.T) {
 	tests := []struct {
 		name       string
