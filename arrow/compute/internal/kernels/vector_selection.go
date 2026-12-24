@@ -772,6 +772,13 @@ func (c *chunkedBinaryGetter[OffsetT]) GetValue(i int64) []byte {
 	return c.values[chunk][offsets[index]:offsets[index+1]]
 }
 
+// ValueLen is the byte length of value i, without slicing it.
+func (c *chunkedBinaryGetter[OffsetT]) ValueLen(i int64) int64 {
+	chunk, index := c.resolver.Resolve(i)
+	offsets := c.offsets[chunk]
+	return int64(offsets[index+1] - offsets[index])
+}
+
 func (c *chunkedBinaryGetter[OffsetT]) NullCount() int64 { return c.nulls }
 func (c *chunkedBinaryGetter[OffsetT]) Len() int64       { return c.length }
 func (c *chunkedBinaryGetter[OffsetT]) DataLen() int64   { return c.dataLen }
@@ -1308,6 +1315,26 @@ func checkBinaryTakeOffset[OffsetT int32 | int64](offset OffsetT, valueLen int64
 	return nil
 }
 
+// takeChunkedBinaryDataLen is the number of data bytes takeChunkedBinaryImpl
+// copies: the selected values' lengths, skipping a null index and a null
+// value, as it does.
+func takeChunkedBinaryDataLen[IdxT arrow.UintType, OffsetT int32 | int64](indices *exec.ArraySpan, values *chunkedBinaryGetter[OffsetT]) int64 {
+	var (
+		indicesValues  = exec.GetSpanValues[IdxT](indices, 1)
+		indicesIsValid = bitutil.OptionalBitIndexer{Bitmap: indices.Buffers[0].Buf, Offset: int(indices.Offset)}
+		indicesNulls   = indices.MayHaveNulls()
+		valuesNulls    = values.NullCount() != 0
+		total          int64
+	)
+	for i, idx := range indicesValues[:indices.Len] {
+		if indicesNulls && !indicesIsValid.GetBit(i) || valuesNulls && !values.IsValid(int64(idx)) {
+			continue
+		}
+		total += values.ValueLen(int64(idx))
+	}
+	return total
+}
+
 func takeChunkedBinaryImpl[IdxT arrow.UintType, OffsetT int32 | int64](ctx *exec.KernelCtx, indices *exec.ArraySpan, values *chunkedBinaryGetter[OffsetT], out *exec.ExecResult) error {
 	var (
 		indicesValues   = exec.GetSpanValues[IdxT](indices, 1)
@@ -1341,18 +1368,15 @@ func takeChunkedBinaryImpl[IdxT arrow.UintType, OffsetT int32 | int64](ctx *exec
 
 	validityBuilder.Reserve(indices.Len)
 	offsetBuilder.Reserve(offsetElements)
-	if values.Len() > 0 && values.DataLen() > 0 && indices.Len > 0 {
-		const maxPrealloc = int64(16777216)
-		meanValueLen := values.DataLen() / values.Len()
-		estimatedTotalSize := int64(0)
-		if meanValueLen > 0 {
-			if meanValueLen >= maxPrealloc || indices.Len > maxPrealloc/meanValueLen {
-				estimatedTotalSize = maxPrealloc
-			} else {
-				estimatedTotalSize = meanValueLen * indices.Len
-			}
+	// Reserve exactly the bytes the take copies, once, rather than from the
+	// mean value length: that rounds down and is capped, so the buffer regrew
+	// by doubling near the end and briefly held about twice the output.
+	if values.DataLen() > 0 && indices.Len > 0 {
+		dataLen, err := checkTakeDataLen[OffsetT](takeChunkedBinaryDataLen[IdxT](indices, values))
+		if err != nil {
+			return err
 		}
-		dataBuilder.Reserve(int(estimatedTotalSize))
+		dataBuilder.Reserve(dataLen)
 	}
 
 	spaceAvail := dataBuilder.Cap()
@@ -2006,16 +2030,30 @@ func VarBinaryImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecS
 		dataBuilder   = internal.NewBufferBuilder[uint8](exec.GetAllocator(ctx.Ctx))
 	)
 
-	// presize the data builder with a rough estimate of the required data size
-	if values.Len > 0 {
-		dataLength := rawOffsets[values.Len] - rawOffsets[0]
-		meanValueLen := float64(dataLength) / float64(values.Len)
-		estimatedTotalSize := int(meanValueLen * float64(outputLength))
+	if selection.Type.ID() == arrow.BOOL {
+		// A filter's output size is known only once the selection is
+		// visited, so presize with a rough estimate.
+		if values.Len > 0 {
+			dataLength := rawOffsets[values.Len] - rawOffsets[0]
+			meanValueLen := float64(dataLength) / float64(values.Len)
+			estimatedTotalSize := int(meanValueLen * float64(outputLength))
 
-		// Cap the pre-allocation at a reasonable size
-		const maxPreAlloc = 16777216 // 16 MB
-		estimatedTotalSize = min(estimatedTotalSize, maxPreAlloc)
-		dataBuilder.Reserve(estimatedTotalSize)
+			// Cap the pre-allocation at a reasonable size
+			const maxPreAlloc = 16777216 // 16 MB
+			estimatedTotalSize = min(estimatedTotalSize, maxPreAlloc)
+			dataBuilder.Reserve(estimatedTotalSize)
+		}
+	} else {
+		// A take copies exactly the selected values' bytes, so reserve that
+		// once. An estimate from the mean length rounds down and is capped,
+		// so the buffer regrew by doubling near the end and briefly held
+		// about twice the output; for a permutation, as a sort produces, the
+		// output is exactly the input's data.
+		dataLen, err := takeVarBinaryDataLen(values, selection, rawOffsets)
+		if err != nil {
+			return err
+		}
+		dataBuilder.Reserve(dataLen)
 	}
 
 	offsetBuilder.Reserve(int(outputLength) + 1)
@@ -2066,6 +2104,58 @@ func VarBinaryImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecS
 	out.Buffers[1].WrapBuffer(offsetBuilder.Finish())
 	out.Buffers[2].WrapBuffer(dataBuilder.Finish())
 	return nil
+}
+
+// takeVarBinaryDataLen is the number of data bytes a take of values by
+// indices copies: the sum of the selected values' lengths, skipping a null
+// index and a null value, which takeExecImpl writes as null with no data. A
+// null value's slot may span bytes, so its length is not counted. It fails
+// when the total does not fit OffsetT, where the offsets would wrap.
+func takeVarBinaryDataLen[OffsetT int32 | int64](values, indices *exec.ArraySpan, rawOffsets []OffsetT) (int, error) {
+	var total int64
+	switch indices.Type.(arrow.FixedWidthDataType).Bytes() {
+	case 1:
+		total = selectedVarBinaryDataLen[uint8](values, indices, rawOffsets)
+	case 2:
+		total = selectedVarBinaryDataLen[uint16](values, indices, rawOffsets)
+	case 4:
+		total = selectedVarBinaryDataLen[uint32](values, indices, rawOffsets)
+	case 8:
+		total = selectedVarBinaryDataLen[uint64](values, indices, rawOffsets)
+	default:
+		return 0, fmt.Errorf("%w: invalid index width", arrow.ErrInvalid)
+	}
+	return checkTakeDataLen[OffsetT](total)
+}
+
+// checkTakeDataLen is total as an int, or an error when a take output of
+// total data bytes cannot be addressed by OffsetT offsets or held in an int.
+// total is the exact sum, which a take that repeats indices can push past
+// either limit.
+func checkTakeDataLen[OffsetT int32 | int64](total int64) (int, error) {
+	maxOffset, _ := binaryTakeOffsetLimits[OffsetT]()
+	if total < 0 || total > maxOffset || uint64(total) > uint64(^uint(0)>>1) {
+		return 0, fmt.Errorf("%w: binary output offset overflow", arrow.ErrInvalid)
+	}
+	return int(total), nil
+}
+
+func selectedVarBinaryDataLen[IdxT arrow.UintType, OffsetT int32 | int64](values, indices *exec.ArraySpan, rawOffsets []OffsetT) int64 {
+	var (
+		indicesValues  = exec.GetSpanValues[IdxT](indices, 1)
+		indicesIsValid = bitutil.OptionalBitIndexer{Bitmap: indices.Buffers[0].Buf, Offset: int(indices.Offset)}
+		valuesIsValid  = bitutil.OptionalBitIndexer{Bitmap: values.Buffers[0].Buf, Offset: int(values.Offset)}
+		indicesNulls   = indices.MayHaveNulls()
+		valuesNulls    = values.MayHaveNulls()
+		total          int64
+	)
+	for i, idx := range indicesValues[:indices.Len] {
+		if indicesNulls && !indicesIsValid.GetBit(i) || valuesNulls && !valuesIsValid.GetBit(int(idx)) {
+			continue
+		}
+		total += int64(rawOffsets[idx+1] - rawOffsets[idx])
+	}
+	return total
 }
 
 func FSBImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int64, out *exec.ExecResult, fn selectionOutputFn) error {
