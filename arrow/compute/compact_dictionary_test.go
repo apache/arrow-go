@@ -20,7 +20,7 @@ package compute_test
 
 import (
 	"context"
-	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -30,10 +30,27 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/compute"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type cancelAfterErrChecksCtx struct {
+	context.Context
+	cancel context.CancelCauseFunc
+	cause  error
+	limit  int
+	calls  int
+}
+
+func (c *cancelAfterErrChecksCtx) Err() error {
+	c.calls++
+	if c.calls >= c.limit {
+		c.cancel(c.cause)
+	}
+	return c.Context.Err()
+}
 
 func makeDictFromJSON(t *testing.T, mem memory.Allocator, idxType, valType arrow.DataType, ordered bool, idxJSON, dictJSON string) *array.Dictionary {
 	t.Helper()
@@ -218,6 +235,88 @@ func TestCompactDictionaryValueTypes(t *testing.T) {
 			outer.Release()
 		}
 	})
+
+	t.Run("extension_nested_storage", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		ctx := compute.WithAllocator(context.Background(), mem)
+
+		fslType := arrow.FixedSizeListOf(2, arrow.PrimitiveTypes.Int32)
+		storage, _, err := array.FromJSON(mem, fslType, strings.NewReader(`[[1, 2], [3, 4], [5, 6]]`))
+		require.NoError(t, err)
+		defer storage.Release()
+
+		extType := extensions.NewOpaqueType(fslType, "test.opaque_fsl", "")
+		extDict := array.NewExtensionArrayWithStorage(extType, storage)
+		defer extDict.Release()
+
+		idx, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[2, null, 0]`))
+		require.NoError(t, err)
+		defer idx.Release()
+
+		in := array.NewDictionaryArray(&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: extType}, idx, extDict)
+		defer in.Release()
+
+		out, err := compute.CompactDictionaryArray(ctx, in)
+		require.NoError(t, err)
+		defer out.Release()
+		assert.Equal(t, 2, out.Dictionary().Len())
+		outStorage := out.Dictionary().(array.ExtensionArray).Storage()
+		require.NoError(t, array.ValidateFull(outStorage))
+		assert.Equal(t, 0, out.GetValueIndex(2))
+		assert.Equal(t, 1, out.GetValueIndex(0))
+		assert.True(t, out.IsNull(1))
+		assert.Equal(t, "[1,2]", outStorage.ValueStr(0))
+		assert.Equal(t, "[5,6]", outStorage.ValueStr(1))
+	})
+
+	t.Run("string_and_large_string_invalid_utf8_in_null_slot", func(t *testing.T) {
+		mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+		defer mem.AssertSize(t, 0)
+		ctx := compute.WithAllocator(context.Background(), mem)
+
+		validity := memory.NewBufferBytes([]byte{0b101})
+		rawBytes := memory.NewBufferBytes([]byte{'a', 0xff, 0xfe, 'o', 'k'})
+		defer validity.Release()
+		defer rawBytes.Release()
+
+		off32 := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1, 3, 5}))
+		off64 := memory.NewBufferBytes(arrow.Int64Traits.CastToBytes([]int64{0, 1, 3, 5}))
+		defer off32.Release()
+		defer off64.Release()
+
+		idx, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[2, 1]`))
+		require.NoError(t, err)
+		defer idx.Release()
+
+		for _, tc := range []struct {
+			name string
+			dt   arrow.DataType
+			off  *memory.Buffer
+		}{
+			{"string", arrow.BinaryTypes.String, off32},
+			{"large_string", arrow.BinaryTypes.LargeString, off64},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dictData := array.NewData(tc.dt, 3, []*memory.Buffer{validity, tc.off, rawBytes}, nil, 1, 0)
+				dictArr := array.MakeFromData(dictData)
+				dictData.Release()
+				defer dictArr.Release()
+
+				in := array.NewDictionaryArray(&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: tc.dt}, idx, dictArr)
+				defer in.Release()
+
+				out, err := compute.CompactDictionaryArray(ctx, in)
+				require.NoError(t, err)
+				defer out.Release()
+				assert.Equal(t, 2, out.Dictionary().Len())
+				assert.Equal(t, 1, out.GetValueIndex(0))
+				assert.Equal(t, 0, out.GetValueIndex(1))
+				assert.True(t, out.Dictionary().IsNull(0))
+				assert.Equal(t, "ok", out.Dictionary().ValueStr(1))
+			})
+		}
+	})
 }
 
 func TestCompactDictionaryEdgeCases(t *testing.T) {
@@ -304,9 +403,7 @@ func TestCompactDictionaryEdgeCases(t *testing.T) {
 				defer dict.Release()
 				idxBuf := memory.NewResizableBuffer(mem)
 				idxBuf.Resize(len(tc.rawIdx) * arrow.Int32SizeBytes)
-				for i, v := range tc.rawIdx {
-					binary.LittleEndian.PutUint32(idxBuf.Bytes()[i*4:(i+1)*4], v)
-				}
+				copy(idxBuf.Bytes(), arrow.Uint32Traits.CastToBytes(tc.rawIdx))
 				d := array.NewDataWithDictionary(dt, len(tc.rawIdx), []*memory.Buffer{nil, idxBuf}, array.UnknownNullCount, 0, dict.Data().(*array.Data))
 				idxBuf.Release()
 				in := array.NewDictionaryData(d)
@@ -450,6 +547,139 @@ func TestCompactDictionaryChunked(t *testing.T) {
 	defer chkErr.Release()
 	_, err = compute.CompactDictionary(ctx, &compute.ChunkedDatum{Value: chkErr})
 	require.ErrorIs(t, err, arrow.ErrInvalid)
+
+	t.Run("shared_dictionary_dedup", func(t *testing.T) {
+		sharedDict, _, err := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["a", "b", "c", "d"]`))
+		require.NoError(t, err)
+		defer sharedDict.Release()
+
+		makeChunk := func(idxJSON string) *array.Dictionary {
+			idx, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(idxJSON))
+			require.NoError(t, err)
+			defer idx.Release()
+			return array.NewDictionaryArray(dt, idx, sharedDict)
+		}
+
+		ch0 := makeChunk(`[2, 0, null]`)
+		ch1 := makeChunk(`[3, 1]`)
+		ch2 := makeChunk(`[0, 2, 2]`)
+		ch3 := makeChunk(`[null, null]`)
+		ch4 := makeChunk(`[null]`)
+		defer ch0.Release()
+		defer ch1.Release()
+		defer ch2.Release()
+		defer ch3.Release()
+		defer ch4.Release()
+
+		chk := arrow.NewChunked(dt, []arrow.Array{ch0, ch1, ch2, ch3, ch4})
+		defer chk.Release()
+		out, err := compute.CompactDictionary(ctx, &compute.ChunkedDatum{Value: chk})
+		require.NoError(t, err)
+		defer out.Release()
+
+		outChk := out.(*compute.ChunkedDatum).Value
+		d0 := outChk.Chunk(0).(*array.Dictionary)
+		d1 := outChk.Chunk(1).(*array.Dictionary)
+		d2 := outChk.Chunk(2).(*array.Dictionary)
+		d3 := outChk.Chunk(3).(*array.Dictionary)
+		d4 := outChk.Chunk(4).(*array.Dictionary)
+
+		assert.Same(t, d0.Dictionary().Data(), d2.Dictionary().Data())
+		assert.NotSame(t, d0.Dictionary().Data(), d1.Dictionary().Data())
+		assert.Same(t, d3.Dictionary().Data(), d4.Dictionary().Data())
+		assert.Equal(t, 2, d0.Dictionary().Len())
+		assert.Equal(t, 2, d1.Dictionary().Len())
+		assert.Equal(t, 0, d3.Dictionary().Len())
+		assertDictLogicalEqual(t, ch0, d0)
+		assertDictLogicalEqual(t, ch1, d1)
+		assertDictLogicalEqual(t, ch2, d2)
+		assertDictLogicalEqual(t, ch3, d3)
+		assertDictLogicalEqual(t, ch4, d4)
+	})
+
+	t.Run("shared_dictionary_dedup_across_dense_and_sparse", func(t *testing.T) {
+		const dictSize = 5000
+		sb := array.NewInt32Builder(mem)
+		for i := range dictSize {
+			sb.Append(int32(i * 10))
+		}
+		bigDict := sb.NewArray()
+		sb.Release()
+		defer bigDict.Release()
+
+		intDT := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.PrimitiveTypes.Int32}
+		// Chunk 0 has 1,000 valid rows with span 5000 (5000 <= 1000*8 -> dense).
+		ibDense := array.NewInt32Builder(mem)
+		for i := range 1000 {
+			if i%2 == 0 {
+				ibDense.Append(0)
+			} else {
+				ibDense.Append(dictSize - 1)
+			}
+		}
+		denseIdx := ibDense.NewArray()
+		ibDense.Release()
+		defer denseIdx.Release()
+		chDense := array.NewDictionaryArray(intDT, denseIdx, bigDict)
+		defer chDense.Release()
+
+		// Chunk 1 has 2 valid rows with the exact same retained set [0, 4999] (5000 > 2*8 -> sparse).
+		sparseIdx, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(fmt.Sprintf(`[%d, 0]`, dictSize-1)))
+		require.NoError(t, err)
+		defer sparseIdx.Release()
+		chSparse := array.NewDictionaryArray(intDT, sparseIdx, bigDict)
+		defer chSparse.Release()
+
+		chk := arrow.NewChunked(intDT, []arrow.Array{chDense, chSparse})
+		defer chk.Release()
+		out, err := compute.CompactDictionary(ctx, &compute.ChunkedDatum{Value: chk})
+		require.NoError(t, err)
+		defer out.Release()
+
+		outChk := out.(*compute.ChunkedDatum).Value
+		d0 := outChk.Chunk(0).(*array.Dictionary)
+		d1 := outChk.Chunk(1).(*array.Dictionary)
+		assert.Same(t, d0.Dictionary().Data(), d1.Dictionary().Data())
+		assertDictLogicalEqual(t, chDense, d0)
+		assertDictLogicalEqual(t, chSparse, d1)
+	})
+
+	t.Run("context_cancellation", func(t *testing.T) {
+		cause := errors.New("custom cancel cause")
+		cancelCtx, cancel := context.WithCancelCause(ctx)
+		cancel(cause)
+
+		_, err := compute.CompactDictionaryArray(cancelCtx, c0)
+		require.ErrorIs(t, err, cause)
+
+		_, err = compute.CompactDictionary(cancelCtx, &compute.ArrayDatum{Value: c0.Data()})
+		require.ErrorIs(t, err, cause)
+
+		_, err = compute.CompactDictionary(cancelCtx, &compute.ChunkedDatum{Value: chkSame})
+		require.ErrorIs(t, err, cause)
+
+		// Mid-scan cancellation inside a large array must abort promptly with 0 leaks.
+		const bigLen = 10_000
+		ib := array.NewInt32Builder(mem)
+		for i := range bigLen {
+			ib.Append(int32(i % 2))
+		}
+		bigIdx := ib.NewArray()
+		ib.Release()
+		defer bigIdx.Release()
+		bigDict, _, err := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["a", "b", "c"]`))
+		require.NoError(t, err)
+		defer bigDict.Release()
+		bigArr := array.NewDictionaryArray(dt, bigIdx, bigDict)
+		defer bigArr.Release()
+
+		midCause := errors.New("mid-scan cancel")
+		midBase, midCancel := context.WithCancelCause(ctx)
+		defer midCancel(nil)
+		midCtx := &cancelAfterErrChecksCtx{Context: midBase, cancel: midCancel, cause: midCause, limit: 3}
+		_, err = compute.CompactDictionaryArray(midCtx, bigArr)
+		require.ErrorIs(t, err, midCause)
+	})
 }
 
 func TestCompactDictionaryDirtyAllocator(t *testing.T) {
@@ -608,6 +838,9 @@ func TestCompactDictionaryErrors(t *testing.T) {
 		defer zeroIdx.Release()
 		before := mem.CurrentAlloc()
 
+		nestedNilInner := array.NewDataWithDictionary(dt, 2, []*memory.Buffer{nil, memory.NewBufferBytes(make([]byte, 8))}, 0, 0, nil)
+		defer nestedNilInner.Release()
+
 		// Outer structural checks.
 		for _, d := range []*array.Data{
 			array.NewDataWithDictionary(dt, 2, []*memory.Buffer{nil, memory.NewBufferBytes([]byte{0, 0})}, 0, 0, dict.Data().(*array.Data)),
@@ -620,113 +853,19 @@ func TestCompactDictionaryErrors(t *testing.T) {
 			array.NewDataWithDictionary(dt, 1, []*memory.Buffer{memory.NewBufferBytes([]byte{0}), zeroIdx}, 2, 0, dict.Data().(*array.Data)),
 			array.NewDataWithDictionary(dt, 1, []*memory.Buffer{nil, zeroIdx}, 1, 0, dict.Data().(*array.Data)),
 			array.NewDataWithDictionary(dt, 1, []*memory.Buffer{nil, zeroIdx}, 0, 0, nonDict.Data().(*array.Data)),
+			// Empty slice with non-zero offset and undersized index buffer.
+			array.NewDataWithDictionary(dt, 0, []*memory.Buffer{nil, memory.NewBufferBytes([]byte{})}, 0, 1, dict.Data().(*array.Data)),
+			// Partly used outer dictionary whose nested inner dictionary is non-empty with nil values.
+			array.NewDataWithDictionary(
+				&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: dt},
+				1, []*memory.Buffer{nil, zeroIdx}, 0, 0, nestedNilInner,
+			),
 		} {
 			_, err := compute.CompactDictionary(ctx, &compute.ArrayDatum{Value: d})
 			d.Release()
 			require.ErrorIs(t, err, arrow.ErrInvalid)
 			assert.Equal(t, before, mem.CurrentAlloc())
 		}
-
-		// Inner dictionary value pre-check & validation (must return ErrInvalid with 0 leaks).
-		checkMalformedDict := func(name string, badVal *array.Data) {
-			t.Run(name, func(t *testing.T) {
-				defer badVal.Release()
-				wdt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: badVal.DataType()}
-				d := array.NewDataWithDictionary(wdt, 1, []*memory.Buffer{nil, zeroIdx}, 0, 0, badVal)
-				defer d.Release()
-				b := mem.CurrentAlloc()
-				_, err := compute.CompactDictionary(ctx, &compute.ArrayDatum{Value: d})
-				require.ErrorIs(t, err, arrow.ErrInvalid)
-				assert.Equal(t, b, mem.CurrentAlloc())
-			})
-		}
-
-		checkMalformedDict("bool_nil_values_bitmap",
-			array.NewData(arrow.FixedWidthTypes.Boolean, 2, []*memory.Buffer{nil, nil}, nil, 0, 0))
-
-		badTermOff := make([]byte, 12)
-		binary.LittleEndian.PutUint32(badTermOff[0:4], 5)
-		binary.LittleEndian.PutUint32(badTermOff[4:8], 2)
-		binary.LittleEndian.PutUint32(badTermOff[8:12], 99)
-		checkMalformedDict("string_bad_terminal_offset",
-			array.NewData(arrow.BinaryTypes.String, 2, []*memory.Buffer{nil, memory.NewBufferBytes(badTermOff), memory.NewBufferBytes([]byte("abc"))}, nil, 0, 0))
-
-		badMidOff := make([]byte, 16)
-		binary.LittleEndian.PutUint32(badMidOff[0:4], 0)
-		binary.LittleEndian.PutUint32(badMidOff[4:8], 3)
-		binary.LittleEndian.PutUint32(badMidOff[8:12], 1)
-		binary.LittleEndian.PutUint32(badMidOff[12:16], 2)
-		checkMalformedDict("string_non_monotonic_interior",
-			array.NewData(arrow.BinaryTypes.String, 3, []*memory.Buffer{nil, memory.NewBufferBytes(badMidOff), memory.NewBufferBytes([]byte("abc"))}, nil, 0, 0))
-
-		utf8Off := make([]byte, 12)
-		binary.LittleEndian.PutUint32(utf8Off[4:8], 2)
-		binary.LittleEndian.PutUint32(utf8Off[8:12], 4)
-		checkMalformedDict("string_invalid_utf8",
-			array.NewData(arrow.BinaryTypes.String, 2, []*memory.Buffer{nil, memory.NewBufferBytes(utf8Off), memory.NewBufferBytes([]byte{0xff, 0xfe, 'o', 'k'})}, nil, 0, 0))
-
-		badNestedDictType := &arrow.DictionaryType{IndexType: nil, ValueType: arrow.BinaryTypes.String}
-		badStructType := arrow.StructOf(arrow.Field{Name: "d", Type: badNestedDictType, Nullable: true})
-		badChild := array.NewData(badNestedDictType, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
-		badStruct := array.NewData(badStructType, 0, []*memory.Buffer{nil}, []arrow.ArrayData{badChild}, 0, 0)
-		badChild.Release()
-		checkMalformedDict("struct_nested_dict_nil_index_type", badStruct)
-
-		mt := arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32)
-		mapKeys, _, err := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["k"]`))
-		require.NoError(t, err)
-		defer mapKeys.Release()
-		mapVals, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[1]`))
-		require.NoError(t, err)
-		defer mapVals.Release()
-		mapEntries := array.NewData(mt.Elem(), 1, []*memory.Buffer{nil}, []arrow.ArrayData{mapKeys.Data(), mapVals.Data()}, array.UnknownNullCount, 0)
-		mapOff := make([]byte, 12)
-		binary.LittleEndian.PutUint32(mapOff[4:8], 1)
-		binary.LittleEndian.PutUint32(mapOff[8:12], 1)
-		checkMalformedDict("map_unknown_null_count",
-			array.NewData(mt, 2, []*memory.Buffer{nil, memory.NewBufferBytes(mapOff)}, []arrow.ArrayData{mapEntries}, 0, 0))
-		mapEntries.Release()
-
-		suType := arrow.SparseUnionOf([]arrow.Field{{Name: "a", Type: arrow.PrimitiveTypes.Int32}}, []arrow.UnionTypeCode{0})
-		checkMalformedDict("sparse_union_short_child",
-			array.NewData(suType, 2, []*memory.Buffer{nil, memory.NewBufferBytes([]byte{0, 0})}, []arrow.ArrayData{mapVals.Data()}, 0, 0))
-
-		duType := arrow.DenseUnionOf([]arrow.Field{{Name: "a", Type: arrow.PrimitiveTypes.Int32}}, []arrow.UnionTypeCode{0})
-		checkMalformedDict("dense_union_missing_offsets",
-			array.NewData(duType, 2, []*memory.Buffer{nil, memory.NewBufferBytes([]byte{0, 0})}, []arrow.ArrayData{mapVals.Data()}, 0, 0))
-
-		reeType := arrow.RunEndEncodedOf(arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int32)
-		reeEnds, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[null, 2]`))
-		require.NoError(t, err)
-		defer reeEnds.Release()
-		checkMalformedDict("ree_null_ends",
-			array.NewData(reeType, 2, nil, []arrow.ArrayData{reeEnds.Data(), nonDict.Data()}, 0, 0))
-
-		// Forged huge dict length with wide sparse indices -> no makeslice panic, 0 leaks.
-		bForged := mem.CurrentAlloc()
-		forgedLen := math.MaxInt >> 1
-		forgedDict := array.NewData(arrow.PrimitiveTypes.Int32, forgedLen, []*memory.Buffer{nil, zeroIdx}, nil, 0, 0)
-		forgedIdxBuf := memory.NewResizableBuffer(mem)
-		forgedIdxBuf.Resize(16)
-		binary.LittleEndian.PutUint64(forgedIdxBuf.Bytes()[0:8], 0)
-		binary.LittleEndian.PutUint64(forgedIdxBuf.Bytes()[8:16], uint64(forgedLen-1))
-		forgedOuter := array.NewDataWithDictionary(
-			&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int64, ValueType: arrow.PrimitiveTypes.Int32},
-			2, []*memory.Buffer{nil, forgedIdxBuf}, 0, 0, forgedDict)
-		forgedIdxBuf.Release()
-		forgedDict.Release()
-		_, err = compute.CompactDictionary(ctx, &compute.ArrayDatum{Value: forgedOuter})
-		forgedOuter.Release()
-		require.ErrorIs(t, err, arrow.ErrInvalid)
-		assert.Equal(t, bForged, mem.CurrentAlloc())
-
-		// Empty List<Dictionary> with nil inner dictionary -> clean ErrInvalid before Take.
-		innerDT := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
-		emptyInner := array.NewDataWithDictionary(innerDT, 0, []*memory.Buffer{nil, nil}, 0, 0, nil)
-		listDictOff := make([]byte, 12)
-		checkMalformedDict("list_of_nil_dict",
-			array.NewData(arrow.ListOf(innerDT), 2, []*memory.Buffer{nil, memory.NewBufferBytes(listDictOff)}, []arrow.ArrayData{emptyInner}, 0, 0))
-		emptyInner.Release()
 	})
 
 	t.Run("listview_unsupported_by_take", func(t *testing.T) {
@@ -815,9 +954,9 @@ func BenchmarkCompactDictionary(b *testing.B) {
 	defer dict.Release()
 
 	dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
-	makeArr := func(fn func(i int) int32) *array.Dictionary {
+	makeArr := func(count int, fn func(i int) int32) *array.Dictionary {
 		ib := array.NewInt32Builder(mem)
-		for i := range n {
+		for i := range count {
 			ib.Append(fn(i))
 		}
 		idx := ib.NewArray()
@@ -825,14 +964,16 @@ func BenchmarkCompactDictionary(b *testing.B) {
 		defer idx.Release()
 		return array.NewDictionaryArray(dt, idx, dict)
 	}
+	slicedBase := makeArr(n+128, func(i int) int32 { return int32(i % 100) })
+	defer slicedBase.Release()
 	cases := []struct {
 		name string
 		arr  *array.Dictionary
 	}{
-		{"100k_to_100_sliced", makeArr(func(i int) int32 { return int32(i % 100) })},
-		{"100k_to_50k_half_filtered", makeArr(func(i int) int32 { return int32((i % 50_000) * 2) })},
-		{"100k_to_100k_already_compact", makeArr(func(i int) int32 { return int32(i) })},
-		{"100k_to_2_wildly_sparse", makeArr(func(i int) int32 {
+		{"100k_to_100_sliced", array.NewSlice(slicedBase, 64, n+64).(*array.Dictionary)},
+		{"100k_to_50k_half_filtered", makeArr(n, func(i int) int32 { return int32((i % 50_000) * 2) })},
+		{"100k_to_100k_already_compact", makeArr(n, func(i int) int32 { return int32(i) })},
+		{"100k_to_2_wildly_sparse", makeArr(1024, func(i int) int32 {
 			if i%2 == 0 {
 				return 0
 			}

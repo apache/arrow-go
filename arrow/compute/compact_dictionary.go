@@ -19,8 +19,10 @@
 package compute
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"hash/maphash"
 	"math"
 	"math/bits"
 	"reflect"
@@ -38,7 +40,10 @@ var (
 		Summary: "Remove unreferenced dictionary values and remap indices",
 		Description: `Drop entries from a dictionary-encoded array's dictionary that are not
 referenced by any non-null index, remapping indices in ascending dictionary
-order to preserve dictionary ordering.`,
+order to preserve dictionary ordering. When entries are dropped, dictionary
+values are compacted via array_take, so value types without a take kernel
+(such as string/binary view, list view, sparse union, or run-end encoded)
+return ErrNotImplemented.`,
 		ArgNames: []string{"input"},
 	}
 
@@ -57,10 +62,13 @@ func RegisterVectorDictionary(reg FunctionRegistry) {
 // CompactDictionary removes unreferenced entries from a dictionary-encoded
 // ArrayDatum or ChunkedDatum and remaps its indices in ascending order.
 // If every dictionary entry is already referenced, the input is returned
-// unchanged without copying buffers. When entries are dropped, the dictionary
-// values array is validated via array.ValidateFull (including UTF-8 checks for
-// String dictionaries).
+// unchanged without copying buffers. When entries are dropped, dictionary
+// values are compacted via array_take, so value types without a take kernel
+// return arrow.ErrNotImplemented.
 func CompactDictionary(ctx context.Context, input Datum) (Datum, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
 	if input == nil {
 		return nil, fmt.Errorf("%w: compact_dictionary input datum is nil", arrow.ErrInvalid)
 	}
@@ -69,7 +77,7 @@ func CompactDictionary(ctx context.Context, input Datum) (Datum, error) {
 		if d == nil || isNilArrayData(d.Value) {
 			return nil, fmt.Errorf("%w: compact_dictionary array datum is nil", arrow.ErrInvalid)
 		}
-		outData, changed, err := compactDictionaryData(ctx, d.Value)
+		outData, changed, err := compactDictionaryData(ctx, d.Value, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -93,6 +101,12 @@ func compactChunkedDictionary(ctx context.Context, chunked *arrow.Chunked) (Datu
 		return nil, err
 	}
 	chunks := chunked.Chunks()
+	var cache *chunkDictCache
+	if len(chunks) > 1 {
+		cache = newChunkDictCache()
+		defer cache.release()
+	}
+
 	var outChunks []arrow.Array
 	defer func() {
 		for _, c := range outChunks {
@@ -103,11 +117,14 @@ func compactChunkedDictionary(ctx context.Context, chunked *arrow.Chunked) (Datu
 	}()
 
 	for i, chunk := range chunks {
+		if err := checkContext(ctx); err != nil {
+			return nil, err
+		}
 		dictChunk, ok := chunk.(*array.Dictionary)
 		if !ok || dictChunk == nil || isNilArrayData(dictChunk.Data()) {
 			return nil, fmt.Errorf("%w: chunk %d is not a dictionary array", arrow.ErrInvalid, i)
 		}
-		outData, changed, err := compactDictionaryData(ctx, dictChunk.Data())
+		outData, changed, err := compactDictionaryData(ctx, dictChunk.Data(), cache)
 		if err != nil {
 			return nil, err
 		}
@@ -138,14 +155,17 @@ func compactChunkedDictionary(ctx context.Context, chunked *arrow.Chunked) (Datu
 
 // CompactDictionaryArray removes unreferenced entries from a dictionary array
 // and remaps its indices in ascending order. If unchanged, input is retained
-// and returned directly without copying. When entries are dropped, the
-// dictionary values array is validated via array.ValidateFull (including UTF-8
-// checks for String dictionaries).
+// and returned directly without copying. When entries are dropped, dictionary
+// values are compacted via array_take, so value types without a take kernel
+// return arrow.ErrNotImplemented.
 func CompactDictionaryArray(ctx context.Context, input *array.Dictionary) (*array.Dictionary, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
 	if input == nil || isNilArrayData(input.Data()) {
 		return nil, fmt.Errorf("%w: compact_dictionary input array is nil", arrow.ErrInvalid)
 	}
-	outData, changed, err := compactDictionaryData(ctx, input.Data())
+	outData, changed, err := compactDictionaryData(ctx, input.Data(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -157,72 +177,98 @@ func CompactDictionaryArray(ctx context.Context, input *array.Dictionary) (*arra
 	return array.NewDictionaryData(outData), nil
 }
 
-func compactDictionaryData(ctx context.Context, data arrow.ArrayData) (*array.Data, bool, error) {
+func validateDictionaryDataLayout(data arrow.ArrayData) (*arrow.DictionaryType, *array.Data, error) {
 	if isNilArrayData(data) {
-		return nil, false, fmt.Errorf("%w: dictionary array data is nil", arrow.ErrInvalid)
+		return nil, nil, fmt.Errorf("%w: dictionary array data is nil", arrow.ErrInvalid)
 	}
 	dt, err := validateDictionaryType(data.DataType())
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	length, offset := data.Len(), data.Offset()
 	if length < 0 || offset < 0 || uint64(offset)+uint64(length) > uint64(math.MaxInt) {
-		return nil, false, fmt.Errorf("%w: invalid dictionary offset %d or length %d", arrow.ErrInvalid, offset, length)
+		return nil, nil, fmt.Errorf("%w: invalid dictionary offset %d or length %d", arrow.ErrInvalid, offset, length)
 	}
 	bufs := data.Buffers()
 	if len(bufs) != 2 || len(data.Children()) != 0 {
-		return nil, false, fmt.Errorf("%w: invalid dictionary layout (buffers=%d, children=%d)", arrow.ErrInvalid, len(bufs), len(data.Children()))
+		return nil, nil, fmt.Errorf("%w: invalid dictionary layout (buffers=%d, children=%d)", arrow.ErrInvalid, len(bufs), len(data.Children()))
 	}
 	nulls := data.NullN()
 	if nulls != array.UnknownNullCount && (nulls < 0 || nulls > length) {
-		return nil, false, fmt.Errorf("%w: invalid null count %d for length %d", arrow.ErrInvalid, nulls, length)
+		return nil, nil, fmt.Errorf("%w: invalid null count %d for length %d", arrow.ErrInvalid, nulls, length)
 	}
 	if bufs[0] == nil && nulls > 0 {
-		return nil, false, fmt.Errorf("%w: non-zero null count %d with nil validity bitmap", arrow.ErrInvalid, nulls)
+		return nil, nil, fmt.Errorf("%w: non-zero null count %d with nil validity bitmap", arrow.ErrInvalid, nulls)
 	}
 	if bufs[0] != nil && bufs[0].Len() < bytesForBits(offset+length) {
-		return nil, false, fmt.Errorf("%w: validity bitmap buffer too small", arrow.ErrInvalid)
+		return nil, nil, fmt.Errorf("%w: validity bitmap buffer too small", arrow.ErrInvalid)
 	}
+	elemSize := uint64(dt.IndexType.(arrow.FixedWidthDataType).Bytes())
+	end := uint64(offset) + uint64(length)
+	if (length > 0 && bufs[1] == nil) ||
+		(bufs[1] != nil && (end > uint64(math.MaxInt)/elemSize || uint64(bufs[1].Len()) < end*elemSize)) {
+		return nil, nil, fmt.Errorf("%w: dictionary index buffer too small", arrow.ErrInvalid)
+	}
+
 	rawDict := data.Dictionary()
 	if isNilArrayData(rawDict) {
 		if length == 0 {
-			return compactNestedIfUnchanged(ctx, data, dt, nil)
+			return dt, nil, nil
 		}
-		return nil, false, fmt.Errorf("%w: missing dictionary values", arrow.ErrInvalid)
+		return nil, nil, fmt.Errorf("%w: missing dictionary values", arrow.ErrInvalid)
 	}
 	dictData, ok := rawDict.(*array.Data)
 	if !ok || isNilDataType(dictData.DataType()) || !arrow.TypeEqual(dictData.DataType(), dt.ValueType) {
-		return nil, false, fmt.Errorf("%w: missing or mismatched dictionary values", arrow.ErrInvalid)
+		return nil, nil, fmt.Errorf("%w: missing or mismatched dictionary values", arrow.ErrInvalid)
 	}
 	if dictData.Len() < 0 || dictData.Offset() < 0 {
-		return nil, false, fmt.Errorf("%w: invalid dictionary values length or offset", arrow.ErrInvalid)
+		return nil, nil, fmt.Errorf("%w: invalid dictionary values length or offset", arrow.ErrInvalid)
+	}
+	if dt.ValueType.ID() == arrow.DICTIONARY {
+		if _, _, err := validateDictionaryDataLayout(dictData); err != nil {
+			return nil, nil, err
+		}
+	}
+	return dt, dictData, nil
+}
+
+func compactDictionaryData(ctx context.Context, data arrow.ArrayData, cache *chunkDictCache) (*array.Data, bool, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, false, err
+	}
+	dt, dictData, err := validateDictionaryDataLayout(data)
+	if err != nil {
+		return nil, false, err
+	}
+	if dictData == nil {
+		return compactNestedIfUnchanged(ctx, data, dt, nil, cache)
 	}
 
 	mem := GetAllocator(ctx)
 	switch dt.IndexType.ID() {
 	case arrow.INT8:
-		return compactDictionaryTyped[int8](ctx, mem, data, dt, dictData)
+		return compactDictionaryTyped[int8](ctx, mem, data, dt, dictData, cache)
 	case arrow.INT16:
-		return compactDictionaryTyped[int16](ctx, mem, data, dt, dictData)
+		return compactDictionaryTyped[int16](ctx, mem, data, dt, dictData, cache)
 	case arrow.INT32:
-		return compactDictionaryTyped[int32](ctx, mem, data, dt, dictData)
+		return compactDictionaryTyped[int32](ctx, mem, data, dt, dictData, cache)
 	case arrow.INT64:
-		return compactDictionaryTyped[int64](ctx, mem, data, dt, dictData)
+		return compactDictionaryTyped[int64](ctx, mem, data, dt, dictData, cache)
 	case arrow.UINT8:
-		return compactDictionaryTyped[uint8](ctx, mem, data, dt, dictData)
+		return compactDictionaryTyped[uint8](ctx, mem, data, dt, dictData, cache)
 	case arrow.UINT16:
-		return compactDictionaryTyped[uint16](ctx, mem, data, dt, dictData)
+		return compactDictionaryTyped[uint16](ctx, mem, data, dt, dictData, cache)
 	case arrow.UINT32:
-		return compactDictionaryTyped[uint32](ctx, mem, data, dt, dictData)
+		return compactDictionaryTyped[uint32](ctx, mem, data, dt, dictData, cache)
 	case arrow.UINT64:
-		return compactDictionaryTyped[uint64](ctx, mem, data, dt, dictData)
+		return compactDictionaryTyped[uint64](ctx, mem, data, dt, dictData, cache)
 	default:
 		return nil, false, fmt.Errorf("%w: unsupported dictionary index type %s", arrow.ErrInvalid, dt.IndexType)
 	}
 }
 
 func compactDictionaryTyped[T arrow.IntType | arrow.UintType](
-	ctx context.Context, mem memory.Allocator, data arrow.ArrayData, dt *arrow.DictionaryType, dictData *array.Data,
+	ctx context.Context, mem memory.Allocator, data arrow.ArrayData, dt *arrow.DictionaryType, dictData *array.Data, cache *chunkDictCache,
 ) (*array.Data, bool, error) {
 	length, offset, dictLen := data.Len(), data.Offset(), dictData.Len()
 	nullBuf, idxBuf := data.Buffers()[0], data.Buffers()[1]
@@ -230,10 +276,6 @@ func compactDictionaryTyped[T arrow.IntType | arrow.UintType](
 
 	var indices []T
 	if length > 0 {
-		end := uint64(offset) + uint64(length)
-		if idxBuf == nil || end > uint64(math.MaxInt)/elemSize || uint64(idxBuf.Len()) < end*elemSize {
-			return nil, false, fmt.Errorf("%w: dictionary index buffer too small", arrow.ErrInvalid)
-		}
 		indices = arrow.GetData[T](idxBuf.Bytes())[offset : offset+length]
 	}
 
@@ -246,6 +288,11 @@ func compactDictionaryTyped[T arrow.IntType | arrow.UintType](
 	var validCount int
 	minKey, maxKey := uint64(dictLen), uint64(0)
 	for i, v := range indices {
+		if i&4095 == 4095 {
+			if err := checkContext(ctx); err != nil {
+				return nil, false, err
+			}
+		}
 		if hasNulls && bitutil.BitIsNotSet(nullBytes, offset+i) {
 			continue
 		}
@@ -264,12 +311,28 @@ func compactDictionaryTyped[T arrow.IntType | arrow.UintType](
 
 	if validCount == 0 {
 		if dictLen == 0 {
-			return compactNestedIfUnchanged(ctx, data, dt, dictData)
+			return compactNestedIfUnchanged(ctx, data, dt, dictData, cache)
 		}
-		emptyDict := array.MakeArrayOfNull(zeroingAllocator{mem}, dt.ValueType, 0)
-		defer emptyDict.Release()
+		if err := checkContext(ctx); err != nil {
+			return nil, false, err
+		}
+		var outDict *array.Data
+		if cache != nil {
+			var cacheKey dictCacheKey
+			outDict, cacheKey = cache.lookup(dictData, 0, 0, 0, nil)
+			if outDict == nil {
+				emptyDict := array.MakeArrayOfNull(zeroingAllocator{mem}, dt.ValueType, 0)
+				defer emptyDict.Release()
+				outDict = emptyDict.Data().(*array.Data)
+				cache.store(cacheKey, nil, outDict)
+			}
+		} else {
+			emptyDict := array.MakeArrayOfNull(zeroingAllocator{mem}, dt.ValueType, 0)
+			defer emptyDict.Release()
+			outDict = emptyDict.Data().(*array.Data)
+		}
 		if length == 0 {
-			return array.NewDataWithDictionary(dt, 0, []*memory.Buffer{nil, nil}, 0, 0, emptyDict.Data().(*array.Data)), true, nil
+			return array.NewDataWithDictionary(dt, 0, []*memory.Buffer{nil, nil}, 0, 0, outDict), true, nil
 		}
 		outNullBuf := nullBuf
 		if offset != 0 {
@@ -279,7 +342,7 @@ func compactDictionaryTyped[T arrow.IntType | arrow.UintType](
 		}
 		outIdxBuf := allocZeroed(mem, length*int(elemSize))
 		defer outIdxBuf.Release()
-		return array.NewDataWithDictionary(dt, length, []*memory.Buffer{outNullBuf, outIdxBuf}, length, 0, emptyDict.Data().(*array.Data)), true, nil
+		return array.NewDataWithDictionary(dt, length, []*memory.Buffer{outNullBuf, outIdxBuf}, length, 0, outDict), true, nil
 	}
 
 	span := maxKey - minKey + 1
@@ -299,6 +362,11 @@ func compactDictionaryTyped[T arrow.IntType | arrow.UintType](
 			used = make([]uint64, nWords)
 		}
 		for i, v := range indices {
+			if i&4095 == 4095 {
+				if err := checkContext(ctx); err != nil {
+					return nil, false, err
+				}
+			}
 			if !hasNulls || bitutil.BitIsSet(nullBytes, offset+i) {
 				rel := uint64(v) - minKey
 				used[rel>>6] |= 1 << (rel & 63)
@@ -310,6 +378,11 @@ func compactDictionaryTyped[T arrow.IntType | arrow.UintType](
 	} else {
 		remapMap = make(map[uint64]T, min(validCount, 64))
 		for i, v := range indices {
+			if i&4095 == 4095 {
+				if err := checkContext(ctx); err != nil {
+					return nil, false, err
+				}
+			}
 			if !hasNulls || bitutil.BitIsSet(nullBytes, offset+i) {
 				remapMap[uint64(v)] = 0
 			}
@@ -318,14 +391,12 @@ func compactDictionaryTyped[T arrow.IntType | arrow.UintType](
 	}
 
 	if usedCount == dictLen {
-		return compactNestedIfUnchanged(ctx, data, dt, dictData)
+		return compactNestedIfUnchanged(ctx, data, dt, dictData, cache)
 	}
 
-	dictArr, err := makeValidatedDictArray(dictData)
-	if err != nil {
+	if err := checkContext(ctx); err != nil {
 		return nil, false, err
 	}
-	defer dictArr.Release()
 
 	var (
 		takeIdx arrow.Array
@@ -338,21 +409,38 @@ func compactDictionaryTyped[T arrow.IntType | arrow.UintType](
 	}
 	defer takeIdx.Release()
 
-	takenDict, err := TakeArrayOpts(WithAllocator(ctx, zeroingAllocator{mem}), dictArr, takeIdx, TakeOptions{BoundsCheck: false})
-	if err != nil {
-		return nil, false, err
+	var (
+		outDictData *array.Data
+		cacheKey    dictCacheKey
+		keptBytes   []byte
+	)
+	if cache != nil {
+		keptBytes = takeIdx.Data().Buffers()[1].Bytes()
+		outDictData, cacheKey = cache.lookup(dictData, minKey, maxKey, usedCount, keptBytes)
 	}
-	defer takenDict.Release()
+	if outDictData == nil {
+		dictArr := array.MakeFromData(dictData)
+		defer dictArr.Release()
 
-	outDictData := takenDict.Data().(*array.Data)
-	if dt.ValueType.ID() == arrow.DICTIONARY {
-		compactedInner, innerChanged, err := compactDictionaryData(ctx, outDictData)
+		takenDict, err := TakeArrayOpts(WithAllocator(ctx, zeroingAllocator{mem}), dictArr, takeIdx, TakeOptions{BoundsCheck: false})
 		if err != nil {
 			return nil, false, err
 		}
-		if innerChanged {
-			defer compactedInner.Release()
-			outDictData = compactedInner
+		defer takenDict.Release()
+
+		outDictData = takenDict.Data().(*array.Data)
+		if dt.ValueType.ID() == arrow.DICTIONARY {
+			compactedInner, innerChanged, err := compactDictionaryData(ctx, outDictData, cache)
+			if err != nil {
+				return nil, false, err
+			}
+			if innerChanged {
+				defer compactedInner.Release()
+				outDictData = compactedInner
+			}
+		}
+		if cache != nil {
+			cache.store(cacheKey, keptBytes, outDictData)
 		}
 	}
 
@@ -362,6 +450,11 @@ func compactDictionaryTyped[T arrow.IntType | arrow.UintType](
 	outIndices := arrow.GetData[T](outIdxBuf.Bytes())
 	if useDense {
 		for i, v := range indices {
+			if i&4095 == 4095 {
+				if err := checkContext(ctx); err != nil {
+					return nil, false, err
+				}
+			}
 			if !hasNulls || bitutil.BitIsSet(nullBytes, offset+i) {
 				outIndices[i] = remap[uint64(v)-minKey]
 			} else {
@@ -370,12 +463,21 @@ func compactDictionaryTyped[T arrow.IntType | arrow.UintType](
 		}
 	} else {
 		for i, v := range indices {
+			if i&4095 == 4095 {
+				if err := checkContext(ctx); err != nil {
+					return nil, false, err
+				}
+			}
 			if !hasNulls || bitutil.BitIsSet(nullBytes, offset+i) {
 				outIndices[i] = remapMap[uint64(v)]
 			} else {
 				outIndices[i] = 0
 			}
 		}
+	}
+
+	if err := checkContext(ctx); err != nil {
+		return nil, false, err
 	}
 
 	nullCount := length - validCount
@@ -394,12 +496,12 @@ func compactDictionaryTyped[T arrow.IntType | arrow.UintType](
 	return array.NewDataWithDictionary(dt, length, []*memory.Buffer{outNullBuf, outIdxBuf}, nullCount, 0, outDictData), true, nil
 }
 
-func compactNestedIfUnchanged(ctx context.Context, data arrow.ArrayData, dt *arrow.DictionaryType, dictData *array.Data) (*array.Data, bool, error) {
+func compactNestedIfUnchanged(ctx context.Context, data arrow.ArrayData, dt *arrow.DictionaryType, dictData *array.Data, cache *chunkDictCache) (*array.Data, bool, error) {
 	outDict := dictData
 	innerChanged := false
 	if dt.ValueType.ID() == arrow.DICTIONARY && dictData != nil {
 		var err error
-		outDict, innerChanged, err = compactDictionaryData(ctx, dictData)
+		outDict, innerChanged, err = compactDictionaryData(ctx, dictData, cache)
 		if err != nil {
 			return nil, false, err
 		}
@@ -502,192 +604,69 @@ func validateDictionaryType(dtype arrow.DataType) (*arrow.DictionaryType, error)
 	return dt, nil
 }
 
-func makeValidatedDictArray(data arrow.ArrayData) (arrow.Array, error) {
-	if err := validateArrayDataPreCheck(data); err != nil {
-		return nil, fmt.Errorf("%w: invalid dictionary values: %w", arrow.ErrInvalid, err)
-	}
-	arr := array.MakeFromData(data)
-	if err := array.ValidateFull(arr); err != nil {
-		arr.Release()
-		return nil, fmt.Errorf("%w: invalid dictionary values: %w", arrow.ErrInvalid, err)
-	}
-	return arr, nil
-}
-
-func validateArrayDataPreCheck(d arrow.ArrayData) error {
-	if isNilArrayData(d) {
-		return fmt.Errorf("array data is nil")
-	}
-	dt := d.DataType()
-	if isNilDataType(dt) {
-		return fmt.Errorf("array data type is nil")
-	}
-	st := dt
-	if ext, ok := dt.(arrow.ExtensionType); ok {
-		st = ext.StorageType()
-		if isNilDataType(st) {
-			return fmt.Errorf("extension type %s has nil storage type", dt)
-		}
-	}
-	length, offset := d.Len(), d.Offset()
-	if offset < 0 || length < 0 || uint64(offset)+uint64(length) > uint64(math.MaxInt) {
-		return fmt.Errorf("invalid offset %d or length %d", offset, length)
-	}
-	end := offset + length
-	nulls := d.NullN()
-	if nulls < array.UnknownNullCount || nulls > length {
-		return fmt.Errorf("invalid null count %d for length %d", nulls, length)
-	}
-
-	bufs := d.Buffers()
-	id := st.ID()
-	var validatedDictType *arrow.DictionaryType
-	if id == arrow.DICTIONARY {
-		var err error
-		validatedDictType, err = validateDictionaryType(st)
-		if err != nil {
-			return err
-		}
-	}
-	if id != arrow.NULL && nulls > 0 && (len(bufs) == 0 || bufs[0] == nil) {
-		return fmt.Errorf("non-zero null count %d with nil validity bitmap", nulls)
-	}
-	if !(id == arrow.RUN_END_ENCODED && len(bufs) == 0) {
-		layout := st.Layout()
-		bufOff := 0
-		if id == arrow.SPARSE_UNION || id == arrow.DENSE_UNION {
-			if len(bufs) == 0 || bufs[0] != nil {
-				return fmt.Errorf("union array must have nil validity buffer slot")
-			}
-			bufOff = 1
-		}
-		bufCount := len(bufs) - bufOff
-		if bufCount < len(layout.Buffers) || (layout.VariadicSpec == nil && bufCount > len(layout.Buffers)) {
-			return fmt.Errorf("invalid buffer count %d for %s", len(bufs), dt)
-		}
-		for i, spec := range layout.Buffers {
-			if err := validateBufferPreCheck(bufs[i+bufOff], spec, i+bufOff, length, end); err != nil {
-				return err
-			}
-		}
-		if layout.VariadicSpec != nil {
-			for i := len(layout.Buffers); i < bufCount; i++ {
-				if err := validateBufferPreCheck(bufs[i+bufOff], *layout.VariadicSpec, i+bufOff, length, end); err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	children := d.Children()
-	if nested, ok := st.(arrow.NestedType); ok {
-		fields := nested.Fields()
-		if len(children) != len(fields) {
-			return fmt.Errorf("%s expects %d children, got %d", dt, len(fields), len(children))
-		}
-		for i, child := range children {
-			if err := validateArrayDataPreCheck(child); err != nil {
-				return err
-			}
-			if !arrow.TypeEqual(fields[i].Type, child.DataType()) {
-				return fmt.Errorf("child %d of %s has type %s, want %s", i, dt, child.DataType(), fields[i].Type)
-			}
-		}
-	} else if len(children) != 0 {
-		return fmt.Errorf("%s must not have children", dt)
-	}
-
-	switch id {
-	case arrow.STRING, arrow.BINARY:
-		valLen := 0
-		if bufs[2] != nil {
-			valLen = bufs[2].Len()
-		}
-		return validateMonotonicOffsets[int32](bufs[1], offset, length, valLen)
-	case arrow.LARGE_STRING, arrow.LARGE_BINARY:
-		valLen := 0
-		if bufs[2] != nil {
-			valLen = bufs[2].Len()
-		}
-		return validateMonotonicOffsets[int64](bufs[1], offset, length, valLen)
-	case arrow.LIST:
-		return validateMonotonicOffsets[int32](bufs[1], offset, length, children[0].Len())
-	case arrow.LARGE_LIST:
-		return validateMonotonicOffsets[int64](bufs[1], offset, length, children[0].Len())
-	case arrow.MAP:
-		if err := validateMonotonicOffsets[int32](bufs[1], offset, length, children[0].Len()); err != nil {
-			return err
-		}
-		entries := children[0]
-		if entries.NullN() != 0 || len(entries.Children()) != 2 || entries.Children()[0].NullN() != 0 {
-			return fmt.Errorf("map entries and keys must have zero nulls")
-		}
-	case arrow.STRUCT, arrow.SPARSE_UNION:
-		for i, child := range children {
-			if child.Len() < end {
-				return fmt.Errorf("child %d of %s has length %d < %d", i, dt, child.Len(), end)
-			}
-		}
-	case arrow.RUN_END_ENCODED:
-		reeType, ok := st.(*arrow.RunEndEncodedType)
-		if !ok || !reeType.ValidRunEndsType(children[0].DataType()) || children[0].NullN() != 0 {
-			return fmt.Errorf("invalid run-end encoded child array")
-		}
-	case arrow.DICTIONARY:
-		innerDict := d.Dictionary()
-		// Reject nil inner dictionary before TakeArrayOpts so dictionaryTake never panics.
-		if isNilArrayData(innerDict) {
-			return fmt.Errorf("dictionary array has nil dictionary values")
-		}
-		if err := validateArrayDataPreCheck(innerDict); err != nil {
-			return err
-		}
-		if !arrow.TypeEqual(validatedDictType.ValueType, innerDict.DataType()) {
-			return fmt.Errorf("dictionary has type %s, want %s", innerDict.DataType(), validatedDictType.ValueType)
-		}
+func checkContext(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 	return nil
 }
 
-func validateBufferPreCheck(buf *memory.Buffer, spec arrow.BufferSpec, idx, length, end int) error {
-	if buf == nil {
-		if (spec.Kind == arrow.KindFixedWidth || (spec.Kind == arrow.KindBitmap && idx > 0)) && length > 0 {
-			return fmt.Errorf("buffer %d is nil for non-empty array", idx)
-		}
-		return nil
-	}
-	switch spec.Kind {
-	case arrow.KindFixedWidth:
-		if spec.ByteWidth <= 0 || end > buf.Len()/spec.ByteWidth {
-			return fmt.Errorf("fixed-width buffer %d too small", idx)
-		}
-	case arrow.KindBitmap:
-		if bytesForBits(end) > buf.Len() {
-			return fmt.Errorf("bitmap buffer %d too small", idx)
-		}
-	case arrow.KindAlwaysNull:
-		return fmt.Errorf("buffer %d must be nil for always-null layout", idx)
-	}
-	return nil
+type dictCacheKey struct {
+	src       *array.Data
+	minKey    uint64
+	maxKey    uint64
+	usedCount int
+	hash      uint64
 }
 
-func validateMonotonicOffsets[O int32 | int64](buf *memory.Buffer, offset, length, limit int) error {
-	if length == 0 {
-		return nil
+type dictCacheEntry struct {
+	keptBytes []byte
+	out       *array.Data
+}
+
+type chunkDictCache struct {
+	seed    maphash.Seed
+	entries map[dictCacheKey][]dictCacheEntry
+}
+
+func newChunkDictCache() *chunkDictCache {
+	return &chunkDictCache{
+		seed:    maphash.MakeSeed(),
+		entries: make(map[dictCacheKey][]dictCacheEntry),
 	}
-	elemSize := uint64(unsafe.Sizeof(O(0)))
-	if buf == nil || uint64(offset)+uint64(length)+1 > uint64(buf.Len())/elemSize {
-		return fmt.Errorf("offset buffer too small")
+}
+
+func (c *chunkDictCache) lookup(src *array.Data, minKey, maxKey uint64, usedCount int, keptBytes []byte) (*array.Data, dictCacheKey) {
+	key := dictCacheKey{
+		src:       src,
+		minKey:    minKey,
+		maxKey:    maxKey,
+		usedCount: usedCount,
+		hash:      maphash.Bytes(c.seed, keptBytes),
 	}
-	offsets := arrow.GetData[O](buf.Bytes())[offset : offset+length+1]
-	prev := O(0)
-	for _, off := range offsets {
-		if off < prev || int64(off) > int64(limit) {
-			return fmt.Errorf("invalid offset %d", off)
+	for _, e := range c.entries[key] {
+		if bytes.Equal(e.keptBytes, keptBytes) {
+			return e.out, key
 		}
-		prev = off
 	}
-	return nil
+	return nil, key
+}
+
+func (c *chunkDictCache) store(key dictCacheKey, keptBytes []byte, out *array.Data) {
+	out.Retain()
+	c.entries[key] = append(c.entries[key], dictCacheEntry{
+		keptBytes: bytes.Clone(keptBytes),
+		out:       out,
+	})
+}
+
+func (c *chunkDictCache) release() {
+	for _, bucket := range c.entries {
+		for _, e := range bucket {
+			e.out.Release()
+		}
+	}
+	clear(c.entries)
 }
 
 func isNilArrayData(d arrow.ArrayData) bool {
