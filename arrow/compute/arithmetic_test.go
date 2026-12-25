@@ -2038,6 +2038,93 @@ func (ds *DecimalUnaryArithmeticSuite) TestRoundHalfToEven() {
 	}
 }
 
+func (ds *DecimalUnaryArithmeticSuite) TestSmallDecimalIntegralRounding() {
+	for _, ty := range []arrow.DataType{
+		&arrow.Decimal32Type{Precision: 4, Scale: 2},
+		&arrow.Decimal64Type{Precision: 4, Scale: 2},
+	} {
+		for _, tc := range []struct {
+			fn, expected string
+		}{
+			{"floor", `["1.00", "1.00", "-42.00", "-43.00", "0.00", null]`},
+			{"ceil", `["1.00", "2.00", "-42.00", "-42.00", "0.00", null]`},
+			{"trunc", `["1.00", "1.00", "-42.00", "-42.00", "0.00", null]`},
+		} {
+			ds.Run(ty.String()+"/"+tc.fn, func() {
+				in := ds.getArr(ty, `["1.00", "1.99", "-42.00", "-42.99", "0.00", null]`)
+				defer in.Release()
+				expected := ds.getArr(ty, tc.expected)
+				defer expected.Release()
+				out, err := compute.CallFunction(context.Background(), tc.fn, nil, &compute.ArrayDatum{Value: in.Data()})
+				ds.Require().NoError(err)
+				out.Release()
+				checkScalar(ds.T(), tc.fn, []compute.Datum{&compute.ArrayDatum{Value: in.Data()}},
+					&compute.ArrayDatum{Value: expected.Data()}, nil)
+
+				empty := ds.getArr(ty, `[]`)
+				defer empty.Release()
+				checkScalar(ds.T(), tc.fn, []compute.Datum{&compute.ArrayDatum{Value: empty.Data()}},
+					&compute.ArrayDatum{Value: empty.Data()}, nil)
+			})
+		}
+	}
+}
+
+func (ds *DecimalUnaryArithmeticSuite) TestSmallDecimalIntegralRoundingLimits() {
+	for _, makeType := range []func(int32, int32) arrow.DataType{
+		func(p, s int32) arrow.DataType { return &arrow.Decimal32Type{Precision: p, Scale: s} },
+		func(p, s int32) arrow.DataType { return &arrow.Decimal64Type{Precision: p, Scale: s} },
+	} {
+		for _, fn := range []string{"floor", "ceil", "trunc"} {
+			for _, scale := range []int32{-2, 0} {
+				ty := makeType(4, scale)
+				ds.Run(ty.String()+"/"+fn, func() {
+					values := `["12", "-42", null]`
+					if scale < 0 {
+						values = `["12E2", "-42E2", null]`
+					}
+					in := ds.getArr(ty, values)
+					defer in.Release()
+					checkScalar(ds.T(), fn, []compute.Datum{&compute.ArrayDatum{Value: in.Data()}},
+						&compute.ArrayDatum{Value: in.Data()}, nil)
+				})
+			}
+			ty := makeType(4, 2)
+			ds.Run(ty.String()+"/"+fn, func() {
+				in := ds.getArr(ty, `["99.99", "-99.99", null]`)
+				defer in.Release()
+				if fn != "trunc" {
+					ds.checkFail(fn, []compute.Datum{&compute.ArrayDatum{Value: in.Data()}}, "does not fit in precision", nil)
+				} else {
+					out := ds.getArr(ty, `["99.00", "-99.00", null]`)
+					defer out.Release()
+					checkScalar(ds.T(), fn, []compute.Datum{&compute.ArrayDatum{Value: in.Data()}},
+						&compute.ArrayDatum{Value: out.Data()}, nil)
+				}
+			})
+			ty = makeType(2, 2)
+			in := ds.getArr(ty, `["0.01"]`)
+			ds.checkFail(fn, []compute.Datum{&compute.ArrayDatum{Value: in.Data()}}, "rounding to 0 digits will not fit in precision", nil)
+			in.Release()
+		}
+	}
+	for _, tc := range []struct {
+		ty      arrow.DataType
+		in, out string
+	}{
+		{&arrow.Decimal32Type{Precision: 9, Scale: 8}, `["1.00000001", "-1.00000001"]`, `["2.00000000", "-1.00000000"]`},
+		{&arrow.Decimal64Type{Precision: 18, Scale: 17}, `["1.00000000000000001", "-1.00000000000000001"]`, `["2.00000000000000000", "-1.00000000000000000"]`},
+		{&arrow.Decimal64Type{Precision: 18, Scale: 1}, `["9007199254740991.1", "-9007199254740991.1"]`, `["9007199254740992.0", "-9007199254740991.0"]`},
+	} {
+		in := ds.getArr(tc.ty, tc.in)
+		out := ds.getArr(tc.ty, tc.out)
+		checkScalar(ds.T(), "ceil", []compute.Datum{&compute.ArrayDatum{Value: in.Data()}},
+			&compute.ArrayDatum{Value: out.Data()}, nil)
+		in.Release()
+		out.Release()
+	}
+}
+
 func (ds *DecimalUnaryArithmeticSuite) TestRoundCeil() {
 	fn := "ceil"
 	for _, ty := range ds.positiveScales() {

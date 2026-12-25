@@ -984,6 +984,10 @@ func RegisterScalarArithmetic(reg FunctionRegistry) {
 			panic(err)
 		}
 	}
+	floorFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL32)},
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal32](kernels.RoundDown), nil)
+	floorFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL64)},
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal64](kernels.RoundDown), nil)
 	floorFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)},
 		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal128](kernels.RoundDown), nil)
 	floorFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)},
@@ -997,6 +1001,10 @@ func RegisterScalarArithmetic(reg FunctionRegistry) {
 			panic(err)
 		}
 	}
+	ceilFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL32)},
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal32](kernels.RoundUp), nil)
+	ceilFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL64)},
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal64](kernels.RoundUp), nil)
 	ceilFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)},
 		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal128](kernels.RoundUp), nil)
 	ceilFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)},
@@ -1010,6 +1018,10 @@ func RegisterScalarArithmetic(reg FunctionRegistry) {
 			panic(err)
 		}
 	}
+	truncFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL32)},
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal32](kernels.TowardsZero), nil)
+	truncFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL64)},
+		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal64](kernels.TowardsZero), nil)
 	truncFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL128)},
 		kernels.OutputFirstType, kernels.FixedRoundDecimalExec[decimal.Decimal128](kernels.TowardsZero), nil)
 	truncFn.AddNewKernel([]exec.InputType{exec.NewIDInput(arrow.DECIMAL256)},
