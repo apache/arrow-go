@@ -326,6 +326,10 @@ func (r *Reader) nextall() bool {
 		r.validate(rec)
 		r.read(rec)
 	}
+	if r.bld == nil {
+		// no rows to infer a schema from
+		return false
+	}
 	r.cur = r.bld.NewRecordBatch()
 
 	return true
@@ -362,6 +366,10 @@ func (r *Reader) nextn() bool {
 		r.done = true
 	}
 
+	if r.bld == nil {
+		// no rows to infer a schema from
+		return false
+	}
 	r.cur = r.bld.NewRecordBatch()
 	return n > 0
 }
