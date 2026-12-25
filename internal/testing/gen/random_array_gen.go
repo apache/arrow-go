@@ -534,7 +534,7 @@ func (r *RandomArrayGenerator) ArrayOf(dt arrow.DataType, size int64, nullprob f
 	case arrow.FLOAT16:
 		// the finite non-negative half floats, leaving out NaN which doesn't equal itself
 		return storedAs(dt, r.Uint16(size, 0, 0x7bff, nullprob))
-	case arrow.DECIMAL128, arrow.DECIMAL256:
+	case arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256:
 		return r.genDecimal(dt.(arrow.DecimalType), size, nullprob)
 	case arrow.DATE32:
 		return storedAs(dt, r.Int32(size, math.MinInt32, math.MaxInt32, nullprob))
@@ -579,6 +579,13 @@ func storedAs(dt arrow.DataType, storage arrow.Array) arrow.Array {
 // genDecimal generates decimals of up to 18 digits that fit the precision of the type.
 func (r *RandomArrayGenerator) genDecimal(dt arrow.DecimalType, size int64, nullprob float64) arrow.Array {
 	bound := int64(math.Pow10(int(min(dt.GetPrecision(), 18)))) - 1
+	switch dt.ID() {
+	case arrow.DECIMAL32:
+		return storedAs(dt, r.Int32(size, -int32(bound), int32(bound), nullprob))
+	case arrow.DECIMAL64:
+		return storedAs(dt, r.Int64(size, -bound, bound, nullprob))
+	}
+
 	ints := r.Int64(size, -bound, bound, nullprob).(*array.Int64)
 	defer ints.Release()
 

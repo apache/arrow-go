@@ -23,6 +23,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/testing/gen"
@@ -39,6 +40,7 @@ func TestArrayOf(t *testing.T) {
 		arrow.PrimitiveTypes.Int8, arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64,
 		arrow.PrimitiveTypes.Uint8, arrow.PrimitiveTypes.Uint16, arrow.PrimitiveTypes.Uint32, arrow.PrimitiveTypes.Uint64,
 		arrow.FixedWidthTypes.Float16, arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64,
+		&arrow.Decimal32Type{Precision: 9, Scale: 2}, &arrow.Decimal64Type{Precision: 18, Scale: 6},
 		&arrow.Decimal128Type{Precision: 18, Scale: 6}, &arrow.Decimal256Type{Precision: 40, Scale: 6},
 		arrow.FixedWidthTypes.Date32, arrow.FixedWidthTypes.Time32ms, arrow.FixedWidthTypes.Time64ns,
 		arrow.FixedWidthTypes.Timestamp_ns,
@@ -77,6 +79,16 @@ func TestArrayOf(t *testing.T) {
 			assert.False(t, math.IsInf(v, 0))
 		}
 		assert.Greater(t, slices.Max(floats.Float64Values()), slices.Min(floats.Float64Values()))
+
+		dec32 := r.ArrayOf(&arrow.Decimal32Type{Precision: 1}, 1000, 0).(*array.Decimal32)
+		defer dec32.Release()
+		assert.Equal(t, decimal.Decimal32(-9), slices.Min(dec32.Values()))
+		assert.Equal(t, decimal.Decimal32(9), slices.Max(dec32.Values()))
+
+		dec64 := r.ArrayOf(&arrow.Decimal64Type{Precision: 1}, 1000, 0).(*array.Decimal64)
+		defer dec64.Release()
+		assert.Equal(t, decimal.Decimal64(-9), slices.Min(dec64.Values()))
+		assert.Equal(t, decimal.Decimal64(9), slices.Max(dec64.Values()))
 
 		decimals := r.ArrayOf(&arrow.Decimal128Type{Precision: 5, Scale: 2}, 1000, 0).(*array.Decimal128)
 		defer decimals.Release()
