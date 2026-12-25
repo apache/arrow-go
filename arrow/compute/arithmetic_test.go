@@ -1680,6 +1680,37 @@ func (ds *DecimalUnaryArithmeticSuite) TestSign() {
 	}
 }
 
+func (ds *DecimalUnaryArithmeticSuite) TestSignNarrowDecimals() {
+	want := ds.decimalArrayFromJSON(arrow.PrimitiveTypes.Int64, `[1, 0, null, -1]`)
+	defer want.Release()
+	empty := ds.decimalArrayFromJSON(arrow.PrimitiveTypes.Int64, `[]`)
+	defer empty.Release()
+
+	for _, tc := range []struct {
+		typ arrow.DataType
+		max string
+	}{
+		{&arrow.Decimal32Type{Precision: 1}, "9"},
+		{&arrow.Decimal32Type{Precision: 9, Scale: 9}, "0.999999999"},
+		{&arrow.Decimal32Type{Precision: 9, Scale: -9}, "999999999e9"},
+		{&arrow.Decimal64Type{Precision: 1}, "9"},
+		{&arrow.Decimal64Type{Precision: 18, Scale: 18}, "0.999999999999999999"},
+		{&arrow.Decimal64Type{Precision: 18, Scale: -18}, "999999999999999999e18"},
+	} {
+		ds.Run(tc.typ.String(), func() {
+			in := ds.decimalArrayFromJSON(tc.typ, fmt.Sprintf(`[null, "%s", "0", null, "-%s"]`, tc.max, tc.max))
+			defer in.Release()
+			sliced := array.NewSlice(in, 1, 5)
+			defer sliced.Release()
+			emptyIn := array.NewSlice(in, 1, 1)
+			defer emptyIn.Release()
+
+			checkScalarUnary(ds.T(), "sign", compute.NewDatumWithoutOwning(sliced), compute.NewDatumWithoutOwning(want), nil)
+			checkScalarUnary(ds.T(), "sign", compute.NewDatumWithoutOwning(emptyIn), compute.NewDatumWithoutOwning(empty), nil)
+		})
+	}
+}
+
 func (ds *DecimalUnaryArithmeticSuite) TestTrigAcosAsin() {
 	for _, fn := range []string{"acos", "acos_unchecked", "asin", "asin_unchecked"} {
 		ds.Run(fn, func() {
