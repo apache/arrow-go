@@ -93,13 +93,29 @@ func GetArithmeticBinaryKernels(op ArithmeticOp) []exec.ScalarKernel {
 	return append(kernels, NullExecKernel(2))
 }
 
+func getNarrowDecimalUnaryExec[T decimalWork[T]](op ArithmeticOp) exec.ArrayKernelExec {
+	// Negating a valid decimal coefficient preserves its precision, so both
+	// overflow modes use the same operation.
+	switch op {
+	case OpAbsoluteValue, OpAbsoluteValueChecked:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, v T, _ *error) T { return v.Abs() })
+	case OpNegate, OpNegateChecked:
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, v T, _ *error) T { return v.Negate() })
+	}
+	panic("unsupported decimal unary operation")
+}
+
 func GetDecimalUnaryKernels(op ArithmeticOp) []exec.ScalarKernel {
 	outType := OutputFirstType
+	in32 := exec.NewIDInput(arrow.DECIMAL32)
+	in64 := exec.NewIDInput(arrow.DECIMAL64)
 	in128 := exec.NewIDInput(arrow.DECIMAL128)
 	in256 := exec.NewIDInput(arrow.DECIMAL256)
 
 	exec128, exec256 := getArithmeticDecimal[dec.Decimal128](op), getArithmeticDecimal[dec.Decimal256](op)
 	return []exec.ScalarKernel{
+		exec.NewScalarKernel([]exec.InputType{in32}, outType, getNarrowDecimalUnaryExec[dec.Decimal32](op), nil),
+		exec.NewScalarKernel([]exec.InputType{in64}, outType, getNarrowDecimalUnaryExec[dec.Decimal64](op), nil),
 		exec.NewScalarKernel([]exec.InputType{in128}, outType, exec128, nil),
 		exec.NewScalarKernel([]exec.InputType{in256}, outType, exec256, nil),
 	}

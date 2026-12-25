@@ -1592,6 +1592,45 @@ func (ds *DecimalUnaryArithmeticSuite) TestNegate() {
 	}
 }
 
+func (ds *DecimalUnaryArithmeticSuite) TestAbsAndNegateNarrowDecimals() {
+	for _, tc := range []struct {
+		typ arrow.DataType
+		max string
+	}{
+		{&arrow.Decimal32Type{Precision: 1}, "9"},
+		{&arrow.Decimal32Type{Precision: 9, Scale: 9}, "0.999999999"},
+		{&arrow.Decimal32Type{Precision: 9, Scale: -9}, "999999999e9"},
+		{&arrow.Decimal64Type{Precision: 1}, "9"},
+		{&arrow.Decimal64Type{Precision: 18, Scale: 18}, "0.999999999999999999"},
+		{&arrow.Decimal64Type{Precision: 18, Scale: -18}, "999999999999999999e18"},
+	} {
+		ds.Run(tc.typ.String(), func() {
+			in := ds.decimalArrayFromJSON(tc.typ, fmt.Sprintf(`[null, "-%s", null, "0", "%s"]`, tc.max, tc.max))
+			defer in.Release()
+			sliced := array.NewSlice(in, 1, 5)
+			defer sliced.Release()
+			empty := array.NewSlice(in, 1, 1)
+			defer empty.Release()
+
+			abs := ds.decimalArrayFromJSON(tc.typ, fmt.Sprintf(`["%s", null, "0", "%s"]`, tc.max, tc.max))
+			defer abs.Release()
+			neg := ds.decimalArrayFromJSON(tc.typ, fmt.Sprintf(`["%s", null, "0", "-%s"]`, tc.max, tc.max))
+			defer neg.Release()
+
+			check := func(fn string, want arrow.Array) {
+				ds.Run(fn, func() {
+					checkScalarUnary(ds.T(), fn, compute.NewDatumWithoutOwning(sliced), compute.NewDatumWithoutOwning(want), nil)
+					checkScalarUnary(ds.T(), fn, compute.NewDatumWithoutOwning(empty), compute.NewDatumWithoutOwning(empty), nil)
+				})
+			}
+			check("abs", abs)
+			check("abs_unchecked", abs)
+			check("negate", neg)
+			check("negate_unchecked", neg)
+		})
+	}
+}
+
 func (ds *DecimalUnaryArithmeticSuite) TestSquareRoot() {
 	for _, fn := range []string{"sqrt_unchecked", "sqrt"} {
 		ds.Run(fn, func() {
