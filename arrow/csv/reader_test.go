@@ -1452,6 +1452,31 @@ func TestInferringSchemaWithoutHeaderPreservesFirstRow(t *testing.T) {
 	require.Equal(t, "f1", r.Schema().Field(1).Name)
 }
 
+func TestInferringSchemaWithoutRows(t *testing.T) {
+	for _, chunk := range []int{1, 3, -1} {
+		t.Run(fmt.Sprintf("chunk=%d", chunk), func(t *testing.T) {
+			t.Run("header only", func(t *testing.T) {
+				r := csv.NewInferringReader(strings.NewReader("a,b\n"),
+					csv.WithHeader(true), csv.WithChunk(chunk))
+				defer r.Release()
+
+				assert.False(t, r.Next())
+				assert.NoError(t, r.Err())
+				assert.Nil(t, r.RecordBatch())
+			})
+
+			t.Run("malformed first row", func(t *testing.T) {
+				r := csv.NewInferringReader(strings.NewReader("a,b\n1\n"),
+					csv.WithHeader(true), csv.WithChunk(chunk))
+				defer r.Release()
+
+				assert.False(t, r.Next())
+				assert.ErrorIs(t, r.Err(), stdcsv.ErrFieldCount)
+			})
+		})
+	}
+}
+
 func TestInferCSVOptions(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
