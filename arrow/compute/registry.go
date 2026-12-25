@@ -60,6 +60,7 @@ func GetFunctionRegistry() FunctionRegistry {
 		RegisterScalarSetLookup(registry)
 		RegisterScalarString(registry)
 		RegisterScalarAggregates(registry)
+		RegisterVectorDictionary(registry)
 	})
 	return registry
 }
