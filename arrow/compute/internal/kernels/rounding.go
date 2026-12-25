@@ -808,9 +808,56 @@ func fixedRoundDecimalExec[T dec.Decimal128 | dec.Decimal256](opsImpl *roundDecI
 	}
 }
 
-func FixedRoundDecimalExec[T dec.Decimal128 | dec.Decimal256](mode RoundMode) exec.ArrayKernelExec {
+// fixedRoundSmallDecimalExec rounds the signed integer representation directly.
+// Decimal32/64 precision leaves room for the extra digit rounding can produce.
+func fixedRoundSmallDecimalExec[T dec.Decimal32 | dec.Decimal64](mode RoundMode) exec.ArrayKernelExec {
+	if mode != RoundDown && mode != RoundUp && mode != TowardsZero {
+		panic("invalid fixed rounding mode")
+	}
+	return func(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
+		ty := out.Type.(arrow.DecimalType)
+		scale, precision := ty.GetScale(), ty.GetPrecision()
+		var pow10, limit T = 1, 1
+		if scale >= 0 && scale < precision {
+			for i := int32(0); i < precision; i++ {
+				limit *= 10
+				if i < scale {
+					pow10 *= 10
+				}
+			}
+		}
+		return ScalarUnaryNotNull(func(_ *exec.KernelCtx, arg T, err *error) T {
+			if scale >= precision {
+				*err = fmt.Errorf("%w: rounding to 0 digits will not fit in precision of %s", arrow.ErrInvalid, ty)
+				return 0
+			}
+			if scale <= 0 {
+				return arg
+			}
+			remainder := arg % pow10
+			rounded := arg - remainder
+			if mode == RoundDown && remainder < 0 {
+				rounded -= pow10
+			} else if mode == RoundUp && remainder > 0 {
+				rounded += pow10
+			}
+			if rounded <= -limit || rounded >= limit {
+				*err = fmt.Errorf("%w: rounded value %s does not fit in precision of %s",
+					arrow.ErrInvalid, any(rounded).(dec.Num[T]).ToString(scale), ty)
+				return 0
+			}
+			return rounded
+		})(ctx, batch, out)
+	}
+}
+
+func FixedRoundDecimalExec[T dec.DecimalTypes](mode RoundMode) exec.ArrayKernelExec {
 	var def T
 	switch any(def).(type) {
+	case dec.Decimal32:
+		return fixedRoundSmallDecimalExec[dec.Decimal32](mode)
+	case dec.Decimal64:
+		return fixedRoundSmallDecimalExec[dec.Decimal64](mode)
 	case dec.Decimal128:
 		return func() exec.ArrayKernelExec {
 			return fixedRoundDecimalExec(&roundDec128, mode)
