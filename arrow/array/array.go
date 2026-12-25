@@ -63,13 +63,23 @@ func (a *array) DataType() arrow.DataType { return a.data.dtype }
 
 // NullN returns the number of null values in the array.
 func (a *array) NullN() int {
-	if nulls := a.data.nulls.Load(); nulls >= 0 {
+	if nulls := a.data.nulls.Load(); nulls != int64(UnknownNullCount) {
 		return int(nulls)
 	}
 	return a.countNulls()
 }
 
 func (a *array) countNulls() int {
+	if len(a.nullBitmapBytes) == 0 {
+		nulls := 0
+		if a.data.dtype != nil {
+			if st := storageType(a.data.dtype); st != nil && st.ID() == arrow.NULL {
+				nulls = a.data.length
+			}
+		}
+		a.data.nulls.Store(int64(nulls))
+		return nulls
+	}
 	nulls := a.data.length - bitutil.CountSetBits(a.nullBitmapBytes, a.data.offset, a.data.length)
 	a.data.nulls.Store(int64(nulls))
 	return nulls
@@ -105,6 +115,8 @@ func (a *array) setData(data *Data) {
 
 	if len(data.buffers) > 0 && data.buffers[0] != nil {
 		a.nullBitmapBytes = data.buffers[0].Bytes()
+	} else {
+		a.nullBitmapBytes = nil
 	}
 	a.data = data
 }

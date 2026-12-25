@@ -19,6 +19,7 @@ package array
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"unicode/utf8"
@@ -184,8 +185,21 @@ func (a *String) MarshalJSON() ([]byte, error) {
 // Arrow Flight / Flight SQL servers) before accessing values, which may
 // otherwise cause a runtime panic.
 func (a *String) Validate() error {
+	if a.data.offset < 0 {
+		return fmt.Errorf("arrow/array: array offset is negative: %d", a.data.offset)
+	}
+	if a.data.length < 0 {
+		return fmt.Errorf("arrow/array: array length is negative: %d", a.data.length)
+	}
 	if a.data.length == 0 {
 		return nil
+	}
+	if uint64(a.data.offset)+uint64(a.data.length) >= uint64(math.MaxInt) {
+		return fmt.Errorf("arrow/array: array offset and length overflow")
+	}
+	if len(a.data.buffers) > 0 && a.data.buffers[0] != nil &&
+		(uint64(a.data.offset)+uint64(a.data.length)+7)>>3 > uint64(len(a.nullBitmapBytes)) {
+		return fmt.Errorf("arrow/array: validity bitmap buffer is too small for offset %d and length %d", a.data.offset, a.data.length)
 	}
 	if a.data.buffers[1] == nil {
 		return fmt.Errorf("arrow/array: non-empty string array has no offsets buffer")
@@ -205,6 +219,53 @@ func (a *String) Validate() error {
 	return nil
 }
 
+func validateStringOffsets[T int32 | int64](offsets []T, values string, nullBitmap []byte, dataOffset int, kind string) error {
+	prev := offsets[0]
+	if prev < 0 {
+		return fmt.Errorf("arrow/array: %s offset at index %d is negative: %d", kind, dataOffset, prev)
+	}
+	valLen := int64(len(values))
+	if len(nullBitmap) == 0 {
+		for i := 1; i < len(offsets); i++ {
+			cur := offsets[i]
+			if cur < prev {
+				return fmt.Errorf("arrow/array: %s offsets are not monotonically non-decreasing at index %d: %d < %d",
+					kind, dataOffset+i, cur, prev)
+			}
+			if int64(cur) > valLen {
+				return fmt.Errorf("arrow/array: %s offset %d at index %d out of bounds of data buffer (length %d)",
+					kind, cur, dataOffset+i, valLen)
+			}
+			value := values[prev:cur]
+			if !utf8.ValidString(value) {
+				return fmt.Errorf("arrow/array: string at index %d is not valid utf8: %s", dataOffset+i-1, value)
+			}
+			prev = cur
+		}
+		return nil
+	}
+	for i := 1; i < len(offsets); i++ {
+		cur := offsets[i]
+		if cur < prev {
+			return fmt.Errorf("arrow/array: %s offsets are not monotonically non-decreasing at index %d: %d < %d",
+				kind, dataOffset+i, cur, prev)
+		}
+		if int64(cur) > valLen {
+			return fmt.Errorf("arrow/array: %s offset %d at index %d out of bounds of data buffer (length %d)",
+				kind, cur, dataOffset+i, valLen)
+		}
+		bitIdx := dataOffset + i - 1
+		if nullBitmap[bitIdx>>3]&(1<<uint(bitIdx&7)) != 0 {
+			value := values[prev:cur]
+			if !utf8.ValidString(value) {
+				return fmt.Errorf("arrow/array: string at index %d is not valid utf8: %s", bitIdx, value)
+			}
+		}
+		prev = cur
+	}
+	return nil
+}
+
 // ValidateFull performs a full O(n) consistency check on the array data.
 // In addition to the checks performed by Validate, it also verifies that
 // all offsets are non-negative, monotonically non-decreasing, and within the
@@ -217,25 +278,11 @@ func (a *String) ValidateFull() error {
 		return nil
 	}
 	offsets := a.offsets[a.data.offset : a.data.offset+a.data.length+1]
-	if offsets[0] < 0 {
-		return fmt.Errorf("arrow/array: string offset at index %d is negative: %d", a.data.offset, offsets[0])
+	var nullBitmap []byte
+	if nulls := a.data.NullN(); nulls > 0 || nulls == UnknownNullCount {
+		nullBitmap = a.nullBitmapBytes
 	}
-	for i := 1; i < len(offsets); i++ {
-		if offsets[i] < offsets[i-1] {
-			return fmt.Errorf("arrow/array: string offsets are not monotonically non-decreasing at index %d: %d < %d",
-				a.data.offset+i, offsets[i], offsets[i-1])
-		}
-		if int(offsets[i]) > len(a.values) {
-			return fmt.Errorf("arrow/array: string offset %d at index %d out of bounds of data buffer (length %d)",
-				offsets[i], a.data.offset+i, len(a.values))
-		}
-		value := a.values[offsets[i-1]:offsets[i]]
-		if !utf8.ValidString(value) {
-			return fmt.Errorf("arrow/array: string at index %d is not valid utf8: %s", a.data.offset+i-1, value)
-		}
-	}
-
-	return nil
+	return validateStringOffsets(offsets, a.values, nullBitmap, a.data.offset, "string")
 }
 
 func arrayEqualString(left, right *String) bool {
@@ -405,8 +452,21 @@ func (a *LargeString) MarshalJSON() ([]byte, error) {
 // Arrow Flight / Flight SQL servers) before accessing values, which may
 // otherwise cause a runtime panic.
 func (a *LargeString) Validate() error {
+	if a.data.offset < 0 {
+		return fmt.Errorf("arrow/array: array offset is negative: %d", a.data.offset)
+	}
+	if a.data.length < 0 {
+		return fmt.Errorf("arrow/array: array length is negative: %d", a.data.length)
+	}
 	if a.data.length == 0 {
 		return nil
+	}
+	if uint64(a.data.offset)+uint64(a.data.length) >= uint64(math.MaxInt) {
+		return fmt.Errorf("arrow/array: array offset and length overflow")
+	}
+	if len(a.data.buffers) > 0 && a.data.buffers[0] != nil &&
+		(uint64(a.data.offset)+uint64(a.data.length)+7)>>3 > uint64(len(a.nullBitmapBytes)) {
+		return fmt.Errorf("arrow/array: validity bitmap buffer is too small for offset %d and length %d", a.data.offset, a.data.length)
 	}
 	if a.data.buffers[1] == nil {
 		return fmt.Errorf("arrow/array: non-empty large string array has no offsets buffer")
@@ -439,24 +499,11 @@ func (a *LargeString) ValidateFull() error {
 		return nil
 	}
 	offsets := a.offsets[a.data.offset : a.data.offset+a.data.length+1]
-	if offsets[0] < 0 {
-		return fmt.Errorf("arrow/array: large string offset at index %d is negative: %d", a.data.offset, offsets[0])
+	var nullBitmap []byte
+	if nulls := a.data.NullN(); nulls > 0 || nulls == UnknownNullCount {
+		nullBitmap = a.nullBitmapBytes
 	}
-	for i := 1; i < len(offsets); i++ {
-		if offsets[i] < offsets[i-1] {
-			return fmt.Errorf("arrow/array: large string offsets are not monotonically non-decreasing at index %d: %d < %d",
-				a.data.offset+i, offsets[i], offsets[i-1])
-		}
-		if offsets[i] > int64(len(a.values)) {
-			return fmt.Errorf("arrow/array: large string offset %d at index %d out of bounds of data buffer (length %d)",
-				offsets[i], a.data.offset+i, len(a.values))
-		}
-		value := a.values[offsets[i-1]:offsets[i]]
-		if !utf8.ValidString(value) {
-			return fmt.Errorf("arrow/array: string at index %d is not valid utf8: %s", a.data.offset+i-1, value)
-		}
-	}
-	return nil
+	return validateStringOffsets(offsets, a.values, nullBitmap, a.data.offset, "large string")
 }
 
 func arrayEqualLargeString(left, right *LargeString) bool {

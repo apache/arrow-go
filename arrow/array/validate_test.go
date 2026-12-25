@@ -18,6 +18,7 @@ package array
 
 import (
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -749,4 +750,289 @@ func TestDictionaryIndexBoundsOnlyRunDuringValidateFull(t *testing.T) {
 	err = ValidateFull(dict)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "dictionary indices")
+}
+
+type nestedExtArray struct {
+	ExtensionArrayBase
+}
+
+type nestedExtType struct {
+	arrow.ExtensionBase
+}
+
+func (*nestedExtType) ArrayType() reflect.Type { return reflect.TypeOf(nestedExtArray{}) }
+func (*nestedExtType) ExtensionName() string   { return "test.nested_ext" }
+func (*nestedExtType) Serialize() string       { return "" }
+func (*nestedExtType) Deserialize(storage arrow.DataType, _ string) (arrow.ExtensionType, error) {
+	return &nestedExtType{ExtensionBase: arrow.ExtensionBase{Storage: storage}}, nil
+}
+func (t *nestedExtType) ExtensionEquals(other arrow.ExtensionType) bool {
+	o, ok := other.(*nestedExtType)
+	return ok && arrow.TypeEqual(t.Storage, o.Storage)
+}
+
+func TestNullNEmptyBitmapAndReset(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	valBuf := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{1, 2, 3}))
+	defer valBuf.Release()
+
+	// UnknownNullCount with nil or 0-byte validity bitmap must return 0 and cache 0.
+	for _, validBuf := range []*memory.Buffer{nil, memory.NewBufferBytes([]byte{})} {
+		data := NewData(arrow.PrimitiveTypes.Int32, 3, []*memory.Buffer{validBuf, valBuf}, nil, UnknownNullCount, 0)
+		arr := NewInt32Data(data)
+		assert.Equal(t, 0, arr.NullN())
+		assert.Equal(t, 0, data.NullN())
+		arr.Release()
+		data.Release()
+	}
+
+	// Invalid negative null count (< UnknownNullCount) must be preserved and rejected by Validate.
+	negNullData := NewData(arrow.PrimitiveTypes.Int32, 3, []*memory.Buffer{nil, valBuf}, nil, -2, 0)
+	negNullArr := NewInt32Data(negNullData)
+	negNullData.Release()
+	assert.Equal(t, -2, negNullArr.NullN())
+	assert.ErrorContains(t, Validate(negNullArr), "invalid null count -2")
+	negNullArr.Release()
+
+	// Sliced Extension over Null must report NullN() == Len() and pass Validate/ValidateFull.
+	extNull := &nestedExtType{ExtensionBase: arrow.ExtensionBase{Storage: arrow.Null}}
+	extNullData := NewData(extNull, 4, []*memory.Buffer{nil}, nil, 4, 0)
+	extNullArr := MakeFromData(extNullData)
+	extNullData.Release()
+	slicedExtNull := NewSlice(extNullArr, 1, 4)
+	extNullArr.Release()
+	assert.Equal(t, 3, slicedExtNull.NullN())
+	assert.NoError(t, Validate(slicedExtNull))
+	assert.NoError(t, ValidateFull(slicedExtNull))
+	slicedExtNull.Release()
+
+	// Extension type with nil storage must fail Validate cleanly without panicking.
+	nilStorageExt := &nestedExtType{}
+	nilStorageData := NewData(nilStorageExt, 0, []*memory.Buffer{nil}, nil, 0, 0)
+	nilStorageArr := &nestedExtArray{}
+	nilStorageArr.refCount.Add(1)
+	nilStorageArr.array.setData(nilStorageData)
+	nilStorageData.Release()
+	assert.ErrorContains(t, Validate(nilStorageArr), "nil storage type")
+	nilStorageArr.array.Release()
+
+	// Empty validity bitmap with NullN() == 0 must not panic in validateNullCount.
+	emptyValid := memory.NewBufferBytes([]byte{})
+	defer emptyValid.Release()
+	emptyZeroData := NewData(arrow.PrimitiveTypes.Int32, 0, []*memory.Buffer{emptyValid, valBuf}, nil, 0, 0)
+	emptyZeroArr := NewInt32Data(emptyZeroData)
+	emptyZeroData.Release()
+	assert.NoError(t, ValidateFull(emptyZeroArr))
+	emptyZeroArr.Release()
+
+	// Non-zero null count with nil validity bitmap must fail for non-Null types.
+	badNullData := NewData(arrow.PrimitiveTypes.Int32, 3, []*memory.Buffer{nil, valBuf}, nil, 1, 0)
+	badNullArr := NewInt32Data(badNullData)
+	badNullData.Release()
+	assert.ErrorContains(t, Validate(badNullArr), "non-zero null count")
+	badNullArr.Release()
+
+	// Non-empty Boolean array with nil values bitmap must fail.
+	nilBoolData := NewData(arrow.FixedWidthTypes.Boolean, 2, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	nilBoolArr := NewBooleanData(nilBoolData)
+	nilBoolData.Release()
+	assert.ErrorContains(t, Validate(nilBoolArr), "buffer 1 is nil")
+	nilBoolArr.Release()
+
+	// Resetting a nullable array to a nil validity buffer must clear cached nullBitmapBytes.
+	validity := memory.NewBufferBytes([]byte{0b101})
+	rawBytes := memory.NewBufferBytes([]byte{'a', 0xff, 0xfe, 'o', 'k'})
+	strOff := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1, 3, 5}))
+	lstrOff := memory.NewBufferBytes(arrow.Int64Traits.CastToBytes([]int64{0, 1, 3, 5}))
+	defer validity.Release()
+	defer rawBytes.Release()
+	defer strOff.Release()
+	defer lstrOff.Release()
+
+	s1 := NewData(arrow.BinaryTypes.String, 3, []*memory.Buffer{validity, strOff, rawBytes}, nil, 1, 0)
+	strArr := NewStringData(s1)
+	s1.Release()
+	assert.NoError(t, strArr.ValidateFull())
+	assert.NoError(t, ValidateFull(strArr))
+	s2 := NewData(arrow.BinaryTypes.String, 3, []*memory.Buffer{nil, strOff, rawBytes}, nil, 0, 0)
+	strArr.Reset(s2)
+	s2.Release()
+	assert.Nil(t, strArr.NullBitmapBytes())
+	assert.ErrorContains(t, strArr.ValidateFull(), "not valid utf8")
+	strArr.Release()
+
+	ls1 := NewData(arrow.BinaryTypes.LargeString, 3, []*memory.Buffer{validity, lstrOff, rawBytes}, nil, 1, 0)
+	lstrArr := NewLargeStringData(ls1)
+	ls1.Release()
+	assert.NoError(t, lstrArr.ValidateFull())
+	assert.NoError(t, ValidateFull(lstrArr))
+	ls2 := NewData(arrow.BinaryTypes.LargeString, 3, []*memory.Buffer{nil, lstrOff, rawBytes}, nil, 0, 0)
+	lstrArr.Reset(ls2)
+	ls2.Release()
+	assert.Nil(t, lstrArr.NullBitmapBytes())
+	assert.ErrorContains(t, lstrArr.ValidateFull(), "not valid utf8")
+	lstrArr.Release()
+
+	// Sliced String/LargeString with offset >= 8 must skip invalid UTF-8 on null slots across byte boundaries.
+	wideValidity := memory.NewBufferBytes([]byte{0xff, 0b101})
+	wideRaw := memory.NewBufferBytes([]byte{'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'x', 0xff, 'z'})
+	wideOff32 := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}))
+	wideOff64 := memory.NewBufferBytes(arrow.Int64Traits.CastToBytes([]int64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}))
+	defer wideValidity.Release()
+	defer wideRaw.Release()
+	defer wideOff32.Release()
+	defer wideOff64.Release()
+
+	slicedStrData := NewData(arrow.BinaryTypes.String, 3, []*memory.Buffer{wideValidity, wideOff32, wideRaw}, nil, 1, 8)
+	slicedStr := NewStringData(slicedStrData)
+	slicedStrData.Release()
+	assert.NoError(t, slicedStr.ValidateFull())
+	assert.NoError(t, ValidateFull(slicedStr))
+	slicedStr.Release()
+
+	slicedLStrData := NewData(arrow.BinaryTypes.LargeString, 3, []*memory.Buffer{wideValidity, wideOff64, wideRaw}, nil, 1, 8)
+	slicedLStr := NewLargeStringData(slicedLStrData)
+	slicedLStrData.Release()
+	assert.NoError(t, slicedLStr.ValidateFull())
+	assert.NoError(t, ValidateFull(slicedLStr))
+	slicedLStr.Release()
+
+	// Direct ValidateFull must not skip invalid UTF-8 when NullN() == 0 even if bitmap has a zero bit.
+	zeroNullStrData := NewData(arrow.BinaryTypes.String, 3, []*memory.Buffer{validity, strOff, rawBytes}, nil, 0, 0)
+	zeroNullStr := NewStringData(zeroNullStrData)
+	zeroNullStrData.Release()
+	assert.ErrorContains(t, zeroNullStr.ValidateFull(), "not valid utf8")
+	zeroNullStr.Release()
+
+	zeroNullLStrData := NewData(arrow.BinaryTypes.LargeString, 3, []*memory.Buffer{validity, lstrOff, rawBytes}, nil, 0, 0)
+	zeroNullLStr := NewLargeStringData(zeroNullLStrData)
+	zeroNullLStrData.Release()
+	assert.ErrorContains(t, zeroNullLStr.ValidateFull(), "not valid utf8")
+	zeroNullLStr.Release()
+
+	// Direct String/LargeString.Validate must reject negative length, offset+length overflow, and undersized bitmap.
+	negStrData := NewData(arrow.BinaryTypes.String, -1, []*memory.Buffer{nil, strOff, rawBytes}, nil, 0, 0)
+	negStr := NewStringData(negStrData)
+	negStrData.Release()
+	assert.ErrorContains(t, negStr.Validate(), "array length is negative")
+	negStr.Release()
+
+	negLStrData := NewData(arrow.BinaryTypes.LargeString, -1, []*memory.Buffer{nil, lstrOff, rawBytes}, nil, 0, 0)
+	negLStr := NewLargeStringData(negLStrData)
+	negLStrData.Release()
+	assert.ErrorContains(t, negLStr.Validate(), "array length is negative")
+	negLStr.Release()
+
+	shortValid := memory.NewBufferBytes([]byte{0xff})
+	nineOff32 := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 0, 0, 0, 0, 0, 0, 0, 0, 0}))
+	nineOff64 := memory.NewBufferBytes(arrow.Int64Traits.CastToBytes([]int64{0, 0, 0, 0, 0, 0, 0, 0, 0, 0}))
+	defer shortValid.Release()
+	defer nineOff32.Release()
+	defer nineOff64.Release()
+
+	shortStrData := NewData(arrow.BinaryTypes.String, 9, []*memory.Buffer{shortValid, nineOff32, rawBytes}, nil, 1, 0)
+	shortStr := NewStringData(shortStrData)
+	shortStrData.Release()
+	assert.ErrorContains(t, shortStr.Validate(), "validity bitmap buffer is too small")
+	shortStr.Release()
+
+	shortLStrData := NewData(arrow.BinaryTypes.LargeString, 9, []*memory.Buffer{shortValid, nineOff64, rawBytes}, nil, 1, 0)
+	shortLStr := NewLargeStringData(shortLStrData)
+	shortLStrData.Release()
+	assert.ErrorContains(t, shortLStr.Validate(), "validity bitmap buffer is too small")
+	shortLStr.Release()
+
+	// Non-nil 0-byte validity bitmap must also be rejected for non-empty String/LargeString.
+	emptyStrValidData := NewData(arrow.BinaryTypes.String, 3, []*memory.Buffer{emptyValid, strOff, rawBytes}, nil, 0, 0)
+	emptyStrValid := NewStringData(emptyStrValidData)
+	emptyStrValidData.Release()
+	assert.ErrorContains(t, emptyStrValid.Validate(), "validity bitmap buffer is too small")
+	emptyStrValid.Release()
+
+	emptyLStrValidData := NewData(arrow.BinaryTypes.LargeString, 3, []*memory.Buffer{emptyValid, lstrOff, rawBytes}, nil, 0, 0)
+	emptyLStrValid := NewLargeStringData(emptyLStrValidData)
+	emptyLStrValidData.Release()
+	assert.ErrorContains(t, emptyLStrValid.Validate(), "validity bitmap buffer is too small")
+	emptyLStrValid.Release()
+}
+
+func TestMapUnknownNullCount(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	mapType := arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32)
+	keys, _, err := FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["k1"]`))
+	require.NoError(t, err)
+	defer keys.Release()
+	items, _, err := FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[10]`))
+	require.NoError(t, err)
+	defer items.Release()
+
+	allValid := memory.NewBufferBytes([]byte{0b1})
+	zeroValid := memory.NewBufferBytes([]byte{0b0})
+	mapOff := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1}))
+	defer allValid.Release()
+	defer zeroValid.Release()
+	defer mapOff.Release()
+
+	// Null-free entries and keys with UnknownNullCount must construct cleanly and cache 0.
+	ukKeys := NewData(arrow.BinaryTypes.String, 1, []*memory.Buffer{allValid, keys.Data().Buffers()[1], keys.Data().Buffers()[2]}, nil, UnknownNullCount, 0)
+	ukEntries := NewData(mapType.Elem(), 1, []*memory.Buffer{allValid}, []arrow.ArrayData{ukKeys, items.Data()}, UnknownNullCount, 0)
+	ukMapData := NewData(mapType, 1, []*memory.Buffer{nil, mapOff}, []arrow.ArrayData{ukEntries}, 0, 0)
+	ukMap := NewMapData(ukMapData)
+	assert.Equal(t, 0, ukEntries.NullN())
+	assert.Equal(t, 0, ukKeys.NullN())
+	assert.NoError(t, Validate(ukMap))
+	assert.NoError(t, ValidateFull(ukMap))
+	ukMap.Release()
+	ukMapData.Release()
+	ukEntries.Release()
+	ukKeys.Release()
+
+	// Actual null bit with UnknownNullCount must panic and cache non-zero count.
+	nullBitKeys := NewData(arrow.BinaryTypes.String, 1, []*memory.Buffer{zeroValid, keys.Data().Buffers()[1], keys.Data().Buffers()[2]}, nil, UnknownNullCount, 0)
+	nullBitEntries := NewData(mapType.Elem(), 1, []*memory.Buffer{nil}, []arrow.ArrayData{nullBitKeys, items.Data()}, 0, 0)
+	nullBitMapData := NewData(mapType, 1, []*memory.Buffer{nil, mapOff}, []arrow.ArrayData{nullBitEntries}, 0, 0)
+	assert.Panics(t, func() { _ = NewMapData(nullBitMapData) })
+	assert.Equal(t, 1, nullBitKeys.NullN())
+	nullBitMapData.Release()
+	nullBitEntries.Release()
+	nullBitKeys.Release()
+
+	// Invalid negative null count (< UnknownNullCount) must panic without mutating data.NullN().
+	negKeys := NewData(arrow.BinaryTypes.String, 1, []*memory.Buffer{nil, keys.Data().Buffers()[1], keys.Data().Buffers()[2]}, nil, -2, 0)
+	negEntries := NewData(mapType.Elem(), 1, []*memory.Buffer{nil}, []arrow.ArrayData{negKeys, items.Data()}, 0, 0)
+	negMapData := NewData(mapType, 1, []*memory.Buffer{nil, mapOff}, []arrow.ArrayData{negEntries}, 0, 0)
+	assert.Panics(t, func() { _ = NewMapData(negMapData) })
+	assert.Equal(t, -2, negKeys.NullN())
+	negMapData.Release()
+	negEntries.Release()
+	negKeys.Release()
+
+	// Non-empty Null-typed keys must panic; empty Null-typed keys with UnknownNullCount must succeed and cache 0.
+	nullKeyMapType := arrow.MapOf(arrow.Null, arrow.PrimitiveTypes.Int32)
+	nullTypeKeys := NewData(arrow.Null, 1, []*memory.Buffer{nil}, nil, UnknownNullCount, 0)
+	nullTypeEntries := NewData(nullKeyMapType.Elem(), 1, []*memory.Buffer{nil}, []arrow.ArrayData{nullTypeKeys, items.Data()}, 0, 0)
+	nullTypeMapData := NewData(nullKeyMapType, 1, []*memory.Buffer{nil, mapOff}, []arrow.ArrayData{nullTypeEntries}, 0, 0)
+	assert.Panics(t, func() { _ = NewMapData(nullTypeMapData) })
+	nullTypeMapData.Release()
+	nullTypeEntries.Release()
+	nullTypeKeys.Release()
+
+	emptyMapOff := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0}))
+	defer emptyMapOff.Release()
+	emptyNullKeys := NewData(arrow.Null, 0, []*memory.Buffer{nil}, nil, UnknownNullCount, 0)
+	emptyItems := NewData(arrow.PrimitiveTypes.Int32, 0, []*memory.Buffer{nil, nil}, nil, 0, 0)
+	emptyNullEntries := NewData(nullKeyMapType.Elem(), 0, []*memory.Buffer{nil}, []arrow.ArrayData{emptyNullKeys, emptyItems}, 0, 0)
+	emptyNullMapData := NewData(nullKeyMapType, 0, []*memory.Buffer{nil, emptyMapOff}, []arrow.ArrayData{emptyNullEntries}, 0, 0)
+	emptyNullMap := NewMapData(emptyNullMapData)
+	assert.Equal(t, 0, emptyNullKeys.NullN())
+	assert.NoError(t, ValidateFull(emptyNullMap))
+	emptyNullMap.Release()
+	emptyNullMapData.Release()
+	emptyNullEntries.Release()
+	emptyItems.Release()
+	emptyNullKeys.Release()
 }

@@ -18,6 +18,7 @@ package array
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
@@ -151,7 +152,7 @@ func validateNullCount(data *Data) error {
 	case arrow.SPARSE_UNION, arrow.DENSE_UNION, arrow.RUN_END_ENCODED:
 		actualNulls = 0
 	default:
-		if len(data.buffers) > 0 && data.buffers[0] != nil {
+		if len(data.buffers) > 0 && data.buffers[0] != nil && data.buffers[0].Len() > 0 {
 			actualNulls = data.length - bitutil.CountSetBits(data.buffers[0].Bytes(), data.offset, data.length)
 		}
 	}
@@ -169,9 +170,46 @@ func storageType(dt arrow.DataType) arrow.DataType {
 	return dt
 }
 
+func dataHasNulls(d *Data) bool {
+	if d == nil || d.length < 0 || d.offset < 0 {
+		return true
+	}
+	nulls := d.NullN()
+	if d.dtype != nil {
+		if st := storageType(d.dtype); st != nil && st.ID() == arrow.NULL {
+			if nulls == UnknownNullCount {
+				d.nulls.Store(int64(d.length))
+				return d.length > 0
+			}
+			return d.length > 0 || nulls != 0
+		}
+	}
+	if nulls == 0 {
+		return false
+	}
+	if nulls != UnknownNullCount {
+		return true
+	}
+	if len(d.buffers) == 0 || d.buffers[0] == nil || d.buffers[0].Len() == 0 || d.length == 0 {
+		d.nulls.Store(0)
+		return false
+	}
+	if uint64(d.offset)+uint64(d.length) > uint64(math.MaxInt) ||
+		(uint64(d.offset)+uint64(d.length)+7)>>3 > uint64(d.buffers[0].Len()) {
+		return true
+	}
+	computed := d.length - bitutil.CountSetBits(d.buffers[0].Bytes(), d.offset, d.length)
+	d.nulls.Store(int64(computed))
+	return computed > 0
+}
+
 func validateArrayData(data *Data) error {
 	if data == nil || data.dtype == nil {
 		return fmt.Errorf("arrow/array: array data has no data type")
+	}
+	st := storageType(data.dtype)
+	if st == nil {
+		return fmt.Errorf("arrow/array: extension type %T has nil storage type", data.dtype)
 	}
 	if data.offset < 0 {
 		return fmt.Errorf("arrow/array: array offset is negative: %d", data.offset)
@@ -184,14 +222,17 @@ func validateArrayData(data *Data) error {
 		return fmt.Errorf("arrow/array: invalid null count %d for length %d", nulls, data.length)
 	}
 
-	end := int64(data.offset) + int64(data.length)
-	if end < int64(data.offset) {
+	if uint64(data.offset)+uint64(data.length) > uint64(math.MaxInt) {
 		return fmt.Errorf("arrow/array: array offset and length overflow")
 	}
+	end := int64(data.offset) + int64(data.length)
 
 	// REE arrays have no physical buffers. Constructors and IPC may include a
 	// nil placeholder, but builders and C Data imports omit it.
-	id := storageType(data.dtype).ID()
+	id := st.ID()
+	if id != arrow.NULL && nulls > 0 && (len(data.buffers) == 0 || data.buffers[0] == nil) {
+		return fmt.Errorf("arrow/array: non-zero null count %d with nil validity bitmap", nulls)
+	}
 	if len(data.buffers) == 0 && id == arrow.RUN_END_ENCODED {
 		return nil
 	}
@@ -233,7 +274,7 @@ func validateArrayData(data *Data) error {
 
 func validateBuffer(buf *memory.Buffer, spec arrow.BufferSpec, end int64, length, index int) error {
 	if buf == nil {
-		if spec.Kind == arrow.KindFixedWidth {
+		if spec.Kind == arrow.KindFixedWidth || (spec.Kind == arrow.KindBitmap && index > 0) {
 			if length > 0 {
 				return fmt.Errorf("arrow/array: buffer %d is nil for non-empty layout kind %v", index, spec.Kind)
 			}
@@ -251,7 +292,7 @@ func validateBuffer(buf *memory.Buffer, spec arrow.BufferSpec, end int64, length
 			return fmt.Errorf("arrow/array: buffer %d is too small for offset %d and length %d", index, end-int64(length), length)
 		}
 	case arrow.KindBitmap:
-		if int64(bitutil.BytesForBits(end)) > bufferLen {
+		if (uint64(end)+7)>>3 > uint64(bufferLen) {
 			return fmt.Errorf("arrow/array: bitmap buffer %d is too small for offset %d and length %d", index, end-int64(length), length)
 		}
 	case arrow.KindVarWidth:
