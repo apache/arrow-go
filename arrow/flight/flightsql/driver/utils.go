@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -129,8 +130,12 @@ func fromArrowType(arr arrow.Array, idx int) (interface{}, error) {
 		return c.Value(idx).ToTime(), nil
 	case *array.Duration:
 		dt := arr.DataType().(*arrow.DurationType)
-		duration := time.Duration(c.Value(idx)) * dt.Unit.Multiplier()
-		return duration, nil
+		val, mult := time.Duration(c.Value(idx)), dt.Unit.Multiplier()
+		if val > math.MaxInt64/mult || val < math.MinInt64/mult {
+			return nil, fmt.Errorf("%w: duration %d%s is out of range for time.Duration",
+				arrow.ErrInvalid, int64(val), dt.Unit)
+		}
+		return val * mult, nil
 	case *array.DayTimeInterval:
 		durationDays := time.Duration(c.Value(idx).Days*24) * time.Hour
 		duration := time.Duration(c.Value(idx).Milliseconds) * time.Millisecond

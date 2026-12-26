@@ -1181,6 +1181,38 @@ func TestDurationScalarUnitConversions(t *testing.T) {
 	assert.Equal(t, arrow.Duration(1000), converted.(*scalar.Duration).Value)
 }
 
+func TestDurationScalarStringOutOfRange(t *testing.T) {
+	maxSeconds := int64(math.MaxInt64 / time.Second)
+	minSeconds := int64(math.MinInt64 / time.Second)
+
+	tests := []struct {
+		val  int64
+		typ  arrow.DataType
+		want string
+	}{
+		{maxSeconds, arrow.FixedWidthTypes.Duration_s, (time.Duration(maxSeconds) * time.Second).String()},
+		{minSeconds, arrow.FixedWidthTypes.Duration_s, (time.Duration(minSeconds) * time.Second).String()},
+		{maxSeconds + 1, arrow.FixedWidthTypes.Duration_s, fmt.Sprintf("%ds", maxSeconds+1)},
+		{minSeconds - 1, arrow.FixedWidthTypes.Duration_s, fmt.Sprintf("%ds", minSeconds-1)},
+		{10_000_000_000, arrow.FixedWidthTypes.Duration_s, "10000000000s"},
+		{math.MaxInt64, arrow.FixedWidthTypes.Duration_ms, fmt.Sprintf("%dms", int64(math.MaxInt64))},
+		{math.MinInt64, arrow.FixedWidthTypes.Duration_us, fmt.Sprintf("%dus", int64(math.MinInt64))},
+		{math.MaxInt64, arrow.FixedWidthTypes.Duration_ns, time.Duration(math.MaxInt64).String()},
+		{math.MinInt64, arrow.FixedWidthTypes.Duration_ns, time.Duration(math.MinInt64).String()},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%d %s", tt.val, tt.typ), func(t *testing.T) {
+			s := scalar.NewDurationScalar(arrow.Duration(tt.val), tt.typ)
+			assert.Equal(t, tt.want, s.String())
+
+			str, err := s.CastTo(arrow.BinaryTypes.String)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, str.String())
+		})
+	}
+}
+
 func TestMonthIntervalScalarBasics(t *testing.T) {
 	typ1 := arrow.FixedWidthTypes.MonthInterval
 	typ2 := arrow.FixedWidthTypes.MonthInterval

@@ -17,6 +17,7 @@ package driver
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"reflect"
 	"strings"
@@ -159,6 +160,34 @@ func TestFromArrowTypeReturnsNilForNullDate32(t *testing.T) {
 	got, err := fromArrowType(arr, 0)
 	require.NoError(t, err)
 	require.Nil(t, got)
+}
+
+func TestFromArrowTypeDurationOutOfRange(t *testing.T) {
+	maxSeconds := int64(math.MaxInt64 / time.Second)
+	minSeconds := int64(math.MinInt64 / time.Second)
+
+	b := array.NewDurationBuilder(memory.DefaultAllocator, &arrow.DurationType{Unit: arrow.Second})
+	defer b.Release()
+	b.AppendValues([]arrow.Duration{
+		arrow.Duration(maxSeconds), arrow.Duration(minSeconds),
+		arrow.Duration(maxSeconds + 1), arrow.Duration(minSeconds - 1),
+	}, nil)
+	arr := b.NewArray()
+	defer arr.Release()
+
+	got, err := fromArrowType(arr, 0)
+	require.NoError(t, err)
+	require.Equal(t, time.Duration(maxSeconds)*time.Second, got)
+
+	got, err = fromArrowType(arr, 1)
+	require.NoError(t, err)
+	require.Equal(t, time.Duration(minSeconds)*time.Second, got)
+
+	for i := 2; i < arr.Len(); i++ {
+		got, err := fromArrowType(arr, i)
+		require.ErrorIs(t, err, arrow.ErrInvalid, "index %d", i)
+		require.Nil(t, got, "index %d", i)
+	}
 }
 
 func TestFromArrowTypeUnsignedAndLargeTypes(t *testing.T) {
