@@ -19,6 +19,7 @@ package scalar
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"time"
@@ -41,7 +42,13 @@ func temporalToString(s TemporalScalar) string {
 		days := int(int64(s.Value) / (time.Hour * 24).Milliseconds())
 		return time.Unix(0, 0).UTC().AddDate(0, 0, days).Format("2006-01-02")
 	case *Duration:
-		return fmt.Sprint(time.Duration(s.Value) * s.Unit().Multiplier())
+		val, mult := time.Duration(s.Value), s.Unit().Multiplier()
+		if val > math.MaxInt64/mult || val < math.MinInt64/mult {
+			// the value can't be represented as a time.Duration, so print the
+			// raw value and unit like array.Duration.ValueStr does
+			return fmt.Sprintf("%d%s", s.Value, s.Unit())
+		}
+		return fmt.Sprint(val * mult)
 	case *Time32:
 		return time.Unix(0, int64(s.Value)*int64(s.Unit().Multiplier())).UTC().Format("15:04:05.999")
 	case *Time64:
