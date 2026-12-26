@@ -16,30 +16,21 @@
 
 package fastlanes
 
-type kernels struct {
-	unpackBlock func(packed, grid []uint32, frame uint32)
-	fusedDecode func(packed []uint32, frame uint32, bases, out []uint32)
+type kernelSet struct {
+	unpackBlock             func(bitWidth int, packed, grid []uint32, frame uint32)
+	prefixSumAndUntranspose func(grid, bases, out []uint32)
+	fusedDecode             func(bitWidth int, packed []uint32, frame uint32, bases, out []uint32)
 }
 
-// scalarKernels is indexed by bit width from 1 to 32. fastestKernels and
-// fastestPrefixSumAndUntranspose start as the scalar kernels; the platform's init
-// replaces them with SIMD kernels when the CPU supports them.
+// activeKernels starts as scalarKernels; the platform's init replaces it with
+// SIMD kernels when the CPU supports them.
 var (
-	scalarKernels = func() (table [33]kernels) {
-		for w := 1; w < len(table); w++ {
-			table[w] = kernels{
-				unpackBlock: func(packed, grid []uint32, frame uint32) {
-					unpackBlock(w, packed, grid, frame)
-				},
-				fusedDecode: func(packed []uint32, frame uint32, bases, out []uint32) {
-					fusedDecode(w, packed, frame, bases, out)
-				},
-			}
-		}
-		return table
-	}()
-	fastestKernels                 = scalarKernels
-	fastestPrefixSumAndUntranspose = prefixSumAndUntranspose
+	scalarKernels = kernelSet{
+		unpackBlock:             unpackBlock,
+		prefixSumAndUntranspose: prefixSumAndUntranspose,
+		fusedDecode:             fusedDecode,
+	}
+	activeKernels = scalarKernels
 )
 
 // PrefixSumAndUntranspose takes the running sum of every lane of grid, a block
@@ -49,7 +40,7 @@ var (
 func PrefixSumAndUntranspose(grid, bases, out []uint32) {
 	checkBases(bases)
 	checkGrid(grid, out)
-	fastestPrefixSumAndUntranspose(grid, bases, out)
+	activeKernels.prefixSumAndUntranspose(grid, bases, out)
 }
 
 func prefixSumAndUntranspose(grid, bases, out []uint32) {
@@ -78,7 +69,7 @@ func FusedDecode(bitWidth int, packed []uint32, frame uint32, bases, out []uint3
 	checkPacked(packed, bitWidth)
 	checkBases(bases)
 	checkGrid(out)
-	fastestKernels[bitWidth].fusedDecode(packed, frame, bases, out)
+	activeKernels.fusedDecode(bitWidth, packed, frame, bases, out)
 }
 
 func fusedDecode(bitWidth int, packed []uint32, frame uint32, bases, out []uint32) {

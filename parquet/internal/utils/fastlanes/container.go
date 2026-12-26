@@ -42,10 +42,11 @@ func PackBlock(bitWidth int, in, out []uint32) {
 	checkPacked(out, bitWidth)
 	checkGrid(in)
 	clear(out[:bitWidth*Lanes])
+	mask := uint32(1)<<bitWidth - 1
 	for r := 0; r < rows; r++ {
 		word, shift := (r*bitWidth)/32, (r*bitWidth)%32
 		for lane := 0; lane < Lanes; lane++ {
-			v := in[r*Lanes+lane]
+			v := in[r*Lanes+lane] & mask
 			out[word*Lanes+lane] |= v << shift
 			if shift+bitWidth > 32 {
 				out[(word+1)*Lanes+lane] |= v >> (32 - shift)
@@ -59,7 +60,7 @@ func PackBlock(bitWidth int, in, out []uint32) {
 func UnpackBlock(bitWidth int, packed, grid []uint32, frame uint32) {
 	checkPacked(packed, bitWidth)
 	checkGrid(grid)
-	fastestKernels[bitWidth].unpackBlock(packed, grid, frame)
+	activeKernels.unpackBlock(bitWidth, packed, grid, frame)
 }
 
 func unpackBlock(bitWidth int, packed, grid []uint32, frame uint32) {

@@ -242,8 +242,7 @@ type pforEncoder[T pforInt] struct {
 	bufCount   int
 	totalCount int
 	plan       pforPlanOptions
-	// fastLanesDeltaEnabled has no effect on INT64 pages.
-	fastLanesDeltaEnabled bool
+	deltaMode  parquet.PFORDeltaMode
 	// pagePackingMode is fixed for the page by its header, so a setting changed
 	// after the page has values applies from the next page.
 	pagePackingMode uint8
@@ -271,6 +270,7 @@ func newPFOREncoder[T pforInt](e format.Encoding, descr *schema.Column, mem memo
 		vectorSize: size,
 		vectorBuf:  make([]T, size),
 		plan:       pforPlanOptions{delta: true},
+		deltaMode:  parquet.PFORDeltaSequential,
 		residuals:  make([]uint64, size),
 		deltas:     make([]T, size),
 	}
@@ -284,15 +284,9 @@ func (enc *pforEncoder[T]) SetDeltaMode(mode parquet.PFORDeltaMode) error {
 		return errors.New("parquet: PFOR delta mode cannot change once values are buffered")
 	}
 	switch mode {
-	case parquet.PFORDeltaDisabled:
-		enc.plan.delta = false
-		enc.fastLanesDeltaEnabled = false
-	case parquet.PFORDeltaSequential:
-		enc.plan.delta = true
-		enc.fastLanesDeltaEnabled = false
-	case parquet.PFORDeltaFastLanes:
-		enc.plan.delta = true
-		enc.fastLanesDeltaEnabled = true
+	case parquet.PFORDeltaDisabled, parquet.PFORDeltaSequential, parquet.PFORDeltaFastLanes:
+		enc.deltaMode = mode
+		enc.plan.delta = mode != parquet.PFORDeltaDisabled
 	default:
 		return fmt.Errorf("parquet: invalid PFOR delta mode: %d", mode)
 	}
@@ -303,7 +297,7 @@ func (enc *pforEncoder[T]) SetDeltaMode(mode parquet.PFORDeltaMode) error {
 // packingMode returns mode 0 for a page that cannot hold a delta vector in
 // FL_ORDER, so that a reader without mode 1 can still read it.
 func (enc *pforEncoder[T]) packingMode() uint8 {
-	if enc.fastLanesDeltaEnabled && enc.plan.delta && pforPageCanUseFastLanes[T](enc.vectorSize) {
+	if enc.deltaMode == parquet.PFORDeltaFastLanes && pforPageCanUseFastLanes[T](enc.vectorSize) {
 		return pforPackingModeFastLanesDelta
 	}
 	return pforPackingModeForBitPack

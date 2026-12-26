@@ -40,25 +40,47 @@ type vectorKernels struct {
 	fusedDecode             func(packed, out, bases unsafe.Pointer, frame, mask uint64, steps unsafe.Pointer)
 }
 
+type widthParams struct {
+	mask  uint64
+	steps [4 * rows]int32
+}
+
+var (
+	vectorBackend vectorKernels
+	widthTables   [33]widthParams
+)
+
 // installVector replaces the scalar kernels with the SIMD kernels of v.
 func installVector(v vectorKernels) {
-	for w := 1; w < len(fastestKernels); w++ {
-		steps := stepTable(w)
-		mask := uint64(1)<<w - 1
-		fastestKernels[w] = kernels{
-			unpackBlock: func(packed, grid []uint32, frame uint32) {
-				v.unpackBlock(unsafe.Pointer(&packed[0]), unsafe.Pointer(&grid[0]),
-					uint64(frame), mask, unsafe.Pointer(&steps[0]))
-			},
-			fusedDecode: func(packed []uint32, frame uint32, bases, out []uint32) {
-				v.fusedDecode(unsafe.Pointer(&packed[0]), unsafe.Pointer(&out[0]), unsafe.Pointer(&bases[0]),
-					uint64(frame), mask, unsafe.Pointer(&steps[0]))
-			},
+	for w := 1; w < len(widthTables); w++ {
+		widthTables[w] = widthParams{
+			mask:  uint64(1)<<w - 1,
+			steps: stepTable(w),
 		}
 	}
-	fastestPrefixSumAndUntranspose = func(grid, bases, out []uint32) {
-		v.prefixSumAndUntranspose(unsafe.Pointer(&grid[0]), unsafe.Pointer(&bases[0]), unsafe.Pointer(&out[0]))
+	vectorBackend = v
+	activeKernels = kernelSet{
+		unpackBlock:             unpackBlockVector,
+		prefixSumAndUntranspose: prefixSumAndUntransposeVector,
+		fusedDecode:             fusedDecodeVector,
 	}
+}
+
+func unpackBlockVector(bitWidth int, packed, grid []uint32, frame uint32) {
+	p := &widthTables[bitWidth]
+	vectorBackend.unpackBlock(unsafe.Pointer(&packed[0]), unsafe.Pointer(&grid[0]),
+		uint64(frame), p.mask, unsafe.Pointer(&p.steps[0]))
+}
+
+func prefixSumAndUntransposeVector(grid, bases, out []uint32) {
+	vectorBackend.prefixSumAndUntranspose(
+		unsafe.Pointer(&grid[0]), unsafe.Pointer(&bases[0]), unsafe.Pointer(&out[0]))
+}
+
+func fusedDecodeVector(bitWidth int, packed []uint32, frame uint32, bases, out []uint32) {
+	p := &widthTables[bitWidth]
+	vectorBackend.fusedDecode(unsafe.Pointer(&packed[0]), unsafe.Pointer(&out[0]), unsafe.Pointer(&bases[0]),
+		uint64(frame), p.mask, unsafe.Pointer(&p.steps[0]))
 }
 
 // stepTable gives, for each chain step of a block packed at bitWidth bits, the
@@ -66,9 +88,8 @@ func installVector(v vectorKernels) {
 // and high words in the packed block, the right shift negated, and the left
 // shift of the high word. A row that does not straddle two words has equal
 // offsets.
-func stepTable(bitWidth int) []int32 {
+func stepTable(bitWidth int) (table [4 * rows]int32) {
 	const rowBytes = Lanes * 4
-	table := make([]int32, 0, 4*rows)
 	for step := 0; step < rows; step++ {
 		bit := chainRow(step) * bitWidth
 		word, shift := bit/32, bit%32
@@ -76,7 +97,8 @@ func stepTable(bitWidth int) []int32 {
 		if shift+bitWidth > 32 {
 			hi, hiShift = (word+1)*rowBytes, 32-shift
 		}
-		table = append(table, int32(lo), int32(hi), int32(-shift), int32(hiShift))
+		i := 4 * step
+		table[i], table[i+1], table[i+2], table[i+3] = int32(lo), int32(hi), int32(-shift), int32(hiShift)
 	}
 	return table
 }

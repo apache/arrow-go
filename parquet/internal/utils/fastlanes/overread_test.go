@@ -46,8 +46,8 @@ func TestKernelsStayInsideTheirSlices(t *testing.T) {
 	grid, out, bases := guarded(t, BlockSize), guarded(t, BlockSize), guarded(t, Lanes)
 	for w := 1; w <= 32; w++ {
 		packed := guarded(t, w*Lanes)
-		fastestKernels[w].unpackBlock(packed, grid, 3)
-		fastestKernels[w].fusedDecode(packed, 3, bases, out)
+		activeKernels.unpackBlock(w, packed, grid, 3)
+		activeKernels.fusedDecode(w, packed, 3, bases, out)
 	}
-	fastestPrefixSumAndUntranspose(grid, bases, out)
+	activeKernels.prefixSumAndUntranspose(grid, bases, out)
 }
