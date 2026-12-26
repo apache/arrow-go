@@ -86,6 +86,11 @@ func compileLike(opts MatchSubstringOptions, utf8Input bool) (*likePattern, erro
 		return &likePattern{all: true}, nil
 	}
 	if lit, mode, ok := simpleLike(opts.Pattern); ok {
+		// A lone trailing escape contributes nothing. If the remaining
+		// pattern consists only of unescaped percents, it matches all.
+		if lit == "" && mode == MatchSuffix {
+			return &likePattern{all: true}, nil
+		}
 		opts.Pattern = lit
 		p := &likePattern{utf8Input: utf8Input}
 		state, err := initMatchSubstring(utf8Input, mode)(nil, exec.KernelInitArgs{Options: opts})

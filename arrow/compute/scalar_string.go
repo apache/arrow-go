@@ -72,8 +72,11 @@ var matchSubstringDoc = FunctionDoc{
 var matchLikeDoc = FunctionDoc{
 	Summary: "Match strings against a SQL LIKE pattern",
 	Description: "Match the entire value. '%' matches any sequence, '_' one character.\n" +
-		"Both include newlines. Backslash escapes the next character. Binary\n" +
-		"input counts bytes; string input counts code points. Nulls emit null.",
+		"Both include newlines. Backslash escapes the next character; a lone\n" +
+		"trailing backslash is ignored. Binary input counts bytes; string input\n" +
+		"counts code points. Invalid UTF-8 in string input matches only patterns\n" +
+		"consisting of one or more unescaped '%' after ignoring a lone trailing\n" +
+		"backslash. Nulls emit null.",
 	ArgNames:        []string{"strings"},
 	OptionsType:     "MatchSubstringOptions",
 	OptionsRequired: true,
@@ -175,8 +178,11 @@ func MatchSubstring(ctx context.Context, opts MatchSubstringOptions, input Datum
 
 // MatchLike reports whether each entire value matches opts.Pattern. The SQL
 // wildcards '%' and '_' match any sequence and any single character,
-// respectively. Backslash escapes the next character. String input matches
-// Unicode code points; binary input matches bytes. Null values produce null.
+// respectively. Backslash escapes the next character; a lone trailing
+// backslash is ignored. String input matches Unicode code points; binary
+// input matches bytes. Invalid UTF-8 in string input matches only patterns
+// consisting of one or more unescaped '%' after ignoring a lone trailing
+// backslash. Null values produce null.
 func MatchLike(ctx context.Context, opts MatchSubstringOptions, input Datum) (Datum, error) {
 	return CallFunction(ctx, "match_like", &opts, input)
 }
