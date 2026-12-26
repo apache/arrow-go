@@ -30,6 +30,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/internal/utils"
 )
 
 type TypeToScalar interface {
@@ -876,11 +877,11 @@ func ParseScalar(dt arrow.DataType, val string) (Scalar, error) {
 		}
 		return MakeUnsignedIntegerScalar(val, width)
 	case arrow.FLOAT16:
-		val, err := strconv.ParseFloat(val, 32)
+		val, err := utils.ParseFloat16(val)
 		if err != nil {
 			return nil, err
 		}
-		return NewFloat16ScalarFromFloat32(float32(val)), nil
+		return NewFloat16Scalar(val), nil
 	case arrow.FLOAT32, arrow.FLOAT64:
 		width := dt.(arrow.FixedWidthDataType).BitWidth()
 		val, err := strconv.ParseFloat(val, width)

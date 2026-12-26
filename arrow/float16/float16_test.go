@@ -412,6 +412,10 @@ func TestFromFloat64RoundsOnce(t *testing.T) {
 		assert.Equalf(t, tc.want, FromFloat64(tc.f).Uint16(), "FromFloat64(%s)", tc.name)
 	}
 	assert.True(t, FromFloat64(math.NaN()).IsNaN())
+	// the top bits of a NaN payload are kept, and it never turns into Inf
+	assert.Equal(t, uint16(0x7e01), FromFloat64(math.Float64frombits(0x7ff8040000000000)).Uint16())
+	assert.Equal(t, uint16(0xfe01), FromFloat64(math.Float64frombits(0xfff8040000000000)).Uint16())
+	assert.Equal(t, uint16(0x7e00), FromFloat64(math.Float64frombits(0x7ff0000000000001)).Uint16())
 
 	// float32 values convert to float64 exactly, so both functions round the same value once
 	for i := uint64(0); i < 1<<32; i += 4093 {

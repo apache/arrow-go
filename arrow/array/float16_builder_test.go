@@ -180,3 +180,24 @@ func TestFloat16BuilderRoundsFloat64Once(t *testing.T) {
 		arr.Release()
 	}
 }
+
+func TestFloat16BuilderOverflowIsInf(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	for s, want := range map[string]float16.Num{
+		"1e39": float16.Inf(), "1e400": float16.Inf(), "-1e400": float16.Inf().Negate(),
+	} {
+		b := array.NewFloat16Builder(mem)
+		assert.NoError(t, b.AppendValueFromString(s))
+		assert.NoError(t, b.UnmarshalJSON([]byte("["+s+`, "`+s+`"]`)))
+		arr := b.NewFloat16Array()
+		assert.Equal(t, 3, arr.Len())
+		assert.Zero(t, arr.NullN())
+		for i := 0; i < arr.Len(); i++ {
+			assert.Equal(t, want, arr.Value(i), s)
+		}
+		arr.Release()
+		b.Release()
+	}
+}

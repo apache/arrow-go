@@ -1339,15 +1339,19 @@ func TestCSVReaderAppendsNullAfterPreviousParseError(t *testing.T) {
 	}
 }
 
-func TestCSVReaderFloat16RoundsFloat64Once(t *testing.T) {
+func TestCSVReaderFloat16(t *testing.T) {
 	schema := arrow.NewSchema([]arrow.Field{{Name: "f16", Type: arrow.FixedWidthTypes.Float16}}, nil)
 	// just above halfway between 1 and 1 + 2^-10, so it rounds up
-	r := csv.NewReader(strings.NewReader("1.0004882812509095\n"), schema)
+	r := csv.NewReader(strings.NewReader("1.0004882812509095\n1e400\n-1e400\n"), schema, csv.WithChunk(-1))
 	defer r.Release()
 
 	require.True(t, r.Next())
 	require.NoError(t, r.Err())
-	require.Equal(t, float16.FromBits(0x3c01), r.RecordBatch().Column(0).(*array.Float16).Value(0))
+	col := r.RecordBatch().Column(0).(*array.Float16)
+	require.Equal(t, float16.FromBits(0x3c01), col.Value(0))
+	// values too large for float64 become +/-Inf, like those too large for float16
+	require.Equal(t, float16.Inf(), col.Value(1))
+	require.Equal(t, float16.Inf().Negate(), col.Value(2))
 }
 
 func TestCSVReaderAppendsNullAfterCompositeParseError(t *testing.T) {

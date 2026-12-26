@@ -23,10 +23,17 @@ import (
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/internal/arrdata"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/internal/json"
 	"github.com/stretchr/testify/assert"
 )
+
+func TestFloat16FromJSON(t *testing.T) {
+	got := f16FromJSON([]interface{}{json.Number("1.0004882812509095"), json.Number("1e400"), json.Number("-1e400")})
+	assert.Equal(t, []float16.Num{float16.FromBits(0x3c01), float16.Inf(), float16.Inf().Negate()}, got)
+}
 
 func TestReadWrite(t *testing.T) {
 	wantJSONs := make(map[string]string)

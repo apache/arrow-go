@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"fmt"
 	"reflect"
-	"strconv"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
@@ -28,6 +27,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/json"
+	"github.com/apache/arrow-go/v18/internal/utils"
 )
 
 type Float16Builder struct {
@@ -206,12 +206,12 @@ func (b *Float16Builder) AppendValueFromString(s string) error {
 		b.AppendNull()
 		return nil
 	}
-	v, err := strconv.ParseFloat(s, 64)
+	v, err := utils.ParseFloat16(s)
 	if err != nil {
 		b.AppendNull()
 		return err
 	}
-	b.Append(float16.FromFloat64(v))
+	b.Append(v)
 	return nil
 }
 
@@ -225,18 +225,17 @@ func (b *Float16Builder) UnmarshalOne(dec *json.Decoder) error {
 	case float64:
 		b.Append(float16.FromFloat64(v))
 	case string:
-		f, err := strconv.ParseFloat(v, 64)
+		f, err := utils.ParseFloat16(v)
 		if err != nil {
 			return err
 		}
-		// values too large for float16 become +/-Inf
-		b.Append(float16.FromFloat64(f))
+		b.Append(f)
 	case json.Number:
-		f, err := v.Float64()
+		f, err := utils.ParseFloat16(v.String())
 		if err != nil {
 			return err
 		}
-		b.Append(float16.FromFloat64(f))
+		b.Append(f)
 	case nil:
 		b.AppendNull()
 	default:
@@ -259,8 +258,7 @@ func (b *Float16Builder) Unmarshal(dec *json.Decoder) error {
 }
 
 // UnmarshalJSON will add values to this builder from unmarshalling the
-// array of values. Currently values that are larger than a float16 will
-// be silently truncated.
+// array of values. Values that are too large for a float16 become +/-Inf.
 func (b *Float16Builder) UnmarshalJSON(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()

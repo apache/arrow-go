@@ -35,6 +35,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/json"
+	"github.com/apache/arrow-go/v18/internal/utils"
 )
 
 type Schema struct {
@@ -2021,11 +2022,11 @@ func u64ToJSON(arr *array.Uint64) []interface{} {
 func f16FromJSON(vs []interface{}) []float16.Num {
 	o := make([]float16.Num, len(vs))
 	for i, v := range vs {
-		vv, err := v.(json.Number).Float64()
+		vv, err := utils.ParseFloat16(v.(json.Number).String())
 		if err != nil {
 			panic(err)
 		}
-		o[i] = float16.FromFloat64(vv)
+		o[i] = vv
 	}
 	return o
 }

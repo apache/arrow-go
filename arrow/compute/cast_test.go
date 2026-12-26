@@ -943,7 +943,7 @@ func (c *CastSuite) TestCastToFloat16() {
 	c.checkCast(arrow.FixedWidthTypes.Boolean, f16, `[true, null, false]`, `[1, null, 0]`)
 	for _, from := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString} {
 		c.checkCast(from, f16, `["1.5", null, "-2", "0.25"]`, `[1.5, null, -2, 0.25]`)
-		c.checkCast(from, f16, `["1.0004882812509095"]`, `[1.0009765625]`)
+		c.checkCast(from, f16, `["1.0004882812509095", "1e39", "1e400", "-1e400"]`, `[1.0009765625, "Inf", "Inf", "-Inf"]`)
 		c.checkCastFails(from, `["1.5", "abc"]`, compute.SafeCastOptions(f16))
 	}
 	for _, from := range []arrow.DataType{
@@ -2136,6 +2136,25 @@ func (c *CastSuite) TestDecimalToFloating() {
 						`[0.0, null, 123.45, 999.99]`)
 				})
 			}
+		})
+	}
+}
+
+func (c *CastSuite) TestDecimalToFloat16RoundsOnce() {
+	for _, dt := range []arrow.DataType{
+		&arrow.Decimal32Type{Precision: 9, Scale: 5},
+		&arrow.Decimal64Type{Precision: 9, Scale: 5},
+		&arrow.Decimal128Type{Precision: 9, Scale: 5},
+		&arrow.Decimal256Type{Precision: 9, Scale: 5},
+	} {
+		c.Run(dt.String(), func() {
+			// 2049 is halfway between 2048 and 2050. float32 cannot hold 2049.00001,
+			// so rounding through it gives 2048.
+			c.checkCast(dt, arrow.FixedWidthTypes.Float16,
+				`["2049.00001", "-2049.00001", "2049.00000", null, "1.50000"]`, `[2050, -2050, 2048, null, 1.5]`)
+			// 86.90625 is exactly halfway between 86.875 and 86.9375, but ToFloat64
+			// returns 86.90625000000001. It must still round to even.
+			c.checkCast(dt, arrow.FixedWidthTypes.Float16, `["86.90625", "-86.90625"]`, `[86.875, -86.875]`)
 		})
 	}
 }
