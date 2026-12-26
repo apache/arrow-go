@@ -18,6 +18,7 @@ package arreflect
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"time"
@@ -307,8 +308,11 @@ func setTemporalValue(v reflect.Value, arr arrow.Array, i int) error {
 			return fmt.Errorf("cannot set time.Duration into %s: %w", v.Type(), ErrTypeMismatch)
 		}
 		unit := arr.DataType().(*arrow.DurationType).Unit
-		dur := time.Duration(a.Value(i)) * unit.Multiplier()
-		v.Set(reflect.ValueOf(dur))
+		val, mult := time.Duration(a.Value(i)), unit.Multiplier()
+		if val > math.MaxInt64/mult || val < math.MinInt64/mult {
+			return fmt.Errorf("%w: duration %d%s is out of range for time.Duration", arrow.ErrInvalid, val, unit)
+		}
+		v.Set(reflect.ValueOf(val * mult))
 
 	default:
 		return fmt.Errorf("unsupported temporal type %v: %w", arr.DataType(), ErrUnsupportedType)
