@@ -496,6 +496,10 @@ func newEncoder[R RunEndsType](input *exec.ArraySpan) encoder {
 		return createEncoder[R, float32](input)
 	case arrow.FLOAT64:
 		return createEncoder[R, float64](input)
+	case arrow.DECIMAL32:
+		return createEncoder[R, dec.Decimal32](input)
+	case arrow.DECIMAL64:
+		return createEncoder[R, dec.Decimal64](input)
 	case arrow.DECIMAL128:
 		return createEncoder[R, dec.Decimal128](input)
 	case arrow.DECIMAL256:
@@ -977,7 +981,7 @@ func GetRunEndEncodeKernels() (encodeKns, decodeKns []exec.VectorKernel) {
 	addKernel(arrow.BOOL)
 
 	nonPrimitiveSupported := []arrow.Type{
-		arrow.FLOAT16, arrow.DECIMAL128, arrow.DECIMAL256,
+		arrow.FLOAT16, arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256,
 		arrow.TIME32, arrow.TIME64, arrow.TIMESTAMP,
 		arrow.INTERVAL_DAY_TIME, arrow.INTERVAL_MONTHS,
 		arrow.INTERVAL_MONTH_DAY_NANO,

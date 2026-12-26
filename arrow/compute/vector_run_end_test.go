@@ -360,7 +360,16 @@ func TestRunEndFunctions(t *testing.T) {
 		{"fsb", []string{`["` + valAba + `", "` + valAba + `", null, "` + valAbc + `", "` + valAbd + `", "` + valAbd + `", "` + valAbd + `"]`}, &arrow.FixedSizeBinaryType{ByteWidth: 3}},
 		{"fsb chunked", []string{`["` + valAba + `", "` + valAba + `", null]`, `["` + valAbc + `", "` + valAbd + `", "` + valAbd + `", "` + valAbd + `"]`, `[]`}, &arrow.FixedSizeBinaryType{ByteWidth: 3}},
 		{"null", []string{`[null, null, null]`}, arrow.Null},
-		{"null chunked", []string{`[null, null]`, `[]`, `[null]`}, arrow.Null}}
+		{"null chunked", []string{`[null, null]`, `[]`, `[null]`}, arrow.Null},
+		{"decimal32", []string{`[1.23, 1.23, 1.23, null, -5.00, -5.00, 7]`}, &arrow.Decimal32Type{Precision: 9, Scale: 2}},
+		{"decimal32 all equal", []string{`[2.50, 2.50, 2.50, 2.50]`}, &arrow.Decimal32Type{Precision: 9, Scale: 2}},
+		{"decimal32 empty", []string{`[]`}, &arrow.Decimal32Type{Precision: 9, Scale: 2}},
+		{"decimal32 chunked", []string{`[1.23, null]`, `[-5.00, -5.00, 7, 7]`, `[]`}, &arrow.Decimal32Type{Precision: 9, Scale: 2}},
+		{"decimal64", []string{`[1.23, 1.23, 1.23, null, -5.00, -5.00, 7]`}, &arrow.Decimal64Type{Precision: 18, Scale: 2}},
+		{"decimal64 all equal", []string{`[2.50, 2.50, 2.50, 2.50]`}, &arrow.Decimal64Type{Precision: 18, Scale: 2}},
+		{"decimal64 empty", []string{`[]`}, &arrow.Decimal64Type{Precision: 18, Scale: 2}},
+		{"decimal64 chunked", []string{`[1.23, null]`, `[-5.00, -5.00, 7, 7]`, `[]`}, &arrow.Decimal64Type{Precision: 18, Scale: 2}},
+	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
