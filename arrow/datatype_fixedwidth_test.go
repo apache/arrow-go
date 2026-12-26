@@ -593,6 +593,27 @@ func TestTimestampFromTimeFractionalSeconds(t *testing.T) {
 	assert.ErrorIs(t, err, arrow.ErrInvalid)
 }
 
+func TestTimestampFromStringInLocation(t *testing.T) {
+	loc := time.FixedZone("UTC+05:30", 5*3600+30*60)
+	for _, tc := range []struct {
+		value       string
+		want        arrow.Timestamp
+		zonePresent bool
+	}{
+		{"1970-01-01", -19800, false},
+		{"1970-01-01T05:30:00", 0, false},
+		{"1970-01-01T05:30:00Z", 19800, true},
+		{"1970-01-01T05:30:00+02:00", 12600, true},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			got, zonePresent, err := arrow.TimestampFromStringInLocation(tc.value, arrow.Second, loc)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.zonePresent, zonePresent)
+		})
+	}
+}
+
 func TestTimestampFromStringWithSecondOffsets(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

@@ -148,8 +148,9 @@ func parseTimestampOffset(value string) (int, bool) {
 	return offset, true
 }
 
-// TimestampFromStringInLocation is like TimestampFromString, but treats the time instant
-// as if it were in the provided timezone before converting to UTC for internal representation.
+// TimestampFromStringInLocation is like TimestampFromString, but interprets
+// dates and times without a zone in loc. An explicit Z or numeric offset
+// takes precedence over loc. The boolean reports whether a zone was present.
 func TimestampFromStringInLocation(val string, unit TimeUnit, loc *time.Location) (Timestamp, bool, error) {
 	if len(val) < 10 {
 		return 0, false, fmt.Errorf("%w: invalid timestamp string", ErrInvalid)
@@ -221,14 +222,13 @@ func TimestampFromStringInLocation(val string, unit TimeUnit, loc *time.Location
 	}
 
 	format += zoneFmt
-	out, err := time.Parse(format, val)
+	if zoneFmt != "" {
+		// A trailing Z is a literal in the layout, so it needs a UTC default.
+		loc = time.UTC
+	}
+	out, err := time.ParseInLocation(format, val, loc)
 	if err != nil {
 		return 0, zoneFmt != "", fmt.Errorf("%w: %s", ErrInvalid, err)
-	}
-	if loc != time.UTC {
-		// convert to UTC by putting the same time instant in the desired location
-		// before converting to UTC
-		out = out.In(loc).UTC()
 	}
 
 	ts, err := TimestampFromTime(out, unit)
