@@ -121,6 +121,22 @@ func (b *BufferBuilder[T]) Finish() *memory.Buffer {
 	return buf
 }
 
+// FinishNoShrink transfers ownership without shrinking reserved storage.
+// Unlike Finish, a reserved buffer with no values keeps its current byte
+// length. This matches callers that expose the legacy buffer transfer sizing.
+func (b *BufferBuilder[T]) FinishNoShrink() *memory.Buffer {
+	if b.buf == nil {
+		return memory.NewBufferBytes(nil)
+	}
+	if len(b.data) > 0 {
+		var zero T
+		b.buf.ResizeNoShrink(len(b.data) * int(unsafe.Sizeof(zero)))
+	}
+	buf := b.buf
+	b.buf, b.data = nil, nil
+	return buf
+}
+
 // Release discards the current values and releases their backing memory.
 func (b *BufferBuilder[T]) Release() {
 	if b.buf != nil {

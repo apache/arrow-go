@@ -1058,10 +1058,10 @@ func reserveUnionDimension[T arrow.FixedWidthType](b *internal.BufferBuilder[T],
 	b.Resize(capacity)
 }
 
-// finishUnionDimension preserves the legacy non-nil empty byte slice
+// finishUnionDimension preserves legacy transfer sizing and the non-nil empty byte slice
 // exposed by Union.TypeCodes and DenseUnion.ValueOffsets.
 func finishUnionDimension[T arrow.FixedWidthType](b *internal.BufferBuilder[T]) *memory.Buffer {
-	buf := b.Finish()
+	buf := b.FinishNoShrink()
 	if buf.Bytes() == nil {
 		buf.Release()
 		return memory.NewBufferBytes([]byte{})
