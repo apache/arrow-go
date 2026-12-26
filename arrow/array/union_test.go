@@ -1512,3 +1512,134 @@ func TestNestedUnionDictUnion(t *testing.T) {
 	defer arr.Release()
 	assert.Equal(t, 0, arr.Len())
 }
+
+// TestUnionDimensionBufferReuse verifies the dimensions survive reuse of either
+// union builder; dense bulk values must continue sharing exactly one child.
+func TestUnionDimensionBufferReuse(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+	fields := []arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}}
+	codes := []arrow.UnionTypeCode{7}
+	dense := array.NewDenseUnionBuilder(mem, arrow.DenseUnionOf(fields, codes))
+	defer dense.Release()
+	dense.Reserve(256)
+	dense.Resize(32)
+	dense.Append(7)
+	dense.Child(0).(*array.Int32Builder).Append(42)
+	dense.AppendNulls(97)
+	dense.AppendEmptyValues(33)
+	first := dense.NewDenseUnionArray()
+	defer first.Release()
+	assert.NoError(t, first.ValidateFull())
+	assert.Equal(t, 131, first.Len())
+	assert.Equal(t, 3, first.Field(0).Len())
+	for i := 0; i < first.Len(); i++ {
+		assert.Equal(t, arrow.UnionTypeCode(7), first.TypeCode(i))
+		want := int32(0)
+		if i >= 98 {
+			want = 2
+		} else if i >= 1 {
+			want = 1
+		}
+		assert.Equal(t, want, first.ValueOffset(i))
+	}
+	dense.Append(7)
+	dense.Child(0).(*array.Int32Builder).Append(99)
+	second := dense.NewDenseUnionArray()
+	defer second.Release()
+	assert.Equal(t, int32(99), second.Field(0).(*array.Int32).Value(0))
+	assert.Equal(t, int32(42), first.Field(0).(*array.Int32).Value(0))
+	assert.Equal(t, int32(2), first.ValueOffset(130))
+	sparse := array.NewSparseUnionBuilder(mem, arrow.SparseUnionOf(fields, codes))
+	defer sparse.Release()
+	sparse.Reserve(256)
+	sparse.Resize(32)
+	sparse.AppendNulls(97)
+	sparse.AppendEmptyValues(33)
+	third := sparse.NewSparseUnionArray()
+	defer third.Release()
+	assert.NoError(t, third.ValidateFull())
+	assert.Equal(t, 130, third.Len())
+	sparse.Append(7)
+	sparse.Child(0).(*array.Int32Builder).Append(99)
+	fourth := sparse.NewSparseUnionArray()
+	defer fourth.Release()
+	assert.Equal(t, 130, third.Field(0).Len())
+	for i := 0; i < third.Len(); i++ {
+		assert.Equal(t, arrow.UnionTypeCode(7), third.TypeCode(i))
+	}
+	assert.Equal(t, int32(99), fourth.Field(0).(*array.Int32).Value(0))
+}
+func BenchmarkUnionDimensionBuilderBulk(b *testing.B) {
+	fields := []arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}}
+	codes := []arrow.UnionTypeCode{7}
+	b.Run("dense", func(b *testing.B) {
+		builder := array.NewDenseUnionBuilder(memory.DefaultAllocator, arrow.DenseUnionOf(fields, codes))
+		defer builder.Release()
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			builder.AppendNulls(1024)
+			builder.AppendEmptyValues(1024)
+			out := builder.NewDenseUnionArray()
+			out.Release()
+		}
+	})
+	b.Run("sparse", func(b *testing.B) {
+		builder := array.NewSparseUnionBuilder(memory.DefaultAllocator, arrow.SparseUnionOf(fields, codes))
+		defer builder.Release()
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			builder.AppendNulls(1024)
+			builder.AppendEmptyValues(1024)
+			out := builder.NewSparseUnionArray()
+			out.Release()
+		}
+	})
+}
+
+// TestUnionFreshEmptyDimensionBuffers preserves the nonnil empty byte slices
+// returned by the original builders, without relying on shared utility internals.
+func TestUnionFreshEmptyDimensionBuffers(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+	fields := []arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}}
+	codes := []arrow.UnionTypeCode{7}
+	dense := array.NewDenseUnionBuilder(mem, arrow.DenseUnionOf(fields, codes))
+	defer dense.Release()
+	sparse := array.NewSparseUnionBuilder(mem, arrow.SparseUnionOf(fields, codes))
+	defer sparse.Release()
+	emptyDense := dense.NewDenseUnionArray()
+	defer emptyDense.Release()
+	emptySparse := sparse.NewSparseUnionArray()
+	defer emptySparse.Release()
+	assert.NotNil(t, emptyDense.TypeCodes().Bytes())
+	assert.NotNil(t, emptyDense.ValueOffsets().Bytes())
+	assert.NotNil(t, emptySparse.TypeCodes().Bytes())
+	assert.Empty(t, emptyDense.TypeCodes().Bytes())
+	assert.Empty(t, emptyDense.ValueOffsets().Bytes())
+	assert.Empty(t, emptySparse.TypeCodes().Bytes())
+	dense.Reserve(256)
+	sparse.Reserve(256)
+	dense.Resize(0)
+	sparse.Resize(0)
+	reservedDense := dense.NewDenseUnionArray()
+	defer reservedDense.Release()
+	reservedSparse := sparse.NewSparseUnionArray()
+	defer reservedSparse.Release()
+	assert.Zero(t, reservedDense.Len())
+	assert.Zero(t, reservedSparse.Len())
+	assert.NoError(t, reservedDense.ValidateFull())
+	assert.NoError(t, reservedSparse.ValidateFull())
+	dense.Append(7)
+	dense.Child(0).(*array.Int32Builder).Append(42)
+	sparse.Append(7)
+	sparse.Child(0).(*array.Int32Builder).Append(42)
+	gotDense := dense.NewDenseUnionArray()
+	defer gotDense.Release()
+	gotSparse := sparse.NewSparseUnionArray()
+	defer gotSparse.Release()
+	assert.Equal(t, int32(42), gotDense.Field(0).(*array.Int32).Value(0))
+	assert.Equal(t, int32(42), gotSparse.Field(0).(*array.Int32).Value(0))
+	assert.Empty(t, emptyDense.TypeCodes().Bytes())
+	assert.Empty(t, emptySparse.TypeCodes().Bytes())
+}

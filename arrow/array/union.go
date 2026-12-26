@@ -26,6 +26,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
+	"github.com/apache/arrow-go/v18/arrow/internal"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
@@ -880,7 +881,7 @@ type unionBuilder struct {
 	typeIDtoChildID []int
 	// for all typeID < denseTypeID, typeIDtoBuilder[typeID] != nil
 	denseTypeID  int
-	typesBuilder *int8BufferBuilder
+	typesBuilder *internal.BufferBuilder[int8]
 }
 
 func unionTypeCodeFromJSON(dec *json.Decoder, typeID json.RawMessage, typ arrow.DataType) (arrow.UnionTypeCode, error) {
@@ -917,7 +918,7 @@ func newUnionBuilder(mem memory.Allocator, children []Builder, typ arrow.UnionTy
 		typeIDtoChildID: make([]int, int(typ.MaxTypeCode())+1),     // convert to int as int8(127) +1 panics
 		typeIDtoBuilder: make([]Builder, int(typ.MaxTypeCode())+1), // convert to int as int8(127) +1 panics
 		childFields:     make([]arrow.Field, len(children)),
-		typesBuilder:    newInt8BufferBuilder(mem),
+		typesBuilder:    internal.NewBufferBuilder[int8](mem),
 	}
 	b.refCount.Add(1)
 
@@ -1030,7 +1031,7 @@ func (b *unionBuilder) nextTypeID() arrow.UnionTypeCode {
 
 func (b *unionBuilder) newData() *Data {
 	length := b.typesBuilder.Len()
-	typesBuffer := b.typesBuilder.Finish()
+	typesBuffer := finishUnionDimension(b.typesBuilder)
 	defer typesBuffer.Release()
 	childData := make([]arrow.ArrayData, len(b.children))
 	for i, b := range b.children {
@@ -1041,32 +1042,44 @@ func (b *unionBuilder) newData() *Data {
 	return NewData(b.Type(), length, []*memory.Buffer{nil, typesBuffer}, childData, 0, 0)
 }
 
-func unsafeAppendRepeatedInt8(b *int8BufferBuilder, value int8, n int) {
-	if n <= 0 {
+// Union dimensions retain geometric growth for append-heavy builders.
+func reserveUnionDimension[T arrow.FixedWidthType](b *internal.BufferBuilder[T], additional int) {
+	if additional <= b.Cap()-b.Len() {
 		return
 	}
-
-	end := b.length + n
-	if b.capacity < end {
-		b.resize(bitutil.NextPowerOf2(end))
+	if additional > math.MaxInt-b.Len() {
+		panic("arrow: union buffer capacity overflow")
 	}
-	memory.Set(b.bytes[b.length:end], byte(value))
-	b.length = end
+	required := b.Len() + additional
+	capacity := bitutil.NextPowerOf2(required)
+	if capacity < required {
+		capacity = required
+	}
+	b.Resize(capacity)
 }
 
-func unsafeAppendRepeatedInt32(b *int32BufferBuilder, value int32, n int) {
+// finishUnionDimension preserves the legacy non-nil empty byte slice
+// exposed by Union.TypeCodes and DenseUnion.ValueOffsets.
+func finishUnionDimension[T arrow.FixedWidthType](b *internal.BufferBuilder[T]) *memory.Buffer {
+	buf := b.Finish()
+	if buf.Bytes() == nil {
+		buf.Release()
+		return memory.NewBufferBytes([]byte{})
+	}
+	return buf
+}
+
+func appendUnionDimension[T arrow.FixedWidthType](b *internal.BufferBuilder[T], value T) {
+	reserveUnionDimension(b, 1)
+	b.UnsafeAppend(value)
+}
+
+func appendRepeatedUnionDimension[T arrow.FixedWidthType](b *internal.BufferBuilder[T], value T, n int) {
 	if n <= 0 {
 		return
 	}
-
-	end := b.length + n*arrow.Int32SizeBytes
-	if b.capacity < end {
-		b.resize(bitutil.NextPowerOf2(end))
-	}
-	for i := b.length; i < end; i += arrow.Int32SizeBytes {
-		arrow.Int32Traits.PutValue(b.bytes[i:], value)
-	}
-	b.length = end
+	reserveUnionDimension(b, n)
+	b.UnsafeAppendRepeated(value, n)
 }
 
 // SparseUnionBuilder is used to build a Sparse Union array using the Append
@@ -1116,18 +1129,18 @@ func (b *SparseUnionBuilder) Reserve(n int) {
 }
 
 func (b *SparseUnionBuilder) Resize(n int) {
-	b.typesBuilder.resize(n)
+	b.typesBuilder.Resize(max(n, b.typesBuilder.Cap()))
 }
 
 func (b *SparseUnionBuilder) truncate(n int) {
-	b.typesBuilder.SetLength(n)
+	b.typesBuilder.Truncate(n)
 }
 
 // AppendNull will append a null to the first child and an empty value
 // (implementation-defined) to the rest of the children.
 func (b *SparseUnionBuilder) AppendNull() {
 	firstChildCode := b.codes[0]
-	b.typesBuilder.AppendValue(firstChildCode)
+	appendUnionDimension(b.typesBuilder, firstChildCode)
 	b.typeIDtoBuilder[firstChildCode].AppendNull()
 	for _, c := range b.codes[1:] {
 		b.typeIDtoBuilder[c].AppendEmptyValue()
@@ -1147,7 +1160,7 @@ func (b *SparseUnionBuilder) AppendNulls(n int) {
 		b.typeIDtoBuilder[c].Reserve(n)
 	}
 
-	unsafeAppendRepeatedInt8(b.typesBuilder, firstChildCode, n)
+	appendRepeatedUnionDimension(b.typesBuilder, firstChildCode, n)
 	b.typeIDtoBuilder[firstChildCode].AppendNulls(n)
 	for _, c := range b.codes[1:] {
 		b.typeIDtoBuilder[c].AppendEmptyValues(n)
@@ -1158,7 +1171,7 @@ func (b *SparseUnionBuilder) AppendNulls(n int) {
 // to each child, and appends the type of the first typecode to the typeid
 // buffer.
 func (b *SparseUnionBuilder) AppendEmptyValue() {
-	b.typesBuilder.AppendValue(b.codes[0])
+	appendUnionDimension(b.typesBuilder, b.codes[0])
 	for _, c := range b.codes {
 		b.typeIDtoBuilder[c].AppendEmptyValue()
 	}
@@ -1177,7 +1190,7 @@ func (b *SparseUnionBuilder) AppendEmptyValues(n int) {
 		b.typeIDtoBuilder[c].Reserve(n)
 	}
 
-	unsafeAppendRepeatedInt8(b.typesBuilder, firstChildCode, n)
+	appendRepeatedUnionDimension(b.typesBuilder, firstChildCode, n)
 	for _, c := range b.codes {
 		b.typeIDtoBuilder[c].AppendEmptyValues(n)
 	}
@@ -1192,7 +1205,7 @@ func (b *SparseUnionBuilder) AppendEmptyValues(n int) {
 // this is not enforced and any value is theoretically allowed and will be
 // ignored).
 func (b *SparseUnionBuilder) Append(nextType arrow.UnionTypeCode) {
-	b.typesBuilder.AppendValue(nextType)
+	appendUnionDimension(b.typesBuilder, nextType)
 }
 
 func (b *SparseUnionBuilder) NewArray() arrow.Array {
@@ -1317,7 +1330,7 @@ func (b *SparseUnionBuilder) UnmarshalOne(dec *json.Decoder) error {
 type DenseUnionBuilder struct {
 	*unionBuilder
 
-	offsetsBuilder *int32BufferBuilder
+	offsetsBuilder *internal.BufferBuilder[int32]
 }
 
 // NewEmptyDenseUnionBuilder is a helper to construct a DenseUnionBuilder
@@ -1327,7 +1340,7 @@ type DenseUnionBuilder struct {
 func NewEmptyDenseUnionBuilder(mem memory.Allocator) *DenseUnionBuilder {
 	return &DenseUnionBuilder{
 		unionBuilder:   newUnionBuilder(mem, nil, arrow.DenseUnionOf([]arrow.Field{}, []arrow.UnionTypeCode{})),
-		offsetsBuilder: newInt32BufferBuilder(mem),
+		offsetsBuilder: internal.NewBufferBuilder[int32](mem),
 	}
 }
 
@@ -1353,7 +1366,7 @@ func NewDenseUnionBuilder(mem memory.Allocator, typ *arrow.DenseUnionType) *Dens
 func NewDenseUnionBuilderWithBuilders(mem memory.Allocator, typ *arrow.DenseUnionType, children []Builder) *DenseUnionBuilder {
 	return &DenseUnionBuilder{
 		unionBuilder:   newUnionBuilder(mem, children, typ),
-		offsetsBuilder: newInt32BufferBuilder(mem),
+		offsetsBuilder: internal.NewBufferBuilder[int32](mem),
 	}
 }
 
@@ -1362,13 +1375,13 @@ func (b *DenseUnionBuilder) Reserve(n int) {
 }
 
 func (b *DenseUnionBuilder) Resize(n int) {
-	b.typesBuilder.resize(n)
-	b.offsetsBuilder.resize(n * arrow.Int32SizeBytes)
+	b.typesBuilder.Resize(max(n, b.typesBuilder.Cap()))
+	b.offsetsBuilder.Resize(max(n, b.offsetsBuilder.Cap()))
 }
 
 func (b *DenseUnionBuilder) truncate(n int) {
-	b.typesBuilder.SetLength(n)
-	b.offsetsBuilder.SetLength(n * arrow.Int32SizeBytes)
+	b.typesBuilder.Truncate(n)
+	b.offsetsBuilder.Truncate(n)
 }
 
 // AppendNull will only append a null value arbitrarily to the first child
@@ -1376,8 +1389,8 @@ func (b *DenseUnionBuilder) truncate(n int) {
 func (b *DenseUnionBuilder) AppendNull() {
 	firstChildCode := b.codes[0]
 	childBuilder := b.typeIDtoBuilder[firstChildCode]
-	b.typesBuilder.AppendValue(firstChildCode)
-	b.offsetsBuilder.AppendValue(int32(childBuilder.Len()))
+	appendUnionDimension(b.typesBuilder, firstChildCode)
+	appendUnionDimension(b.offsetsBuilder, int32(childBuilder.Len()))
 	childBuilder.AppendNull()
 }
 
@@ -1394,8 +1407,8 @@ func (b *DenseUnionBuilder) AppendNulls(n int) {
 	firstChildCode := b.codes[0]
 	childBuilder := b.typeIDtoBuilder[firstChildCode]
 	b.Reserve(n)
-	unsafeAppendRepeatedInt8(b.typesBuilder, firstChildCode, n)
-	unsafeAppendRepeatedInt32(b.offsetsBuilder, int32(childBuilder.Len()), n)
+	appendRepeatedUnionDimension(b.typesBuilder, firstChildCode, n)
+	appendRepeatedUnionDimension(b.offsetsBuilder, int32(childBuilder.Len()), n)
 	// only append a single null to the child builder, the offsets all refer to the same value
 	childBuilder.AppendNull()
 }
@@ -1405,8 +1418,8 @@ func (b *DenseUnionBuilder) AppendNulls(n int) {
 func (b *DenseUnionBuilder) AppendEmptyValue() {
 	firstChildCode := b.codes[0]
 	childBuilder := b.typeIDtoBuilder[firstChildCode]
-	b.typesBuilder.AppendValue(firstChildCode)
-	b.offsetsBuilder.AppendValue(int32(childBuilder.Len()))
+	appendUnionDimension(b.typesBuilder, firstChildCode)
+	appendUnionDimension(b.offsetsBuilder, int32(childBuilder.Len()))
 	childBuilder.AppendEmptyValue()
 }
 
@@ -1423,8 +1436,8 @@ func (b *DenseUnionBuilder) AppendEmptyValues(n int) {
 	firstChildCode := b.codes[0]
 	childBuilder := b.typeIDtoBuilder[firstChildCode]
 	b.Reserve(n)
-	unsafeAppendRepeatedInt8(b.typesBuilder, firstChildCode, n)
-	unsafeAppendRepeatedInt32(b.offsetsBuilder, int32(childBuilder.Len()), n)
+	appendRepeatedUnionDimension(b.typesBuilder, firstChildCode, n)
+	appendRepeatedUnionDimension(b.offsetsBuilder, int32(childBuilder.Len()), n)
 	// only append a single empty value to the child builder, the offsets all
 	// refer to the same value
 	childBuilder.AppendEmptyValue()
@@ -1433,13 +1446,13 @@ func (b *DenseUnionBuilder) AppendEmptyValues(n int) {
 // Append appends the necessary offset and type code to the builder
 // and must be followed up with an append to the appropriate child builder
 func (b *DenseUnionBuilder) Append(nextType arrow.UnionTypeCode) {
-	b.typesBuilder.AppendValue(nextType)
+	appendUnionDimension(b.typesBuilder, nextType)
 	bldr := b.typeIDtoBuilder[nextType]
 	if bldr.Len() == kMaxElems {
 		panic("a dense UnionArray cannot contain more than 2^31 - 1 elements from a single child")
 	}
 
-	b.offsetsBuilder.AppendValue(int32(bldr.Len()))
+	appendUnionDimension(b.offsetsBuilder, int32(bldr.Len()))
 }
 
 func (b *DenseUnionBuilder) Release() {
@@ -1456,7 +1469,7 @@ func (b *DenseUnionBuilder) Release() {
 
 func (b *DenseUnionBuilder) newData() *Data {
 	data := b.unionBuilder.newData()
-	data.buffers = append(data.buffers, b.offsetsBuilder.Finish())
+	data.buffers = append(data.buffers, finishUnionDimension(b.offsetsBuilder))
 	return data
 }
 
