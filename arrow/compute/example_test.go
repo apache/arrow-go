@@ -89,3 +89,46 @@ func Example_customFunction() {
 	// Output:
 	// [42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57]
 }
+
+// FilterRecordBatch drops rows with a null mask entry by default.
+// SelectionEmitNulls inserts a null row instead.
+func ExampleFilterRecordBatch() {
+	mem := memory.NewGoAllocator()
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "value", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+	}, nil)
+	builder := array.NewRecordBuilder(mem, schema)
+	defer builder.Release()
+	builder.Field(0).(*array.Int64Builder).AppendValues([]int64{10, 20, 30, 40}, nil)
+	batch := builder.NewRecordBatch()
+	defer batch.Release()
+
+	maskBuilder := array.NewBooleanBuilder(mem)
+	defer maskBuilder.Release()
+	maskBuilder.Append(true)
+	maskBuilder.AppendNull()
+	maskBuilder.Append(false)
+	maskBuilder.Append(true)
+	mask := maskBuilder.NewBooleanArray()
+	defer mask.Release()
+
+	ctx := context.Background()
+	dropped, err := compute.FilterRecordBatch(ctx, batch, mask, compute.DefaultFilterOptions())
+	if err != nil {
+		panic(err)
+	}
+	defer dropped.Release()
+
+	opts := compute.FilterOptions{NullSelection: compute.SelectionEmitNulls}
+	emitted, err := compute.FilterRecordBatch(ctx, batch, mask, &opts)
+	if err != nil {
+		panic(err)
+	}
+	defer emitted.Release()
+
+	fmt.Println(dropped.Column(0))
+	fmt.Println(emitted.Column(0))
+	// Output:
+	// [10 40]
+	// [10 (null) 40]
+}
