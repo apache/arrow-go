@@ -463,6 +463,17 @@ func (b *BaseEncodingTestSuite) TestALPRoundTrip() {
 	}
 }
 
+func (b *BaseEncodingTestSuite) TestPFORRoundTrip() {
+	b.initData(10000, 1)
+
+	switch b.typ {
+	case reflect.TypeOf(int32(0)), reflect.TypeOf(int64(0)):
+		b.checkRoundTrip(parquet.Encodings.PFOR)
+	default:
+		b.Panics(func() { b.checkRoundTrip(parquet.Encodings.PFOR) })
+	}
+}
+
 func (b *BaseEncodingTestSuite) TestSpacedRoundTrip() {
 	exec := func(vals, repeats int, validBitsOffset int64, nullProb float64) {
 		b.Run(fmt.Sprintf("%d vals %d repeats %d offset %0.3f null", vals, repeats, validBitsOffset, 1-nullProb), func() {

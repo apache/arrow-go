@@ -455,6 +455,7 @@ const (
 	Encoding_RLE_DICTIONARY Encoding = 8
 	Encoding_BYTE_STREAM_SPLIT Encoding = 9
 	Encoding_ALP Encoding = 10
+	Encoding_PFOR Encoding = 11
 )
 
 var knownEncodingValues = []Encoding{
@@ -468,6 +469,7 @@ var knownEncodingValues = []Encoding{
 	Encoding_RLE_DICTIONARY,
 	Encoding_BYTE_STREAM_SPLIT,
 	Encoding_ALP,
+	Encoding_PFOR,
 }
 
 func EncodingValues() iter.Seq[Encoding] {
@@ -492,6 +494,7 @@ func (p Encoding) String() string {
 	case Encoding_RLE_DICTIONARY: return "RLE_DICTIONARY"
 	case Encoding_BYTE_STREAM_SPLIT: return "BYTE_STREAM_SPLIT"
 	case Encoding_ALP: return "ALP"
+	case Encoding_PFOR: return "PFOR"
 	}
 	return "<UNSET>"
 }
@@ -508,6 +511,7 @@ func EncodingFromString(s string) (Encoding, error) {
 	case "RLE_DICTIONARY": return Encoding_RLE_DICTIONARY, nil
 	case "BYTE_STREAM_SPLIT": return Encoding_BYTE_STREAM_SPLIT, nil
 	case "ALP": return Encoding_ALP, nil
+	case "PFOR": return Encoding_PFOR, nil
 	}
 	return Encoding(0), fmt.Errorf("not a valid Encoding string")
 }

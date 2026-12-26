@@ -142,6 +142,37 @@ func TestWriterPropALPEncodingPerColumn(t *testing.T) {
 	}, "the column-specific setting wins over the default one")
 }
 
+func TestWriterPropPFOREncodingOptIn(t *testing.T) {
+	assert.Panics(t, func() {
+		parquet.NewWriterProperties(parquet.WithEncoding(parquet.Encodings.PFOR))
+	}, "the default encoding cannot be PFOR without the flag")
+	assert.Panics(t, func() {
+		parquet.NewWriterProperties(parquet.WithEncodingFor("id", parquet.Encodings.PFOR))
+	}, "a column cannot ask for PFOR without the flag")
+
+	for _, opts := range [][]parquet.WriterProperty{
+		{parquet.WithPFOREncoding(true), parquet.WithEncodingFor("id", parquet.Encodings.PFOR)},
+		{parquet.WithEncodingFor("id", parquet.Encodings.PFOR), parquet.WithPFOREncoding(true)},
+	} {
+		props := parquet.NewWriterProperties(opts...)
+		assert.Equal(t, parquet.Encodings.PFOR, props.EncodingFor("id"))
+		assert.Equal(t, parquet.Encodings.Plain, props.EncodingFor("other"),
+			"the flag allows PFOR without selecting it")
+	}
+
+	assert.NotPanics(t, func() {
+		parquet.NewWriterProperties(
+			parquet.WithPFOREncodingFor("id", true),
+			parquet.WithEncodingFor("id", parquet.Encodings.PFOR))
+	})
+	assert.Panics(t, func() {
+		parquet.NewWriterProperties(
+			parquet.WithPFOREncoding(true),
+			parquet.WithPFOREncodingFor("ts", false),
+			parquet.WithEncodingFor("ts", parquet.Encodings.PFOR))
+	}, "the column-specific setting wins over the default one")
+}
+
 func TestWriterPropALPVectorSize(t *testing.T) {
 	props := parquet.NewWriterProperties(
 		parquet.WithALPVectorSize(4096),

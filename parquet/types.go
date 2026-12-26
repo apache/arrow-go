@@ -331,6 +331,9 @@ var (
 		// ALP encodes FLOAT and DOUBLE columns. parquet-format marks it as a
 		// preview feature, so writing it requires WithALPEncoding.
 		ALP Encoding
+		// PFOR encodes INT32 and INT64 columns. Writing it requires
+		// WithPFOREncoding.
+		PFOR Encoding
 	}{
 		Plain:                Encoding(format.Encoding_PLAIN),
 		PlainDict:            Encoding(format.Encoding_PLAIN_DICTIONARY),
@@ -342,6 +345,7 @@ var (
 		DeltaLengthByteArray: Encoding(format.Encoding_DELTA_LENGTH_BYTE_ARRAY),
 		ByteStreamSplit:      Encoding(format.Encoding_BYTE_STREAM_SPLIT),
 		ALP:                  Encoding(format.Encoding_ALP),
+		PFOR:                 Encoding(format.Encoding_PFOR),
 	}
 
 	// ColumnOrders contains constants for the Column Ordering fields

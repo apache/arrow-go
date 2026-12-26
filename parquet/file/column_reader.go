@@ -512,7 +512,8 @@ func (c *columnChunkReader) initDataDecoder(page DataPage, lvlByteLen int64) err
 			format.Encoding_DELTA_LENGTH_BYTE_ARRAY,
 			format.Encoding_DELTA_BINARY_PACKED,
 			format.Encoding_BYTE_STREAM_SPLIT,
-			format.Encoding_ALP:
+			format.Encoding_ALP,
+			format.Encoding_PFOR:
 			if err := checkEncodingType(encoding, c.descr.PhysicalType()); err != nil {
 				return err
 			}
@@ -538,7 +539,8 @@ func checkEncodingType(enc format.Encoding, pt parquet.Type) error {
 		want = "BOOLEAN"
 	case enc == format.Encoding_ALP && pt != parquet.Types.Float && pt != parquet.Types.Double:
 		want = "FLOAT and DOUBLE"
-	case enc == format.Encoding_DELTA_BINARY_PACKED && pt != parquet.Types.Int32 && pt != parquet.Types.Int64:
+	case (enc == format.Encoding_DELTA_BINARY_PACKED || enc == format.Encoding_PFOR) &&
+		pt != parquet.Types.Int32 && pt != parquet.Types.Int64:
 		want = "INT32 and INT64"
 	case enc == format.Encoding_DELTA_LENGTH_BYTE_ARRAY && pt != parquet.Types.ByteArray:
 		want = "BYTE_ARRAY"
