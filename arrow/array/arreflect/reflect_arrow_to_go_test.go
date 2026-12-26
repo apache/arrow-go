@@ -393,6 +393,31 @@ func TestSetTemporalValue(t *testing.T) {
 		assert.Equal(t, expected, got)
 	})
 
+	t.Run("duration out of range for time.Duration", func(t *testing.T) {
+		maxSeconds := int64(math.MaxInt64 / time.Second)
+		minSeconds := int64(math.MinInt64 / time.Second)
+		b := array.NewDurationBuilder(mem, &arrow.DurationType{Unit: arrow.Second})
+		defer b.Release()
+		b.AppendValues([]arrow.Duration{
+			arrow.Duration(maxSeconds), arrow.Duration(minSeconds),
+			arrow.Duration(maxSeconds + 1), arrow.Duration(minSeconds - 1),
+		}, nil)
+		arr := b.NewArray()
+		defer arr.Release()
+
+		got, err := At[time.Duration](arr, 0)
+		require.NoError(t, err)
+		assert.Equal(t, time.Duration(maxSeconds)*time.Second, got)
+		got, err = At[time.Duration](arr, 1)
+		require.NoError(t, err)
+		assert.Equal(t, time.Duration(minSeconds)*time.Second, got)
+
+		for i := 2; i < arr.Len(); i++ {
+			_, err := At[time.Duration](arr, i)
+			assert.ErrorIs(t, err, arrow.ErrInvalid, "index %d", i)
+		}
+	})
+
 	t.Run("null temporal", func(t *testing.T) {
 		dt := &arrow.TimestampType{Unit: arrow.Second}
 		b := array.NewTimestampBuilder(mem, dt)
