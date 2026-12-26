@@ -17,8 +17,10 @@
 package array_test
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -153,4 +155,49 @@ func TestFloat16StringRoundTrip(t *testing.T) {
 	defer arr1.Release()
 
 	assert.True(t, array.Equal(arr, arr1))
+}
+
+func TestFloat16BuilderRoundsFloat64Once(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	// 1 + 2^-11 + 2^-40 is just above halfway between 1 and 1 + 2^-10, so it rounds up.
+	// Rounding to float32 first loses the 2^-40 and then rounds the tie down to 1.
+	const s = "1.0004882812509095"
+	want := float16.FromBits(0x3c01)
+
+	b := array.NewFloat16Builder(mem)
+	defer b.Release()
+	assert.NoError(t, b.AppendValueFromString(s))
+	arr := b.NewFloat16Array()
+	defer arr.Release()
+	assert.Equal(t, want, arr.Value(0))
+
+	for _, js := range []string{"[" + s + "]", `["` + s + `"]`} {
+		arr, _, err := array.FromJSON(mem, arrow.FixedWidthTypes.Float16, strings.NewReader(js))
+		assert.NoError(t, err)
+		assert.Equal(t, want, arr.(*array.Float16).Value(0), js)
+		arr.Release()
+	}
+}
+
+func TestFloat16BuilderOverflowIsInf(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	for s, want := range map[string]float16.Num{
+		"1e39": float16.Inf(), "1e400": float16.Inf(), "-1e400": float16.Inf().Negate(),
+	} {
+		b := array.NewFloat16Builder(mem)
+		assert.NoError(t, b.AppendValueFromString(s))
+		assert.NoError(t, b.UnmarshalJSON([]byte("["+s+`, "`+s+`"]`)))
+		arr := b.NewFloat16Array()
+		assert.Equal(t, 3, arr.Len())
+		assert.Zero(t, arr.NullN())
+		for i := 0; i < arr.Len(); i++ {
+			assert.Equal(t, want, arr.Value(i), s)
+		}
+		arr.Release()
+		b.Release()
+	}
 }

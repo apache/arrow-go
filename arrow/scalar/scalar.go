@@ -593,8 +593,8 @@ func init() {
 	}
 
 	f := numericMap[arrow.FLOAT16]
-	f.scalarFunc = reflect.ValueOf(NewFloat16ScalarFromFloat32)
-	f.valueType = reflect.TypeOf(float32(0))
+	f.scalarFunc = reflect.ValueOf(func(v float64) *Float16 { return NewFloat16Scalar(float16.FromFloat64(v)) })
+	f.valueType = reflect.TypeOf(float64(0))
 	numericMap[arrow.FLOAT16] = f
 }
 

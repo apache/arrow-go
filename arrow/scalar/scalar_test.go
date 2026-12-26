@@ -4516,3 +4516,21 @@ func TestListLikeScalarSameTypeCastTo(t *testing.T) {
 		assert.True(t, ok, "expected null *scalar.Map, got %T", nullGot)
 	})
 }
+
+func TestFloat16ScalarRoundsOnce(t *testing.T) {
+	f16 := arrow.FixedWidthTypes.Float16
+	// just above halfway between 1 and 1 + 2^-10: rounding through float32 would give 1
+	const v = 1.0004882812509095
+
+	s, err := scalar.NewFloat64Scalar(v).CastTo(f16)
+	require.NoError(t, err)
+	assert.Equal(t, uint16(0x3c01), s.(*scalar.Float16).Value.Uint16())
+
+	for str, want := range map[string]uint16{
+		"1.0004882812509095": 0x3c01, "1e39": 0x7c00, "1e400": 0x7c00, "-1e400": 0xfc00,
+	} {
+		s, err := scalar.ParseScalar(f16, str)
+		require.NoError(t, err, str)
+		assert.Equal(t, want, s.(*scalar.Float16).Value.Uint16(), str)
+	}
+}

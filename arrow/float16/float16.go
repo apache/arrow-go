@@ -74,6 +74,45 @@ func roundShift(v uint32, shift uint) uint16 {
 	return uint16((v + (1<<(shift-1) - 1) + (v>>shift)&1) >> shift)
 }
 
+// FromFloat64 creates a new half-precision floating point value from the
+// provided float64 value, rounding to the nearest representable value with
+// ties to even. Use it instead of New(float32(f)): converting to float32 first
+// rounds twice, which gives a different result when f is close to halfway
+// between two float16 values.
+func FromFloat64(f float64) Num {
+	b := math.Float64bits(f)
+	sn := uint16(b>>63) << 15
+	exp := (b >> 52) & 0x7ff
+	res := int32(exp) - 1023 + 15
+	mant := b & 0x000fffffffffffff
+	switch {
+	case exp == 0:
+		return Num{bits: sn}
+	case exp == 0x7ff:
+		fc := uint16(mant>>42) & 0x3ff
+		if mant != 0 && fc == 0 {
+			fc = 0x200
+		}
+		return Num{bits: sn | 0x7c00 | fc}
+	case res > 0x1e:
+		return Num{bits: sn | 0x7c00}
+	case res < 0x01:
+		shift := uint(43 - res)
+		if shift > 53 {
+			return Num{bits: sn}
+		}
+		return Num{bits: sn | roundShift64(mant|1<<52, shift)}
+	}
+	// Rounding up can carry into the exponent, which also yields +/-Inf
+	// when the result exceeds MaxNum.
+	return Num{bits: sn | roundShift64(uint64(res)<<52|mant, 42)}
+}
+
+// roundShift64 is roundShift for float64 inputs. v stays below 2^57.
+func roundShift64(v uint64, shift uint) uint16 {
+	return uint16((v + (1<<(shift-1) - 1) + (v>>shift)&1) >> shift)
+}
+
 func (f Num) Format(s fmt.State, verb rune) {
 	fmt.Fprintf(s, fmt.FormatString(s, verb), f.Float32())
 }

@@ -31,6 +31,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
+	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1336,6 +1337,21 @@ func TestCSVReaderAppendsNullAfterPreviousParseError(t *testing.T) {
 	for i, col := range r.RecordBatch().Columns() {
 		require.Truef(t, col.IsNull(0), "column %d (%s) should be null", i, col.DataType())
 	}
+}
+
+func TestCSVReaderFloat16(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{{Name: "f16", Type: arrow.FixedWidthTypes.Float16}}, nil)
+	// just above halfway between 1 and 1 + 2^-10, so it rounds up
+	r := csv.NewReader(strings.NewReader("1.0004882812509095\n1e400\n-1e400\n"), schema, csv.WithChunk(-1))
+	defer r.Release()
+
+	require.True(t, r.Next())
+	require.NoError(t, r.Err())
+	col := r.RecordBatch().Column(0).(*array.Float16)
+	require.Equal(t, float16.FromBits(0x3c01), col.Value(0))
+	// values too large for float64 become +/-Inf, like those too large for float16
+	require.Equal(t, float16.Inf(), col.Value(1))
+	require.Equal(t, float16.Inf().Negate(), col.Value(2))
 }
 
 func TestCSVReaderAppendsNullAfterCompositeParseError(t *testing.T) {

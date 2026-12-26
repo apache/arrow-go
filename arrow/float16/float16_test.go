@@ -383,3 +383,48 @@ func TestNewRoundsToNearestEven(t *testing.T) {
 		assert.Equalf(t, tc.want, got.Uint16(), "New(%g)", math.Float32frombits(tc.f32))
 	}
 }
+
+func TestFromFloat64RoundsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		f    float64
+		want uint16
+	}{
+		// New(float32(f)) rounds these to a tie first, then to the wrong even neighbour
+		{"1+2^-11+2^-40", 1 + 0x1p-11 + 0x1p-40, 0x3c01},
+		{"-(1+2^-11+2^-40)", -(1 + 0x1p-11 + 0x1p-40), 0xbc01},
+		{"1+3*2^-11-2^-40", 1 + 3*0x1p-11 - 0x1p-40, 0x3c01},
+		{"65520-2^-30", 65520 - 0x1p-30, 0x7bff},
+		{"2^-25+2^-60", 0x1p-25 + 0x1p-60, 0x0001},
+		{"3*2^-25-2^-70", 3*0x1p-25 - 0x1p-70, 0x0001},
+		// exact ties still round to even
+		{"1+2^-11", 1 + 0x1p-11, 0x3c00},
+		{"2^-25", 0x1p-25, 0x0000},
+		{"65520", 65520, 0x7c00},
+		{"0.1", 0.1, 0x2e66},
+		{"-0", math.Copysign(0, -1), 0x8000},
+		{"1e300", 1e300, 0x7c00},
+		{"-1e300", -1e300, 0xfc00},
+		{"1e-300", 1e-300, 0x0000},
+		{"+Inf", math.Inf(1), 0x7c00},
+		{"-Inf", math.Inf(-1), 0xfc00},
+	} {
+		assert.Equalf(t, tc.want, FromFloat64(tc.f).Uint16(), "FromFloat64(%s)", tc.name)
+	}
+	assert.True(t, FromFloat64(math.NaN()).IsNaN())
+	// the top bits of a NaN payload are kept, and it never turns into Inf
+	assert.Equal(t, uint16(0x7e01), FromFloat64(math.Float64frombits(0x7ff8040000000000)).Uint16())
+	assert.Equal(t, uint16(0xfe01), FromFloat64(math.Float64frombits(0xfff8040000000000)).Uint16())
+	assert.Equal(t, uint16(0x7e00), FromFloat64(math.Float64frombits(0x7ff0000000000001)).Uint16())
+
+	// float32 values convert to float64 exactly, so both functions round the same value once
+	for i := uint64(0); i < 1<<32; i += 4093 {
+		f := math.Float32frombits(uint32(i))
+		if f != f {
+			continue
+		}
+		if New(f) != FromFloat64(float64(f)) {
+			t.Fatalf("New(%g) = %#04x, FromFloat64 = %#04x", f, New(f).Uint16(), FromFloat64(float64(f)).Uint16())
+		}
+	}
+}

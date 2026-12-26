@@ -31,6 +31,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
+	"github.com/apache/arrow-go/v18/internal/utils"
 	"golang.org/x/exp/constraints"
 )
 
@@ -792,6 +793,16 @@ func CastFloat64ToDecimal(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 	return executor(ctx, batch, out)
 }
 
+// decimalToFloat16 rounds f, the result of a decimal's ToFloat64, to a float16.
+// ToFloat64 can be a few units in the last place off: the decimal 86.90625
+// becomes 86.90625000000001. That is enough to push a value that is exactly
+// halfway between two float16 values to the wrong side, so the lowest 5 bits
+// are rounded off first.
+func decimalToFloat16(f float64) float16.Num {
+	b := (math.Float64bits(f) + 1<<4) &^ (1<<5 - 1)
+	return float16.FromFloat64(math.Float64frombits(b))
+}
+
 func CastDecimalToFloat16(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
 	var (
 		executor exec.ArrayKernelExec
@@ -801,22 +812,22 @@ func CastDecimalToFloat16(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 	case *arrow.Decimal32Type:
 		scale := dt.Scale
 		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal32, err *error) float16.Num {
-			return float16.New(v.ToFloat32(scale))
+			return decimalToFloat16(v.ToFloat64(scale))
 		})
 	case *arrow.Decimal64Type:
 		scale := dt.Scale
 		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal64, err *error) float16.Num {
-			return float16.New(v.ToFloat32(scale))
+			return decimalToFloat16(v.ToFloat64(scale))
 		})
 	case *arrow.Decimal128Type:
 		scale := dt.Scale
 		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal128, err *error) float16.Num {
-			return float16.New(v.ToFloat32(scale))
+			return decimalToFloat16(v.ToFloat64(scale))
 		})
 	case *arrow.Decimal256Type:
 		scale := dt.Scale
 		executor = ScalarUnaryNotNull(func(_ *exec.KernelCtx, v dec.Decimal256, err *error) float16.Num {
-			return float16.New(v.ToFloat32(scale))
+			return decimalToFloat16(v.ToFloat64(scale))
 		})
 	}
 
@@ -1198,10 +1209,7 @@ func getParseStringExec[OffsetT int32 | int64](out arrow.Type) exec.ArrayKernelE
 			return strconv.ParseFloat(s, 64)
 		})
 	case arrow.FLOAT16:
-		return parseStringToNumberImpl[float16.Num, OffsetT](func(s string) (float16.Num, error) {
-			v, err := strconv.ParseFloat(s, 32)
-			return float16.New(float32(v)), err
-		})
+		return parseStringToNumberImpl[float16.Num, OffsetT](utils.ParseFloat16)
 	}
 	panic("invalid type for getParseStringExec")
 }

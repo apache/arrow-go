@@ -32,9 +32,9 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
-	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/internal/utils"
 )
 
 // Reader wraps encoding/csv.Reader and creates array.RecordBatches from a schema.
@@ -743,13 +743,13 @@ func (r *Reader) parseFloat16(field array.Builder, str string) {
 		return
 	}
 
-	v, err := strconv.ParseFloat(str, 32)
+	v, err := utils.ParseFloat16(str)
 	if err != nil {
 		r.setParseError(err)
 		field.AppendNull()
 		return
 	}
-	field.(*array.Float16Builder).Append(float16.New(float32(v)))
+	field.(*array.Float16Builder).Append(v)
 }
 
 func (r *Reader) parseFloat32(field array.Builder, str string) {
