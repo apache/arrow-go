@@ -1384,6 +1384,18 @@ func TestDecimal128FromBigInt(t *testing.T) {
 	}
 }
 
+func TestDecimal32Pow(t *testing.T) {
+	assert.Equal(t, decimal.Decimal32(1), decimal.Decimal32(-2).Pow(-1))
+	assert.Equal(t, decimal.Decimal32(1), decimal.Decimal32(-2).Pow(0))
+	assert.Equal(t, decimal.Decimal32(-8), decimal.Decimal32(-2).Pow(3))
+}
+
+func TestDecimal64Pow(t *testing.T) {
+	assert.Equal(t, decimal.Decimal64(1), decimal.Decimal64(-2).Pow(-1))
+	assert.Equal(t, decimal.Decimal64(1), decimal.Decimal64(-2).Pow(0))
+	assert.Equal(t, decimal.Decimal64(-8), decimal.Decimal64(-2).Pow(3))
+}
+
 func TestDecimal32And64ToString(t *testing.T) {
 	tests := []struct {
 		scale int32

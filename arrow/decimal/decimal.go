@@ -110,6 +110,11 @@ func (d Decimal64) Div(rhs Decimal64) (res, rem Decimal64) {
 // about 4-5x faster than using math.Pow which requires converting to float64
 // and back to integers
 func intPow[T int32 | int64](base, exp T) T {
+	// Match big.Int.Exp without a modulus, as used by Decimal128 and Decimal256.
+	if exp <= 0 {
+		return 1
+	}
+
 	result := T(1)
 	for {
 		if exp&1 == 1 {
