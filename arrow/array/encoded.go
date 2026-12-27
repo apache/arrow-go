@@ -413,10 +413,9 @@ type RunEndEncodedBuilder struct {
 	maxRunEnd uint64
 
 	// currently, mixing AppendValueFromString & UnmarshalOne is unsupported
-	lastUnmarshalled  interface{}
-	unmarshalled      bool // tracks if Unmarshal was called (in case lastUnmarshalled is nil)
-	lastValueWasEmpty bool
-	lastStr           *string
+	lastUnmarshalled interface{}
+	unmarshalled     bool // tracks if Unmarshal was called (in case lastUnmarshalled is nil)
+	lastStr          *string
 }
 
 func NewRunEndEncodedBuilder(mem memory.Allocator, runEnds, encoded arrow.DataType) *RunEndEncodedBuilder {
@@ -475,7 +474,6 @@ func (b *RunEndEncodedBuilder) finishRun() {
 	b.lastUnmarshalled = nil
 	b.lastStr = nil
 	b.unmarshalled = false
-	b.lastValueWasEmpty = false
 	if b.length == 0 {
 		return
 	}
@@ -536,7 +534,6 @@ func (b *RunEndEncodedBuilder) AppendEmptyValue() {
 	b.finishRun()
 	b.values.AppendEmptyValue()
 	b.addLength(1)
-	b.lastValueWasEmpty = true
 }
 
 func (b *RunEndEncodedBuilder) AppendEmptyValues(n int) {
@@ -547,7 +544,6 @@ func (b *RunEndEncodedBuilder) AppendEmptyValues(n int) {
 	b.finishRun()
 	b.values.AppendEmptyValue()
 	b.addLength(uint64(n))
-	b.lastValueWasEmpty = true
 }
 
 func (b *RunEndEncodedBuilder) Reserve(n int) {
@@ -620,13 +616,11 @@ func (b *RunEndEncodedBuilder) UnmarshalOne(dec *json.Decoder) error {
 	}
 
 	// if we unmarshalled the same value as the previous one, we want to
-	// continue the run. However, there's an edge case. At the start of
-	// unmarshalling, lastUnmarshalled will be nil, but we might get
-	// nil as the first value we unmarshal. In that case we want to
-	// make sure we add a new run instead. We can detect that case by
-	// checking that the number of runEnds matches the number of values
-	// we have, which means no matter what we have to start a new run
-	if !b.lastValueWasEmpty && reflect.DeepEqual(value, b.lastUnmarshalled) && (value != nil || b.runEnds.Len() != b.values.Len()) {
+	// continue the run. However, there's an edge case. lastUnmarshalled is
+	// also nil when the current run did not come from unmarshalling, or when
+	// there is no run yet. In that case we want to make sure a null starts
+	// a new run instead, so we check that the current run was unmarshalled.
+	if b.unmarshalled && reflect.DeepEqual(value, b.lastUnmarshalled) {
 		b.ContinueRun(1)
 		return nil
 	}
@@ -644,7 +638,8 @@ func (b *RunEndEncodedBuilder) UnmarshalOne(dec *json.Decoder) error {
 
 // Unmarshal can't be used in conjunction with AppendValueFromString (as it calls UnmarshalOne)
 func (b *RunEndEncodedBuilder) Unmarshal(dec *json.Decoder) error {
-	b.finishRun()
+	// Leave the current run open: UnmarshalOne either continues it or finishes
+	// it. Finishing it here too would add its run end twice.
 	for dec.More() {
 		if err := b.UnmarshalOne(dec); err != nil {
 			return err
