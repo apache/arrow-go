@@ -176,8 +176,9 @@ func WithMaxConcurrency(n int) WriterOption {
 // }
 
 type arrowWriteContext struct {
-	props      ArrowWriterProperties
-	dataBuffer *memory.Buffer
+	props            ArrowWriterProperties
+	dataBuffer       *memory.Buffer
+	byteArrayScratch []parquet.ByteArray
 }
 
 func (awc *arrowWriteContext) release() {

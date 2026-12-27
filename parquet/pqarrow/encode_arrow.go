@@ -987,7 +987,16 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			return err
 		}
 
-		data := make([]parquet.ByteArray, leafArr.Len())
+		if leafArr.NullN() == leafArr.Len() && (maybeParentNulls || !noNulls) {
+			_, err = wr.WriteBatchSpacedWithError(nil, defLevels, repLevels, leafArr.NullBitmapBytes(), int64(leafArr.Data().Offset()))
+			return err
+		}
+
+		n := leafArr.Len()
+		if cap(ctx.byteArrayScratch) < n {
+			ctx.byteArrayScratch = make([]parquet.ByteArray, n)
+		}
+		data := ctx.byteArrayScratch[:n]
 		switch leafArr.DataType().ID() {
 		case arrow.BINARY, arrow.STRING:
 			offsets := leafArr.(binaryarr).ValueOffsets()
@@ -1008,6 +1017,7 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 		} else {
 			_, err = wr.WriteBatchSpacedWithError(data, defLevels, repLevels, leafArr.NullBitmapBytes(), int64(leafArr.Data().Offset()))
 		}
+		clear(data)
 
 	case *file.FixedLenByteArrayColumnChunkWriter:
 		typeLen := wr.Descr().TypeLength()
