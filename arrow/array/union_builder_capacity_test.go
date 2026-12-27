@@ -18,6 +18,7 @@ package array
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -110,6 +111,96 @@ func TestUnionBuilderReserveDoesNotGrow(t *testing.T) {
 			checkValues(first, 170, 0)
 			require.Zero(t, b.Len())
 			assert.Equal(t, dimensions{}, capacities(), "after second NewArray")
+		})
+	}
+}
+
+// TestUnionGrowthCapacity exercises the numeric limits without allocating buffers.
+func TestUnionGrowthCapacity(t *testing.T) {
+	for _, maxInt := range []int{math.MaxInt32, math.MaxInt} {
+		for _, width := range []int{1, 4} {
+			t.Run(fmt.Sprintf("max=%d/width=%d", maxInt, width), func(t *testing.T) {
+				maxCapacity := (maxInt - 63) / width
+				require.Equal(t, 1024, unionGrowthCapacity(0, 0, 1024, width, maxInt))
+				require.Equal(t, 1024, unionGrowthCapacity(1000, 1024, 24, width, maxInt))
+				require.Equal(t, 1024, unionGrowthCapacity(1000, 1024, 0, width, maxInt))
+				require.Equal(t, 1024, unionGrowthCapacity(1000, 1024, -1, width, maxInt))
+				require.Equal(t, 2048, unionGrowthCapacity(1024, 1024, 1, width, maxInt))
+				require.Equal(t, 4096, unionGrowthCapacity(1024, 1024, 3072, width, maxInt))
+				// Optional geometric growth cannot reject a legal request.
+				near := maxCapacity/2 + 1
+				require.Equal(t, near+1, unionGrowthCapacity(near, near, 1, width, maxInt))
+				require.Equal(t, maxCapacity, unionGrowthCapacity(maxCapacity-1, maxCapacity-1, 1, width, maxInt))
+				require.Panics(t, func() {
+					unionGrowthCapacity(maxCapacity, maxCapacity, 1, width, maxInt)
+				})
+				require.Panics(t, func() {
+					unionGrowthCapacity(maxInt, maxInt, 1, width, maxInt)
+				})
+			})
+		}
+	}
+}
+
+func TestUnionBuilderCapacityBoundariesAndCheckpoint(t *testing.T) {
+	fields := []arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}}
+	codes := []arrow.UnionTypeCode{7}
+	for _, dense := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dense=%t", dense), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+			var b UnionBuilder
+			if dense {
+				b = NewDenseUnionBuilder(mem, arrow.DenseUnionOf(fields, codes))
+			} else {
+				b = NewSparseUnionBuilder(mem, arrow.SparseUnionOf(fields, codes))
+			}
+			defer b.Release()
+			appendValue := func(v int32) {
+				b.Append(7)
+				b.Child(0).(*Int32Builder).Append(v)
+			}
+
+			b.Reserve(0)
+			b.Reserve(-1)
+			require.Zero(t, b.Cap())
+			b.Reserve(1024)
+			require.GreaterOrEqual(t, b.Cap(), 1024)
+			require.Less(t, b.Cap(), 2048)
+			for i := 0; i < 10; i++ {
+				appendValue(int32(i))
+			}
+			checkpoint := newBuilderCheckpoint(b)
+			beforeCap := b.Cap()
+			appendValue(20)
+			appendValue(21)
+			checkpoint.restore()
+			require.Equal(t, 10, b.Len())
+			require.Equal(t, 10, b.Child(0).Len())
+			require.Equal(t, beforeCap, b.Cap())
+			appendValue(99)
+
+			allocated := mem.CurrentAlloc()
+			b.Resize(32)
+			require.Equal(t, 11, b.Len())
+			require.Less(t, mem.CurrentAlloc(), allocated)
+			b.Resize(-1)
+			require.Equal(t, 11, b.Len())
+			b.Resize(1)
+			require.Equal(t, 11, b.Len())
+			b.Reserve(1024)
+			allocated = mem.CurrentAlloc()
+			out := b.NewArray().(Union)
+			defer out.Release()
+			require.Less(t, mem.CurrentAlloc(), allocated)
+			require.NoError(t, out.ValidateFull())
+			require.Equal(t, 11, out.Len())
+			for i := 0; i < 10; i++ {
+				require.Equal(t, int32(i), out.Field(0).(*Int32).Value(i))
+			}
+			require.Equal(t, int32(99), out.Field(0).(*Int32).Value(10))
+			require.Zero(t, b.Len())
+			require.Zero(t, b.Cap())
 		})
 	}
 }
