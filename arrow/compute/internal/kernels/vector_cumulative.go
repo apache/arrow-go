@@ -20,6 +20,7 @@ package kernels
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -28,10 +29,24 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/scalar"
 )
 
+// CumulativeOp identifies a cumulative operation.
+type CumulativeOp int8
+
+const (
+	CumulativeSum CumulativeOp = iota
+	CumulativeSumChecked
+	CumulativeProd
+	CumulativeProdChecked
+	CumulativeMax
+	CumulativeMin
+)
+
 // CumulativeOptions controls cumulative operations.
 type CumulativeOptions struct {
-	// Start is the initial value. A nil value uses the zero value for the
-	// input type. A non-nil null scalar is invalid.
+	// Start is the initial value. A nil value uses the identity of the
+	// operation: 0 for sums, 1 for products, and for the maximum (minimum) the
+	// lowest (highest) value of the input type, which is an infinity for
+	// floating-point types. A non-nil null scalar is invalid.
 	Start scalar.Scalar `compute:"start"`
 	// SkipNulls controls whether a null input stops the cumulative operation.
 	// Null positions are still null in the output when this is true.
@@ -50,13 +65,16 @@ func (opts CumulativeOptions) Release() {
 	}
 }
 
-type cumulativeSumState[T arrow.NumericType] struct {
+type cumulativeState[T arrow.NumericType] struct {
 	current         T
 	skipNulls       bool
 	encounteredNull bool
-	checked         bool
-	add             func(T, T) (T, error)
+	// combine folds an input value into the current value. It is nil for
+	// cumulative_sum, which has its own loops to avoid a call per value.
+	combine cumulativeCombineFn[T]
 }
+
+type cumulativeCombineFn[T arrow.NumericType] func(current, value T) (T, error)
 
 type ScalarCastFn func(*exec.KernelCtx, scalar.Scalar, arrow.DataType) (scalar.Scalar, error)
 
@@ -72,35 +90,34 @@ func isNilScalar(value scalar.Scalar) bool {
 func safeNumericCastScalar(ctx *exec.KernelCtx, cast ScalarCastFn, start scalar.Scalar, typ arrow.DataType) (scalar.Scalar, error) {
 	targetID := typ.ID()
 	if !arrow.IsInteger(targetID) && !arrow.IsFloating(targetID) {
-		return nil, fmt.Errorf("%w: cumulative sum input type must be numeric, got %s", arrow.ErrType, typ)
+		return nil, fmt.Errorf("%w: cumulative input type must be numeric, got %s", arrow.ErrType, typ)
 	}
 	if arrow.TypeEqual(start.DataType(), typ) {
 		return start, nil
 	}
 
 	if cast == nil {
-		return nil, fmt.Errorf("%w: cumulative sum start value caster is not configured", arrow.ErrInvalid)
+		return nil, fmt.Errorf("%w: cumulative start value caster is not configured", arrow.ErrInvalid)
 	}
 
 	casted, err := cast(ctx, start, typ)
 	if err != nil {
-		return nil, fmt.Errorf("%w: cannot cast cumulative sum start value to %s: %v", arrow.ErrInvalid, typ, err)
+		return nil, fmt.Errorf("%w: cannot cast cumulative start value to %s: %v", arrow.ErrInvalid, typ, err)
 	}
 	return casted, nil
 }
 
-func cumulativeStartValue[T arrow.NumericType](ctx *exec.KernelCtx, cast ScalarCastFn, start scalar.Scalar, typ arrow.DataType) (T, error) {
-	var zero T
+func cumulativeStartValue[T arrow.NumericType](ctx *exec.KernelCtx, cast ScalarCastFn, start scalar.Scalar, typ arrow.DataType, identity T) (T, error) {
 	if isNilScalar(start) {
-		return zero, nil
+		return identity, nil
 	}
 	if !start.IsValid() {
-		return zero, fmt.Errorf("%w: cumulative sum start value must be valid", arrow.ErrInvalid)
+		return identity, fmt.Errorf("%w: cumulative start value must be valid", arrow.ErrInvalid)
 	}
 
 	casted, err := safeNumericCastScalar(ctx, cast, start, typ)
 	if err != nil {
-		return zero, err
+		return identity, err
 	}
 	if releasable, ok := casted.(scalar.Releasable); ok {
 		defer releasable.Release()
@@ -108,7 +125,7 @@ func cumulativeStartValue[T arrow.NumericType](ctx *exec.KernelCtx, cast ScalarC
 
 	primitive, ok := casted.(scalar.PrimitiveScalar)
 	if !ok {
-		return zero, fmt.Errorf("%w: cumulative sum start value is not primitive", arrow.ErrInvalid)
+		return identity, fmt.Errorf("%w: cumulative start value is not primitive", arrow.ErrInvalid)
 	}
 
 	span := &exec.ArraySpan{Type: typ, Len: 1}
@@ -116,7 +133,7 @@ func cumulativeStartValue[T arrow.NumericType](ctx *exec.KernelCtx, cast ScalarC
 	return exec.GetSpanValues[T](span, 1)[0], nil
 }
 
-func initCumulativeSum[T arrow.NumericType](checked bool, cast ScalarCastFn) exec.KernelInitFn {
+func initCumulative[T arrow.NumericType](identity T, combine cumulativeCombineFn[T], cast ScalarCastFn) exec.KernelInitFn {
 	return func(ctx *exec.KernelCtx, args exec.KernelInitArgs) (exec.KernelState, error) {
 		opts := CumulativeOptions{}
 		switch value := args.Options.(type) {
@@ -128,83 +145,54 @@ func initCumulativeSum[T arrow.NumericType](checked bool, cast ScalarCastFn) exe
 				opts = *value
 			}
 		default:
-			return nil, fmt.Errorf("%w: attempted to initialize cumulative sum from invalid function options", arrow.ErrInvalid)
+			return nil, fmt.Errorf("%w: attempted to initialize cumulative function from invalid function options", arrow.ErrInvalid)
 		}
 
-		start, err := cumulativeStartValue[T](ctx, cast, opts.Start, args.Inputs[0])
+		start, err := cumulativeStartValue(ctx, cast, opts.Start, args.Inputs[0], identity)
 		if err != nil {
 			return nil, err
 		}
 
-		return &cumulativeSumState[T]{
+		return &cumulativeState[T]{
 			current:   start,
 			skipNulls: opts.SkipNulls,
-			checked:   checked,
-			add:       checkedAdder[T](),
+			combine:   combine,
 		}, nil
 	}
 }
 
-func checkedAddSigned[T arrow.IntType](left, right T) (T, error) {
-	if (right > 0 && left > MaxOf[T]()-right) || (right < 0 && left < MinOf[T]()-right) {
+func addWithOverflow[T arrow.IntType | arrow.UintType](current, value T) (T, error) {
+	// Integers wrap, so without overflow the sum is smaller than current exactly
+	// when value is negative.
+	sum := current + value
+	if (sum < current) != (value < 0) {
 		return 0, errOverflow
 	}
-	return left + right, nil
+	return sum, nil
 }
 
-func checkedAddUnsigned[T arrow.UintType](left, right T) (T, error) {
-	if left > MaxOf[T]()-right {
-		return 0, errOverflow
-	}
-	return left + right, nil
+func addNoError[T arrow.NumericType](current, value T) (T, error) {
+	return current + value, nil
 }
 
-func checkedAdder[T arrow.NumericType]() func(T, T) (T, error) {
-	var zero T
-	switch any(zero).(type) {
-	case int8:
-		return func(left, right T) (T, error) {
-			value, err := checkedAddSigned(int8(left), int8(right))
-			return T(value), err
-		}
-	case int16:
-		return func(left, right T) (T, error) {
-			value, err := checkedAddSigned(int16(left), int16(right))
-			return T(value), err
-		}
-	case int32:
-		return func(left, right T) (T, error) {
-			value, err := checkedAddSigned(int32(left), int32(right))
-			return T(value), err
-		}
-	case int64:
-		return func(left, right T) (T, error) {
-			value, err := checkedAddSigned(int64(left), int64(right))
-			return T(value), err
-		}
-	case uint8:
-		return func(left, right T) (T, error) {
-			value, err := checkedAddUnsigned(uint8(left), uint8(right))
-			return T(value), err
-		}
-	case uint16:
-		return func(left, right T) (T, error) {
-			value, err := checkedAddUnsigned(uint16(left), uint16(right))
-			return T(value), err
-		}
-	case uint32:
-		return func(left, right T) (T, error) {
-			value, err := checkedAddUnsigned(uint32(left), uint32(right))
-			return T(value), err
-		}
-	case uint64:
-		return func(left, right T) (T, error) {
-			value, err := checkedAddUnsigned(uint64(left), uint64(right))
-			return T(value), err
-		}
-	default:
-		return func(left, right T) (T, error) { return left + right, nil }
+func mulNoError[T arrow.NumericType](current, value T) (T, error) {
+	return current * value, nil
+}
+
+// cumulativeMax and cumulativeMin ignore NaN values and replace a NaN current
+// value. On a tie they return value, so that signed zeros match Arrow C++.
+func cumulativeMax[T arrow.NumericType](current, value T) (T, error) {
+	if value < current || math.IsNaN(float64(value)) {
+		return current, nil
 	}
+	return value, nil
+}
+
+func cumulativeMin[T arrow.NumericType](current, value T) (T, error) {
+	if value > current || math.IsNaN(float64(value)) {
+		return current, nil
+	}
+	return value, nil
 }
 
 func prepareCumulativeOutput[T arrow.NumericType](ctx *exec.KernelCtx, out *exec.ExecResult, needsValidity bool) {
@@ -225,7 +213,7 @@ func prepareCumulativeOutput[T arrow.NumericType](ctx *exec.KernelCtx, out *exec
 	}
 }
 
-func cumulativeSumNoNulls[T arrow.NumericType](state *cumulativeSumState[T], inputs []*exec.ArraySpan, values []T) {
+func cumulativeSumNoNulls[T arrow.NumericType](state *cumulativeState[T], inputs []*exec.ArraySpan, values []T) {
 	var outputOffset int64
 	current := state.current
 	for _, input := range inputs {
@@ -239,14 +227,14 @@ func cumulativeSumNoNulls[T arrow.NumericType](state *cumulativeSumState[T], inp
 	state.current = current
 }
 
-func cumulativeSumNoNullsChecked[T arrow.NumericType](state *cumulativeSumState[T], inputs []*exec.ArraySpan, values []T) error {
+func cumulativeNoNulls[T arrow.NumericType](state *cumulativeState[T], inputs []*exec.ArraySpan, values []T) error {
 	var outputOffset int64
 	current := state.current
 	for _, input := range inputs {
 		inputValues := exec.GetSpanValues[T](input, 1)
 		for i := int64(0); i < input.Len; i++ {
 			var err error
-			current, err = state.add(current, inputValues[i])
+			current, err = state.combine(current, inputValues[i])
 			if err != nil {
 				return err
 			}
@@ -258,7 +246,7 @@ func cumulativeSumNoNullsChecked[T arrow.NumericType](state *cumulativeSumState[
 	return nil
 }
 
-func cumulativeSumWithNulls[T arrow.NumericType](state *cumulativeSumState[T], inputs []*exec.ArraySpan, values []T, validity []byte) int64 {
+func cumulativeSumWithNulls[T arrow.NumericType](state *cumulativeState[T], inputs []*exec.ArraySpan, values []T, validity []byte) int64 {
 	var (
 		nulls        int64
 		outputOffset int64
@@ -287,7 +275,7 @@ func cumulativeSumWithNulls[T arrow.NumericType](state *cumulativeSumState[T], i
 	return nulls
 }
 
-func cumulativeSumWithNullsChecked[T arrow.NumericType](state *cumulativeSumState[T], inputs []*exec.ArraySpan, values []T, validity []byte) (int64, error) {
+func cumulativeWithNulls[T arrow.NumericType](state *cumulativeState[T], inputs []*exec.ArraySpan, values []T, validity []byte) (int64, error) {
 	var (
 		nulls        int64
 		outputOffset int64
@@ -308,7 +296,7 @@ func cumulativeSumWithNullsChecked[T arrow.NumericType](state *cumulativeSumStat
 			}
 
 			var err error
-			current, err = state.add(current, inputValues[i])
+			current, err = state.combine(current, inputValues[i])
 			if err != nil {
 				return nulls, err
 			}
@@ -320,13 +308,13 @@ func cumulativeSumWithNullsChecked[T arrow.NumericType](state *cumulativeSumStat
 	return nulls, nil
 }
 
-func cumulativeSumSpans[T arrow.NumericType](ctx *exec.KernelCtx, state *cumulativeSumState[T], inputs []*exec.ArraySpan, out *exec.ExecResult, needsValidity bool) error {
+func cumulativeSpans[T arrow.NumericType](ctx *exec.KernelCtx, state *cumulativeState[T], inputs []*exec.ArraySpan, out *exec.ExecResult, needsValidity bool) error {
 	prepareCumulativeOutput[T](ctx, out, needsValidity)
 	values := exec.GetSpanValues[T](out, 1)
 
 	if !needsValidity && !state.encounteredNull {
-		if state.checked {
-			if err := cumulativeSumNoNullsChecked(state, inputs, values); err != nil {
+		if state.combine != nil {
+			if err := cumulativeNoNulls(state, inputs, values); err != nil {
 				out.Release()
 				return err
 			}
@@ -340,8 +328,8 @@ func cumulativeSumSpans[T arrow.NumericType](ctx *exec.KernelCtx, state *cumulat
 		nulls int64
 		err   error
 	)
-	if state.checked {
-		nulls, err = cumulativeSumWithNullsChecked(state, inputs, values, out.Buffers[0].Buf)
+	if state.combine != nil {
+		nulls, err = cumulativeWithNulls(state, inputs, values, out.Buffers[0].Buf)
 	} else {
 		nulls = cumulativeSumWithNulls(state, inputs, values, out.Buffers[0].Buf)
 	}
@@ -353,8 +341,8 @@ func cumulativeSumSpans[T arrow.NumericType](ctx *exec.KernelCtx, state *cumulat
 	return nil
 }
 
-func cumulativeSumExec[T arrow.NumericType](ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
-	state := ctx.State.(*cumulativeSumState[T])
+func cumulativeExec[T arrow.NumericType](ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
+	state := ctx.State.(*cumulativeState[T])
 	input := &batch.Values[0].Array
 
 	out.Len = input.Len
@@ -362,11 +350,11 @@ func cumulativeSumExec[T arrow.NumericType](ctx *exec.KernelCtx, batch *exec.Exe
 		return nil
 	}
 
-	return cumulativeSumSpans(ctx, state, []*exec.ArraySpan{input}, out, state.encounteredNull || input.MayHaveNulls())
+	return cumulativeSpans(ctx, state, []*exec.ArraySpan{input}, out, state.encounteredNull || input.MayHaveNulls())
 }
 
-func cumulativeSumExecChunked[T arrow.NumericType](ctx *exec.KernelCtx, batch []*arrow.Chunked, out *exec.ExecResult) ([]*exec.ExecResult, error) {
-	state := ctx.State.(*cumulativeSumState[T])
+func cumulativeExecChunked[T arrow.NumericType](ctx *exec.KernelCtx, batch []*arrow.Chunked, out *exec.ExecResult) ([]*exec.ExecResult, error) {
+	state := ctx.State.(*cumulativeState[T])
 	input := batch[0]
 	out.Len = int64(input.Len())
 	if out.Len == 0 {
@@ -383,39 +371,71 @@ func cumulativeSumExecChunked[T arrow.NumericType](ctx *exec.KernelCtx, batch []
 		needsValidity = needsValidity || spans[i].MayHaveNulls()
 	}
 
-	if err := cumulativeSumSpans(ctx, state, inputs, out, needsValidity); err != nil {
+	if err := cumulativeSpans(ctx, state, inputs, out, needsValidity); err != nil {
 		return nil, err
 	}
 	return []*exec.ExecResult{out}, nil
 }
 
-func newCumulativeSumKernel[T arrow.NumericType](typ arrow.DataType, checked bool, cast ScalarCastFn) exec.VectorKernel {
+func newCumulativeKernel[T arrow.NumericType](typ arrow.DataType, identity T, combine cumulativeCombineFn[T], cast ScalarCastFn) exec.VectorKernel {
 	kernel := exec.NewVectorKernel(
 		[]exec.InputType{exec.NewExactInput(typ)},
 		exec.NewOutputType(typ),
-		cumulativeSumExec[T],
-		initCumulativeSum[T](checked, cast))
+		cumulativeExec[T],
+		initCumulative(identity, combine, cast))
 	kernel.Parallelizable = false
 	kernel.CanExecuteChunkWise = false
-	kernel.ExecChunked = cumulativeSumExecChunked[T]
+	kernel.ExecChunked = cumulativeExecChunked[T]
 	return kernel
 }
 
-func cumulativeSumKernels(checked bool, cast ScalarCastFn) []exec.VectorKernel {
-	return []exec.VectorKernel{
-		newCumulativeSumKernel[int8](arrow.PrimitiveTypes.Int8, checked, cast),
-		newCumulativeSumKernel[int16](arrow.PrimitiveTypes.Int16, checked, cast),
-		newCumulativeSumKernel[int32](arrow.PrimitiveTypes.Int32, checked, cast),
-		newCumulativeSumKernel[int64](arrow.PrimitiveTypes.Int64, checked, cast),
-		newCumulativeSumKernel[uint8](arrow.PrimitiveTypes.Uint8, checked, cast),
-		newCumulativeSumKernel[uint16](arrow.PrimitiveTypes.Uint16, checked, cast),
-		newCumulativeSumKernel[uint32](arrow.PrimitiveTypes.Uint32, checked, cast),
-		newCumulativeSumKernel[uint64](arrow.PrimitiveTypes.Uint64, checked, cast),
-		newCumulativeSumKernel[float32](arrow.PrimitiveTypes.Float32, checked, cast),
-		newCumulativeSumKernel[float64](arrow.PrimitiveTypes.Float64, checked, cast),
+func cumulativeIntKernel[T arrow.IntType | arrow.UintType](typ arrow.DataType, op CumulativeOp, cast ScalarCastFn) exec.VectorKernel {
+	switch op {
+	case CumulativeSum:
+		return newCumulativeKernel[T](typ, 0, nil, cast)
+	case CumulativeSumChecked:
+		return newCumulativeKernel(typ, 0, addWithOverflow[T], cast)
+	case CumulativeProd:
+		return newCumulativeKernel(typ, 1, mulNoError[T], cast)
+	case CumulativeProdChecked:
+		return newCumulativeKernel(typ, 1, mulWithOverflow[T], cast)
+	case CumulativeMax:
+		return newCumulativeKernel(typ, MinOf[T](), cumulativeMax[T], cast)
+	case CumulativeMin:
+		return newCumulativeKernel(typ, MaxOf[T](), cumulativeMin[T], cast)
+	default:
+		panic(fmt.Errorf("%w: unknown cumulative operation %d", arrow.ErrInvalid, op))
 	}
 }
 
-func GetVectorCumulativeKernels(cast ScalarCastFn) (sum, checked []exec.VectorKernel) {
-	return cumulativeSumKernels(false, cast), cumulativeSumKernels(true, cast)
+func cumulativeFloatKernel[T float32 | float64](typ arrow.DataType, op CumulativeOp, cast ScalarCastFn) exec.VectorKernel {
+	switch op {
+	case CumulativeSum:
+		return newCumulativeKernel[T](typ, 0, nil, cast)
+	case CumulativeSumChecked:
+		return newCumulativeKernel(typ, 0, addNoError[T], cast)
+	case CumulativeProd, CumulativeProdChecked:
+		return newCumulativeKernel(typ, 1, mulNoError[T], cast)
+	case CumulativeMax:
+		return newCumulativeKernel(typ, T(math.Inf(-1)), cumulativeMax[T], cast)
+	case CumulativeMin:
+		return newCumulativeKernel(typ, T(math.Inf(1)), cumulativeMin[T], cast)
+	default:
+		panic(fmt.Errorf("%w: unknown cumulative operation %d", arrow.ErrInvalid, op))
+	}
+}
+
+func GetVectorCumulativeKernels(op CumulativeOp, cast ScalarCastFn) []exec.VectorKernel {
+	return []exec.VectorKernel{
+		cumulativeIntKernel[int8](arrow.PrimitiveTypes.Int8, op, cast),
+		cumulativeIntKernel[int16](arrow.PrimitiveTypes.Int16, op, cast),
+		cumulativeIntKernel[int32](arrow.PrimitiveTypes.Int32, op, cast),
+		cumulativeIntKernel[int64](arrow.PrimitiveTypes.Int64, op, cast),
+		cumulativeIntKernel[uint8](arrow.PrimitiveTypes.Uint8, op, cast),
+		cumulativeIntKernel[uint16](arrow.PrimitiveTypes.Uint16, op, cast),
+		cumulativeIntKernel[uint32](arrow.PrimitiveTypes.Uint32, op, cast),
+		cumulativeIntKernel[uint64](arrow.PrimitiveTypes.Uint64, op, cast),
+		cumulativeFloatKernel[float32](arrow.PrimitiveTypes.Float32, op, cast),
+		cumulativeFloatKernel[float64](arrow.PrimitiveTypes.Float64, op, cast),
+	}
 }

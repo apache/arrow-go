@@ -122,3 +122,29 @@ func BenchmarkCumulativeSum(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkCumulativeOps(b *testing.B) {
+	const length = 10_000_000
+
+	intInput := benchmarkInt64Array(b, length, false)
+	defer intInput.Release()
+	floatInput := benchmarkFloat64Array(b, length)
+	defer floatInput.Release()
+
+	ctx := context.Background()
+	for _, fn := range []string{"cumulative_prod", "cumulative_prod_checked", "cumulative_max", "cumulative_min"} {
+		for _, input := range []arrow.Array{intInput, floatInput} {
+			b.Run(fn+"/"+input.DataType().Name(), func(b *testing.B) {
+				b.SetBytes(length * 8)
+				b.ReportAllocs()
+				for i := 0; i < b.N; i++ {
+					result, err := compute.CallFunction(ctx, fn, nil, &compute.ArrayDatum{Value: input.Data()})
+					if err != nil {
+						b.Fatal(err)
+					}
+					result.Release()
+				}
+			})
+		}
+	}
+}

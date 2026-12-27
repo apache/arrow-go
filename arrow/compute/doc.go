@@ -31,8 +31,8 @@
 // byte lengths with binary_length, and Unicode length and case mapping with
 // utf8_length, utf8_upper and utf8_lower,
 // list_element and the null checks), vector functions (array_filter,
-// array_take, unique, dictionary_encode, cumulative_sum and the run-end
-// encode/decode functions) and the meta functions cast, filter, take, sort
+// array_take, unique, dictionary_encode, cumulative_sum, cumulative_prod,
+// cumulative_max, cumulative_min and the run-end encode/decode functions) and the meta functions cast, filter, take, sort
 // and sort_indices that dispatch to them. It also holds the scalar aggregate
 // functions count and sum, which fold a whole array into a single value
 // through the Init, Consume, Merge and Finalize lifecycle of an

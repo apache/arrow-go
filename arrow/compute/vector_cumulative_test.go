@@ -20,6 +20,7 @@ package compute_test
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 
@@ -835,6 +836,192 @@ func TestCumulativeSumCheckedIntegerBoundaries(t *testing.T) {
 			require.NoError(t, err)
 			defer result.Release()
 			assertDatumsEqual(t, &compute.ArrayDatum{Value: expected.Data()}, result, nil, nil)
+		})
+	}
+}
+
+func TestCumulativeProdMaxMin(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	type runFn func(context.Context, compute.CumulativeOptions, compute.Datum) (compute.Datum, error)
+	functions := []struct {
+		name  string
+		run   runFn
+		basic string
+		skip  string
+		start string
+	}{
+		{"prod", compute.CumulativeProd, `[2, 2, 6, null, null]`, `[2, 2, 6, null, 12]`, `[8, 8, 24, null, 48]`},
+		{"prod_checked", compute.CumulativeProdChecked, `[2, 2, 6, null, null]`, `[2, 2, 6, null, 12]`, `[8, 8, 24, null, 48]`},
+		{"max", compute.CumulativeMax, `[2, 2, 3, null, null]`, `[2, 2, 3, null, 3]`, `[4, 4, 4, null, 4]`},
+		{"min", compute.CumulativeMin, `[2, 1, 1, null, null]`, `[2, 1, 1, null, 1]`, `[2, 1, 1, null, 1]`},
+	}
+	types := []arrow.DataType{
+		arrow.PrimitiveTypes.Int8,
+		arrow.PrimitiveTypes.Int16,
+		arrow.PrimitiveTypes.Int32,
+		arrow.PrimitiveTypes.Int64,
+		arrow.PrimitiveTypes.Uint8,
+		arrow.PrimitiveTypes.Uint16,
+		arrow.PrimitiveTypes.Uint32,
+		arrow.PrimitiveTypes.Uint64,
+		arrow.PrimitiveTypes.Float32,
+		arrow.PrimitiveTypes.Float64,
+	}
+
+	for _, typ := range types {
+		// The slice skips a leading value that would change every result.
+		full := cumulativeInput(t, mem, typ, `[0, 2, 1, 3, null, 2, 100]`)
+		defer full.Release()
+		input := array.NewSlice(full, 1, 6)
+		defer input.Release()
+		first, second := array.NewSlice(input, 0, 2), array.NewSlice(input, 2, 5)
+		defer first.Release()
+		defer second.Release()
+		chunked := arrow.NewChunked(typ, []arrow.Array{first, second})
+		defer chunked.Release()
+
+		for _, fn := range functions {
+			for _, tc := range []struct {
+				name string
+				opts compute.CumulativeOptions
+				want string
+			}{
+				{"propagate nulls", compute.CumulativeOptions{}, fn.basic},
+				{"skip nulls", compute.CumulativeOptions{SkipNulls: true}, fn.skip},
+				{"start", compute.CumulativeOptions{Start: scalar.NewInt64Scalar(4), SkipNulls: true}, fn.start},
+			} {
+				t.Run(fn.name+"/"+typ.Name()+"/"+tc.name, func(t *testing.T) {
+					expected := cumulativeInput(t, mem, typ, tc.want)
+					defer expected.Release()
+
+					result, err := fn.run(ctx, tc.opts, &compute.ArrayDatum{Value: input.Data()})
+					require.NoError(t, err)
+					defer result.Release()
+					assertDatumsEqual(t, &compute.ArrayDatum{Value: expected.Data()}, result, nil, nil)
+
+					expectedChunked := arrow.NewChunked(typ, []arrow.Array{expected})
+					defer expectedChunked.Release()
+					chunkedResult, err := fn.run(ctx, tc.opts, &compute.ChunkedDatum{Value: chunked})
+					require.NoError(t, err)
+					defer chunkedResult.Release()
+					assertDatumsEqual(t, &compute.ChunkedDatum{Value: expectedChunked}, chunkedResult, nil, nil)
+				})
+			}
+		}
+	}
+}
+
+func TestCumulativeProdMaxMinLimits(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	for _, tc := range []struct {
+		name, fn string
+		typ      arrow.DataType
+		in, want string
+	}{
+		{"prod empty", "cumulative_prod", arrow.PrimitiveTypes.Int32, `[]`, `[]`},
+		{"prod wraps signed", "cumulative_prod", arrow.PrimitiveTypes.Int8, `[-128, -1]`, `[-128, -128]`},
+		{"prod wraps unsigned", "cumulative_prod", arrow.PrimitiveTypes.Uint8, `[16, 17]`, `[16, 16]`},
+		{"prod checked reaches limits", "cumulative_prod_checked", arrow.PrimitiveTypes.Int8, `[64, -2]`, `[64, -128]`},
+		{"max of lowest", "cumulative_max", arrow.PrimitiveTypes.Int8, `[-128, -127]`, `[-128, -127]`},
+		{"max unsigned", "cumulative_max", arrow.PrimitiveTypes.Uint64, `[0, 18446744073709551615, 1]`, `[0, 18446744073709551615, 18446744073709551615]`},
+		{"min of highest", "cumulative_min", arrow.PrimitiveTypes.Uint8, `[255, 254]`, `[255, 254]`},
+		{"min signed", "cumulative_min", arrow.PrimitiveTypes.Int64, `[9223372036854775807, -9223372036854775808]`, `[9223372036854775807, -9223372036854775808]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := cumulativeInput(t, mem, tc.typ, tc.in)
+			defer input.Release()
+			expected := cumulativeInput(t, mem, tc.typ, tc.want)
+			defer expected.Release()
+
+			result, err := compute.CallFunction(ctx, tc.fn, nil, &compute.ArrayDatum{Value: input.Data()})
+			require.NoError(t, err)
+			defer result.Release()
+			assertDatumsEqual(t, &compute.ArrayDatum{Value: expected.Data()}, result, nil, nil)
+		})
+	}
+}
+
+func TestCumulativeProdCheckedOverflow(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	for _, tc := range []struct {
+		typ    arrow.DataType
+		values string
+	}{
+		{arrow.PrimitiveTypes.Int8, `[-128, -1]`},
+		{arrow.PrimitiveTypes.Int16, `[256, null, 128]`},
+		{arrow.PrimitiveTypes.Int32, `[-65536, 65536]`},
+		{arrow.PrimitiveTypes.Int64, `[4294967296, 2147483648]`},
+		{arrow.PrimitiveTypes.Uint8, `[16, 16]`},
+		{arrow.PrimitiveTypes.Uint16, `[256, 256]`},
+		{arrow.PrimitiveTypes.Uint32, `[65536, 65536]`},
+		{arrow.PrimitiveTypes.Uint64, `[4294967296, 4294967296]`},
+	} {
+		t.Run(tc.typ.Name(), func(t *testing.T) {
+			input := cumulativeInput(t, mem, tc.typ, tc.values)
+			defer input.Release()
+
+			result, err := compute.CumulativeProdChecked(ctx, compute.CumulativeOptions{SkipNulls: true},
+				&compute.ArrayDatum{Value: input.Data()})
+			if result != nil {
+				result.Release()
+			}
+			assert.ErrorIs(t, err, arrow.ErrInvalid)
+		})
+	}
+}
+
+func TestCumulativeMaxMinFloatSpecialValues(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	nan, inf, negZero := math.NaN(), math.Inf(1), math.Copysign(0, -1)
+	// The expected values come from pyarrow.
+	for _, tc := range []struct {
+		name, fn string
+		start    scalar.Scalar
+		in, want []float64
+	}{
+		{"max skips NaN", "cumulative_max", nil, []float64{nan, 1, nan, 3, 2}, []float64{-inf, 1, 1, 3, 3}},
+		{"min skips NaN", "cumulative_min", nil, []float64{nan, 1, nan, 3, -2}, []float64{inf, 1, 1, 1, -2}},
+		{"max replaces NaN start", "cumulative_max", scalar.NewFloat64Scalar(nan), []float64{nan, 1}, []float64{nan, 1}},
+		{"min replaces NaN start", "cumulative_min", scalar.NewFloat64Scalar(nan), []float64{nan, 1}, []float64{nan, 1}},
+		{"max signed zeros", "cumulative_max", nil, []float64{negZero, 0, negZero}, []float64{negZero, 0, negZero}},
+		{"min signed zeros", "cumulative_min", nil, []float64{negZero, 0, negZero}, []float64{negZero, 0, negZero}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			builder := array.NewFloat64Builder(mem)
+			defer builder.Release()
+			builder.AppendValues(tc.in, nil)
+			input := builder.NewArray()
+			defer input.Release()
+
+			result, err := compute.CallFunction(ctx, tc.fn, &compute.CumulativeOptions{Start: tc.start},
+				&compute.ArrayDatum{Value: input.Data()})
+			require.NoError(t, err)
+			defer result.Release()
+			actual := result.(*compute.ArrayDatum).MakeArray().(*array.Float64)
+			defer actual.Release()
+
+			require.Equal(t, len(tc.want), actual.Len())
+			for i, want := range tc.want {
+				got := actual.Value(i)
+				if math.IsNaN(want) {
+					assert.True(t, math.IsNaN(got), "index %d: got %v", i, got)
+					continue
+				}
+				// Compare bits to tell the signed zeros apart.
+				assert.Equal(t, math.Float64bits(want), math.Float64bits(got), "index %d: got %v, want %v", i, got, want)
+			}
 		})
 	}
 }
