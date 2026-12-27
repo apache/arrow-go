@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -2173,6 +2174,30 @@ func (sv *ScalarValiditySuite) TestDecimal() {
 				sv.getArr(arrow.FixedWidthTypes.Boolean, tt.expected))
 		})
 	}
+}
+
+func (sv *ScalarValiditySuite) TestIsNaNUnderNull() {
+	bldr := array.NewFloat64Builder(sv.mem)
+	defer bldr.Release()
+	bldr.AppendValues([]float64{math.NaN(), math.NaN(), 1}, []bool{true, false, true})
+	arr := bldr.NewArray()
+	defer arr.Release()
+	sliced := array.NewSlice(arr, 1, 3)
+	defer sliced.Release()
+
+	// the second chunk has a non-zero input and output offset
+	input := arrow.NewChunked(arr.DataType(), []arrow.Array{arr, sliced})
+	defer input.Release()
+
+	out, err := compute.CallFunction(sv.ctx, "is_nan", nil, compute.NewDatumWithoutOwning(input))
+	sv.Require().NoError(err)
+	defer out.Release()
+
+	want := sv.getArr(arrow.FixedWidthTypes.Boolean, `[true, false, false, false, false]`)
+	defer want.Release()
+	expected := arrow.NewChunked(want.DataType(), []arrow.Array{want})
+	defer expected.Release()
+	assertDatumsEqual(sv.T(), compute.NewDatumWithoutOwning(expected), out, nil, nil)
 }
 
 func (sv *ScalarValiditySuite) TestIsNaNDictionaryNotImplemented() {
