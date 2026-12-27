@@ -167,11 +167,9 @@ func (f *FileMetaDataBuilder) Snapshot() (*FileMetaData, error) {
 
 	out := &FileMetaData{
 		FileMetaData: f.metadata,
+		Schema:       f.schema,
 	}
 	out.version.Store(NewAppVersion(f.metadata.GetCreatedBy()))
-	if err := out.initSchema(); err != nil {
-		return nil, err
-	}
 	out.initColumnOrders()
 
 	return out, nil
