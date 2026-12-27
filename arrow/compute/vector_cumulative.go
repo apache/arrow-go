@@ -47,6 +47,44 @@ returned as a chunked array.`,
 		ArgNames:    []string{"values"},
 		OptionsType: "CumulativeOptions",
 	}
+	cumulativeProdDoc = FunctionDoc{
+		Summary: "Compute the cumulative product of numeric input",
+		Description: `Return the cumulative product of the input array. Integer
+values wrap on overflow; nulls stop the remaining output unless SkipNulls is
+enabled. A nil Start uses one. For chunked input, accumulation continues
+across all chunks and the result is returned as a chunked array.`,
+		ArgNames:    []string{"values"},
+		OptionsType: "CumulativeOptions",
+	}
+	cumulativeProdCheckedDoc = FunctionDoc{
+		Summary: "Compute cumulative product of numeric input with overflow checking",
+		Description: `Return the cumulative product of the input array and report
+integer overflow. Null handling and Start follow CumulativeOptions. For
+chunked input, accumulation continues across all chunks and the result is
+returned as a chunked array.`,
+		ArgNames:    []string{"values"},
+		OptionsType: "CumulativeOptions",
+	}
+	cumulativeMaxDoc = FunctionDoc{
+		Summary: "Compute the cumulative maximum of numeric input",
+		Description: `Return the cumulative maximum of the input array. NaN values
+are ignored; nulls stop the remaining output unless SkipNulls is enabled.
+A nil Start uses the lowest value of the input type, which is negative
+infinity for floating-point types. For chunked input, accumulation continues
+across all chunks and the result is returned as a chunked array.`,
+		ArgNames:    []string{"values"},
+		OptionsType: "CumulativeOptions",
+	}
+	cumulativeMinDoc = FunctionDoc{
+		Summary: "Compute the cumulative minimum of numeric input",
+		Description: `Return the cumulative minimum of the input array. NaN values
+are ignored; nulls stop the remaining output unless SkipNulls is enabled.
+A nil Start uses the highest value of the input type, which is positive
+infinity for floating-point types. For chunked input, accumulation continues
+across all chunks and the result is returned as a chunked array.`,
+		ArgNames:    []string{"values"},
+		OptionsType: "CumulativeOptions",
+	}
 )
 
 type CumulativeOptions = kernels.CumulativeOptions
@@ -61,7 +99,7 @@ func safeCastScalar(ctx *exec.KernelCtx, start scalar.Scalar, typ arrow.DataType
 	casted, ok := result.(*ScalarDatum)
 	if !ok {
 		result.Release()
-		return nil, fmt.Errorf("%w: safe cast of cumulative sum start value returned %T", arrow.ErrInvalid, result)
+		return nil, fmt.Errorf("%w: safe cast of cumulative start value returned %T", arrow.ErrInvalid, result)
 	}
 
 	value := casted.Value
@@ -71,25 +109,27 @@ func safeCastScalar(ctx *exec.KernelCtx, start scalar.Scalar, typ arrow.DataType
 }
 
 func RegisterVectorCumulative(reg FunctionRegistry) {
-	sum, checked := kernels.GetVectorCumulativeKernels(safeCastScalar)
-
-	sumFn := NewVectorFunction("cumulative_sum", Unary(), cumulativeSumDoc)
-	sumFn.SetDefaultOptions(&CumulativeOptions{})
-	for _, k := range sum {
-		if err := sumFn.AddKernel(k); err != nil {
-			panic(err)
+	for _, f := range []struct {
+		name string
+		op   kernels.CumulativeOp
+		doc  FunctionDoc
+	}{
+		{"cumulative_sum", kernels.CumulativeSum, cumulativeSumDoc},
+		{"cumulative_sum_checked", kernels.CumulativeSumChecked, cumulativeSumCheckedDoc},
+		{"cumulative_prod", kernels.CumulativeProd, cumulativeProdDoc},
+		{"cumulative_prod_checked", kernels.CumulativeProdChecked, cumulativeProdCheckedDoc},
+		{"cumulative_max", kernels.CumulativeMax, cumulativeMaxDoc},
+		{"cumulative_min", kernels.CumulativeMin, cumulativeMinDoc},
+	} {
+		fn := NewVectorFunction(f.name, Unary(), f.doc)
+		fn.SetDefaultOptions(&CumulativeOptions{})
+		for _, k := range kernels.GetVectorCumulativeKernels(f.op, safeCastScalar) {
+			if err := fn.AddKernel(k); err != nil {
+				panic(err)
+			}
 		}
+		reg.AddFunction(fn, false)
 	}
-	reg.AddFunction(sumFn, false)
-
-	checkedFn := NewVectorFunction("cumulative_sum_checked", Unary(), cumulativeSumCheckedDoc)
-	checkedFn.SetDefaultOptions(&CumulativeOptions{})
-	for _, k := range checked {
-		if err := checkedFn.AddKernel(k); err != nil {
-			panic(err)
-		}
-	}
-	reg.AddFunction(checkedFn, false)
 }
 
 func CumulativeSum(ctx context.Context, opts CumulativeOptions, values Datum) (Datum, error) {
@@ -98,4 +138,24 @@ func CumulativeSum(ctx context.Context, opts CumulativeOptions, values Datum) (D
 
 func CumulativeSumChecked(ctx context.Context, opts CumulativeOptions, values Datum) (Datum, error) {
 	return CallFunction(ctx, "cumulative_sum_checked", &opts, values)
+}
+
+// CumulativeProd computes the running product of values. Integers wrap on overflow.
+func CumulativeProd(ctx context.Context, opts CumulativeOptions, values Datum) (Datum, error) {
+	return CallFunction(ctx, "cumulative_prod", &opts, values)
+}
+
+// CumulativeProdChecked is like CumulativeProd but returns an error on integer overflow.
+func CumulativeProdChecked(ctx context.Context, opts CumulativeOptions, values Datum) (Datum, error) {
+	return CallFunction(ctx, "cumulative_prod_checked", &opts, values)
+}
+
+// CumulativeMax computes the running maximum of values, ignoring NaN.
+func CumulativeMax(ctx context.Context, opts CumulativeOptions, values Datum) (Datum, error) {
+	return CallFunction(ctx, "cumulative_max", &opts, values)
+}
+
+// CumulativeMin computes the running minimum of values, ignoring NaN.
+func CumulativeMin(ctx context.Context, opts CumulativeOptions, values Datum) (Datum, error) {
+	return CallFunction(ctx, "cumulative_min", &opts, values)
 }
