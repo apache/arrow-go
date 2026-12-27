@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -1926,6 +1927,59 @@ func TestVariantBuilderTimestampTimezoneSemantics(t *testing.T) {
 			got, err := unshredded.Value(0)
 			require.NoError(t, err)
 			assert.Equal(t, tc.typ, got.Type())
+		})
+	}
+}
+
+func TestVariantBuilderShredsOnlyExactValues(t *testing.T) {
+	const firstNanos, lastNanos = arrow.Timestamp(math.MinInt64 / 1000), arrow.Timestamp(math.MaxInt64 / 1000)
+	year9999, err := arrow.TimestampFromString("9999-12-31T23:59:59.999999Z", arrow.Microsecond)
+	require.NoError(t, err)
+
+	nanosUTC := &arrow.TimestampType{Unit: arrow.Nanosecond, TimeZone: "UTC"}
+	nanosNTZ := &arrow.TimestampType{Unit: arrow.Nanosecond}
+
+	tests := []struct {
+		name     string
+		typ      arrow.DataType
+		value    any
+		opt      variant.AppendOpt
+		shredded bool
+		want     any
+	}{
+		{"double that fits float32", arrow.PrimitiveTypes.Float32, 0.5, 0, true, float32(0.5)},
+		{"double with too many digits for float32", arrow.PrimitiveTypes.Float32, 1234567.89, 0, false, 1234567.89},
+		{"double too large for float32", arrow.PrimitiveTypes.Float32, 1e300, 0, false, 1e300},
+		{"double too small for float32", arrow.PrimitiveTypes.Float32, 1e-300, 0, false, 1e-300},
+		{"first micros that fit nanos", nanosUTC, firstNanos, variant.OptTimestampUTC, true, firstNanos * 1000},
+		{"last micros that fit nanos", nanosUTC, lastNanos, variant.OptTimestampUTC, true, lastNanos * 1000},
+		{"micros too early for nanos", nanosUTC, firstNanos - 1, variant.OptTimestampUTC, false, firstNanos - 1},
+		{"micros too late for nanos", nanosUTC, lastNanos + 1, variant.OptTimestampUTC, false, lastNanos + 1},
+		{"year 9999", nanosUTC, year9999, variant.OptTimestampUTC, false, year9999},
+		{"year 9999 without time zone", nanosNTZ, year9999, 0, false, year9999},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var b variant.Builder
+			require.NoError(t, b.Append(tc.value, tc.opt))
+			v, err := b.Build()
+			require.NoError(t, err)
+
+			bldr := extensions.NewVariantBuilder(memory.DefaultAllocator, extensions.NewShreddedVariantType(tc.typ))
+			defer bldr.Release()
+			bldr.Append(v)
+			arr := bldr.NewArray().(*extensions.VariantArray)
+			defer arr.Release()
+
+			assert.Equal(t, tc.shredded, arr.Shredded().IsValid(0))
+			assert.Equal(t, tc.shredded, arr.UntypedValues().IsNull(0))
+			got, err := arr.Value(0)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.Value())
+			if !tc.shredded {
+				assert.True(t, v.Equal(got))
+			}
 		})
 	}
 }

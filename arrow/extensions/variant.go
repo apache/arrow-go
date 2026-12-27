@@ -1571,6 +1571,16 @@ func appendNumericToTarget[T int8 | int16 | int32 | int64](bldr typedBuilder[T],
 	return false
 }
 
+// appendMicrosAsNanos appends the microsecond timestamp v in nanoseconds. It returns
+// false if v does not fit, which is the case before 1677-09-21 and after 2262-04-11.
+func appendMicrosAsNanos(bldr *array.TimestampBuilder, v arrow.Timestamp) bool {
+	if v < math.MinInt64/1000 || v > math.MaxInt64/1000 {
+		return false
+	}
+	bldr.Append(v * 1000)
+	return true
+}
+
 func decimalCanFit[T decimal.Decimal32 | decimal.Decimal64 | decimal.Decimal128](dt arrow.DecimalType, val variant.DecimalValue[T]) bool {
 	if dt.GetScale() != int32(val.Scale) {
 		return false
@@ -1609,7 +1619,7 @@ func (b *shreddedPrimitiveBuilder) tryTyped(v variant.Value) (residual []byte, e
 			return nil, nil
 		case variant.Double:
 			val := v.Value().(float64)
-			if val >= -math.MaxFloat32 && val <= math.MaxFloat32 {
+			if val >= -math.MaxFloat32 && val <= math.MaxFloat32 && float64(float32(val)) == val {
 				bldr.Append(float32(val))
 				return nil, nil
 			}
@@ -1666,8 +1676,9 @@ func (b *shreddedPrimitiveBuilder) tryTyped(v variant.Value) (residual []byte, e
 				bldr.Append(v.Value().(arrow.Timestamp))
 				return nil, nil
 			case arrow.Nanosecond:
-				bldr.Append(v.Value().(arrow.Timestamp) * 1000)
-				return nil, nil
+				if appendMicrosAsNanos(bldr, v.Value().(arrow.Timestamp)) {
+					return nil, nil
+				}
 			}
 		case variant.TimestampMicrosNTZ:
 			if tsType.TimeZone != "" {
@@ -1679,8 +1690,9 @@ func (b *shreddedPrimitiveBuilder) tryTyped(v variant.Value) (residual []byte, e
 				bldr.Append(v.Value().(arrow.Timestamp))
 				return nil, nil
 			case arrow.Nanosecond:
-				bldr.Append(v.Value().(arrow.Timestamp) * 1000)
-				return nil, nil
+				if appendMicrosAsNanos(bldr, v.Value().(arrow.Timestamp)) {
+					return nil, nil
+				}
 			}
 		case variant.TimestampNanos:
 			if tsType.TimeZone != "" && tsType.Unit == arrow.Nanosecond {
