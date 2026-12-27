@@ -71,7 +71,9 @@ func New{{.Name}}Statistics(descr *schema.Column, mem memory.Allocator) *{{.Name
       descr: descr,
       hasNullCount: true,
       order: descr.SortOrder(),
+      {{- if ne .Name "ByteArray"}}
       encoder: encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
+      {{- end}}
       mem: mem,
     },
     {{if eq .Name "ByteArray"}}

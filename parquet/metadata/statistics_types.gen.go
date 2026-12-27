@@ -2039,7 +2039,6 @@ func NewByteArrayStatistics(descr *schema.Column, mem memory.Allocator) *ByteArr
 			descr:        descr,
 			hasNullCount: true,
 			order:        descr.SortOrder(),
-			encoder:      encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
 			mem:          mem,
 		},
 
