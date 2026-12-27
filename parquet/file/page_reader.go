@@ -866,9 +866,15 @@ func (p *serializedPageReader) readV2Encrypted(rd io.Reader, lenCompressed int, 
 		data = data[levelsBytelen:]
 	}
 	valDst := buf[levelsBytelen:]
-	decoded, err := compress.Decode(p.codec, pageDst(valDst), data)
-	if err != nil {
-		return 0, fmt.Errorf("parquet: could not decompress data page: %w", err)
+	// a page whose values are all null may have an empty value section, which
+	// is not valid compressed input, so there is nothing to decompress
+	var decoded []byte
+	if len(data) > 0 {
+		var err error
+		decoded, err = compress.Decode(p.codec, pageDst(valDst), data)
+		if err != nil {
+			return 0, fmt.Errorf("parquet: could not decompress data page: %w", err)
+		}
 	}
 	if len(decoded) != lenUncompressed-levelsBytelen {
 		return levelsBytelen + len(decoded), fmt.Errorf("parquet: metadata said %d bytes uncompressed data page, got %d bytes", lenUncompressed, levelsBytelen+len(decoded))
@@ -892,11 +898,15 @@ func (p *serializedPageReader) readV2Unencrypted(rd io.Reader, lenCompressed int
 			return n, fmt.Errorf("parquet: expected to read %d bytes for levels, got %d", levelsBytelen, n)
 		}
 	}
-	values, err := p.decompress(rd, lenCompressed-levelsBytelen, buf[levelsBytelen:])
-	if err != nil {
-		return decodedLen, err
+	// parquet-java writes an empty value section when every value on the page
+	// is null; that is not valid compressed input, so skip decompression
+	if lenCompressed > levelsBytelen {
+		values, err := p.decompress(rd, lenCompressed-levelsBytelen, buf[levelsBytelen:])
+		if err != nil {
+			return decodedLen, err
+		}
+		decodedLen += len(values)
 	}
-	decodedLen += len(values)
 	if decodedLen != lenUncompressed {
 		return decodedLen, fmt.Errorf("parquet: metadata said %d bytes uncompressed data page, got %d bytes", lenUncompressed, decodedLen)
 	}
