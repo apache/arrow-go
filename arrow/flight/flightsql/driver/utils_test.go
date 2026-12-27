@@ -17,6 +17,7 @@ package driver
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"reflect"
 	"strings"
@@ -191,5 +192,57 @@ func TestFromArrowTypeUnsignedAndLargeTypes(t *testing.T) {
 			require.NoError(t, err)
 			require.Nil(t, got)
 		})
+	}
+}
+
+func TestFromArrowTypeDayTimeIntervalRange(t *testing.T) {
+	const day = 24 * time.Hour
+	// the largest and smallest values in whole days and milliseconds that
+	// still fit in a time.Duration
+	maxDays := int32(math.MaxInt64 / int64(day))
+	maxMillis := int32((math.MaxInt64 % int64(day)) / int64(time.Millisecond))
+
+	valid := []struct {
+		val  arrow.DayTimeInterval
+		want time.Duration
+	}{
+		{arrow.DayTimeInterval{Days: -1, Milliseconds: 500}, -day + 500*time.Millisecond},
+		{arrow.DayTimeInterval{Days: maxDays}, time.Duration(maxDays) * day},
+		{arrow.DayTimeInterval{Days: -maxDays}, -time.Duration(maxDays) * day},
+		{arrow.DayTimeInterval{Days: maxDays, Milliseconds: maxMillis},
+			time.Duration(maxDays)*day + time.Duration(maxMillis)*time.Millisecond},
+		{arrow.DayTimeInterval{Days: -maxDays, Milliseconds: -maxMillis},
+			-time.Duration(maxDays)*day - time.Duration(maxMillis)*time.Millisecond},
+		{arrow.DayTimeInterval{Days: maxDays + 1, Milliseconds: -int32(day.Milliseconds())},
+			time.Duration(maxDays) * day},
+	}
+	outOfRange := []arrow.DayTimeInterval{
+		{Days: maxDays + 1},
+		{Days: -maxDays - 1},
+		{Days: maxDays, Milliseconds: maxMillis + 1},
+		{Days: -maxDays, Milliseconds: -maxMillis - 1},
+		{Days: 200_000},
+		{Days: math.MaxInt32, Milliseconds: math.MaxInt32},
+		{Days: math.MinInt32, Milliseconds: math.MinInt32},
+	}
+
+	b := array.NewDayTimeIntervalBuilder(memory.DefaultAllocator)
+	defer b.Release()
+	for _, tt := range valid {
+		b.Append(tt.val)
+	}
+	b.AppendValues(outOfRange, nil)
+	arr := b.NewArray()
+	defer arr.Release()
+
+	for i, tt := range valid {
+		got, err := fromArrowType(arr, i)
+		require.NoError(t, err, "%+v", tt.val)
+		require.Equal(t, tt.want, got, "%+v", tt.val)
+	}
+	for i, v := range outOfRange {
+		got, err := fromArrowType(arr, len(valid)+i)
+		require.ErrorIs(t, err, arrow.ErrInvalid, "%+v", v)
+		require.Nil(t, got, "%+v", v)
 	}
 }

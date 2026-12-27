@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -132,10 +133,15 @@ func fromArrowType(arr arrow.Array, idx int) (interface{}, error) {
 		duration := time.Duration(c.Value(idx)) * dt.Unit.Multiplier()
 		return duration, nil
 	case *array.DayTimeInterval:
-		durationDays := time.Duration(c.Value(idx).Days*24) * time.Hour
-		duration := time.Duration(c.Value(idx).Milliseconds) * time.Millisecond
-
-		return durationDays + duration, nil
+		v := c.Value(idx)
+		// both fields are int32, so the total in milliseconds always fits in
+		// an int64; only the conversion to nanoseconds can overflow
+		ms := int64(v.Days)*(24*time.Hour).Milliseconds() + int64(v.Milliseconds)
+		if ms > math.MaxInt64/int64(time.Millisecond) || ms < math.MinInt64/int64(time.Millisecond) {
+			return nil, fmt.Errorf("%w: day-time interval of %d days and %d ms is out of range for time.Duration",
+				arrow.ErrInvalid, v.Days, v.Milliseconds)
+		}
+		return time.Duration(ms) * time.Millisecond, nil
 	}
 
 	return nil, fmt.Errorf("type %T: %w", arr, ErrNotSupported)
