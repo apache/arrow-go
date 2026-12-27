@@ -1597,8 +1597,8 @@ func BenchmarkUnionDimensionBuilderBulk(b *testing.B) {
 	})
 }
 
-// TestUnionFreshEmptyDimensionBuffers preserves the nonnil empty byte slices
-// returned by the original builders, without relying on shared utility internals.
+// TestUnionFreshEmptyDimensionBuffers checks logical empty dimensions and reuse,
+// independent of the raw backing buffer's reservation size.
 func TestUnionFreshEmptyDimensionBuffers(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)
@@ -1612,12 +1612,15 @@ func TestUnionFreshEmptyDimensionBuffers(t *testing.T) {
 	defer emptyDense.Release()
 	emptySparse := sparse.NewSparseUnionArray()
 	defer emptySparse.Release()
-	assert.NotNil(t, emptyDense.TypeCodes().Bytes())
-	assert.NotNil(t, emptyDense.ValueOffsets().Bytes())
-	assert.NotNil(t, emptySparse.TypeCodes().Bytes())
-	assert.Empty(t, emptyDense.TypeCodes().Bytes())
-	assert.Empty(t, emptyDense.ValueOffsets().Bytes())
-	assert.Empty(t, emptySparse.TypeCodes().Bytes())
+	assert.NotNil(t, emptyDense.TypeCodes())
+	assert.NotNil(t, emptyDense.ValueOffsets())
+	assert.NotNil(t, emptySparse.TypeCodes())
+	assert.NotNil(t, emptyDense.RawTypeCodes())
+	assert.NotNil(t, emptyDense.RawValueOffsets())
+	assert.NotNil(t, emptySparse.RawTypeCodes())
+	assert.Empty(t, emptyDense.RawTypeCodes())
+	assert.Empty(t, emptyDense.RawValueOffsets())
+	assert.Empty(t, emptySparse.RawTypeCodes())
 	dense.Reserve(256)
 	sparse.Reserve(256)
 	dense.Resize(0)
@@ -1640,6 +1643,231 @@ func TestUnionFreshEmptyDimensionBuffers(t *testing.T) {
 	defer gotSparse.Release()
 	assert.Equal(t, int32(42), gotDense.Field(0).(*array.Int32).Value(0))
 	assert.Equal(t, int32(42), gotSparse.Field(0).(*array.Int32).Value(0))
-	assert.Empty(t, emptyDense.TypeCodes().Bytes())
-	assert.Empty(t, emptySparse.TypeCodes().Bytes())
+	assert.Empty(t, emptyDense.RawTypeCodes())
+	assert.Empty(t, emptyDense.RawValueOffsets())
+	assert.Empty(t, emptySparse.RawTypeCodes())
+	require.NoError(t, gotDense.ValidateFull())
+	require.NoError(t, gotSparse.ValidateFull())
+	assert.Equal(t, []arrow.UnionTypeCode{7}, gotDense.RawTypeCodes())
+	assert.Equal(t, []arrow.UnionTypeCode{7}, gotSparse.RawTypeCodes())
+	assert.Equal(t, []int32{0}, gotDense.RawValueOffsets())
+	assert.Equal(t, 0, gotDense.ChildID(0))
+	assert.Equal(t, 0, gotSparse.ChildID(0))
+}
+
+// TestUnionBuilderCapacityContract checks the public element capacity rather
+// than the allocation size of the raw dimension buffers.
+func TestUnionBuilderCapacityContract(t *testing.T) {
+	fields := []arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}}
+	codes := []arrow.UnionTypeCode{7}
+	for _, dense := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dense=%t", dense), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+			var b array.UnionBuilder
+			if dense {
+				b = array.NewDenseUnionBuilder(mem, arrow.DenseUnionOf(fields, codes))
+			} else {
+				b = array.NewSparseUnionBuilder(mem, arrow.SparseUnionOf(fields, codes))
+			}
+			defer b.Release()
+			appendValue := func(v int32) {
+				b.Append(7)
+				b.Child(0).(*array.Int32Builder).Append(v)
+			}
+			b.Reserve(128)
+			assert.GreaterOrEqual(t, b.Cap(), 128)
+			for i := 0; i < 70; i++ {
+				appendValue(int32(i))
+			}
+			require.Equal(t, 70, b.Len())
+			b.Reserve(100)
+			assert.GreaterOrEqual(t, b.Cap(), b.Len()+100)
+			b.Resize(512)
+			assert.GreaterOrEqual(t, b.Cap(), 512)
+			b.Resize(80) // smaller than the prior reservation, but not the used length
+			assert.GreaterOrEqual(t, b.Cap(), 80)
+			require.Equal(t, 70, b.Len())
+			for i := 70; i < 170; i++ {
+				appendValue(int32(i))
+				assert.GreaterOrEqual(t, b.Cap(), b.Len())
+			}
+			out := b.NewArray()
+			defer out.Release()
+			require.Equal(t, 170, out.Len())
+			require.NoError(t, out.(interface{ ValidateFull() error }).ValidateFull())
+			switch a := out.(type) {
+			case *array.DenseUnion:
+				for i := 0; i < a.Len(); i++ {
+					require.Equal(t, arrow.UnionTypeCode(7), a.TypeCode(i))
+					require.Equal(t, int32(i), a.ValueOffset(i))
+					require.Equal(t, int32(i), a.Field(0).(*array.Int32).Value(i))
+				}
+			case *array.SparseUnion:
+				for i := 0; i < a.Len(); i++ {
+					require.Equal(t, arrow.UnionTypeCode(7), a.TypeCode(i))
+					require.Equal(t, int32(i), a.Field(0).(*array.Int32).Value(i))
+				}
+			default:
+				t.Fatalf("unexpected union type %T", out)
+			}
+
+			require.Zero(t, b.Len())
+			assert.Zero(t, b.Cap())
+			b.Reserve(8)
+			assert.GreaterOrEqual(t, b.Cap(), 8)
+			appendValue(999)
+			next := b.NewArray()
+			defer next.Release()
+			require.Equal(t, 1, next.Len())
+			require.NoError(t, next.(interface{ ValidateFull() error }).ValidateFull())
+			switch a := next.(type) {
+			case *array.DenseUnion:
+				require.Equal(t, int32(999), a.Field(0).(*array.Int32).Value(0))
+				require.Equal(t, int32(0), a.ValueOffset(0))
+				require.Equal(t, int32(169), out.(*array.DenseUnion).Field(0).(*array.Int32).Value(169))
+			case *array.SparseUnion:
+				require.Equal(t, int32(999), a.Field(0).(*array.Int32).Value(0))
+				require.Equal(t, int32(169), out.(*array.SparseUnion).Field(0).(*array.Int32).Value(169))
+			}
+			require.Zero(t, b.Len())
+			assert.Zero(t, b.Cap())
+		})
+	}
+}
+
+func TestUnionBuilderLogicalEmptyAndDenseNulls(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+	fields := []arrow.Field{
+		{Name: "value", Type: arrow.PrimitiveTypes.Int32},
+		{Name: "other", Type: arrow.PrimitiveTypes.Int32},
+	}
+	codes := []arrow.UnionTypeCode{7, 9}
+	dense := array.NewDenseUnionBuilder(mem, arrow.DenseUnionOf(fields, codes))
+	defer dense.Release()
+	sparse := array.NewSparseUnionBuilder(mem, arrow.SparseUnionOf(fields, codes))
+	defer sparse.Release()
+	for _, reserve := range []bool{false, true} {
+		if reserve {
+			dense.Reserve(128)
+			sparse.Reserve(128)
+		}
+		d := dense.NewDenseUnionArray()
+		s := sparse.NewSparseUnionArray()
+		require.NoError(t, d.ValidateFull())
+		require.NoError(t, s.ValidateFull())
+		require.Zero(t, d.Len())
+		require.Zero(t, s.Len())
+		require.NotNil(t, d.TypeCodes())
+		require.NotNil(t, d.ValueOffsets())
+		require.NotNil(t, s.TypeCodes())
+		require.NotNil(t, d.RawTypeCodes())
+		require.NotNil(t, d.RawValueOffsets())
+		require.NotNil(t, s.RawTypeCodes())
+		require.Empty(t, d.RawTypeCodes())
+		require.Empty(t, d.RawValueOffsets())
+		require.Empty(t, s.RawTypeCodes())
+		d.Release()
+		s.Release()
+	}
+
+	dense.Append(9)
+	dense.Child(1).(*array.Int32Builder).Append(12)
+	dense.Reserve(65)
+	assert.GreaterOrEqual(t, dense.Cap(), dense.Len()+65)
+	dense.AppendNulls(65)
+	require.Equal(t, 66, dense.Len())
+	require.Equal(t, 1, dense.Child(0).Len())
+	require.Equal(t, 1, dense.Child(1).Len())
+	dense.Append(9)
+	dense.Child(1).(*array.Int32Builder).Append(13)
+	a := dense.NewDenseUnionArray()
+	defer a.Release()
+	require.NoError(t, a.ValidateFull())
+	require.Equal(t, 67, a.Len())
+	require.Equal(t, 1, a.Field(0).Len())
+	require.True(t, a.Field(0).IsNull(0))
+	require.Equal(t, 2, a.Field(1).Len())
+	for i := 1; i <= 65; i++ {
+		require.Equal(t, arrow.UnionTypeCode(7), a.TypeCode(i))
+		require.Equal(t, int32(0), a.ValueOffset(i))
+	}
+	require.Equal(t, arrow.UnionTypeCode(9), a.TypeCode(66))
+	require.Equal(t, int32(1), a.ValueOffset(66))
+	require.Equal(t, int32(13), a.Field(1).(*array.Int32).Value(1))
+	assert.Zero(t, dense.Cap())
+}
+
+// BenchmarkUnionBuilderReservation compares initialized rows, not reserved
+// storage. Run unchanged against both source versions.
+func BenchmarkUnionBuilderReservation(b *testing.B) {
+	fields := []arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}}
+	codes := []arrow.UnionTypeCode{7}
+	const rows = 1024
+	for _, dense := range []bool{false, true} {
+		for _, reserve := range []bool{false, true} {
+			b.Run(fmt.Sprintf("dense=%t/reserve=%t", dense, reserve), func(b *testing.B) {
+				var builder array.UnionBuilder
+				if dense {
+					builder = array.NewDenseUnionBuilder(memory.DefaultAllocator, arrow.DenseUnionOf(fields, codes))
+				} else {
+					builder = array.NewSparseUnionBuilder(memory.DefaultAllocator, arrow.SparseUnionOf(fields, codes))
+				}
+				defer builder.Release()
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					if reserve {
+						builder.Reserve(rows)
+					}
+					for j := 0; j < rows; j++ {
+						builder.Append(7)
+						builder.Child(0).(*array.Int32Builder).Append(int32(j))
+					}
+					out := builder.NewArray()
+					if out.Len() != rows {
+						b.Fatalf("got %d rows, want %d", out.Len(), rows)
+					}
+					out.Release()
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkUnionBuilderExcessReservation isolates the normal lifecycle of
+// initialized rows or an empty array after an explicit excess reservation.
+// Run both source versions with identical row counts, allocator and options.
+func BenchmarkUnionBuilderExcessReservation(b *testing.B) {
+	fields := []arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}}
+	codes := []arrow.UnionTypeCode{7}
+	const capacity = 4096
+	for _, dense := range []bool{false, true} {
+		for _, rows := range []int{1024, 0} {
+			b.Run(fmt.Sprintf("dense=%t/rows=%d", dense, rows), func(b *testing.B) {
+				var builder array.UnionBuilder
+				if dense {
+					builder = array.NewDenseUnionBuilder(memory.DefaultAllocator, arrow.DenseUnionOf(fields, codes))
+				} else {
+					builder = array.NewSparseUnionBuilder(memory.DefaultAllocator, arrow.SparseUnionOf(fields, codes))
+				}
+				defer builder.Release()
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					builder.Reserve(capacity)
+					for j := 0; j < rows; j++ {
+						builder.Append(7)
+						builder.Child(0).(*array.Int32Builder).Append(int32(j))
+					}
+					out := builder.NewArray()
+					if out.Len() != rows {
+						b.Fatalf("got %d rows, want %d", out.Len(), rows)
+					}
+					out.Release()
+				}
+			})
+		}
+	}
 }

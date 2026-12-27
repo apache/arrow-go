@@ -957,13 +957,8 @@ func (b *unionBuilder) Len() int { return b.typesBuilder.Len() }
 
 func (b *unionBuilder) Mode() arrow.UnionMode { return b.mode }
 
-func (b *unionBuilder) reserve(elements int, resize func(int)) {
-	// union has no null bitmap, ever so we can skip that handling
-	if b.length+elements > b.capacity {
-		b.capacity = bitutil.NextPowerOf2(b.length + elements)
-		resize(b.capacity)
-	}
-}
+// Cap reports the number of elements the type-code buffer can hold.
+func (b *unionBuilder) Cap() int { return b.typesBuilder.Cap() }
 
 func (b *unionBuilder) Release() {
 	debug.Assert(b.refCount.Load() > 0, "too many releases")
@@ -1031,7 +1026,7 @@ func (b *unionBuilder) nextTypeID() arrow.UnionTypeCode {
 
 func (b *unionBuilder) newData() *Data {
 	length := b.typesBuilder.Len()
-	typesBuffer := finishUnionDimension(b.typesBuilder)
+	typesBuffer := b.typesBuilder.Finish()
 	defer typesBuffer.Release()
 	childData := make([]arrow.ArrayData, len(b.children))
 	for i, b := range b.children {
@@ -1056,17 +1051,6 @@ func reserveUnionDimension[T arrow.FixedWidthType](b *internal.BufferBuilder[T],
 		capacity = required
 	}
 	b.Resize(capacity)
-}
-
-// finishUnionDimension preserves legacy transfer sizing and the non-nil empty byte slice
-// exposed by Union.TypeCodes and DenseUnion.ValueOffsets.
-func finishUnionDimension[T arrow.FixedWidthType](b *internal.BufferBuilder[T]) *memory.Buffer {
-	buf := b.FinishNoShrink()
-	if buf.Bytes() == nil {
-		buf.Release()
-		return memory.NewBufferBytes([]byte{})
-	}
-	return buf
 }
 
 func appendUnionDimension[T arrow.FixedWidthType](b *internal.BufferBuilder[T], value T) {
@@ -1125,11 +1109,11 @@ func NewSparseUnionBuilderWithBuilders(mem memory.Allocator, typ *arrow.SparseUn
 }
 
 func (b *SparseUnionBuilder) Reserve(n int) {
-	b.reserve(n, b.Resize)
+	reserveUnionDimension(b.typesBuilder, n)
 }
 
 func (b *SparseUnionBuilder) Resize(n int) {
-	b.typesBuilder.Resize(max(n, b.typesBuilder.Cap()))
+	b.typesBuilder.Resize(n)
 }
 
 func (b *SparseUnionBuilder) truncate(n int) {
@@ -1370,13 +1354,19 @@ func NewDenseUnionBuilderWithBuilders(mem memory.Allocator, typ *arrow.DenseUnio
 	}
 }
 
+// Cap reports the number of elements both dimension buffers can hold.
+func (b *DenseUnionBuilder) Cap() int {
+	return min(b.typesBuilder.Cap(), b.offsetsBuilder.Cap())
+}
+
 func (b *DenseUnionBuilder) Reserve(n int) {
-	b.reserve(n, b.Resize)
+	reserveUnionDimension(b.typesBuilder, n)
+	reserveUnionDimension(b.offsetsBuilder, n)
 }
 
 func (b *DenseUnionBuilder) Resize(n int) {
-	b.typesBuilder.Resize(max(n, b.typesBuilder.Cap()))
-	b.offsetsBuilder.Resize(max(n, b.offsetsBuilder.Cap()))
+	b.typesBuilder.Resize(n)
+	b.offsetsBuilder.Resize(n)
 }
 
 func (b *DenseUnionBuilder) truncate(n int) {
@@ -1469,7 +1459,7 @@ func (b *DenseUnionBuilder) Release() {
 
 func (b *DenseUnionBuilder) newData() *Data {
 	data := b.unionBuilder.newData()
-	data.buffers = append(data.buffers, finishUnionDimension(b.offsetsBuilder))
+	data.buffers = append(data.buffers, b.offsetsBuilder.Finish())
 	return data
 }
 
