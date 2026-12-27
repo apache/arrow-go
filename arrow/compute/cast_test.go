@@ -2201,6 +2201,36 @@ func (c *CastSuite) TestTimestampWithZoneToString() {
 	}
 }
 
+func (c *CastSuite) TestDecimalToString() {
+	for _, stype := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView} {
+		c.checkCast(&arrow.Decimal32Type{Precision: 5, Scale: 3}, stype,
+			`["12.345", "-0.001", null, "0.000"]`, `["12.345", "-0.001", null, "0.000"]`)
+		c.checkCast(&arrow.Decimal64Type{Precision: 18, Scale: 2}, stype,
+			`["1234567890123456.78", "-0.05", null]`, `["1234567890123456.78", "-0.05", null]`)
+		c.checkCast(&arrow.Decimal128Type{Precision: 10, Scale: 2}, stype,
+			`["1.25", "-1.25", "0.00", null, "12345678.90"]`, `["1.25", "-1.25", "0.00", null, "12345678.90"]`)
+		c.checkCast(&arrow.Decimal128Type{Precision: 5, Scale: 0}, stype,
+			`["12345", "-1", "0"]`, `["12345", "-1", "0"]`)
+		c.checkCast(&arrow.Decimal128Type{Precision: 38, Scale: 10}, stype,
+			`["-9999999999999999999999999999.9999999999"]`, `["-9999999999999999999999999999.9999999999"]`)
+		c.checkCast(&arrow.Decimal256Type{Precision: 40, Scale: 10}, stype,
+			`["1.0000000001", "-123.4560000000", null]`, `["1.0000000001", "-123.4560000000", null]`)
+		c.checkCast(&arrow.Decimal256Type{Precision: 76, Scale: 0}, stype,
+			`["-9999999999999999999999999999999999999999999999999999999999999999999999999999"]`,
+			`["-9999999999999999999999999999999999999999999999999999999999999999999999999999"]`)
+	}
+}
+
+func (c *CastSuite) TestDurationToString() {
+	for _, stype := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView} {
+		for _, unit := range []arrow.TimeUnit{arrow.Second, arrow.Millisecond, arrow.Microsecond, arrow.Nanosecond} {
+			c.checkCast(&arrow.DurationType{Unit: unit}, stype,
+				`[0, -5, 123456789, null, -9223372036854775808, 9223372036854775807]`,
+				`["0", "-5", "123456789", null, "-9223372036854775808", "9223372036854775807"]`)
+		}
+	}
+}
+
 func (c *CastSuite) assertBinaryZeroCopy(lhs, rhs arrow.Array) {
 	// null bitmap and data buffers are always zero-copied
 	assertBufferSame(c.T(), lhs, rhs, 0)
