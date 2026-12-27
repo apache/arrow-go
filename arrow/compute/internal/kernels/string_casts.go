@@ -29,6 +29,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
+	dec "github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
 )
@@ -453,6 +454,36 @@ func numericToStringCastExec[T arrow.IntType | arrow.UintType | arrow.FloatType]
 	}
 }
 
+type decimalToStringType interface {
+	dec.DecimalTypes
+	ToString(int32) string
+}
+
+func decimalToStringCastExec[T decimalToStringType](ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
+	var (
+		input     = &batch.Values[0].Array
+		inputData = exec.GetSpanValues[T](input, 1)
+		scale     = input.Type.(arrow.DecimalType).GetScale()
+		bldr      = array.NewBuilder(exec.GetAllocator(ctx.Ctx), out.Type).(array.StringLikeBuilder)
+	)
+	defer bldr.Release()
+
+	bldr.Reserve(int(input.Len))
+	if err := reserveFormattedData(bldr, input, maxFormattedBytes(input.Type)); err != nil {
+		return err
+	}
+
+	bitutils.VisitBitBlocks(input.Buffers[0].Buf, input.Offset, input.Len,
+		func(pos int64) {
+			bldr.Append(inputData[pos].ToString(scale))
+		}, func() { bldr.AppendNull() })
+
+	arr := bldr.NewArray()
+	out.TakeOwnership(arr.Data())
+	arr.Release()
+	return nil
+}
+
 // reserveFormattedData pre-reserves bldr's data buffer for at most
 // (non-null count) * perValueBytes formatted bytes. Returns arrow.ErrInvalid
 // when the product exceeds the destination builder's single-buffer limit,
@@ -535,7 +566,7 @@ func maxFormattedBytes(dt arrow.DataType) int {
 		return 11 // "-2147483648"
 	case arrow.UINT32:
 		return 10 // "4294967295"
-	case arrow.INT64, arrow.UINT64:
+	case arrow.INT64, arrow.UINT64, arrow.DURATION:
 		return 20 // "-9223372036854775808"
 	case arrow.FLOAT16:
 		return 16 // empirical max from strconv.FormatFloat(32): "-0.000100016594" is 15
@@ -551,6 +582,13 @@ func maxFormattedBytes(dt arrow.DataType) int {
 		return 18 // "HH:MM:SS.nnnnnnnnn"
 	case arrow.TIMESTAMP:
 		return 35 // date + time with ns precision + short tz offset
+	case arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256:
+		decType := dt.(arrow.DecimalType)
+		prec, scale := int(decType.GetPrecision()), int(decType.GetScale())
+		if scale < 0 {
+			return 1 + prec - scale // sign, digits and trailing zeros
+		}
+		return 2 + max(prec, scale+1) // sign, decimal point and digits
 	}
 	return 0
 }
@@ -667,6 +705,16 @@ func getNumericToStringCastExec(inType arrow.Type) exec.ArrayKernelExec {
 		return timeToStringCastExec[arrow.Time64]
 	case arrow.TIMESTAMP:
 		return castTimestampToString
+	case arrow.DURATION:
+		return numericToStringCastExec(numericFormatterSigned[int64])
+	case arrow.DECIMAL32:
+		return decimalToStringCastExec[dec.Decimal32]
+	case arrow.DECIMAL64:
+		return decimalToStringCastExec[dec.Decimal64]
+	case arrow.DECIMAL128:
+		return decimalToStringCastExec[dec.Decimal128]
+	case arrow.DECIMAL256:
+		return decimalToStringCastExec[dec.Decimal256]
 	}
 	panic("unimplemented cast: " + inType.String())
 }
@@ -694,7 +742,8 @@ func addNumericAndTemporalToStringCasts(outType exec.OutputType, out []exec.Scal
 		out = append(out, k)
 	}
 
-	for _, id := range []arrow.Type{arrow.TIME32, arrow.TIME64, arrow.TIMESTAMP} {
+	for _, id := range []arrow.Type{arrow.TIME32, arrow.TIME64, arrow.TIMESTAMP, arrow.DURATION,
+		arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256} {
 		k = exec.NewScalarKernel([]exec.InputType{exec.NewIDInput(id)}, outType,
 			getNumericToStringCastExec(id), nil)
 		k.NullHandling = exec.NullComputedNoPrealloc
