@@ -384,12 +384,39 @@ func NewStructBuilder(mem memory.Allocator, dtype *arrow.StructType) *StructBuil
 }
 
 func (b *StructBuilder) Type() arrow.DataType {
+	if !hasDynamicBuilderType(b.dtype) {
+		return b.dtype
+	}
 	fields := make([]arrow.Field, len(b.fields))
 	copy(fields, b.dtype.(*arrow.StructType).Fields())
 	for i, b := range b.fields {
 		fields[i].Type = b.Type()
 	}
 	return arrow.StructOf(fields...)
+}
+
+func hasDynamicBuilderType(dt arrow.DataType) bool {
+	switch t := dt.(type) {
+	case *arrow.StructType:
+		for i := range t.NumFields() {
+			if hasDynamicBuilderType(t.Field(i).Type) {
+				return true
+			}
+		}
+		return false
+	case *arrow.ListType:
+		return hasDynamicBuilderType(t.Elem())
+	case *arrow.LargeListType:
+		return hasDynamicBuilderType(t.Elem())
+	case *arrow.FixedSizeListType:
+		return hasDynamicBuilderType(t.Elem())
+	case *arrow.MapType:
+		return hasDynamicBuilderType(t.KeyType()) || hasDynamicBuilderType(t.ItemType())
+	case *arrow.DictionaryType, arrow.UnionType, arrow.ExtensionType:
+		return true
+	default:
+		return false
+	}
 }
 
 // Release decreases the reference count by 1.
