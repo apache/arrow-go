@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"regexp"
 	"slices"
 	"unicode"
 	"unicode/utf8"
@@ -35,6 +36,9 @@ import (
 // starts_with, ends_with and match_substring, which match Pattern literally, not as a regular
 // expression. With IgnoreCase, string input matches Unicode simple case
 // folds and binary input matches ASCII case folds.
+//
+// match_substring_regex interprets Pattern as a Go regular expression
+// and accepts only UTF-8 string types.
 type MatchSubstringOptions struct {
 	Pattern    string `compute:"pattern"`
 	IgnoreCase bool   `compute:"ignore_case"`
@@ -66,6 +70,7 @@ type SubstringMatch uint8
 const (
 	MatchPrefix SubstringMatch = iota
 	MatchSuffix
+	MatchRegex
 	MatchContains
 )
 
@@ -78,6 +83,17 @@ func initMatchSubstring(utf8Input bool, mode SubstringMatch) exec.KernelInitFn {
 		if !ok {
 			return nil, fmt.Errorf("%w: attempted to initialize kernel state from invalid function options",
 				arrow.ErrInvalid)
+		}
+
+		if mode == MatchRegex {
+			if opts.IgnoreCase {
+				opts.Pattern = "(?i)" + opts.Pattern
+			}
+			re, err := regexp.Compile(opts.Pattern)
+			if err != nil {
+				return nil, fmt.Errorf("%w: invalid regular expression: %v", arrow.ErrInvalid, err)
+			}
+			return re, nil
 		}
 
 		switch {
@@ -127,6 +143,10 @@ func initMatchSubstring(utf8Input bool, mode SubstringMatch) exec.KernelInitFn {
 			return state, nil
 		}
 	}
+}
+
+func matchRegex(ctx *exec.KernelCtx, v []byte, _ *error) bool {
+	return ctx.State.(*regexp.Regexp).Match(v)
 }
 
 func startsWith(ctx *exec.KernelCtx, v []byte, _ *error) bool {
@@ -222,6 +242,8 @@ func matchSubstringView(mode SubstringMatch) exec.ArrayKernelExec {
 			visitValid = visitMatch(foldUTF8)
 		case foldASCIIState:
 			visitValid = visitMatch(foldASCII)
+		case *regexp.Regexp:
+			visitValid = visitMatch(matchRegex)
 		}
 		bitutils.VisitBitBlocks(arg0.Buffers[0].Buf, arg0.Offset, arg0.Len, visitValid,
 			func() {
@@ -514,6 +536,9 @@ type substringMatchFunc func(*exec.KernelCtx, []byte, *error) bool
 
 func (mode SubstringMatch) matchers() (literal, foldedUTF8, foldedASCII substringMatchFunc) {
 	switch mode {
+	case MatchRegex:
+		// The compiled expression already includes the case-folding mode.
+		return matchRegex, matchRegex, matchRegex
 	case MatchPrefix:
 		return startsWith, startsWithFoldUTF8, startsWithFoldASCII
 	case MatchSuffix:
@@ -543,12 +568,17 @@ func matchSubstringExec[OffsetT int32 | int64](mode SubstringMatch) exec.ArrayKe
 }
 
 // GetMatchSubstringKernels returns substring predicate kernels over the
-// binary, string and view types.
+// binary, string and view types. Regular expressions operate on UTF-8 only.
 func GetMatchSubstringKernels(mode SubstringMatch) []exec.ScalarKernel {
 	out := exec.NewOutputType(arrow.FixedWidthTypes.Boolean)
 	types := append(slices.Clip(baseBinaryTypes), arrow.BinaryTypes.BinaryView, arrow.BinaryTypes.StringView)
 	kernels := make([]exec.ScalarKernel, 0, len(types))
 	for _, ty := range types {
+		utf8Input := ty.(arrow.BinaryDataType).IsUtf8()
+		if mode == MatchRegex && !utf8Input {
+			// Go's regexp matches code points, not individual bytes.
+			continue
+		}
 		var ex exec.ArrayKernelExec
 		switch ty.ID() {
 		case arrow.BINARY_VIEW, arrow.STRING_VIEW:
@@ -559,7 +589,7 @@ func GetMatchSubstringKernels(mode SubstringMatch) []exec.ScalarKernel {
 			ex = matchSubstringExec[int32](mode)
 		}
 		k := exec.NewScalarKernel([]exec.InputType{exec.NewExactInput(ty)}, out, ex,
-			initMatchSubstring(ty.(arrow.BinaryDataType).IsUtf8(), mode))
+			initMatchSubstring(utf8Input, mode))
 		k.NullHandling = exec.NullIntersection
 		k.MemAlloc = exec.MemPrealloc
 		kernels = append(kernels, k)

@@ -905,3 +905,88 @@ func TestMatchSubstring(t *testing.T) {
 		}
 	})
 }
+
+func TestMatchSubstringRegex(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	t.Cleanup(func() { mem.AssertSize(t, 0) })
+	ctx := compute.WithAllocator(context.Background(), mem)
+	check := func(t *testing.T, input arrow.Array, pattern string, ignoreCase bool, expected string) {
+		t.Helper()
+		got, err := compute.CallFunction(ctx, "match_substring_regex",
+			&compute.MatchSubstringOptions{Pattern: pattern, IgnoreCase: ignoreCase}, compute.NewDatumWithoutOwning(input))
+		require.NoError(t, err, "pattern %q", pattern)
+		defer got.Release()
+		want, _, err := array.FromJSON(mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(expected))
+		require.NoError(t, err)
+		defer want.Release()
+		assertDatumsEqual(t, compute.NewDatumWithoutOwning(want), got, nil, nil)
+	}
+
+	for _, dt := range []arrow.DataType{
+		arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString, arrow.BinaryTypes.StringView,
+	} {
+		t.Run(dt.String(), func(t *testing.T) {
+			in := buildIgnoreCaseArray(t, mem, dt, []string{"xid-42y", "ID-9", "id-a", "", "id-3"},
+				[]bool{true, true, true, true, false})
+			defer in.Release()
+			check(t, in, "id-[0-9]+", false, "[true, false, false, false, null]")
+			check(t, in, "^id-[0-9]+$", true, "[false, true, false, false, null]")
+			check(t, in, "(?-i)^id-[0-9]+$", true, "[false, false, false, false, null]")
+			check(t, in, "", false, "[true, true, true, true, null]")
+
+			text := buildIgnoreCaseArray(t, mem, dt, []string{"Σ", "ς", "ß", "SS", "🦄", "\n"}, nil)
+			defer text.Release()
+			check(t, text, "^.$", false, "[true, true, true, false, true, false]")
+			check(t, text, "^(σ|ß)$", true, "[true, true, true, false, false, false]")
+		})
+	}
+
+	t.Run("sliced multi-buffer view", func(t *testing.T) {
+		long := strings.Repeat("x", 20000)
+		values := []string{"skip", long + "1", long, "", "x2"}
+		full := buildMultiBufferView(t, mem, arrow.BinaryTypes.StringView, len(values), func(i int) ([]byte, bool) {
+			return []byte(values[i]), i != 3
+		})
+		defer full.Release()
+		in := array.NewSlice(full, 1, 5)
+		defer in.Release()
+		check(t, in, "x\\d$", false, "[true, false, null, true]")
+	})
+
+	t.Run("dictionary", func(t *testing.T) {
+		values := buildIgnoreCaseArray(t, mem, arrow.BinaryTypes.String, []string{"abc", "abc12", ""}, []bool{true, true, false})
+		defer values.Release()
+		dict := buildDictTestArray(t, mem, values, arrow.PrimitiveTypes.Int8, []dictTestIndex{
+			{1, true}, {0, true}, {1, true}, {2, true}, {-1, false},
+		})
+		defer dict.Release()
+		check(t, dict, "[0-9]+$", false, "[true, false, true, null, null]")
+	})
+
+	t.Run("binary inputs", func(t *testing.T) {
+		for _, dt := range []arrow.DataType{arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary, arrow.BinaryTypes.BinaryView} {
+			in := buildIgnoreCaseArray(t, mem, dt, []string{"é"}, nil)
+			_, err := compute.MatchSubstringRegex(ctx, compute.MatchSubstringOptions{Pattern: "^.$"}, compute.NewDatumWithoutOwning(in))
+			in.Release()
+			require.ErrorIs(t, err, arrow.ErrNotImplemented)
+		}
+	})
+
+	t.Run("scalar", func(t *testing.T) {
+		in := compute.NewDatum("order 123")
+		defer in.Release()
+		got, err := compute.MatchSubstringRegex(ctx, compute.MatchSubstringOptions{Pattern: "[0-9]+$"}, in)
+		require.NoError(t, err)
+		defer got.Release()
+		assertDatumsEqual(t, compute.NewDatum(true), got, nil, nil)
+	})
+
+	t.Run("invalid pattern", func(t *testing.T) {
+		in := compute.NewDatum("input")
+		defer in.Release()
+		for _, pattern := range []string{"[", `\C`, "\xff"} {
+			_, err := compute.CallFunction(ctx, "match_substring_regex", compute.MatchSubstringOptions{Pattern: pattern}, in)
+			require.ErrorIs(t, err, arrow.ErrInvalid)
+		}
+	})
+}
