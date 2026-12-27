@@ -115,6 +115,70 @@ func TestUniqueChunkedDictionaryValueNull(t *testing.T) {
 	assert.True(t, got.IsNull(3))
 }
 
+func TestUniqueChunkedDictionaryDuplicateValues(t *testing.T) {
+	// The format allows duplicate values in a dictionary. They are merged once a
+	// chunk has another dictionary, which changes the indices of the values after them.
+	type dictArray struct{ indices, dictionary string }
+	tests := []struct {
+		name     string
+		chunks   []dictArray
+		expected dictArray
+	}{
+		{"value after a duplicate", []dictArray{
+			{`[2]`, `["a", "a", "b"]`},
+			{`[0]`, `["c"]`},
+		}, dictArray{`[1, 2]`, `["a", "b", "c"]`}},
+		{"index past the merged dictionary", []dictArray{
+			{`[3, 0]`, `["a", "a", "a", "b"]`},
+			{`[0]`, `["a"]`},
+		}, dictArray{`[1, 0]`, `["a", "b"]`}},
+		{"different indices of the same value", []dictArray{
+			{`[1, 2, 0]`, `["a", "a", "b"]`},
+			{`[1, 0]`, `["c", "a"]`},
+		}, dictArray{`[0, 1, 2]`, `["a", "b", "c"]`}},
+		{"several chunks with the first dictionary", []dictArray{
+			{`[2, 2]`, `["a", "a", "b", "c"]`},
+			{`[3, 1]`, `["a", "a", "b", "c"]`},
+			{`[0, 1]`, `["d", "b"]`},
+			{`[1, 0]`, `["c", "e"]`},
+		}, dictArray{`[1, 2, 0, 3, 4]`, `["a", "b", "c", "d", "e"]`}},
+		{"nulls", []dictArray{
+			{`[4, null, 2, 1, null]`, `["a", null, null, "a", "b"]`},
+			{`[null, 0, 1]`, `["c", null]`},
+		}, dictArray{`[2, null, 1, 3]`, `["a", null, "b", "c"]`}},
+	}
+
+	for _, tt := range tests {
+		for _, indexType := range integerTypes {
+			t.Run(fmt.Sprintf("%s/%s", tt.name, indexType), func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(t, 0)
+				dictType := &arrow.DictionaryType{IndexType: indexType, ValueType: arrow.BinaryTypes.String}
+
+				chunks := make([]arrow.Array, len(tt.chunks))
+				for i, chunk := range tt.chunks {
+					arr, err := array.DictArrayFromJSON(mem, dictType, chunk.indices, chunk.dictionary)
+					require.NoError(t, err)
+					defer arr.Release()
+					chunks[i] = arr
+				}
+				input := arrow.NewChunked(dictType, chunks)
+				defer input.Release()
+				expected, err := array.DictArrayFromJSON(mem, dictType, tt.expected.indices, tt.expected.dictionary)
+				require.NoError(t, err)
+				defer expected.Release()
+
+				out, err := compute.Unique(compute.WithAllocator(context.Background(), mem), &compute.ChunkedDatum{Value: input})
+				require.NoError(t, err)
+				defer out.Release()
+				got := out.(*compute.ArrayDatum).MakeArray()
+				defer got.Release()
+				assertArraysEqual(t, expected, got)
+			})
+		}
+	}
+}
+
 func TestUniqueChunkedDictionarySkipsOutOfBoundsNullIndex(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)

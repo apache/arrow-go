@@ -575,7 +575,7 @@ func (dhs *dictionaryHashState) Append(ctx *exec.KernelCtx, arr *exec.ArraySpan)
 		if err != nil {
 			return err
 		}
-		if err = dhs.unifier.Unify(dhs.dictionary); err != nil {
+		if err = dhs.unifyFirstDictionary(ctx); err != nil {
 			return err
 		}
 		dhs.dictionary.Release()
@@ -633,6 +633,41 @@ func (dhs *dictionaryHashState) Append(ctx *exec.KernelCtx, arr *exec.ArraySpan)
 
 	// Transpose only the current chunk's index buffer. Materializing a new
 	// cumulative dictionary here would bring back the quadratic cost.
+	return dhs.appendTransposed(ctx, arr, mapping)
+}
+
+// unifyFirstDictionary adds the dictionary of the chunks so far to the unifier.
+// A dictionary may contain duplicate values. The unifier merges them, which
+// changes the indices of the values after them, so the indices that are already
+// in indicesKernel have to change as well.
+func (dhs *dictionaryHashState) unifyFirstDictionary(ctx *exec.KernelCtx) error {
+	transpose, err := dhs.unifier.UnifyAndTranspose(dhs.dictionary)
+	if err != nil {
+		return err
+	}
+	defer transpose.Release()
+	mapping := arrow.Int32Traits.CastFromBytes(transpose.Bytes())
+
+	// The last value only keeps its index if there are no duplicates.
+	if last := len(mapping) - 1; last < 0 || int(mapping[last]) == last {
+		return nil
+	}
+
+	hashed, err := dhs.indicesKernel.GetDictionary()
+	if err != nil {
+		return err
+	}
+	defer hashed.Release()
+	if err = dhs.indicesKernel.Reset(); err != nil {
+		return err
+	}
+	var indices exec.ArraySpan
+	indices.SetMembers(hashed)
+	return dhs.appendTransposed(ctx, &indices, mapping)
+}
+
+// appendTransposed appends the indices in arr after replacing each with its mapping.
+func (dhs *dictionaryHashState) appendTransposed(ctx *exec.KernelCtx, arr *exec.ArraySpan, mapping []int32) (err error) {
 	indexWidth := dhs.indexType.(arrow.FixedWidthDataType).Bytes()
 	indices := memory.NewResizableBuffer(dhs.Allocator())
 	defer indices.Release()
