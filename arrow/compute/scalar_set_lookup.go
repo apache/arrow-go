@@ -182,19 +182,6 @@ func RegisterScalarSetLookup(reg FunctionRegistry) {
 		exec.NewMatchedInput(exec.Primitive()),
 		exec.NewIDInput(arrow.DECIMAL32),
 		exec.NewIDInput(arrow.DECIMAL64),
-	}
-
-	outType := exec.NewOutputType(arrow.FixedWidthTypes.Boolean)
-	for _, ty := range types {
-		kn := exec.NewScalarKernel([]exec.InputType{ty}, outType, execIsIn, initSetLookup)
-		kn.MemAlloc = exec.MemPrealloc
-		kn.NullHandling = exec.NullComputedPrealloc
-		if err := inBase.AddKernel(kn); err != nil {
-			panic(err)
-		}
-	}
-
-	binaryTypes := []exec.InputType{
 		exec.NewMatchedInput(exec.BinaryLike()),
 		exec.NewMatchedInput(exec.LargeBinaryLike()),
 		exec.NewExactInput(extensions.NewUUIDType()),
@@ -202,14 +189,17 @@ func RegisterScalarSetLookup(reg FunctionRegistry) {
 		exec.NewIDInput(arrow.DECIMAL128),
 		exec.NewIDInput(arrow.DECIMAL256),
 	}
-	for _, ty := range binaryTypes {
+
+	outType := exec.NewOutputType(arrow.FixedWidthTypes.Boolean)
+	for _, ty := range types {
 		kn := exec.NewScalarKernel([]exec.InputType{ty}, outType, execIsIn, initSetLookup)
 		kn.MemAlloc = exec.MemPrealloc
 		kn.NullHandling = exec.NullComputedPrealloc
 		kn.CleanupFn = func(state exec.KernelState) error {
-			// FixedSizeBinary widths 1/2/4/8 use SetLookupState[uintN] +
-			// the matching numeric memo table, which carries no buffers
-			// to release. Only the BinaryMemoTable path needs cleanup.
+			// Values of 1, 2, 4 or 8 bytes use SetLookupState[uintN] + the
+			// matching numeric memo table, which carries no buffers to
+			// release. Only the BinaryMemoTable path needs cleanup, which
+			// includes 16-byte primitives such as month_day_nano intervals.
 			if s, ok := state.(*kernels.SetLookupState[[]byte]); ok {
 				if memo, ok := s.Lookup.(*hashing.BinaryMemoTable); ok {
 					memo.Release()

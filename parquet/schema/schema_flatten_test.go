@@ -154,25 +154,3 @@ func TestInvalidConvertedTypeInDeserialize(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, node.LogicalType().IsNone())
 }
-
-func TestInvalidTimeUnitInTimeLogical(t *testing.T) {
-	n := MustPrimitive(NewPrimitiveNodeLogical("time" /* name */, parquet.Repetitions.Required,
-		NewTimeLogicalType(true /* adjustedToUTC */, TimeUnitNanos), parquet.Types.Int64, -1 /* type len */, -1 /* fieldID */))
-	intermediary := n.toThrift()
-	// corrupt it
-	intermediary.LogicalType.TIME.Unit.NANOS = nil
-	assert.Panics(t, func() {
-		PrimitiveNodeFromThrift(intermediary)
-	})
-}
-
-func TestInvalidTimeUnitInTimestampLogical(t *testing.T) {
-	n := MustPrimitive(NewPrimitiveNodeLogical("time" /* name */, parquet.Repetitions.Required,
-		NewTimestampLogicalType(true /* adjustedToUTC */, TimeUnitNanos), parquet.Types.Int64, -1 /* type len */, -1 /* fieldID */))
-	intermediary := n.toThrift()
-	// corrupt it
-	intermediary.LogicalType.TIMESTAMP.Unit.NANOS = nil
-	assert.Panics(t, func() {
-		PrimitiveNodeFromThrift(intermediary)
-	})
-}

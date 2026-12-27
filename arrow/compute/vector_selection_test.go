@@ -794,6 +794,7 @@ type FilterKernelWithString struct {
 
 func (f *FilterKernelWithString) TestFilterString() {
 	f.Run(f.dt.String(), func() {
+		f.assertFilterJSON(f.dt, `[]`, `[]`, `[]`)
 		f.assertFilterJSON(f.dt, `["YQ==", "Yg==", "Yw=="]`, `[false, true, false]`, `["Yg=="]`)
 		f.assertFilterJSON(f.dt, `[null, "Yg==", "Yw=="]`, `[false, true, false]`, `["Yg=="]`)
 		f.assertFilterJSON(f.dt, `["YQ==", "Yg==", "Yw=="]`, `[null, true, false]`, `[null, "Yg=="]`)
@@ -807,6 +808,7 @@ type FilterKernelWithList struct {
 func (f *FilterKernelWithList) TestListInt32() {
 	dt := arrow.ListOf(arrow.PrimitiveTypes.Int32)
 	listJSON := `[[], [1, 2], null, [3]]`
+	f.assertFilterJSON(dt, `[]`, `[]`, `[]`)
 	f.assertFilterJSON(dt, listJSON, `[false, false, false, false]`, `[]`)
 	f.assertFilterJSON(dt, listJSON, `[false, true, true, null]`, `[[1, 2], null, null]`)
 	f.assertFilterJSON(dt, listJSON, `[false, false, true, null]`, `[null, null]`)
@@ -845,6 +847,7 @@ func (f *FilterKernelWithList) TestListListInt32() {
 func (f *FilterKernelWithList) TestLargeListInt32() {
 	dt := arrow.LargeListOf(arrow.PrimitiveTypes.Int32)
 	listJSON := `[[], [1, 2], null, [3]]`
+	f.assertFilterJSON(dt, `[]`, `[]`, `[]`)
 	f.assertFilterJSON(dt, listJSON, `[false, false, false, false]`, `[]`)
 	f.assertFilterJSON(dt, listJSON, `[false, true, true, null]`, `[[1, 2], null, null]`)
 }
@@ -1327,6 +1330,137 @@ func (tk *TakeKernelTestFSB) TestFixedSizeBinary() {
 	tk.ErrorIs(err, arrow.ErrIndex)
 	_, err = tk.takeJSON(tk.dt, `["YWFh", "YmJi", "Y2Nj"]`, arrow.PrimitiveTypes.Int64, `[2, 5]`)
 	tk.ErrorIs(err, arrow.ErrIndex)
+}
+
+type TakeKernelTestDecimal struct {
+	TakeKernelTestTyped
+}
+
+func (tk *TakeKernelTestDecimal) TestTakeDecimal() {
+	tk.Run(tk.dt.String(), func() {
+		tk.assertTake(`["-12.30", "0.00", "45.67"]`, `[2, 0, 2]`, `["45.67", "-12.30", "45.67"]`)
+		tk.assertTake(`[null, "0.00", "45.67"]`, `[0, 1, 0]`, `[null, "0.00", null]`)
+		tk.assertTake(`["-12.30", "0.00", "45.67"]`, `[null, 1, 0]`, `[null, "0.00", "-12.30"]`)
+
+		tk.assertNoValidityBitmapUnknownNullCountJSON(tk.dt, `["-12.30", "0.00", "45.67"]`, `[0, 1, 0]`)
+
+		_, err := tk.takeJSON(tk.dt, `["-12.30", "0.00", "45.67"]`, arrow.PrimitiveTypes.Int8, `[0, 9, 0]`)
+		tk.ErrorIs(err, arrow.ErrIndex)
+	})
+}
+
+func assertChunkedTakeJSON(t *testing.T, mem memory.Allocator, dt arrow.DataType, valChunks, idxChunks, expChunks []string) {
+	t.Helper()
+
+	buildChunks := func(typ arrow.DataType, jsonChunks []string) []arrow.Array {
+		arrs := make([]arrow.Array, len(jsonChunks))
+		for i, raw := range jsonChunks {
+			arr, _, err := array.FromJSON(mem, typ, strings.NewReader(raw))
+			require.NoError(t, err)
+			arrs[i] = arr
+		}
+		return arrs
+	}
+
+	valArrs := buildChunks(dt, valChunks)
+	defer func() {
+		for _, a := range valArrs {
+			a.Release()
+		}
+	}()
+	vals := arrow.NewChunked(dt, valArrs)
+	defer vals.Release()
+	valsDatum := compute.NewDatum(vals)
+	defer valsDatum.Release()
+
+	idxArrs := buildChunks(arrow.PrimitiveTypes.Int32, idxChunks)
+	defer func() {
+		for _, a := range idxArrs {
+			a.Release()
+		}
+	}()
+	var idxDatum compute.Datum
+	if len(idxArrs) == 1 {
+		idxDatum = compute.NewDatum(idxArrs[0])
+	} else {
+		idxs := arrow.NewChunked(arrow.PrimitiveTypes.Int32, idxArrs)
+		defer idxs.Release()
+		idxDatum = compute.NewDatum(idxs)
+	}
+	defer idxDatum.Release()
+
+	out, err := compute.Take(context.Background(), *compute.DefaultTakeOptions(), valsDatum, idxDatum)
+	require.NoError(t, err)
+	defer out.Release()
+
+	got := out.(*compute.ChunkedDatum).Value
+	require.Len(t, got.Chunks(), len(expChunks))
+
+	expArrs := buildChunks(dt, expChunks)
+	defer func() {
+		for _, a := range expArrs {
+			a.Release()
+		}
+	}()
+	for i, exp := range expArrs {
+		require.NoError(t, array.ValidateFull(got.Chunk(i)))
+		assert.Truef(t, array.Equal(exp, got.Chunk(i)), "chunk %d: expected %s, got %s", i, exp, got.Chunk(i))
+	}
+}
+
+func TestChunkedTake(t *testing.T) {
+	cases := []struct {
+		name      string
+		dt        arrow.DataType
+		valChunks []string
+		idxChunks []string
+		expChunks []string
+	}{
+		{
+			name:      "decimal32/unchunked_indices",
+			dt:        &arrow.Decimal32Type{Precision: 7, Scale: 2},
+			valChunks: []string{`["-12.30", "0.00"]`, `["45.67", null]`},
+			idxChunks: []string{`[2, null, 0, 3, 2]`},
+			expChunks: []string{`["45.67", null, "-12.30", null, "45.67"]`},
+		},
+		{
+			name:      "decimal64/unchunked_indices",
+			dt:        &arrow.Decimal64Type{Precision: 15, Scale: 2},
+			valChunks: []string{`["-12.30", "0.00"]`, `["45.67", null]`},
+			idxChunks: []string{`[2, null, 0, 3, 2]`},
+			expChunks: []string{`["45.67", null, "-12.30", null, "45.67"]`},
+		},
+		{
+			name:      "decimal32/mixed_null_index_chunks",
+			dt:        &arrow.Decimal32Type{Precision: 7, Scale: 2},
+			valChunks: []string{`["-12.30", "0.00"]`, `["45.67"]`},
+			idxChunks: []string{`[0]`, `[null, 2]`},
+			expChunks: []string{`["-12.30"]`, `[null, "45.67"]`},
+		},
+		{
+			name:      "decimal64/mixed_null_index_chunks",
+			dt:        &arrow.Decimal64Type{Precision: 15, Scale: 2},
+			valChunks: []string{`["-12.30", "0.00"]`, `["45.67"]`},
+			idxChunks: []string{`[0]`, `[null, 2]`},
+			expChunks: []string{`["-12.30"]`, `[null, "45.67"]`},
+		},
+		{
+			name:      "int64/mixed_null_index_chunks",
+			dt:        arrow.PrimitiveTypes.Int64,
+			valChunks: []string{`[1, 2]`, `[3]`},
+			idxChunks: []string{`[0]`, `[null, 2]`},
+			expChunks: []string{`[1]`, `[null, 3]`},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			assertChunkedTakeJSON(t, mem, tc.dt, tc.valChunks, tc.idxChunks, tc.expChunks)
+		})
+	}
 }
 
 type TakeKernelTestString struct {
@@ -2301,6 +2435,12 @@ func TestTakeKernels(t *testing.T) {
 		suite.Run(t, &TakeKernelTestNumeric{TakeKernelTestTyped: TakeKernelTestTyped{dt: dt}})
 	}
 	suite.Run(t, new(TakeKernelTestFSB))
+	for _, dt := range []arrow.DataType{
+		&arrow.Decimal32Type{Precision: 7, Scale: 2},
+		&arrow.Decimal64Type{Precision: 15, Scale: 2},
+	} {
+		suite.Run(t, &TakeKernelTestDecimal{TakeKernelTestTyped: TakeKernelTestTyped{dt: dt}})
+	}
 	for _, dt := range baseBinaryTypes {
 		suite.Run(t, &TakeKernelTestString{TakeKernelTestTyped: TakeKernelTestTyped{dt: dt}})
 	}
@@ -2320,7 +2460,14 @@ func TestFilterKernels(t *testing.T) {
 	for _, dt := range numericTypes {
 		suite.Run(t, &FilterKernelNumeric{dt: dt})
 	}
-	for _, dt := range []arrow.DataType{&arrow.Decimal128Type{Precision: 3, Scale: 2}, &arrow.Decimal256Type{Precision: 3, Scale: 2}} {
+	for _, dt := range []arrow.DataType{
+		&arrow.Decimal32Type{Precision: 3, Scale: 2},
+		&arrow.Decimal32Type{Precision: 9, Scale: 2},
+		&arrow.Decimal64Type{Precision: 3, Scale: 2},
+		&arrow.Decimal64Type{Precision: 18, Scale: 2},
+		&arrow.Decimal128Type{Precision: 3, Scale: 2},
+		&arrow.Decimal256Type{Precision: 3, Scale: 2},
+	} {
 		suite.Run(t, &FilterKernelWithDecimal{dt: dt})
 	}
 	for _, dt := range baseBinaryTypes {
@@ -3042,6 +3189,39 @@ func TestFilterAcceptsScalarBooleanFilter(t *testing.T) {
 	require.True(t, array.Equal(expected, actual))
 }
 
+func TestFilterRejectsScalarFilterForArrayValues(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	for _, tt := range []struct{ name, values string }{{"no nulls", "[1, 2, 3]"}, {"with nulls", "[1, null, 3]"}} {
+		values, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(tt.values))
+		require.NoError(t, err)
+		chunked := arrow.NewChunked(values.DataType(), []arrow.Array{values, values})
+
+		for _, filter := range []scalar.Scalar{
+			scalar.NewBooleanScalar(true),
+			scalar.NewBooleanScalar(false),
+			scalar.MakeNullScalar(arrow.FixedWidthTypes.Boolean),
+		} {
+			for _, nullSelection := range []compute.NullSelectionBehavior{compute.SelectionDropNulls, compute.SelectionEmitNulls} {
+				opts := compute.FilterOptions{NullSelection: nullSelection}
+				name := fmt.Sprintf("%s/filter %s/drop nulls %t", tt.name, filter, nullSelection == compute.SelectionDropNulls)
+				t.Run(name, func(t *testing.T) {
+					_, err := compute.Filter(context.Background(), &compute.ArrayDatum{Value: values.Data()},
+						compute.NewDatum(filter), opts)
+					require.ErrorIs(t, err, arrow.ErrNotImplemented)
+
+					_, err = compute.Filter(context.Background(), &compute.ChunkedDatum{Value: chunked},
+						compute.NewDatum(filter), opts)
+					require.ErrorIs(t, err, arrow.ErrNotImplemented)
+				})
+			}
+		}
+		chunked.Release()
+		values.Release()
+	}
+}
+
 func BenchmarkTakeMultiColumn(b *testing.B) {
 	// Benchmark Take on a record batch with multiple string columns
 	// to simulate real-world use cases (e.g., CloudFront logs with 20+ string columns)
@@ -3331,4 +3511,41 @@ func BenchmarkTakeListPartitionPattern(b *testing.B) {
 	}
 
 	b.ReportMetric(float64(numRows*b.N)/b.Elapsed().Seconds(), "rows/sec")
+}
+
+func TestTakeEmptyOffsetsBuffer(t *testing.T) {
+	// zero-length arrays may have no offsets buffer (e.g. read from IPC)
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	for _, dt := range []arrow.DataType{
+		arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString,
+		arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary,
+		arrow.ListOf(arrow.PrimitiveTypes.Int32), arrow.LargeListOf(arrow.PrimitiveTypes.Int32),
+	} {
+		t.Run(dt.String(), func(t *testing.T) {
+			var data arrow.ArrayData
+			if lt, ok := dt.(arrow.ListLikeType); ok {
+				child := array.NewData(lt.Elem(), 0, make([]*memory.Buffer, 2), nil, 0, 0)
+				defer child.Release()
+				data = array.NewData(dt, 0, make([]*memory.Buffer, 2), []arrow.ArrayData{child}, 0, 0)
+			} else {
+				data = array.NewData(dt, 0, make([]*memory.Buffer, 3), nil, 0, 0)
+			}
+			defer data.Release()
+			values := array.MakeFromData(data)
+			defer values.Release()
+			require.NoError(t, array.ValidateFull(values))
+
+			indices := array.NewInt32Builder(mem).NewArray()
+			defer indices.Release()
+
+			ctx := compute.WithAllocator(context.Background(), mem)
+			out, err := compute.TakeArray(ctx, values, indices)
+			require.NoError(t, err)
+			defer out.Release()
+			assert.Zero(t, out.Len())
+			assert.Truef(t, arrow.TypeEqual(dt, out.DataType()), "got type %s", out.DataType())
+		})
+	}
 }

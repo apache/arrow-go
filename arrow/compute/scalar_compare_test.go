@@ -718,7 +718,7 @@ func (c *CompareDecimalSuite) TestArrayScalar() {
 		{"greater_equal", `[true, true, false, null]`},
 	}
 
-	for _, id := range []arrow.Type{arrow.DECIMAL128, arrow.DECIMAL256} {
+	for _, id := range []arrow.Type{arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256} {
 		c.Run(id.String(), func() {
 			ty, _ := arrow.NewDecimalType(id, 3, 2)
 
@@ -764,7 +764,7 @@ func (c *CompareDecimalSuite) TestScalarArray() {
 		{"greater_equal", `[true, false, true, null]`},
 	}
 
-	for _, id := range []arrow.Type{arrow.DECIMAL128, arrow.DECIMAL256} {
+	for _, id := range []arrow.Type{arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256} {
 		c.Run(id.String(), func() {
 			ty, _ := arrow.NewDecimalType(id, 3, 2)
 
@@ -810,7 +810,7 @@ func (c *CompareDecimalSuite) TestArrayArray() {
 		{"greater_equal", `[true, false, true, true, false, true, null, null]`},
 	}
 
-	for _, id := range []arrow.Type{arrow.DECIMAL128, arrow.DECIMAL256} {
+	for _, id := range []arrow.Type{arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256} {
 		c.Run(id.String(), func() {
 			ty, _ := arrow.NewDecimalType(id, 3, 2)
 
@@ -881,7 +881,7 @@ func (c *CompareDecimalSuite) TestDiffParams() {
 		{"greater_equal", `[true, false, true, true, false, true]`},
 	}
 
-	for _, id := range []arrow.Type{arrow.DECIMAL128, arrow.DECIMAL256} {
+	for _, id := range []arrow.Type{arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256} {
 		c.Run(id.String(), func() {
 			ty1, _ := arrow.NewDecimalType(id, 3, 2)
 			ty2, _ := arrow.NewDecimalType(id, 4, 3)

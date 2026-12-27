@@ -215,3 +215,97 @@ func makeRowRangeBenchmarkTable(mem memory.Allocator, rows int) arrow.Table {
 	defer batch.Release()
 	return array.NewTableFromRecords(schema, []arrow.RecordBatch{batch})
 }
+
+func BenchmarkRecordReaderRepeatedRowRanges(b *testing.B) {
+	const groupRows = 16 * 1024
+	mem := memory.DefaultAllocator
+	batch := makeRepeatedRowRangeBatch(mem, 3*groupRows)
+	defer batch.Release()
+	tbl := array.NewTableFromRecords(batch.Schema(), []arrow.RecordBatch{batch})
+	defer tbl.Release()
+
+	// Skip the middle row group, then start inside the last one.
+	const start = 2*groupRows + groupRows/2
+	sparse := []pqarrow.RowRange{{Start: 0, End: 64}, {Start: start, End: start + 64}}
+	var short []pqarrow.RowRange
+	for i := int64(0); i < 32; i++ {
+		short = append(short, pqarrow.RowRange{Start: i * 5, End: i*5 + 4})
+	}
+
+	for _, indexed := range []bool{false, true} {
+		var buf bytes.Buffer
+		props := parquet.NewWriterProperties(
+			parquet.WithPageIndexEnabled(indexed), parquet.WithDataPageVersion(parquet.DataPageV1),
+			parquet.WithDictionaryDefault(false), parquet.WithCompression(compress.Codecs.Snappy),
+			parquet.WithDataPageSize(16*1024), parquet.WithBatchSize(128),
+		)
+		if err := pqarrow.WriteTable(tbl, &buf, groupRows, props, pqarrow.DefaultWriterProps()); err != nil {
+			b.Fatal(err)
+		}
+
+		for _, tc := range []struct {
+			name   string
+			ranges []pqarrow.RowRange
+			seek   int64
+		}{
+			{"skip-group", sparse, 0},
+			{"short-gaps", short, 0},
+			{"seek", sparse, 64},
+		} {
+			b.Run(fmt.Sprintf("indexed=%t/%s", indexed, tc.name), func(b *testing.B) {
+				var want []int32
+				for _, r := range tc.ranges {
+					for i := r.Start; i < r.End; i++ {
+						want = append(want, int32(i))
+					}
+				}
+				want = want[tc.seek:]
+				b.ReportAllocs()
+				var sourceBytes int64
+				for b.Loop() {
+					source := &rowRangeBenchmarkSource{Reader: bytes.NewReader(buf.Bytes())}
+					rp := parquet.NewReaderProperties(mem)
+					rp.BufferedStreamEnabled = true
+					pf, err := file.NewParquetReader(source, file.WithReadProps(rp))
+					if err != nil {
+						b.Fatal(err)
+					}
+					fr, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{BatchSize: 1024}, mem)
+					if err != nil {
+						b.Fatal(err)
+					}
+					rr, err := fr.GetRecordReaderWithRowRanges(b.Context(), nil, nil, tc.ranges)
+					if err != nil {
+						b.Fatal(err)
+					}
+					if tc.seek > 0 {
+						if err := rr.SeekToRow(tc.seek); err != nil {
+							b.Fatal(err)
+						}
+					}
+					pos := 0
+					for rr.Next() {
+						for _, id := range rr.RecordBatch().Column(0).(*array.Int32).Int32Values() {
+							if pos >= len(want) || id != want[pos] {
+								b.Fatalf("unexpected id %d at position %d", id, pos)
+							}
+							pos++
+						}
+					}
+					if err := rr.Err(); err != nil {
+						b.Fatal(err)
+					}
+					if pos != len(want) {
+						b.Fatalf("read %d rows, want %d", pos, len(want))
+					}
+					rr.Release()
+					if err := pf.Close(); err != nil {
+						b.Fatal(err)
+					}
+					sourceBytes += source.bytesRead
+				}
+				b.ReportMetric(float64(sourceBytes)/float64(b.N), "read-B/op")
+			})
+		}
+	}
+}

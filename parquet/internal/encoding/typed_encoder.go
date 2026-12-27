@@ -73,6 +73,22 @@ type Float64Decoder = Decoder[float64]
 type ByteArrayDecoder = Decoder[parquet.ByteArray]
 type FixedLenByteArrayDecoder = Decoder[parquet.FixedLenByteArray]
 
+// FixedLenByteArrayBytesDecoder decodes fixed-length byte array values directly
+// into a contiguous byte buffer (length * typeLen bytes).
+type FixedLenByteArrayBytesDecoder interface {
+	FixedLenByteArrayDecoder
+	DecodeBytes(out []byte, length int) (int, error)
+	DecodeSpacedBytes(out []byte, length, nullCount int,
+		validBits []byte, validBitsOffset int64) (int, error)
+}
+
+var (
+	_ FixedLenByteArrayBytesDecoder = (*PlainFixedLenByteArrayDecoder)(nil)
+	_ FixedLenByteArrayBytesDecoder = (*DictFixedLenByteArrayDecoder)(nil)
+	_ FixedLenByteArrayBytesDecoder = (*ByteStreamSplitFixedLenByteArrayDecoder)(nil)
+	_ FixedLenByteArrayBytesDecoder = (*DeltaByteArrayFixedLenByteArrayDecoder)(nil)
+)
+
 type int32EncoderTraits = intEncodingTraits[int32]
 type int32DecoderTraits = intDecoderTraits[int32]
 type int64EncoderTraits = intEncodingTraits[int64]
@@ -90,7 +106,24 @@ type DictFloat32Encoder = typedDictEncoder[float32]
 type DictFloat32Decoder = typedDictDecoder[float32]
 type DictFloat64Encoder = typedDictEncoder[float64]
 type DictFloat64Decoder = typedDictDecoder[float64]
-type DictFixedLenByteArrayDecoder = typedDictDecoder[parquet.FixedLenByteArray]
+
+// DictFixedLenByteArrayDecoder is a decoder for dictionary-encoded FixedLenByteArray columns.
+type DictFixedLenByteArrayDecoder struct {
+	typedDictDecoder[parquet.FixedLenByteArray]
+	dictValidatedLen int
+	err              error
+}
+
+func (d *DictFixedLenByteArrayDecoder) SetDict(dict TypedDecoder) {
+	d.typedDictDecoder.SetDict(dict)
+	d.dictValidatedLen = 0
+	d.err = nil
+}
+
+func (d *DictFixedLenByteArrayDecoder) SetData(nvals int, data []byte) error {
+	d.err = nil
+	return d.typedDictDecoder.SetData(nvals, data)
+}
 
 type intEncodingTraits[T int32 | int64] struct{}
 
@@ -669,7 +702,6 @@ func (enc *DictByteArrayEncoder) Type() parquet.Type {
 type DictByteArrayDecoder struct {
 	dictDecoder[parquet.ByteArray]
 
-	idxScratch []uint64
 	valScratch [][]byte
 }
 
@@ -753,7 +785,14 @@ func (fixedLenByteArrayDecoderTraits) BytesRequired(n int) int {
 // Decoder returns a decoder for fixedLenByteArray typed data of the requested encoding type if available
 func (fixedLenByteArrayDecoderTraits) Decoder(e parquet.Encoding, descr *schema.Column, useDict bool, mem memory.Allocator) TypedDecoder {
 	if useDict {
-		return &DictFixedLenByteArrayDecoder{dictDecoder[parquet.FixedLenByteArray]{decoder: newDecoderBase(format.Encoding_RLE_DICTIONARY, descr), mem: mem}}
+		return &DictFixedLenByteArrayDecoder{
+			typedDictDecoder: typedDictDecoder[parquet.FixedLenByteArray]{
+				dictDecoder: dictDecoder[parquet.FixedLenByteArray]{
+					decoder: newDecoderBase(format.Encoding_RLE_DICTIONARY, descr),
+					mem:     mem,
+				},
+			},
+		}
 	}
 
 	switch e {

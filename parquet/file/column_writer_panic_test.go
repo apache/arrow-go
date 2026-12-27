@@ -69,12 +69,12 @@ func TestWriteBatchArrowRecoveredPanicIsKeptForClose(t *testing.T) {
 
 	// two defined slots but only one 12-byte value
 	_, err = w.WriteBatchArrow(make([]byte, 12), []int16{1, 1}, nil)
-	require.ErrorContains(t, err, "slice bounds out of range")
+	require.ErrorContains(t, err, "value buffer too short")
 	failedSize := buf.Len()
 	for i := 0; i < 2; i++ {
-		require.ErrorContains(t, w.Close(), "slice bounds out of range", "column close %d", i)
-		require.ErrorContains(t, rg.Close(), "slice bounds out of range", "row group close %d", i)
-		require.ErrorContains(t, writer.Close(), "slice bounds out of range", "file close %d", i)
+		require.ErrorContains(t, w.Close(), "value buffer too short", "column close %d", i)
+		require.ErrorContains(t, rg.Close(), "value buffer too short", "row group close %d", i)
+		require.ErrorContains(t, writer.Close(), "value buffer too short", "file close %d", i)
 	}
 	require.Equal(t, failedSize, buf.Len(), "close must not append a footer")
 	_, readErr := NewParquetReader(bytes.NewReader(buf.Bytes()))

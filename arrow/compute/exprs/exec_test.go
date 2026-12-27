@@ -106,6 +106,134 @@ func TestToArrowSchema(t *testing.T) {
 	assert.Truef(t, expectedSchema.Equal(sc), "expected: %s\ngot: %s", expectedSchema, sc)
 }
 
+func TestToArrowSchemaNestedNames(t *testing.T) {
+	baseStruct := types.StructType{
+		Nullability: types.NullabilityRequired,
+		Types: []types.Type{
+			&types.StructType{Nullability: types.NullabilityNullable, Types: []types.Type{
+				&types.Int32Type{Nullability: types.NullabilityNullable},
+				&types.StringType{Nullability: types.NullabilityNullable},
+			}},
+			&types.ListType{Nullability: types.NullabilityNullable, Type: &types.StructType{
+				Nullability: types.NullabilityNullable,
+				Types:       []types.Type{&types.Int64Type{Nullability: types.NullabilityNullable}},
+			}},
+			&types.MapType{
+				Nullability: types.NullabilityNullable,
+				Key:         &types.StringType{Nullability: types.NullabilityRequired},
+				Value: &types.StructType{
+					Nullability: types.NullabilityNullable,
+					Types:       []types.Type{&types.Int32Type{Nullability: types.NullabilityNullable}},
+				},
+			},
+			&types.Int64Type{Nullability: types.NullabilityNullable},
+		},
+	}
+
+	makeSchema := func(s, l, m []string) *arrow.Schema {
+		mapType := arrow.MapOf(arrow.BinaryTypes.String,
+			arrow.StructOf(arrow.Field{Name: m[0], Type: arrow.PrimitiveTypes.Int32, Nullable: true}))
+		return arrow.NewSchema([]arrow.Field{
+			{Name: "s", Type: arrow.StructOf(
+				arrow.Field{Name: s[0], Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+				arrow.Field{Name: s[1], Type: arrow.BinaryTypes.String, Nullable: true}), Nullable: true},
+			{Name: "l", Type: arrow.ListOf(arrow.StructOf(
+				arrow.Field{Name: l[0], Type: arrow.PrimitiveTypes.Int64, Nullable: true})), Nullable: true},
+			{Name: "m", Type: mapType, Nullable: true},
+			{Name: "id", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+		}, nil)
+	}
+
+	t.Run("depth-first names", func(t *testing.T) {
+		sc, err := exprs.ToArrowSchema(types.NamedStruct{
+			Names:  []string{"s", "a", "b", "l", "x", "m", "y", "id"},
+			Struct: baseStruct,
+		}, extSet)
+		require.NoError(t, err)
+		expected := makeSchema([]string{"a", "b"}, []string{"x"}, []string{"y"})
+		assert.Truef(t, expected.Equal(sc), "expected: %s\ngot: %s", expected, sc)
+	})
+
+	t.Run("top level names only", func(t *testing.T) {
+		sc, err := exprs.ToArrowSchema(types.NamedStruct{
+			Names:  []string{"s", "l", "m", "id"},
+			Struct: baseStruct,
+		}, extSet)
+		require.NoError(t, err)
+		expected := makeSchema([]string{"1", "2"}, []string{"1"}, []string{"1"})
+		assert.Truef(t, expected.Equal(sc), "expected: %s\ngot: %s", expected, sc)
+	})
+
+	t.Run("wrong number of names", func(t *testing.T) {
+		_, err := exprs.ToArrowSchema(types.NamedStruct{
+			Names:  []string{"s", "a", "b"},
+			Struct: baseStruct,
+		}, extSet)
+		assert.ErrorIs(t, err, arrow.ErrInvalid)
+	})
+
+	// A user defined type and a type variation have no names inside them in
+	// Substrait, even when they map to an Arrow struct.
+	pointType := arrow.StructOf(
+		arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Float64, Nullable: true},
+		arrow.Field{Name: "y", Type: arrow.PrimitiveTypes.Float64, Nullable: true})
+	pointID := substraitext.ID{URN: "extension:test:point", Name: "point"}
+	textID := substraitext.ID{URN: "extension:test:text", Name: "text"}
+	reg := exprs.NewExtensionIDRegistry()
+	require.NoError(t, reg.RegisterType(pointID, pointType))
+	require.NoError(t, reg.RegisterType(textID, arrow.BinaryTypes.LargeString))
+	// Type and type variation anchors share numbers, so each case uses its
+	// own extension set.
+	newSet := func() exprs.ExtensionIDSet {
+		return exprs.NewExtensionSet(expr.NewEmptyExtensionRegistry(substraitext.GetDefaultCollectionWithNoError()), reg)
+	}
+	nested := &types.StructType{Nullability: types.NullabilityNullable,
+		Types: []types.Type{&types.Int32Type{Nullability: types.NullabilityNullable}}}
+	nestedArrow := arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true})
+
+	t.Run("user defined struct type", func(t *testing.T) {
+		udtSet := newSet()
+		sc, err := exprs.ToArrowSchema(types.NamedStruct{
+			Names: []string{"p", "s", "a"},
+			Struct: types.StructType{Nullability: types.NullabilityRequired, Types: []types.Type{
+				&types.UserDefinedType{Nullability: types.NullabilityNullable,
+					TypeReference: udtSet.GetSubstraitRegistry().GetTypeAnchor(pointID)},
+				nested,
+			}},
+		}, udtSet)
+		require.NoError(t, err)
+		expected := arrow.NewSchema([]arrow.Field{
+			{Name: "p", Type: pointType, Nullable: true},
+			{Name: "s", Type: nestedArrow, Nullable: true},
+		}, nil)
+		assert.Truef(t, expected.Equal(sc), "expected: %s\ngot: %s", expected, sc)
+	})
+
+	t.Run("type variation on a struct", func(t *testing.T) {
+		udtSet := newSet()
+		sc, err := exprs.ToArrowSchema(types.NamedStruct{
+			Names: []string{"v", "b", "c", "s", "a"},
+			Struct: types.StructType{Nullability: types.NullabilityRequired, Types: []types.Type{
+				&types.StructType{Nullability: types.NullabilityNullable,
+					TypeVariationRef: udtSet.GetSubstraitRegistry().GetTypeVariationAnchor(textID),
+					// The struct inside the map value has a name too. The map
+					// key is nullable, which is not checked because the
+					// variation replaces the whole type.
+					Types: []types.Type{&types.MapType{Nullability: types.NullabilityNullable,
+						Key:   &types.StringType{Nullability: types.NullabilityNullable},
+						Value: nested}}},
+				nested,
+			}},
+		}, udtSet)
+		require.NoError(t, err)
+		expected := arrow.NewSchema([]arrow.Field{
+			{Name: "v", Type: arrow.BinaryTypes.LargeString, Nullable: true},
+			{Name: "s", Type: nestedArrow, Nullable: true},
+		}, nil)
+		assert.Truef(t, expected.Equal(sc), "expected: %s\ngot: %s", expected, sc)
+	})
+}
+
 func assertEqual(t *testing.T, expected, actual any) bool {
 	switch e := expected.(type) {
 	case compute.Datum:
@@ -874,6 +1002,9 @@ func TestFieldRefTypeMismatchReleases(t *testing.T) {
 		{"nested", structOf(arrow.BinaryTypes.String), structOf(arrow.PrimitiveTypes.Int32),
 			`[{"col": {"a": 1}}, {"col": {"a": 2}}]`, []any{"col", "a"},
 			"referenced field .field(0).field(0) was int32"},
+		{"struct", structOf(arrow.BinaryTypes.String), structOf(arrow.PrimitiveTypes.Int32),
+			`[{"col": {"a": 1}}, {"col": {"a": 2}}]`, []any{"col"},
+			"referenced field .field(0) was struct<a: int32 nullable>"},
 	}
 
 	for _, tt := range tests {
@@ -1633,6 +1764,62 @@ func TestStartsWithExpr(t *testing.T) {
 			require.NoError(t, err)
 			defer expected.Release()
 			assertEqual(t, expected, result)
+		})
+	}
+}
+
+// Substrait types have no field names, so the type a field reference expects
+// names struct fields "1", "2" and so on. A reference to a column whose type
+// holds a struct must still match the column.
+func TestFieldRefNestedTypeIgnoresFieldNames(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	st := arrow.StructOf(arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true})
+	tests := []struct {
+		name string
+		typ  arrow.DataType
+		json string
+	}{
+		{"struct", st, `[{"col": {"a": 1}}, {"col": {"a": null}}, {"col": null}]`},
+		{"list of struct", arrow.ListOf(st), `[{"col": [{"a": 1}]}, {"col": []}, {"col": null}]`},
+		{"map with struct value", arrow.MapOf(arrow.BinaryTypes.String, st),
+			`[{"col": [{"key": "k", "value": {"a": 1}}]}, {"col": []}, {"col": null}]`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc := arrow.NewSchema([]arrow.Field{{Name: "col", Type: tt.typ, Nullable: true}}, nil)
+			rec, _, err := array.RecordFromJSON(mem, sc, strings.NewReader(tt.json))
+			require.NoError(t, err)
+			defer rec.Release()
+			input := compute.NewDatumWithoutOwning(rec)
+
+			bldr := exprs.NewExprBuilder(extSet)
+			require.NoError(t, bldr.SetInputSchema(sc))
+			ctx := exprs.WithExtensionIDSet(compute.WithAllocator(context.Background(), mem), extSet)
+
+			ex, err := bldr.FieldRef("col").BuildExpr()
+			require.NoError(t, err)
+			result, err := exprs.ExecuteScalarExpression(ctx, sc, ex, input)
+			require.NoError(t, err)
+			assertEqual(t, rec.Column(0), result)
+			result.Release()
+
+			for _, c := range []struct{ fn, expected string }{
+				{"is_null", `[false, false, true]`},
+				{"is_not_null", `[true, true, false]`},
+			} {
+				ex, err := bldr.MustCallScalar(c.fn, nil, bldr.FieldRef("col")).BuildExpr()
+				require.NoError(t, err)
+				result, err := exprs.ExecuteScalarExpression(ctx, sc, ex, input)
+				require.NoError(t, err)
+				expected, _, err := array.FromJSON(mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(c.expected))
+				require.NoError(t, err)
+				assertEqual(t, expected, result)
+				expected.Release()
+				result.Release()
+			}
 		})
 	}
 }

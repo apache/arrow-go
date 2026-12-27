@@ -27,6 +27,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
+	"github.com/apache/arrow-go/v18/arrow/internal"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
@@ -1265,11 +1266,10 @@ func ChunkedPrimitiveTake(ctx *exec.KernelCtx, batch []*arrow.Chunked, out *exec
 	}
 
 	bitWidth := values.DataType().(arrow.FixedWidthDataType).BitWidth()
-	allocValidity := values.NullN() != 0 || indices.NullN() != 0
 	outData := make([]*exec.ExecResult, len(indices.Chunks()))
 	for i, chunk := range indices.Chunks() {
 		outData[i] = &exec.ExecResult{Type: out.Type}
-		preallocateData(ctx, int64(chunk.Len()), bitWidth, allocValidity, outData[i])
+		preallocateData(ctx, int64(chunk.Len()), bitWidth, values.NullN() != 0 || chunk.NullN() != 0, outData[i])
 	}
 
 	switch bitWidth {
@@ -1314,8 +1314,8 @@ func takeChunkedBinaryImpl[IdxT arrow.UintType, OffsetT int32 | int64](ctx *exec
 		indicesIsValid  = bitutil.OptionalBitIndexer{Bitmap: indices.Buffers[0].Buf, Offset: int(indices.Offset)}
 		bitCounter      = bitutils.NewOptionalBitBlockCounter(indices.Buffers[0].Buf, indices.Offset, indices.Len)
 		validityBuilder = validityBuilder{mem: exec.GetAllocator(ctx.Ctx)}
-		offsetBuilder   = newBufferBuilder[OffsetT](exec.GetAllocator(ctx.Ctx))
-		dataBuilder     = newBufferBuilder[uint8](exec.GetAllocator(ctx.Ctx))
+		offsetBuilder   = internal.NewBufferBuilder[OffsetT](exec.GetAllocator(ctx.Ctx))
+		dataBuilder     = internal.NewBufferBuilder[uint8](exec.GetAllocator(ctx.Ctx))
 		valuesHaveNulls = values.NullCount() != 0
 		pos             int64
 		offset          OffsetT
@@ -1335,16 +1335,12 @@ func takeChunkedBinaryImpl[IdxT arrow.UintType, OffsetT int32 | int64](ctx *exec
 		if validityBuilder.buffer != nil {
 			validityBuilder.buffer.Release()
 		}
-		if offsetBuilder.buffer != nil {
-			offsetBuilder.buffer.Release()
-		}
-		if dataBuilder.buffer != nil {
-			dataBuilder.buffer.Release()
-		}
+		offsetBuilder.Release()
+		dataBuilder.Release()
 	}()
 
 	validityBuilder.Reserve(indices.Len)
-	offsetBuilder.reserve(offsetElements)
+	offsetBuilder.Reserve(offsetElements)
 	if values.Len() > 0 && values.DataLen() > 0 && indices.Len > 0 {
 		const maxPrealloc = int64(16777216)
 		meanValueLen := values.DataLen() / values.Len()
@@ -1356,10 +1352,10 @@ func takeChunkedBinaryImpl[IdxT arrow.UintType, OffsetT int32 | int64](ctx *exec
 				estimatedTotalSize = meanValueLen * indices.Len
 			}
 		}
-		dataBuilder.reserve(int(estimatedTotalSize))
+		dataBuilder.Reserve(int(estimatedTotalSize))
 	}
 
-	spaceAvail := dataBuilder.cap()
+	spaceAvail := dataBuilder.Cap()
 	appendValue := func(idx int64) error {
 		value := values.GetValue(idx)
 		valueLen := int64(len(value))
@@ -1367,15 +1363,15 @@ func takeChunkedBinaryImpl[IdxT arrow.UintType, OffsetT int32 | int64](ctx *exec
 			return err
 		}
 
-		dataLen := dataBuilder.len()
+		dataLen := dataBuilder.Len()
 		if len(value) > maxInt-dataLen {
 			return fmt.Errorf("%w: binary output size exceeds capacity", arrow.ErrInvalid)
 		}
 
-		offsetBuilder.unsafeAppend(offset)
+		offsetBuilder.UnsafeAppend(offset)
 		if len(value) > spaceAvail {
 			needed := dataLen + len(value)
-			newCap := dataBuilder.cap()
+			newCap := dataBuilder.Cap()
 			if newCap < dataLen {
 				newCap = dataLen
 			}
@@ -1389,16 +1385,16 @@ func takeChunkedBinaryImpl[IdxT arrow.UintType, OffsetT int32 | int64](ctx *exec
 				}
 				newCap *= 2
 			}
-			dataBuilder.reserve(newCap - dataLen)
-			spaceAvail = dataBuilder.cap() - dataBuilder.len()
+			dataBuilder.Reserve(newCap - dataLen)
+			spaceAvail = dataBuilder.Cap() - dataBuilder.Len()
 		}
-		dataBuilder.unsafeAppendSlice(value)
+		dataBuilder.UnsafeAppendSlice(value)
 		spaceAvail -= len(value)
 		offset += OffsetT(valueLen)
 		return nil
 	}
 	appendNull := func() {
-		offsetBuilder.unsafeAppend(offset)
+		offsetBuilder.UnsafeAppend(offset)
 	}
 
 	for pos < indices.Len {
@@ -1436,12 +1432,12 @@ func takeChunkedBinaryImpl[IdxT arrow.UintType, OffsetT int32 | int64](ctx *exec
 		}
 	}
 
-	offsetBuilder.unsafeAppend(offset)
+	offsetBuilder.UnsafeAppend(offset)
 	out.Len = indices.Len
 	out.Nulls = int64(validityBuilder.falseCount)
 	out.Buffers[0].WrapBuffer(validityBuilder.Finish())
-	out.Buffers[1].WrapBuffer(offsetBuilder.finish())
-	out.Buffers[2].WrapBuffer(dataBuilder.finish())
+	out.Buffers[1].WrapBuffer(offsetBuilder.Finish())
+	out.Buffers[2].WrapBuffer(dataBuilder.Finish())
 	return nil
 }
 
@@ -1660,20 +1656,20 @@ func filterExec(ctx *exec.KernelCtx, outputLen int64, values, selection *exec.Ar
 
 func binaryFilterNonNull[OffsetT int32 | int64](ctx *exec.KernelCtx, values, filter *exec.ArraySpan, outputLen int64, _ NullSelectionBehavior, out *exec.ExecResult) error {
 	var (
-		offsetBuilder = newBufferBuilder[OffsetT](exec.GetAllocator(ctx.Ctx))
-		dataBuilder   = newBufferBuilder[uint8](exec.GetAllocator(ctx.Ctx))
+		offsetBuilder = internal.NewBufferBuilder[OffsetT](exec.GetAllocator(ctx.Ctx))
+		dataBuilder   = internal.NewBufferBuilder[uint8](exec.GetAllocator(ctx.Ctx))
 		rawOffsets    = exec.GetSpanOffsets[OffsetT](values, 1)
 		rawData       = values.Buffers[2].Buf
 	)
 
-	offsetBuilder.reserve(int(outputLen) + 1)
+	offsetBuilder.Reserve(int(outputLen) + 1)
 	// get a rough estimate and pre-size the data builder
 	if values.Len > 0 {
 		meanValueLength := float64(rawOffsets[values.Len]-rawOffsets[0]) / float64(values.Len)
-		dataBuilder.reserve(int(meanValueLength * float64(outputLen)))
+		dataBuilder.Reserve(int(meanValueLength * float64(outputLen)))
 	}
 
-	spaceAvail := dataBuilder.cap()
+	spaceAvail := dataBuilder.Cap()
 	var offset OffsetT
 	filterData := filter.Buffers[1].Buf
 
@@ -1683,14 +1679,14 @@ func binaryFilterNonNull[OffsetT int32 | int64](ctx *exec.KernelCtx, values, fil
 			// bulk-append raw data
 			runDataBytes := (end - start)
 			if runDataBytes > OffsetT(spaceAvail) {
-				dataBuilder.reserve(int(runDataBytes))
-				spaceAvail = dataBuilder.cap() - dataBuilder.len()
+				dataBuilder.Reserve(int(runDataBytes))
+				spaceAvail = dataBuilder.Cap() - dataBuilder.Len()
 			}
-			dataBuilder.unsafeAppendSlice(rawData[start:end])
+			dataBuilder.UnsafeAppendSlice(rawData[start:end])
 			spaceAvail -= int(runDataBytes)
 			curOffset := start
 			for i := int64(0); i < length; i++ {
-				offsetBuilder.unsafeAppend(offset)
+				offsetBuilder.UnsafeAppend(offset)
 				offset += rawOffsets[i+pos+1] - curOffset
 				curOffset = rawOffsets[i+pos+1]
 			}
@@ -1701,10 +1697,10 @@ func binaryFilterNonNull[OffsetT int32 | int64](ctx *exec.KernelCtx, values, fil
 		return err
 	}
 
-	offsetBuilder.unsafeAppend(offset)
+	offsetBuilder.UnsafeAppend(offset)
 	out.Len = outputLen
-	out.Buffers[1].WrapBuffer(offsetBuilder.finish())
-	out.Buffers[2].WrapBuffer(dataBuilder.finish())
+	out.Buffers[1].WrapBuffer(offsetBuilder.Finish())
+	out.Buffers[2].WrapBuffer(dataBuilder.Finish())
 	return nil
 }
 
@@ -1722,17 +1718,17 @@ func binaryFilterImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, values, filter
 
 		rawOffsets    = exec.GetSpanOffsets[OffsetT](values, 1)
 		rawData       = values.Buffers[2].Buf
-		offsetBuilder = newBufferBuilder[OffsetT](exec.GetAllocator(ctx.Ctx))
-		dataBuilder   = newBufferBuilder[uint8](exec.GetAllocator(ctx.Ctx))
+		offsetBuilder = internal.NewBufferBuilder[OffsetT](exec.GetAllocator(ctx.Ctx))
+		dataBuilder   = internal.NewBufferBuilder[uint8](exec.GetAllocator(ctx.Ctx))
 	)
 
-	offsetBuilder.reserve(int(outputLen) + 1)
+	offsetBuilder.Reserve(int(outputLen) + 1)
 	if values.Len > 0 {
 		meanValueLength := float64(rawOffsets[values.Len]-rawOffsets[0]) / float64(values.Len)
-		dataBuilder.reserve(int(meanValueLength * float64(outputLen)))
+		dataBuilder.Reserve(int(meanValueLength * float64(outputLen)))
 	}
 
-	spaceAvail := dataBuilder.cap()
+	spaceAvail := dataBuilder.Cap()
 	var offset OffsetT
 
 	// we use 3 block counters for fast scanning of the filter
@@ -1748,10 +1744,10 @@ func binaryFilterImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, values, filter
 
 	appendRaw := func(data []byte) {
 		if len(data) > spaceAvail {
-			dataBuilder.reserve(len(data))
-			spaceAvail = dataBuilder.cap() - dataBuilder.len()
+			dataBuilder.Reserve(len(data))
+			spaceAvail = dataBuilder.Cap() - dataBuilder.Len()
 		}
-		dataBuilder.unsafeAppendSlice(data)
+		dataBuilder.UnsafeAppendSlice(data)
 		spaceAvail -= len(data)
 	}
 
@@ -1783,14 +1779,14 @@ func binaryFilterImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, values, filter
 					appendRaw(rawData[start:end])
 					// append offsets
 					for i := 0; i < int(filterBlock.Len); i, inPos = i+1, inPos+1 {
-						offsetBuilder.unsafeAppend(offset)
+						offsetBuilder.UnsafeAppend(offset)
 						offset += rawOffsets[inPos+1] - rawOffsets[inPos]
 					}
 					outPos += int64(filterBlock.Len)
 				} else {
 					// some of the values in this block are null
 					for i := 0; i < int(filterBlock.Len); i, inPos, outPos = i+1, inPos+1, outPos+1 {
-						offsetBuilder.unsafeAppend(offset)
+						offsetBuilder.UnsafeAppend(offset)
 						if bitutil.BitIsSet(valuesIsValid, int(valuesOffset+inPos)) {
 							bitutil.SetBit(outIsValid, int(outPos))
 							appendSingle()
@@ -1805,7 +1801,7 @@ func binaryFilterImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, values, filter
 				// all the values are non-null, so we can skip null checking
 				for i := 0; i < int(filterBlock.Len); i, inPos = i+1, inPos+1 {
 					if bitutil.BitIsSet(filterData, int(filterOffset+inPos)) {
-						offsetBuilder.unsafeAppend(offset)
+						offsetBuilder.UnsafeAppend(offset)
 						bitutil.SetBit(outIsValid, int(outPos))
 						outPos++
 						appendSingle()
@@ -1815,7 +1811,7 @@ func binaryFilterImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, values, filter
 				// some of the values in the block are null, so we have to check
 				for i := 0; i < int(filterBlock.Len); i, inPos = i+1, inPos+1 {
 					if bitutil.BitIsSet(filterData, int(filterOffset+inPos)) {
-						offsetBuilder.unsafeAppend(offset)
+						offsetBuilder.UnsafeAppend(offset)
 						if bitutil.BitIsSet(valuesIsValid, int(valuesOffset+inPos)) {
 							bitutil.SetBit(outIsValid, int(outPos))
 							appendSingle()
@@ -1834,7 +1830,7 @@ func binaryFilterImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, values, filter
 					for i := 0; i < int(filterBlock.Len); i, inPos = i+1, inPos+1 {
 						if bitutil.BitIsSet(filterIsValid, int(filterOffset+inPos)) &&
 							bitutil.BitIsSet(filterData, int(filterOffset+inPos)) {
-							offsetBuilder.unsafeAppend(offset)
+							offsetBuilder.UnsafeAppend(offset)
 							bitutil.SetBit(outIsValid, int(outPos))
 							outPos++
 							appendSingle()
@@ -1844,7 +1840,7 @@ func binaryFilterImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, values, filter
 					for i := 0; i < int(filterBlock.Len); i, inPos = i+1, inPos+1 {
 						if bitutil.BitIsSet(filterIsValid, int(filterOffset+inPos)) &&
 							bitutil.BitIsSet(filterData, int(filterOffset+inPos)) {
-							offsetBuilder.unsafeAppend(offset)
+							offsetBuilder.UnsafeAppend(offset)
 							if bitutil.BitIsSet(valuesIsValid, int(valuesOffset+inPos)) {
 								bitutil.SetBit(outIsValid, int(outPos))
 								appendSingle()
@@ -1860,12 +1856,12 @@ func binaryFilterImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, values, filter
 					for i := 0; i < int(filterBlock.Len); i, inPos = i+1, inPos+1 {
 						filterNotNull := bitutil.BitIsSet(filterIsValid, int(filterOffset+inPos))
 						if filterNotNull && bitutil.BitIsSet(filterData, int(filterOffset+inPos)) {
-							offsetBuilder.unsafeAppend(offset)
+							offsetBuilder.UnsafeAppend(offset)
 							bitutil.SetBit(outIsValid, int(outPos))
 							outPos++
 							appendSingle()
 						} else if !filterNotNull {
-							offsetBuilder.unsafeAppend(offset)
+							offsetBuilder.UnsafeAppend(offset)
 							outPos++
 						}
 					}
@@ -1873,14 +1869,14 @@ func binaryFilterImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, values, filter
 					for i := 0; i < int(filterBlock.Len); i, inPos = i+1, inPos+1 {
 						filterNotNull := bitutil.BitIsSet(filterIsValid, int(filterOffset+inPos))
 						if filterNotNull && bitutil.BitIsSet(filterData, int(filterOffset+inPos)) {
-							offsetBuilder.unsafeAppend(offset)
+							offsetBuilder.UnsafeAppend(offset)
 							if bitutil.BitIsSet(valuesIsValid, int(valuesOffset+inPos)) {
 								bitutil.SetBit(outIsValid, int(outPos))
 								appendSingle()
 							}
 							outPos++
 						} else if !filterNotNull {
-							offsetBuilder.unsafeAppend(offset)
+							offsetBuilder.UnsafeAppend(offset)
 							outPos++
 						}
 					}
@@ -1889,10 +1885,10 @@ func binaryFilterImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, values, filter
 		}
 	}
 
-	offsetBuilder.unsafeAppend(offset)
+	offsetBuilder.UnsafeAppend(offset)
 	out.Len = outputLen
-	out.Buffers[1].WrapBuffer(offsetBuilder.finish())
-	out.Buffers[2].WrapBuffer(dataBuilder.finish())
+	out.Buffers[1].WrapBuffer(offsetBuilder.Finish())
+	out.Buffers[2].WrapBuffer(dataBuilder.Finish())
 	return nil
 }
 
@@ -2006,8 +2002,8 @@ func VarBinaryImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecS
 		selection     = &batch.Values[1].Array
 		rawOffsets    = exec.GetSpanOffsets[OffsetT](values, 1)
 		rawData       = values.Buffers[2].Buf
-		offsetBuilder = newBufferBuilder[OffsetT](exec.GetAllocator(ctx.Ctx))
-		dataBuilder   = newBufferBuilder[uint8](exec.GetAllocator(ctx.Ctx))
+		offsetBuilder = internal.NewBufferBuilder[OffsetT](exec.GetAllocator(ctx.Ctx))
+		dataBuilder   = internal.NewBufferBuilder[uint8](exec.GetAllocator(ctx.Ctx))
 	)
 
 	// presize the data builder with a rough estimate of the required data size
@@ -2019,15 +2015,15 @@ func VarBinaryImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecS
 		// Cap the pre-allocation at a reasonable size
 		const maxPreAlloc = 16777216 // 16 MB
 		estimatedTotalSize = min(estimatedTotalSize, maxPreAlloc)
-		dataBuilder.reserve(estimatedTotalSize)
+		dataBuilder.Reserve(estimatedTotalSize)
 	}
 
-	offsetBuilder.reserve(int(outputLength) + 1)
-	spaceAvail := dataBuilder.cap()
+	offsetBuilder.Reserve(int(outputLength) + 1)
+	spaceAvail := dataBuilder.Cap()
 	var offset OffsetT
 	err := fn(ctx, outputLength, values, selection, out,
 		func(idx int64) error {
-			offsetBuilder.unsafeAppend(offset)
+			offsetBuilder.UnsafeAppend(offset)
 			valOffset := rawOffsets[idx]
 			valSize := rawOffsets[idx+1] - valOffset
 
@@ -2037,8 +2033,8 @@ func VarBinaryImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecS
 			offset += valSize
 			if valSize > OffsetT(spaceAvail) {
 				// Calculate how much total capacity we need
-				needed := dataBuilder.len() + int(valSize)
-				newCap := dataBuilder.cap()
+				needed := dataBuilder.Len() + int(valSize)
+				newCap := dataBuilder.Cap()
 
 				// Double capacity until we have enough space
 				// This gives us O(log n) reallocations instead of O(n)
@@ -2050,15 +2046,15 @@ func VarBinaryImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecS
 				}
 
 				// Reserve the additional capacity
-				additional := newCap - dataBuilder.len()
-				dataBuilder.reserve(additional)
-				spaceAvail = dataBuilder.cap() - dataBuilder.len()
+				additional := newCap - dataBuilder.Len()
+				dataBuilder.Reserve(additional)
+				spaceAvail = dataBuilder.Cap() - dataBuilder.Len()
 			}
-			dataBuilder.unsafeAppendSlice(rawData[valOffset : valOffset+valSize])
+			dataBuilder.UnsafeAppendSlice(rawData[valOffset : valOffset+valSize])
 			spaceAvail -= int(valSize)
 			return nil
 		}, func() error {
-			offsetBuilder.unsafeAppend(offset)
+			offsetBuilder.UnsafeAppend(offset)
 			return nil
 		})
 
@@ -2066,9 +2062,9 @@ func VarBinaryImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecS
 		return err
 	}
 
-	offsetBuilder.unsafeAppend(offset)
-	out.Buffers[1].WrapBuffer(offsetBuilder.finish())
-	out.Buffers[2].WrapBuffer(dataBuilder.finish())
+	offsetBuilder.UnsafeAppend(offset)
+	out.Buffers[1].WrapBuffer(offsetBuilder.Finish())
+	out.Buffers[2].WrapBuffer(dataBuilder.Finish())
 	return nil
 }
 
@@ -2112,8 +2108,8 @@ func ListImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecSpan, 
 
 		rawOffsets      = exec.GetSpanOffsets[OffsetT](values, 1)
 		mem             = exec.GetAllocator(ctx.Ctx)
-		offsetBuilder   = newBufferBuilder[OffsetT](mem)
-		childIdxBuilder = newBufferBuilder[OffsetT](mem)
+		offsetBuilder   = internal.NewBufferBuilder[OffsetT](mem)
+		childIdxBuilder = internal.NewBufferBuilder[OffsetT](mem)
 	)
 
 	if values.Len > 0 {
@@ -2124,22 +2120,22 @@ func ListImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecSpan, 
 		// Cap the pre-allocation at a reasonable size
 		const maxPreAlloc = 16777216 // 16M elements
 		estimatedTotal = min(estimatedTotal, maxPreAlloc)
-		childIdxBuilder.reserve(estimatedTotal)
+		childIdxBuilder.Reserve(estimatedTotal)
 	}
 
-	offsetBuilder.reserve(int(outputLength) + 1)
-	spaceAvail := childIdxBuilder.cap()
+	offsetBuilder.Reserve(int(outputLength) + 1)
+	spaceAvail := childIdxBuilder.Cap()
 	var offset OffsetT
 	err := fn(ctx, outputLength, values, selection, out,
 		func(idx int64) error {
-			offsetBuilder.unsafeAppend(offset)
+			offsetBuilder.UnsafeAppend(offset)
 			valueOffset := rawOffsets[idx]
 			valueLength := rawOffsets[idx+1] - valueOffset
 			offset += valueLength
 			if int(valueLength) > spaceAvail {
 				// Calculate how much total capacity we need
-				needed := childIdxBuilder.len() + int(valueLength)
-				newCap := childIdxBuilder.cap()
+				needed := childIdxBuilder.Len() + int(valueLength)
+				newCap := childIdxBuilder.Cap()
 
 				// Double capacity until we have enough space
 				// This gives us O(log n) reallocations instead of O(n)
@@ -2151,17 +2147,17 @@ func ListImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecSpan, 
 				}
 
 				// Reserve the additional capacity
-				additional := newCap - childIdxBuilder.len()
-				childIdxBuilder.reserve(additional)
-				spaceAvail = childIdxBuilder.cap() - childIdxBuilder.len()
+				additional := newCap - childIdxBuilder.Len()
+				childIdxBuilder.Reserve(additional)
+				spaceAvail = childIdxBuilder.Cap() - childIdxBuilder.Len()
 			}
 			for j := valueOffset; j < valueOffset+valueLength; j++ {
-				childIdxBuilder.unsafeAppend(j)
+				childIdxBuilder.UnsafeAppend(j)
 			}
 			spaceAvail -= int(valueLength)
 			return nil
 		}, func() error {
-			offsetBuilder.unsafeAppend(offset)
+			offsetBuilder.UnsafeAppend(offset)
 			return nil
 		})
 
@@ -2169,13 +2165,13 @@ func ListImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecSpan, 
 		return err
 	}
 
-	offsetBuilder.unsafeAppend(offset)
-	out.Buffers[1].WrapBuffer(offsetBuilder.finish())
+	offsetBuilder.UnsafeAppend(offset)
+	out.Buffers[1].WrapBuffer(offsetBuilder.Finish())
 
 	out.Children = make([]exec.ArraySpan, 1)
 	out.Children[0].Type = arrow.GetDataType[OffsetT]()
-	out.Children[0].Len = int64(childIdxBuilder.len())
-	out.Children[0].Buffers[1].WrapBuffer(childIdxBuilder.finish())
+	out.Children[0].Len = int64(childIdxBuilder.Len())
+	out.Children[0].Buffers[1].WrapBuffer(childIdxBuilder.Finish())
 
 	return nil
 }
@@ -2225,8 +2221,8 @@ func MapImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int64, out 
 
 		rawOffsets      = exec.GetSpanOffsets[int32](values, 1)
 		mem             = exec.GetAllocator(ctx.Ctx)
-		offsetBuilder   = newBufferBuilder[int32](mem)
-		childIdxBuilder = newBufferBuilder[int32](mem)
+		offsetBuilder   = internal.NewBufferBuilder[int32](mem)
+		childIdxBuilder = internal.NewBufferBuilder[int32](mem)
 	)
 
 	// Maps use the same underlying structure as lists (offsets + child indices)
@@ -2239,22 +2235,22 @@ func MapImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int64, out 
 		// Cap the pre-allocation at a reasonable size
 		const maxPreAlloc = 16777216 // 16M elements
 		estimatedTotal = min(estimatedTotal, maxPreAlloc)
-		childIdxBuilder.reserve(estimatedTotal)
+		childIdxBuilder.Reserve(estimatedTotal)
 	}
 
-	offsetBuilder.reserve(int(outputLength) + 1)
-	spaceAvail := childIdxBuilder.cap()
+	offsetBuilder.Reserve(int(outputLength) + 1)
+	spaceAvail := childIdxBuilder.Cap()
 	var offset int32
 	err := fn(ctx, outputLength, values, selection, out,
 		func(idx int64) error {
-			offsetBuilder.unsafeAppend(offset)
+			offsetBuilder.UnsafeAppend(offset)
 			valueOffset := rawOffsets[idx]
 			valueLength := rawOffsets[idx+1] - valueOffset
 			offset += valueLength
 			if int(valueLength) > spaceAvail {
 				// Calculate how much total capacity we need
-				needed := childIdxBuilder.len() + int(valueLength)
-				newCap := childIdxBuilder.cap()
+				needed := childIdxBuilder.Len() + int(valueLength)
+				newCap := childIdxBuilder.Cap()
 
 				// Double capacity until we have enough space
 				// This gives us O(log n) reallocations instead of O(n)
@@ -2266,17 +2262,17 @@ func MapImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int64, out 
 				}
 
 				// Reserve the additional capacity
-				additional := newCap - childIdxBuilder.len()
-				childIdxBuilder.reserve(additional)
-				spaceAvail = childIdxBuilder.cap() - childIdxBuilder.len()
+				additional := newCap - childIdxBuilder.Len()
+				childIdxBuilder.Reserve(additional)
+				spaceAvail = childIdxBuilder.Cap() - childIdxBuilder.Len()
 			}
 			for j := valueOffset; j < valueOffset+valueLength; j++ {
-				childIdxBuilder.unsafeAppend(j)
+				childIdxBuilder.UnsafeAppend(j)
 			}
 			spaceAvail -= int(valueLength)
 			return nil
 		}, func() error {
-			offsetBuilder.unsafeAppend(offset)
+			offsetBuilder.UnsafeAppend(offset)
 			return nil
 		})
 
@@ -2284,13 +2280,13 @@ func MapImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int64, out 
 		return err
 	}
 
-	offsetBuilder.unsafeAppend(offset)
-	out.Buffers[1].WrapBuffer(offsetBuilder.finish())
+	offsetBuilder.UnsafeAppend(offset)
+	out.Buffers[1].WrapBuffer(offsetBuilder.Finish())
 
 	out.Children = make([]exec.ArraySpan, 1)
 	out.Children[0].Type = arrow.PrimitiveTypes.Int32
-	out.Children[0].Len = int64(childIdxBuilder.len())
-	out.Children[0].Buffers[1].WrapBuffer(childIdxBuilder.finish())
+	out.Children[0].Len = int64(childIdxBuilder.Len())
+	out.Children[0].Buffers[1].WrapBuffer(childIdxBuilder.Finish())
 
 	return nil
 }
@@ -2301,8 +2297,8 @@ func DenseUnionImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int6
 		selection = &batch.Values[1].Array
 
 		mem               = exec.GetAllocator(ctx.Ctx)
-		valueOffsetBldr   = newBufferBuilder[int32](mem)
-		childIdBldr       = newBufferBuilder[int8](mem)
+		valueOffsetBldr   = internal.NewBufferBuilder[int32](mem)
+		childIdBldr       = internal.NewBufferBuilder[int8](mem)
 		typeCodes         = values.Type.(arrow.UnionType).TypeCodes()
 		childIndicesBldrs = make([]*array.Int32Builder, len(typeCodes))
 	)
@@ -2311,8 +2307,8 @@ func DenseUnionImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int6
 		childIndicesBldrs[i] = array.NewInt32Builder(mem)
 	}
 
-	childIdBldr.reserve(int(outputLength))
-	valueOffsetBldr.reserve(int(outputLength))
+	childIdBldr.Reserve(int(outputLength))
+	valueOffsetBldr.Reserve(int(outputLength))
 
 	typedValues := values.MakeArray().(*array.DenseUnion)
 	defer typedValues.Release()
@@ -2320,15 +2316,15 @@ func DenseUnionImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int6
 	err := fn(ctx, outputLength, values, selection, out,
 		func(idx int64) error {
 			childID := typedValues.ChildID(int(idx))
-			childIdBldr.unsafeAppend(typeCodes[childID])
+			childIdBldr.UnsafeAppend(typeCodes[childID])
 			valueOffset := typedValues.ValueOffset(int(idx))
-			valueOffsetBldr.unsafeAppend(int32(childIndicesBldrs[childID].Len()))
+			valueOffsetBldr.UnsafeAppend(int32(childIndicesBldrs[childID].Len()))
 			childIndicesBldrs[childID].Append(valueOffset)
 			return nil
 		}, func() error {
 			childID := 0
-			childIdBldr.unsafeAppend(typeCodes[childID])
-			valueOffsetBldr.unsafeAppend(int32(childIndicesBldrs[childID].Len()))
+			childIdBldr.UnsafeAppend(typeCodes[childID])
+			valueOffsetBldr.UnsafeAppend(int32(childIndicesBldrs[childID].Len()))
 			childIndicesBldrs[childID].AppendNull()
 			return nil
 		})
@@ -2337,8 +2333,8 @@ func DenseUnionImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int6
 	}
 
 	out.Type = typedValues.DataType()
-	out.Buffers[1].WrapBuffer(childIdBldr.finish())
-	out.Buffers[2].WrapBuffer(valueOffsetBldr.finish())
+	out.Buffers[1].WrapBuffer(childIdBldr.Finish())
+	out.Buffers[2].WrapBuffer(valueOffsetBldr.Finish())
 
 	out.Children = make([]exec.ArraySpan, len(childIndicesBldrs))
 	for i, b := range childIndicesBldrs {
@@ -2416,7 +2412,8 @@ func ChunkedTakeSupported(dt arrow.DataType) bool {
 	if dt.ID() == arrow.INTERVAL_MONTH_DAY_NANO {
 		return false
 	}
-	return arrow.IsPrimitive(dt.ID()) || arrow.IsBaseBinary(dt.ID())
+	return arrow.IsPrimitive(dt.ID()) || arrow.IsBaseBinary(dt.ID()) ||
+		dt.ID() == arrow.DECIMAL32 || dt.ID() == arrow.DECIMAL64
 }
 
 func GetVectorSelectionKernels() (filterkernels, takeKernels []SelectionKernelData) {
@@ -2427,6 +2424,8 @@ func GetVectorSelectionKernels() (filterkernels, takeKernels []SelectionKernelDa
 		{In: exec.NewIDInput(arrow.INTERVAL_MONTH_DAY_NANO), Exec: FilterExec(FSBImpl)},
 		{In: exec.NewMatchedInput(exec.Primitive()), Exec: PrimitiveFilter},
 		{In: exec.NewExactInput(arrow.Null), Exec: NullFilter},
+		{In: exec.NewIDInput(arrow.DECIMAL32), Exec: PrimitiveFilter},
+		{In: exec.NewIDInput(arrow.DECIMAL64), Exec: PrimitiveFilter},
 		{In: exec.NewIDInput(arrow.DECIMAL128), Exec: FilterExec(FSBImpl)},
 		{In: exec.NewIDInput(arrow.DECIMAL256), Exec: FilterExec(FSBImpl)},
 		{In: exec.NewIDInput(arrow.FIXED_SIZE_BINARY), Exec: FilterExec(FSBImpl)},
@@ -2438,6 +2437,8 @@ func GetVectorSelectionKernels() (filterkernels, takeKernels []SelectionKernelDa
 		{In: exec.NewExactInput(arrow.Null), Exec: NullTake},
 		{In: exec.NewIDInput(arrow.INTERVAL_MONTH_DAY_NANO), Exec: TakeExec(FSBImpl)},
 		{In: exec.NewMatchedInput(exec.Primitive()), Exec: PrimitiveTake, Chunked: ChunkedPrimitiveTake},
+		{In: exec.NewIDInput(arrow.DECIMAL32), Exec: PrimitiveTake, Chunked: ChunkedPrimitiveTake},
+		{In: exec.NewIDInput(arrow.DECIMAL64), Exec: PrimitiveTake, Chunked: ChunkedPrimitiveTake},
 		{In: exec.NewIDInput(arrow.DECIMAL128), Exec: TakeExec(FSBImpl)},
 		{In: exec.NewIDInput(arrow.DECIMAL256), Exec: TakeExec(FSBImpl)},
 		{In: exec.NewIDInput(arrow.FIXED_SIZE_BINARY), Exec: TakeExec(FSBImpl)},

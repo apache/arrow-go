@@ -17,12 +17,14 @@
 package extensions
 
 import (
+	"bytes"
 	"fmt"
 	"iter"
 	"math"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -229,7 +231,29 @@ func (a *TimestampWithOffsetArray) String() string {
 	return o.String()
 }
 
-func timeFromFieldValues(utcTimestamp arrow.Timestamp, offsetMinutes int16, unit arrow.TimeUnit) time.Time {
+const (
+	minCachedZoneMinutes = -24 * 60
+	maxCachedZoneMinutes = 24 * 60
+)
+
+var cachedZones [maxCachedZoneMinutes - minCachedZoneMinutes + 1]atomic.Pointer[time.Location]
+
+func zoneForOffset(offsetMinutes int16) *time.Location {
+	if offsetMinutes >= minCachedZoneMinutes && offsetMinutes <= maxCachedZoneMinutes {
+		slot := &cachedZones[int(offsetMinutes)-minCachedZoneMinutes]
+		if loc := slot.Load(); loc != nil {
+			return loc
+		}
+		loc := fixedZone(offsetMinutes)
+		if slot.CompareAndSwap(nil, loc) {
+			return loc
+		}
+		return slot.Load()
+	}
+	return fixedZone(offsetMinutes)
+}
+
+func fixedZone(offsetMinutes int16) *time.Location {
 	// Derive the sign from the whole offset: integer hours is 0 for any offset
 	// with magnitude below one hour and so cannot carry a negative sign (e.g.
 	// -30 minutes must format as "UTC-00:30", not "UTC+00:30").
@@ -241,8 +265,11 @@ func timeFromFieldValues(utcTimestamp arrow.Timestamp, offsetMinutes int16, unit
 	}
 
 	name := fmt.Sprintf("UTC%s%02d:%02d", sign, abs/60, abs%60)
-	loc := time.FixedZone(name, int(offsetMinutes)*60)
-	return utcTimestamp.ToTime(unit).In(loc)
+	return time.FixedZone(name, int(offsetMinutes)*60)
+}
+
+func timeFromFieldValues(utcTimestamp arrow.Timestamp, offsetMinutes int16, unit arrow.TimeUnit) time.Time {
+	return utcTimestamp.ToTime(unit).In(zoneForOffset(offsetMinutes))
 }
 
 func fieldValuesFromTime(t time.Time, unit arrow.TimeUnit) (arrow.Timestamp, int16) {
@@ -592,25 +619,47 @@ func (b *TimestampWithOffsetBuilder) AppendValues(values []time.Time, valids []b
 	}
 }
 
+// UnmarshalOne reads a string in the builder's layout, or an object with the
+// timestamp and offset_minutes fields of the storage type.
 func (b *TimestampWithOffsetBuilder) UnmarshalOne(dec *json.Decoder) error {
-	tok, err := dec.Token()
-	if err != nil {
+	var raw json.RawMessage
+	if err := dec.Decode(&raw); err != nil {
 		return fmt.Errorf("failed to decode json: %w", err)
 	}
 
-	switch raw := tok.(type) {
-	case string:
-		t, err := time.Parse(b.Layout, raw)
-		if err != nil {
-			return fmt.Errorf("failed to parse string \"%s\" as time.Time using layout \"%s\"", raw, b.Layout)
+	if raw = bytes.TrimSpace(raw); len(raw) > 0 && raw[0] == '{' {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return fmt.Errorf("failed to decode json: %w", err)
 		}
-		b.Append(t)
-	case nil:
-		b.AppendNull()
-	default:
-		return fmt.Errorf("expected date string")
+		for _, name := range []string{"timestamp", "offset_minutes"} {
+			if _, ok := fields[name]; !ok {
+				return fmt.Errorf("missing field %s in %s", name, raw)
+			}
+		}
+
+		// The storage builder starts its own offset run, so don't continue
+		// the previous one after it.
+		defer func() { b.lastOffset = noLastOffset }()
+		storage := json.NewDecoder(bytes.NewReader(raw))
+		storage.UseNumber()
+		return b.ExtensionBuilder.UnmarshalOne(storage)
 	}
 
+	var s *string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return fmt.Errorf("expected date string or storage object, found %s", raw)
+	}
+	if s == nil {
+		b.AppendNull()
+		return nil
+	}
+
+	t, err := time.Parse(b.Layout, *s)
+	if err != nil {
+		return fmt.Errorf("failed to parse string \"%s\" as time.Time using layout \"%s\"", *s, b.Layout)
+	}
+	b.Append(t)
 	return nil
 }
 
@@ -621,6 +670,20 @@ func (b *TimestampWithOffsetBuilder) Unmarshal(dec *json.Decoder) error {
 		}
 	}
 	return nil
+}
+
+func (b *TimestampWithOffsetBuilder) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	t, err := dec.Token()
+	if err != nil {
+		return err
+	}
+
+	if delim, ok := t.(json.Delim); !ok || delim != '[' {
+		return fmt.Errorf("timestamp_with_offset builder must unpack from json array, found %v", t)
+	}
+
+	return b.Unmarshal(dec)
 }
 
 var (

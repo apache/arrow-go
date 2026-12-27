@@ -68,6 +68,24 @@ func TestSchemaExport(t *testing.T) {
 	assert.True(t, schemaIsReleased(&sc))
 }
 
+func TestImportSchemaReleasesOnlyBase(t *testing.T) {
+	for _, tt := range []struct {
+		name, dictFormat string
+		wantErr          bool
+	}{
+		{"valid", "u", false},
+		{"invalid dictionary", "", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sc, directReleases := watchedSchema(tt.dictFormat)
+			_, err := ImportCArrowSchema(sc)
+			assert.Equal(t, tt.wantErr, err != nil)
+			assert.True(t, schemaIsReleased(sc))
+			assert.Zero(t, directReleases())
+		})
+	}
+}
+
 func TestSimpleArrayExport(t *testing.T) {
 	assert.False(t, test1IsReleased())
 

@@ -38,11 +38,8 @@ func comparisonEqualArrScalarAvx2(typ arrow.Type, left, right, out []byte, lengt
 	_comparison_equal_arr_scalar_avx2(int(typ), unsafe.Pointer(&left[0]), unsafe.Pointer(&right[0]), unsafe.Pointer(&out[0]), length, offset)
 }
 
-//go:noescape
-func _comparison_equal_scalar_arr_avx2(typ int, left, right, out unsafe.Pointer, length int64, offset int)
-
 func comparisonEqualScalarArrAvx2(typ arrow.Type, left, right, out []byte, length int64, offset int) {
-	_comparison_equal_scalar_arr_avx2(int(typ), unsafe.Pointer(&left[0]), unsafe.Pointer(&right[0]), unsafe.Pointer(&out[0]), length, offset)
+	comparisonEqualArrScalarAvx2(typ, right, left, out, length, offset)
 }
 
 //go:noescape
@@ -59,11 +56,8 @@ func comparisonNotEqualArrScalarAvx2(typ arrow.Type, left, right, out []byte, le
 	_comparison_not_equal_arr_scalar_avx2(int(typ), unsafe.Pointer(&left[0]), unsafe.Pointer(&right[0]), unsafe.Pointer(&out[0]), length, offset)
 }
 
-//go:noescape
-func _comparison_not_equal_scalar_arr_avx2(typ int, left, right, out unsafe.Pointer, length int64, offset int)
-
 func comparisonNotEqualScalarArrAvx2(typ arrow.Type, left, right, out []byte, length int64, offset int) {
-	_comparison_not_equal_scalar_arr_avx2(int(typ), unsafe.Pointer(&left[0]), unsafe.Pointer(&right[0]), unsafe.Pointer(&out[0]), length, offset)
+	comparisonNotEqualArrScalarAvx2(typ, right, left, out, length, offset)
 }
 
 //go:noescape

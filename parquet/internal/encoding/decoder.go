@@ -19,6 +19,8 @@ package encoding
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"math"
 
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
@@ -176,6 +178,41 @@ func (d *dictDecoder[T]) decodeSpaced(out []T, nullCount int, validBits []byte, 
 	n, err := d.idxDecoder.GetBatchWithDictSpaced(d.dictValueDecoder, out, nullCount, validBits, validBitsOffset)
 	d.nvals -= n
 	return n, err
+}
+
+const dictBatchSize = 1024
+
+var errDictEOF = errors.New("parquet: dict eof exception")
+
+func (d *dictDecoder[T]) ensureIdxScratch(n int) []uint64 {
+	if cap(d.idxScratchSpace) < n {
+		d.idxScratchSpace = make([]uint64, n)
+	} else {
+		d.idxScratchSpace = d.idxScratchSpace[:n]
+	}
+	return d.idxScratchSpace
+}
+
+func (d *dictDecoder[T]) decodeValidatedIndexBatch(dict *dictConverter[T], indices []uint64, shortErr error) (int, error) {
+	n, err := d.idxDecoder.GetBatch(indices)
+	d.nvals -= n
+	if err != nil {
+		return 0, err
+	}
+	if n != len(indices) {
+		return 0, shortErr
+	}
+	var maxIndex uint64
+	for _, idx := range indices[:n] {
+		maxIndex = max(maxIndex, idx)
+	}
+	if maxIndex > math.MaxInt32 {
+		return 0, fmt.Errorf("parquet: dictionary index %d is out of range", maxIndex)
+	}
+	if err := dict.ensure(utils.IndexType(maxIndex)); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 func (d *dictDecoder[T]) DecodeIndices(numValues int, bldr array.Builder) (int, error) {

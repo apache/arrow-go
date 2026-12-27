@@ -171,3 +171,56 @@ func TestWriterPropContentDefinedChunking(t *testing.T) {
 	assert.True(t, enabled)
 	assert.Equal(t, opts, got)
 }
+
+func TestWriterPropStatsSizeAndTruncation(t *testing.T) {
+	def := parquet.NewWriterProperties()
+	assert.Equal(t, parquet.DefaultMaxStatsSize, def.MaxStatsSize())
+	assert.Equal(t, parquet.DefaultMaxStatsSize, def.MaxStatsSizeFor("col"))
+	assert.Equal(t, int64(0), def.StatsTruncateLength())
+	assert.Equal(t, int64(0), def.StatsTruncateLengthFor("col"))
+	assert.Equal(t, int64(0), def.ColumnIndexTruncateLength())
+	assert.Equal(t, int64(0), def.ColumnIndexTruncateLengthFor("col"))
+
+	pB := parquet.ColumnPathFromString("nested.b")
+	pC := parquet.ColumnPathFromString("nested.c")
+	props := parquet.NewWriterProperties(
+		parquet.WithMaxStatsSize(2048),
+		parquet.WithMaxStatsSizeFor("a", 128),
+		parquet.WithMaxStatsSizePath(pB, 256),
+		parquet.WithStatsTruncateLength(64),
+		parquet.WithStatsTruncateLengthFor("a", 0),
+		parquet.WithStatsTruncateLengthPath(pB, 32),
+		parquet.WithColumnIndexTruncateLength(16),
+		parquet.WithColumnIndexTruncateLengthFor("a", 48),
+		parquet.WithColumnIndexTruncateLengthPath(pC, 0),
+	)
+
+	assert.Equal(t, int64(2048), props.MaxStatsSize())
+	assert.Equal(t, int64(128), props.MaxStatsSizeFor("a"))
+	assert.Equal(t, int64(256), props.MaxStatsSizePath(pB))
+	assert.Equal(t, int64(2048), props.MaxStatsSizePath(pC))
+
+	assert.Equal(t, int64(64), props.StatsTruncateLength())
+	assert.Equal(t, int64(0), props.StatsTruncateLengthFor("a"))
+	assert.Equal(t, int64(32), props.StatsTruncateLengthPath(pB))
+	assert.Equal(t, int64(64), props.StatsTruncateLengthPath(pC))
+
+	assert.Equal(t, int64(16), props.ColumnIndexTruncateLength())
+	assert.Equal(t, int64(48), props.ColumnIndexTruncateLengthFor("a"))
+	assert.Equal(t, int64(16), props.ColumnIndexTruncateLengthPath(pB))
+	assert.Equal(t, int64(0), props.ColumnIndexTruncateLengthPath(pC))
+
+	for _, opt := range []parquet.WriterProperty{
+		parquet.WithMaxStatsSize(-1),
+		parquet.WithMaxStatsSizeFor("a", -1),
+		parquet.WithMaxStatsSizePath(pB, -5),
+		parquet.WithStatsTruncateLength(-1),
+		parquet.WithStatsTruncateLengthFor("a", -1),
+		parquet.WithStatsTruncateLengthPath(pB, -5),
+		parquet.WithColumnIndexTruncateLength(-1),
+		parquet.WithColumnIndexTruncateLengthFor("a", -1),
+		parquet.WithColumnIndexTruncateLengthPath(pB, -5),
+	} {
+		assert.Panics(t, func() { parquet.NewWriterProperties(opt) })
+	}
+}

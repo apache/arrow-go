@@ -20,7 +20,9 @@
 package utils
 
 import (
-    "golang.org/x/sys/cpu"
+	"unsafe"
+
+	"golang.org/x/sys/cpu"
 )
 
 var (
@@ -36,40 +38,45 @@ var (
 {{end}}
 )
 
+{{range .In}}
+{{ $asmSrc := .AsmSrc }}
+{{ $canonSrc := eq .AsmSrc .Type }}
+{{ range $typelist}}
+{{ if and $canonSrc (eq .AsmDst .Type) }}
+//go:noescape
+func _transpose_{{printf "%s_%s_%s" $asmSrc .Type "amd64"}}(src, dest unsafe.Pointer, length int, transposeMap unsafe.Pointer)
+{{ end }}
+{{ end }}
+{{ end }}
+
+{{ $typelist := .In }}
+{{range .In}}
+{{ $src := .Type -}}
+{{ $srcName := .Name -}}
+{{ $asmSrc := .AsmSrc -}}
+{{ range $typelist }}
+func transpose{{$srcName}}{{.Name}}Asm(src []{{$src}}, dest []{{.Type}}, transposeMap []int32) {
+	_transpose_{{$asmSrc}}_{{.AsmDst}}_amd64(unsafe.Pointer(&src[0]), unsafe.Pointer(&dest[0]), len(dest), unsafe.Pointer(&transposeMap[0]))
+}
+{{end}}
+{{end}}
 
 func init() {
-    if cpu.X86.HasAVX2 {
+	if cpu.X86.HasSSE42 {
 {{ $typelist := .In }}
 {{range .In}}
-{{ $src := .Type -}}
 {{ $srcName := .Name -}}
 {{ range $typelist -}}
-{{ $dest := .Type -}}
-{{ $destName := .Name -}}
-        Transpose{{$srcName}}{{$destName}} = transpose{{ $srcName }}{{ $destName }}avx2
+		Transpose{{$srcName}}{{.Name}} = transpose{{$srcName}}{{.Name}}Asm
 {{end}}
 {{end}}
-    } else if cpu.X86.HasSSE42 {
+	} else {
 {{ $typelist := .In }}
 {{range .In}}
-{{ $src := .Type -}}
 {{ $srcName := .Name -}}
 {{ range $typelist -}}
-{{ $dest := .Type -}}
-{{ $destName := .Name -}}
-        Transpose{{$srcName}}{{$destName}} = transpose{{ $srcName }}{{ $destName }}sse4
+		Transpose{{$srcName}}{{.Name}} = transpose{{$srcName}}{{.Name}}
 {{end}}
-{{end}}    
-    } else {
-{{ $typelist := .In }}
-{{range .In}}
-{{ $src := .Type -}}
-{{ $srcName := .Name -}}
-{{ range $typelist -}}
-{{ $dest := .Type -}}
-{{ $destName := .Name -}}
-        Transpose{{$srcName}}{{$destName}} = transpose{{ $srcName }}{{ $destName }}
 {{end}}
-{{end}}    
-    }
+	}
 }

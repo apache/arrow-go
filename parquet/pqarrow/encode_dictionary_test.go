@@ -1093,6 +1093,61 @@ func TestDictOfEmptyStringsRoundtrip(t *testing.T) {
 	}
 }
 
+func TestWriteSlicedDictionary(t *testing.T) {
+	for _, valueType := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeString} {
+		t.Run(valueType.String(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			// The dictionary's first value does not start at the beginning
+			// of the shared value buffer.
+			values := `["skipped", "a", "b", "c"]`
+			if valueType.ID() == arrow.BINARY {
+				values = `["c2tpcHBlZA==", "YQ==", "Yg==", "Yw=="]` // base64 of the same strings
+			}
+			full, _, err := array.FromJSON(mem, valueType, strings.NewReader(values))
+			require.NoError(t, err)
+			defer full.Release()
+			dict := array.NewSlice(full, 1, 4)
+			defer dict.Release()
+
+			indices, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[2, 0, 1, 0]`))
+			require.NoError(t, err)
+			defer indices.Release()
+
+			dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: valueType}
+			arr := array.NewDictionaryArray(dictType, indices, dict)
+			defer arr.Release()
+			schema := arrow.NewSchema([]arrow.Field{{Name: "col", Type: dictType}}, nil)
+			rec := array.NewRecordBatch(schema, []arrow.Array{arr}, int64(arr.Len()))
+			defer rec.Release()
+
+			var buf bytes.Buffer
+			fw, err := pqarrow.NewFileWriter(schema, &buf,
+				parquet.NewWriterProperties(parquet.WithDictionaryDefault(true), parquet.WithAllocator(mem)),
+				pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem), pqarrow.WithStoreSchema()))
+			require.NoError(t, err)
+			require.NoError(t, fw.Write(rec))
+			require.NoError(t, fw.Close())
+
+			result, err := pqarrow.ReadTable(context.Background(), bytes.NewReader(buf.Bytes()), nil, pqarrow.ArrowReadProperties{}, mem)
+			require.NoError(t, err)
+			defer result.Release()
+
+			expected, err := compute.CastArray(context.Background(), arr, compute.SafeCastOptions(valueType))
+			require.NoError(t, err)
+			defer expected.Release()
+			got := result.Column(0).Data().Chunk(0)
+			if dictArr, ok := got.(*array.Dictionary); ok {
+				got, err = compute.CastArray(context.Background(), dictArr, compute.SafeCastOptions(valueType))
+				require.NoError(t, err)
+				defer got.Release()
+			}
+			assert.Truef(t, array.Equal(expected, got), "expected %s, got %s", expected, got)
+		})
+	}
+}
+
 func TestWriteDictionaryConvertsValues(t *testing.T) {
 	const timestamps = `["1960-01-01T01:02:03Z", "2020-01-01T01:02:03Z"]`
 	const times = `["05:06:07", "01:02:03"]`

@@ -301,14 +301,14 @@ func (b *MapBuilder) adjustStructBuilderLen() {
 }
 
 func (b *MapBuilder) validateOffsets(entryLen int) {
-	offsets := b.listBuilder.offsets.(*Int32Builder)
+	offsets := b.listBuilder.offsets
 	if offsets.Len() != b.Len() && offsets.Len() != b.Len()+1 {
 		panic(fmt.Errorf("%w: arrow/array: map offset count must equal map length or map length plus one (offsets=%d, maps=%d)",
 			arrow.ErrInvalid, offsets.Len(), b.Len()))
 	}
-	if offsets.Len() == b.Len()+1 && int(offsets.Value(b.Len())) != entryLen {
+	if offsets.Len() == b.Len()+1 && int(offsets.Values()[b.Len()]) != entryLen {
 		panic(fmt.Errorf("%w: arrow/array: map final offset must match key and item length (offset=%d, entries=%d)",
-			arrow.ErrInvalid, offsets.Value(b.Len()), entryLen))
+			arrow.ErrInvalid, offsets.Values()[b.Len()], entryLen))
 	}
 }
 

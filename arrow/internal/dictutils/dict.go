@@ -19,6 +19,7 @@ package dictutils
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/apache/arrow-go/v18/internal/utils/maphash"
 
@@ -230,6 +231,8 @@ type Memo struct {
 
 	id2type dictTypeMap
 	id2dict dictMap // map of dictionary ID to dictionary array
+	// dictionaries built by appendDeltas, whose buffers it may grow in place
+	grown map[int64]arrow.ArrayData
 }
 
 func NewMemo() Memo {
@@ -237,6 +240,7 @@ func NewMemo() Memo {
 		dict2id: make(map[arrow.ArrayData]int64),
 		id2dict: make(dictMap),
 		id2type: make(dictTypeMap),
+		grown:   make(map[int64]arrow.ArrayData),
 		Mapper: Mapper{
 			pathToID: make(map[uint64]int64),
 		},
@@ -248,6 +252,7 @@ func (memo *Memo) Len() int { return len(memo.id2dict) }
 func (memo *Memo) Clear() {
 	for id, v := range memo.id2dict {
 		delete(memo.id2dict, id)
+		delete(memo.grown, id)
 		for _, d := range v {
 			delete(memo.dict2id, d)
 			d.Release()
@@ -279,18 +284,181 @@ func (memo *Memo) reify(id int64, mem memory.Allocator) (arrow.ArrayData, error)
 		toCombine = append(toCombine, arr)
 	}
 
-	combined, err := array.Concatenate(toCombine, mem)
-	if err != nil {
-		return nil, err
+	merged := appendDeltas(toCombine, v[0] == memo.grown[id], mem)
+	if merged != nil {
+		memo.grown[id] = merged
+	} else {
+		delete(memo.grown, id)
+		combined, err := array.Concatenate(toCombine, mem)
+		if err != nil {
+			return nil, err
+		}
+		defer combined.Release()
+		merged = combined.Data()
+		merged.Retain()
 	}
-	defer combined.Release()
-	combined.Data().Retain()
 
-	memo.id2dict[id] = []arrow.ArrayData{combined.Data()}
+	memo.id2dict[id] = []arrow.ArrayData{merged}
 	for _, data := range v {
 		data.Release()
 	}
-	return combined.Data(), nil
+	return merged, nil
+}
+
+// appendDeltas is array.Concatenate for dictionaries that keep receiving
+// deltas. When arrs[0] is an earlier result (grown), it writes the deltas in the
+// spare room after it instead of copying the whole dictionary again, and makes
+// new room when there is not enough. Bytes that an earlier result refers to are never
+// written, so batches that still use it are not affected.
+//
+// It returns nil for anything but fixed-width and binary values without a
+// validity bitmap, and for malformed data, which is left to Concatenate.
+func appendDeltas(arrs []arrow.Array, grown bool, mem memory.Allocator) arrow.ArrayData {
+	dt := arrs[0].DataType()
+	offsetWidth, valueWidth, numBuffers := 0, 0, 3
+	switch dt.ID() {
+	case arrow.STRING, arrow.BINARY:
+		offsetWidth = arrow.Int32SizeBytes
+	case arrow.LARGE_STRING, arrow.LARGE_BINARY:
+		offsetWidth = arrow.Int64SizeBytes
+	case arrow.DICTIONARY, arrow.EXTENSION:
+		return nil
+	default:
+		fw, ok := dt.(arrow.FixedWidthDataType)
+		if !ok || fw.BitWidth() <= 0 || fw.BitWidth()%8 != 0 {
+			return nil
+		}
+		valueWidth, numBuffers = fw.BitWidth()/8, 2
+	}
+
+	length := 0
+	for _, arr := range arrs {
+		data := arr.Data()
+		if bufs := data.Buffers(); len(bufs) != numBuffers || bufs[0] != nil || data.NullN() != 0 ||
+			data.Offset() < 0 || data.Len() < 0 || !arrow.TypeEqual(dt, arr.DataType()) {
+			return nil
+		}
+		length += arr.Len()
+	}
+
+	var offsets, values *memory.Buffer
+	deltas := arrs
+	if grown {
+		bufs := arrs[0].Data().Buffers()
+		offsets, values = bufs[1], bufs[numBuffers-1]
+		deltas = arrs[1:]
+	}
+
+	// Collect the referenced bytes first, so that nothing is written if one of
+	// the deltas turns out to be malformed.
+	chunks := make([][]byte, len(deltas))
+	size := 0
+	for i, arr := range deltas {
+		if arr.Len() == 0 {
+			continue
+		}
+		data := arr.Data()
+		bufs, start, end := data.Buffers(), int64(data.Offset()), int64(data.Offset()+data.Len())
+		if offsetWidth != 0 {
+			start, end = binaryOffset(bufs[1], offsetWidth, start), binaryOffset(bufs[1], offsetWidth, end)
+		} else {
+			start, end = start*int64(valueWidth), end*int64(valueWidth)
+		}
+		if start == end {
+			continue // only empty strings, which need no value buffer
+		}
+		buf := bufs[numBuffers-1]
+		if buf == nil || start < 0 || start > end || end > int64(buf.Len()) {
+			return nil
+		}
+		chunks[i] = buf.Bytes()[start:end]
+		size += len(chunks[i])
+	}
+	base := 0
+	if values != nil {
+		base = values.Len()
+	}
+	if offsetWidth == arrow.Int32SizeBytes && int64(base)+int64(size) > math.MaxInt32 {
+		return nil
+	}
+
+	newValues, dst := growBuffer(values, size, mem)
+	defer newValues.Release()
+	for _, chunk := range chunks {
+		dst = dst[copy(dst, chunk):]
+	}
+	if offsetWidth == 0 {
+		return array.NewData(dt, length, []*memory.Buffer{nil, newValues}, nil, 0, 0)
+	}
+
+	newLength := length
+	if grown {
+		newLength -= arrs[0].Len()
+	} else {
+		newLength++ // the first offset
+	}
+	newOffsets, dst := growBuffer(offsets, newLength*offsetWidth, mem)
+	defer newOffsets.Release()
+	if !grown {
+		clear(dst[:offsetWidth])
+		dst = dst[offsetWidth:]
+	}
+	for i, arr := range deltas {
+		if arr.Len() == 0 {
+			continue
+		}
+		data := arr.Data()
+		src := data.Buffers()[1].Bytes()[data.Offset()*offsetWidth:][:(data.Len()+1)*offsetWidth]
+		if offsetWidth == arrow.Int32SizeBytes {
+			appendOffsets(arrow.Int32Traits.CastFromBytes(dst), arrow.Int32Traits.CastFromBytes(src), int32(base))
+		} else {
+			appendOffsets(arrow.Int64Traits.CastFromBytes(dst), arrow.Int64Traits.CastFromBytes(src), int64(base))
+		}
+		dst = dst[data.Len()*offsetWidth:]
+		base += len(chunks[i])
+	}
+	return array.NewData(dt, length, []*memory.Buffer{nil, newOffsets, newValues}, nil, 0, 0)
+}
+
+func binaryOffset(buf *memory.Buffer, width int, i int64) int64 {
+	if width == arrow.Int32SizeBytes {
+		return int64(arrow.Int32Traits.CastFromBytes(buf.Bytes())[i])
+	}
+	return arrow.Int64Traits.CastFromBytes(buf.Bytes())[i]
+}
+
+// appendOffsets writes the end offsets of src, moved to start at base.
+func appendOffsets[T int32 | int64](dst, src []T, base T) {
+	base -= src[0]
+	for i, offset := range src[1:] {
+		dst[i] = offset + base
+	}
+}
+
+// growBuffer returns a buffer that has n more bytes than buf, and those bytes.
+// buf is nil or an earlier result, which is a slice of a larger buffer. That
+// one is shared when it has enough room and copied to one of at least twice
+// the size otherwise.
+func growBuffer(buf *memory.Buffer, n int, mem memory.Allocator) (*memory.Buffer, []byte) {
+	used := 0
+	var room *memory.Buffer
+	if buf != nil {
+		used, room = buf.Len(), buf.Parent()
+	}
+	if room == nil || room.Len()-used < n {
+		size := used + n
+		if room != nil {
+			size = max(size, 2*room.Len())
+		}
+		room = memory.NewResizableBuffer(mem)
+		defer room.Release()
+		room.Resize(size)
+		if buf != nil {
+			copy(room.Bytes(), buf.Bytes())
+		}
+	}
+	out := memory.SliceBuffer(room, 0, used+n)
+	return out, out.Bytes()[used:]
 }
 
 func (memo *Memo) Dict(id int64, mem memory.Allocator) (arrow.ArrayData, error) {
@@ -364,6 +532,7 @@ func (memo *Memo) AddOrReplace(id int64, v arrow.ArrayData) bool {
 		}
 		d[0] = v
 		d = d[:1]
+		delete(memo.grown, id)
 	} else {
 		d = []arrow.ArrayData{v}
 	}

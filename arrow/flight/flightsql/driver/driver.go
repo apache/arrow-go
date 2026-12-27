@@ -135,15 +135,15 @@ func (r *Rows) Close() error {
 // a buffer held in dest.
 func (r *Rows) Next(dest []driver.Value) error {
 	if r.currentRecord == nil || int64(r.currentRow) >= r.currentRecord.NumRows() {
-		if err := r.getStreamError(); err != nil {
-			return err
-		}
-
 		r.releaseRecord()
 
-		// Get the next record from the channel
+		// Get the next record from the channel, draining records that were
+		// received before a stream error.
 		var ok bool
 		if r.currentRecord, ok = <-r.recordChan; !ok {
+			if err := r.getStreamError(); err != nil {
+				return err
+			}
 			return io.EOF // Channel closed, no more records
 		}
 
@@ -616,6 +616,7 @@ func (r *Rows) streamRecordset(ctx context.Context, c *flightsql.Client, endpoin
 				}
 
 				if !r.sendRecord(ctx, record) {
+					r.setStreamError(fmt.Errorf("recordset streaming interrupted by context error: %w", ctx.Err()))
 					return
 				}
 
@@ -627,6 +628,12 @@ func (r *Rows) streamRecordset(ctx context.Context, c *flightsql.Client, endpoin
 				return
 			}
 		}()
+
+		// Next only reports the error once recordChan is drained, so don't
+		// add rows from the endpoints after the one that failed.
+		if r.getStreamError() != nil {
+			return
+		}
 	}
 }
 

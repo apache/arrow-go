@@ -18,9 +18,9 @@ package utils_test
 
 import (
 	"errors"
-	"runtime"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/apache/arrow-go/v18/parquet/internal/utils"
 	"github.com/stretchr/testify/require"
@@ -78,31 +78,35 @@ func TestRunBoundedConcurrencyBound(t *testing.T) {
 }
 
 func TestRunBoundedErrorStopsDispatch(t *testing.T) {
-	sentinel := errors.New("job failed")
-	const numJobs = 64
-	job0Started := make(chan struct{})
-	job1Returning := make(chan struct{})
-	var executed atomic.Int64
+	synctest.Test(t, func(t *testing.T) {
+		sentinel := errors.New("job failed")
+		const numJobs = 64
+		job0Started := make(chan struct{})
+		job1Returning := make(chan struct{})
+		var executed atomic.Int64
 
-	err := utils.RunBounded(2, numJobs, func(idx int) error {
-		executed.Add(1)
-		switch idx {
-		case 0:
-			close(job0Started)
-			<-job1Returning
-			runtime.Gosched()
-			return nil
-		case 1:
-			<-job0Started
-			close(job1Returning)
-			return sentinel
-		default:
-			runtime.Gosched()
-			return nil
-		}
+		err := utils.RunBounded(2, numJobs, func(idx int) error {
+			executed.Add(1)
+			switch idx {
+			case 0:
+				close(job0Started)
+				<-job1Returning
+				// Wait until the failing worker has recorded its error and
+				// exited, so this worker sees the stop before claiming
+				// another job.
+				synctest.Wait()
+				return nil
+			case 1:
+				<-job0Started
+				close(job1Returning)
+				return sentinel
+			default:
+				return nil
+			}
+		})
+		require.ErrorIs(t, err, sentinel)
+		require.Equal(t, int64(2), executed.Load(), "dispatch should stop after first error")
 	})
-	require.ErrorIs(t, err, sentinel)
-	require.Less(t, executed.Load(), int64(numJobs), "dispatch should stop after first error")
 }
 
 func TestRunBoundedErrorDeterministicOrder(t *testing.T) {

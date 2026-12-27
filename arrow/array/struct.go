@@ -21,12 +21,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/internal/bitutils"
 	"github.com/apache/arrow-go/v18/internal/json"
 )
 
@@ -295,30 +297,54 @@ func (a *Struct) ValueAsAny(i int) any {
 }
 
 func (a *Struct) MarshalJSON() ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-
-	buf.WriteByte('[')
-	for i := 0; i < a.Len(); i++ {
-		if i != 0 {
-			buf.WriteByte(',')
-		}
-		if err := enc.Encode(a.GetOneForMarshal(i)); err != nil {
-			return nil, err
-		}
-	}
-	buf.WriteByte(']')
-	return buf.Bytes(), nil
+	return appendJSONArray(nil, a)
 }
 
 func arrayEqualStruct(left, right *Struct) bool {
 	for i, lf := range left.fields {
-		rf := right.fields[i]
-		if !Equal(lf, rf) {
+		if !equalStructField(left, lf, right.fields[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+func equalStructField(parent *Struct, left, right arrow.Array) bool {
+	// StructBuilder appends nulls to every child for a null parent.
+	// If the masks already agree, the child comparison skips those rows.
+	if parent.NullN() == 0 ||
+		(validityBitmapEqual(parent, left) && validityBitmapEqual(parent, right)) {
+		return Equal(left, right)
+	}
+
+	// Try whole-field equality for flat children only. Retrying a nested
+	// comparison at every level can visit the same subtree repeatedly.
+	if len(left.Data().Children()) == 0 && Equal(left, right) {
+		return true
+	}
+
+	// Avoid constructing two slices for every valid run of a scalar field.
+	if eq := newDiffValueEqual(left, right); eq != nil {
+		for i := range parent.Len() {
+			if parent.IsNull(i) {
+				continue
+			}
+			null := left.IsNull(i)
+			if null != right.IsNull(i) || (!null && !eq(i, i)) {
+				return false
+			}
+		}
+		return true
+	}
+
+	// Struct.setData already accounts for each parent's offset.
+	return bitutils.VisitSetBitRuns(parent.NullBitmapBytes(), int64(parent.Offset()), int64(parent.Len()),
+		func(pos, length int64) error {
+			if !SliceEqual(left, pos, pos+length, right, pos, pos+length) {
+				return arrow.ErrInvalid
+			}
+			return nil
+		}) == nil
 }
 
 func (a *Struct) Retain() {
@@ -596,6 +622,8 @@ func (b *StructBuilder) UnmarshalOne(dec *json.Decoder) error {
 		b.AppendNull()
 	default:
 		return &json.UnmarshalTypeError{
+			Type:   reflect.TypeFor[map[string]any](),
+			Value:  fmt.Sprint(t),
 			Offset: dec.InputOffset(),
 			Struct: fmt.Sprint(b.dtype),
 		}

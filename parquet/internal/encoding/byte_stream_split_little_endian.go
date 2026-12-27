@@ -19,6 +19,7 @@
 package encoding
 
 import (
+	"encoding/binary"
 	"unsafe"
 
 	"github.com/apache/arrow-go/v18/parquet"
@@ -123,5 +124,63 @@ func decodeByteStreamSplitBatchFLBAWidth8(data []byte, nValues, stride int, out 
 		out64 := (*uint64)(unsafe.Pointer(&out[i][0]))
 		*out64 = uint64(s0[i]) | uint64(s1[i])<<8 | uint64(s2[i])<<16 | uint64(s3[i])<<24 |
 			uint64(s4[i])<<32 | uint64(s5[i])<<40 | uint64(s6[i])<<48 | uint64(s7[i])<<56
+	}
+}
+
+func decodeByteStreamSplitBytes(data []byte, nValues, stride, width int, out []byte) {
+	if nValues == 0 {
+		return
+	}
+	debug.Assert(len(out) >= nValues*width, "not enough space in output buffer for decoding")
+	debug.Assert(len(data) >= (width-1)*stride+nValues, "not enough data for decoding")
+	switch width {
+	case 2:
+		s0 := data[:nValues]
+		s1 := data[stride : stride+nValues]
+		out = out[:2*nValues]
+		for i := range nValues {
+			binary.LittleEndian.PutUint16(out[2*i:], uint16(s0[i])|uint16(s1[i])<<8)
+		}
+	case 4:
+		if uintptr(unsafe.Pointer(&out[0]))&3 == 0 {
+			decodeByteStreamSplitBatchWidth4InByteOrder(data, nValues, stride, out)
+			return
+		}
+		decodeByteStreamSplitBytesGeneric(data, nValues, stride, width, out)
+	case 8:
+		if uintptr(unsafe.Pointer(&out[0]))&7 == 0 {
+			decodeByteStreamSplitBatchWidth8InByteOrder(data, nValues, stride, out)
+			return
+		}
+		decodeByteStreamSplitBytesGeneric(data, nValues, stride, width, out)
+	case 16:
+		s0 := data[:nValues]
+		s1 := data[stride : stride+nValues]
+		s2 := data[2*stride : 2*stride+nValues]
+		s3 := data[3*stride : 3*stride+nValues]
+		s4 := data[4*stride : 4*stride+nValues]
+		s5 := data[5*stride : 5*stride+nValues]
+		s6 := data[6*stride : 6*stride+nValues]
+		s7 := data[7*stride : 7*stride+nValues]
+		s8 := data[8*stride : 8*stride+nValues]
+		s9 := data[9*stride : 9*stride+nValues]
+		s10 := data[10*stride : 10*stride+nValues]
+		s11 := data[11*stride : 11*stride+nValues]
+		s12 := data[12*stride : 12*stride+nValues]
+		s13 := data[13*stride : 13*stride+nValues]
+		s14 := data[14*stride : 14*stride+nValues]
+		s15 := data[15*stride : 15*stride+nValues]
+		out = out[:16*nValues]
+		for i := range nValues {
+			off := 16 * i
+			lo := uint64(s0[i]) | uint64(s1[i])<<8 | uint64(s2[i])<<16 | uint64(s3[i])<<24 |
+				uint64(s4[i])<<32 | uint64(s5[i])<<40 | uint64(s6[i])<<48 | uint64(s7[i])<<56
+			hi := uint64(s8[i]) | uint64(s9[i])<<8 | uint64(s10[i])<<16 | uint64(s11[i])<<24 |
+				uint64(s12[i])<<32 | uint64(s13[i])<<40 | uint64(s14[i])<<48 | uint64(s15[i])<<56
+			binary.LittleEndian.PutUint64(out[off:], lo)
+			binary.LittleEndian.PutUint64(out[off+8:], hi)
+		}
+	default:
+		decodeByteStreamSplitBytesGeneric(data, nValues, stride, width, out)
 	}
 }

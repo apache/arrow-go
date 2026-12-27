@@ -245,29 +245,28 @@ func NewOffsetIndex(serializedIndex []byte, _ *parquet.ReaderProperties, decrypt
 	return &offsetIndex
 }
 
+// recoverIndexDecodeError turns a panic from decoding a page index into an
+// ErrInvalid error. Runtime errors are bugs rather than bad input, so they
+// panic again. It must be deferred directly.
+func recoverIndexDecodeError(err *error, what string) {
+	recovered := recover()
+	if recovered == nil {
+		return
+	}
+	if _, ok := recovered.(runtime.Error); ok {
+		panic(recovered)
+	}
+	*err = fmt.Errorf("%w: %w", arrow.ErrInvalid,
+		shared_utils.FormatRecoveredError(what, recovered))
+}
+
 func deserializeColumnIndex(descr *schema.Column, serializedIndex []byte, props *parquet.ReaderProperties) (idx ColumnIndex, err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			if _, ok := recovered.(runtime.Error); ok {
-				panic(recovered)
-			}
-			err = fmt.Errorf("%w: %w", arrow.ErrInvalid,
-				shared_utils.FormatRecoveredError("invalid column index", recovered))
-		}
-	}()
+	defer recoverIndexDecodeError(&err, "invalid column index")
 	return NewColumnIndex(descr, serializedIndex, props, nil), nil
 }
 
 func deserializeOffsetIndex(serializedIndex []byte, props *parquet.ReaderProperties) (idx OffsetIndex, err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			if _, ok := recovered.(runtime.Error); ok {
-				panic(recovered)
-			}
-			err = fmt.Errorf("%w: %w", arrow.ErrInvalid,
-				shared_utils.FormatRecoveredError("invalid offset index", recovered))
-		}
-	}()
+	defer recoverIndexDecodeError(&err, "invalid offset index")
 	return NewOffsetIndex(serializedIndex, props, nil), nil
 }
 
@@ -308,6 +307,110 @@ type rgIndexReadRange struct {
 	ColIndex, OffsetIndex *readRange
 }
 
+type columnIndexCacheKey struct {
+	offset   int64
+	column   int32
+	length   int32
+	physType parquet.Type
+}
+
+type offsetIndexCacheKey struct {
+	offset int64
+	column int32
+	length int32
+}
+
+type rgPageIndexCache struct {
+	colIndexes    map[columnIndexCacheKey]ColumnIndex
+	offsetIndexes map[offsetIndexCacheKey]OffsetIndex
+}
+
+// PageIndexCache caches parsed unencrypted ColumnIndex and OffsetIndex values
+// for a single immutable Parquet file so they can be reused across RowGroup
+// calls and reopened file.Reader instances. Callers must use a fresh cache if
+// the underlying file contents change.
+//
+// PageIndexCache is safe for concurrent use by multiple goroutines. Callers
+// must not mutate ColumnIndex or OffsetIndex values returned from readers
+// backed by a PageIndexCache. The zero value is ready to use.
+type PageIndexCache struct {
+	mu         sync.RWMutex
+	byRowGroup map[int32]*rgPageIndexCache
+}
+
+// NewPageIndexCache returns an empty PageIndexCache for a single immutable Parquet file.
+func NewPageIndexCache() *PageIndexCache {
+	return &PageIndexCache{}
+}
+
+func (c *PageIndexCache) rowGroupLocked(rgOrdinal int32) *rgPageIndexCache {
+	if c.byRowGroup == nil {
+		c.byRowGroup = make(map[int32]*rgPageIndexCache)
+	}
+	rg := c.byRowGroup[rgOrdinal]
+	if rg == nil {
+		rg = &rgPageIndexCache{}
+		c.byRowGroup[rgOrdinal] = rg
+	}
+	return rg
+}
+
+func (c *PageIndexCache) getColumnIndex(rgOrdinal int32, key columnIndexCacheKey) (ColumnIndex, bool) {
+	c.mu.RLock()
+	var (
+		idx ColumnIndex
+		ok  bool
+	)
+	if rg := c.byRowGroup[rgOrdinal]; rg != nil {
+		idx, ok = rg.colIndexes[key]
+	}
+	c.mu.RUnlock()
+	return idx, ok
+}
+
+func (c *PageIndexCache) putColumnIndex(rgOrdinal int32, key columnIndexCacheKey, idx ColumnIndex) {
+	c.mu.Lock()
+	rg := c.rowGroupLocked(rgOrdinal)
+	if rg.colIndexes == nil {
+		rg.colIndexes = make(map[columnIndexCacheKey]ColumnIndex)
+	}
+	rg.colIndexes[key] = idx
+	c.mu.Unlock()
+}
+
+func (c *PageIndexCache) getOffsetIndex(rgOrdinal int32, key offsetIndexCacheKey) (OffsetIndex, bool) {
+	c.mu.RLock()
+	var (
+		idx OffsetIndex
+		ok  bool
+	)
+	if rg := c.byRowGroup[rgOrdinal]; rg != nil {
+		idx, ok = rg.offsetIndexes[key]
+	}
+	c.mu.RUnlock()
+	return idx, ok
+}
+
+func (c *PageIndexCache) putOffsetIndex(rgOrdinal int32, key offsetIndexCacheKey, idx OffsetIndex) {
+	c.mu.Lock()
+	rg := c.rowGroupLocked(rgOrdinal)
+	if rg.offsetIndexes == nil {
+		rg.offsetIndexes = make(map[offsetIndexCacheKey]OffsetIndex)
+	}
+	rg.offsetIndexes[key] = idx
+	c.mu.Unlock()
+}
+
+func (c *PageIndexCache) evictRowGroups(rgIndices []int32) {
+	c.mu.Lock()
+	if len(c.byRowGroup) > 0 {
+		for _, rg := range rgIndices {
+			delete(c.byRowGroup, rg)
+		}
+	}
+	c.mu.Unlock()
+}
+
 // RowGroupPageIndexReader is a read-only object for retrieving column and offset
 // indexes for a given row group.
 type RowGroupPageIndexReader struct {
@@ -317,16 +420,51 @@ type RowGroupPageIndexReader struct {
 	rgOrdinal        int32
 	idxReadRange     rgIndexReadRange
 	fileDecryptor    encryption.FileDecryptor
+	cache            *PageIndexCache
 
 	// buffers to hold raw bytes of page index
 	// will be lazily set when the corresponding page index is accessed
 	colIndexBuffer, offsetIndexBuffer []byte
+	colIndexes                        map[int]ColumnIndex
+	offsetIndices                     map[int]OffsetIndex
+	mx                                sync.Mutex
+}
 
-	// cache of column indexes
-	colIndexes map[int]ColumnIndex
-	// cache of offset indices
-	offsetIndices map[int]OffsetIndex
-	mx            sync.Mutex
+func (r *RowGroupPageIndexReader) canCacheColumn(i int) bool {
+	return r.cache != nil && r.fileDecryptor == nil && !r.rowGroupMetadata.rowGroup.Columns[i].IsSetCryptoMetadata()
+}
+
+func (r *RowGroupPageIndexReader) readSerializedIndex(i int, loc IndexLocation, idxRange *readRange, buf *[]byte, module int8, label string) ([]byte, error) {
+	colChunk, err := r.rowGroupMetadata.ColumnChunk(i)
+	if err != nil {
+		return nil, err
+	}
+
+	if *buf == nil {
+		raw := make([]byte, idxRange.Length)
+		if _, err := r.input.ReadAt(raw, idxRange.Offset); err != nil {
+			return nil, err
+		}
+		*buf = raw
+	}
+
+	bufferOffset := loc.Offset - idxRange.Offset
+	decryptor, err := encryption.GetColumnMetaDecryptor(colChunk.CryptoMetadata(), r.fileDecryptor)
+	if err != nil {
+		return nil, err
+	}
+
+	serializedIndex := (*buf)[bufferOffset : bufferOffset+int64(loc.Length)]
+	if decryptor != nil {
+		encryption.UpdateDecryptor(decryptor, int16(r.rgOrdinal), int16(i), module)
+		decrypted, err := decryptor.Decrypt(serializedIndex)
+		if err != nil {
+			*buf = nil
+			return nil, fmt.Errorf("decrypting %s: %w", label, err)
+		}
+		return decrypted, nil
+	}
+	return serializedIndex, nil
 }
 
 func (r *RowGroupPageIndexReader) GetColumnIndex(i int) (ColumnIndex, error) {
@@ -335,61 +473,60 @@ func (r *RowGroupPageIndexReader) GetColumnIndex(i int) (ColumnIndex, error) {
 			arrow.ErrInvalid, i)
 	}
 
-	r.mx.Lock()
-	defer r.mx.Unlock()
+	colIndexLocation, ok := r.rowGroupMetadata.ColumnIndexLocation(i)
+	if !ok {
+		return nil, nil
+	}
 
-	if r.colIndexes == nil {
-		r.colIndexes = make(map[int]ColumnIndex)
-	} else {
-		if idx, ok := r.colIndexes[i]; ok {
+	if err := checkReadRange(colIndexLocation, r.idxReadRange.ColIndex, r.rgOrdinal); err != nil {
+		return nil, err
+	}
+
+	var (
+		cacheKey columnIndexCacheKey
+		useCache = r.canCacheColumn(i)
+	)
+	if useCache {
+		cacheKey = columnIndexCacheKey{
+			offset:   colIndexLocation.Offset,
+			column:   int32(i),
+			length:   colIndexLocation.Length,
+			physType: r.rowGroupMetadata.Schema.Column(i).PhysicalType(),
+		}
+		if idx, ok := r.cache.getColumnIndex(r.rgOrdinal, cacheKey); ok {
 			return idx, nil
 		}
 	}
 
-	colChunk, err := r.rowGroupMetadata.ColumnChunk(i)
-	if err != nil {
-		return nil, err
-	}
+	r.mx.Lock()
+	defer r.mx.Unlock()
 
-	colIndexLocation := colChunk.GetColumnIndexLocation()
-	if colIndexLocation == nil {
-		return nil, nil
-	}
-
-	if err := checkReadRange(*colIndexLocation, r.idxReadRange.ColIndex, r.rgOrdinal); err != nil {
-		return nil, err
-	}
-
-	if r.colIndexBuffer == nil {
-		r.colIndexBuffer = make([]byte, r.idxReadRange.ColIndex.Length)
-		if _, err := r.input.ReadAt(r.colIndexBuffer, r.idxReadRange.ColIndex.Offset); err != nil {
-			return nil, err
+	if useCache {
+		if idx, ok := r.cache.getColumnIndex(r.rgOrdinal, cacheKey); ok {
+			return idx, nil
 		}
+	} else if idx, ok := r.colIndexes[i]; ok {
+		return idx, nil
 	}
 
-	bufferOffset := colIndexLocation.Offset - r.idxReadRange.ColIndex.Offset
-	descr := r.rowGroupMetadata.Schema.Column(i)
-	decryptor, err := encryption.GetColumnMetaDecryptor(colChunk.CryptoMetadata(), r.fileDecryptor)
+	serializedIndex, err := r.readSerializedIndex(i, colIndexLocation, r.idxReadRange.ColIndex, &r.colIndexBuffer, encryption.ColumnIndexModule, "column index")
 	if err != nil {
 		return nil, err
 	}
 
-	serializedIndex := r.colIndexBuffer[bufferOffset : bufferOffset+int64(colIndexLocation.Length)]
-	if decryptor != nil {
-		encryption.UpdateDecryptor(decryptor, int16(r.rgOrdinal),
-			int16(i), encryption.ColumnIndexModule)
-		decrypted, err := decryptor.Decrypt(serializedIndex)
-		if err != nil {
-			return nil, fmt.Errorf("decrypting column index: %w", err)
+	idx, err := deserializeColumnIndex(r.rowGroupMetadata.Schema.Column(i), serializedIndex, r.props)
+	if err != nil {
+		r.colIndexBuffer = nil
+		return nil, err
+	}
+	if useCache {
+		r.cache.putColumnIndex(r.rgOrdinal, cacheKey, idx)
+	} else {
+		if r.colIndexes == nil {
+			r.colIndexes = make(map[int]ColumnIndex)
 		}
-		serializedIndex = decrypted
+		r.colIndexes[i] = idx
 	}
-
-	idx, err := deserializeColumnIndex(descr, serializedIndex, r.props)
-	if err != nil {
-		return nil, err
-	}
-	r.colIndexes[i] = idx
 	return idx, nil
 }
 
@@ -399,74 +536,106 @@ func (r *RowGroupPageIndexReader) GetOffsetIndex(i int) (OffsetIndex, error) {
 			arrow.ErrInvalid, i)
 	}
 
-	r.mx.Lock()
-	defer r.mx.Unlock()
+	offsetIndexLocation, ok := r.rowGroupMetadata.OffsetIndexLocation(i)
+	if !ok {
+		return nil, nil
+	}
 
-	if r.offsetIndices == nil {
-		r.offsetIndices = make(map[int]OffsetIndex)
-	} else {
-		if idx, ok := r.offsetIndices[i]; ok {
+	if err := checkReadRange(offsetIndexLocation, r.idxReadRange.OffsetIndex, r.rgOrdinal); err != nil {
+		return nil, err
+	}
+
+	var (
+		cacheKey offsetIndexCacheKey
+		useCache = r.canCacheColumn(i)
+	)
+	if useCache {
+		cacheKey = offsetIndexCacheKey{
+			offset: offsetIndexLocation.Offset,
+			column: int32(i),
+			length: offsetIndexLocation.Length,
+		}
+		if idx, ok := r.cache.getOffsetIndex(r.rgOrdinal, cacheKey); ok {
 			return idx, nil
 		}
 	}
 
-	colChunk, err := r.rowGroupMetadata.ColumnChunk(i)
+	r.mx.Lock()
+	defer r.mx.Unlock()
+
+	if useCache {
+		if idx, ok := r.cache.getOffsetIndex(r.rgOrdinal, cacheKey); ok {
+			return idx, nil
+		}
+	} else if idx, ok := r.offsetIndices[i]; ok {
+		return idx, nil
+	}
+
+	serializedIndex, err := r.readSerializedIndex(i, offsetIndexLocation, r.idxReadRange.OffsetIndex, &r.offsetIndexBuffer, encryption.OffsetIndexModule, "offset index")
 	if err != nil {
 		return nil, err
-	}
-
-	offsetIndexLocation := colChunk.GetOffsetIndexLocation()
-	if offsetIndexLocation == nil {
-		return nil, nil
-	}
-
-	if err := checkReadRange(*offsetIndexLocation, r.idxReadRange.OffsetIndex, r.rgOrdinal); err != nil {
-		return nil, err
-	}
-
-	if r.offsetIndexBuffer == nil {
-		r.offsetIndexBuffer = make([]byte, r.idxReadRange.OffsetIndex.Length)
-		if _, err := r.input.ReadAt(r.offsetIndexBuffer, r.idxReadRange.OffsetIndex.Offset); err != nil {
-			return nil, err
-		}
-	}
-
-	bufferOffset := offsetIndexLocation.Offset - r.idxReadRange.OffsetIndex.Offset
-	decryptor, err := encryption.GetColumnMetaDecryptor(colChunk.CryptoMetadata(), r.fileDecryptor)
-	if err != nil {
-		return nil, err
-	}
-
-	serializedIndex := r.offsetIndexBuffer[bufferOffset : bufferOffset+int64(offsetIndexLocation.Length)]
-	if decryptor != nil {
-		encryption.UpdateDecryptor(decryptor, int16(r.rgOrdinal),
-			int16(i), encryption.OffsetIndexModule)
-		decrypted, err := decryptor.Decrypt(serializedIndex)
-		if err != nil {
-			return nil, fmt.Errorf("decrypting offset index: %w", err)
-		}
-		serializedIndex = decrypted
 	}
 
 	oidx, err := deserializeOffsetIndex(serializedIndex, r.props)
 	if err != nil {
+		r.offsetIndexBuffer = nil
 		return nil, err
 	}
-	r.offsetIndices[i] = oidx
+	if useCache {
+		r.cache.putOffsetIndex(r.rgOrdinal, cacheKey, oidx)
+	} else {
+		if r.offsetIndices == nil {
+			r.offsetIndices = make(map[int]OffsetIndex)
+		}
+		r.offsetIndices[i] = oidx
+	}
 	return oidx, nil
+}
+
+type cachedReadRange struct {
+	rgMeta *RowGroupMetaData
+	rng    rgIndexReadRange
 }
 
 // PageIndexReader is a read-only object for retrieving the Column and Offset indexes
 // for a particular parquet file.
+//
+// For unencrypted files, PageIndexReader caches parsed ColumnIndex and OffsetIndex
+// values by default across RowGroup calls, bounded by the file's page indexes.
+// Callers must not mutate returned ColumnIndex or OffsetIndex values or slices
+// returned by their accessors. When Cache is nil, cached entries are released per
+// row group with WillNotNeed or once the reader and its RowGroupPageIndexReader
+// instances are discarded; file.Reader.Close does not clear them.
 type PageIndexReader struct {
 	Input        parquet.ReaderAtSeeker
 	FileMetadata *FileMetaData
 	Props        *parquet.ReaderProperties
 	Decryptor    encryption.FileDecryptor
+	// Cache optionally stores parsed unencrypted page indexes for reuse across
+	// Reader opens of the same immutable Parquet file. Callers must use a fresh
+	// cache if the underlying file contents change.
+	Cache *PageIndexCache
 
+	mu sync.RWMutex
 	// coalesced read ranges of page index of row groups that have
 	// been suggested by WillNeed(). key is the row group ordinal
 	idxReadRanges map[int32]rgIndexReadRange
+	defaultRanges map[int32]cachedReadRange
+	localCache    PageIndexCache
+}
+
+func (r *PageIndexReader) canCache() bool {
+	return r.Decryptor == nil && r.FileMetadata.FileDecryptor == nil && !r.FileMetadata.IsSetEncryptionAlgorithm()
+}
+
+func (r *PageIndexReader) activeCache() *PageIndexCache {
+	if !r.canCache() {
+		return nil
+	}
+	if r.Cache != nil {
+		return r.Cache
+	}
+	return &r.localCache
 }
 
 func determinePageIndexRangesInRowGroup(rgMeta *RowGroupMetaData, cols []int32) (rng rgIndexReadRange, err error) {
@@ -488,26 +657,34 @@ func determinePageIndexRangesInRowGroup(rgMeta *RowGroupMetaData, cols []int32) 
 		return nil
 	}
 
-	if len(cols) == 0 {
-		cols = make([]int32, rgMeta.NumColumns())
-		for i := 0; i < rgMeta.NumColumns(); i++ {
-			cols[i] = int32(i)
-		}
-	}
-
-	for _, i := range cols {
-		if i < 0 || i >= int32(rgMeta.NumColumns()) {
-			return rng, fmt.Errorf("%w: invalid column ordinal %d", arrow.ErrIndex, i)
+	mergeCol := func(i int) error {
+		if i < 0 || i >= rgMeta.NumColumns() {
+			return fmt.Errorf("%w: invalid column ordinal %d", arrow.ErrIndex, i)
 		}
 
-		if colIdx, ok := rgMeta.ColumnIndexLocation(int(i)); ok {
-			if err = mergeRange(&colIdx, &ciStart, &ciEnd); err != nil {
-				return
+		if colIdx, ok := rgMeta.ColumnIndexLocation(i); ok {
+			if err := mergeRange(&colIdx, &ciStart, &ciEnd); err != nil {
+				return err
 			}
 		}
 
-		if offsetIdx, ok := rgMeta.OffsetIndexLocation(int(i)); ok {
-			if err = mergeRange(&offsetIdx, &oiStart, &oiEnd); err != nil {
+		if offsetIdx, ok := rgMeta.OffsetIndexLocation(i); ok {
+			if err := mergeRange(&offsetIdx, &oiStart, &oiEnd); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	if len(cols) == 0 {
+		for i := range rgMeta.NumColumns() {
+			if err = mergeCol(i); err != nil {
+				return
+			}
+		}
+	} else {
+		for _, i := range cols {
+			if err = mergeCol(int(i)); err != nil {
 				return
 			}
 		}
@@ -528,32 +705,47 @@ func (r *PageIndexReader) RowGroup(i int) (*RowGroupPageIndexReader, error) {
 		return nil, fmt.Errorf("%w: invalid row group ordinal %d", arrow.ErrInvalid, i)
 	}
 
-	var err error
+	rgOrdinal := int32(i)
 	rgmeta := r.FileMetadata.RowGroup(i)
-	idxReadRange, ok := r.idxReadRanges[int32(i)]
-	if !ok {
-		// row group has not been requested by WillNeed(), by default both
-		// column index and offset index of all column chunks for the row group
-		// can be read.
+
+	r.mu.RLock()
+	idxReadRange, hasRange := r.idxReadRanges[rgOrdinal]
+	if !hasRange {
+		if cached, ok := r.defaultRanges[rgOrdinal]; ok && cached.rgMeta == rgmeta {
+			idxReadRange = cached.rng
+			hasRange = true
+		}
+	}
+	r.mu.RUnlock()
+
+	if !hasRange {
+		var err error
 		if idxReadRange, err = determinePageIndexRangesInRowGroup(rgmeta, nil); err != nil {
 			return nil, err
 		}
+		if r.canCache() {
+			r.mu.Lock()
+			if r.defaultRanges == nil {
+				r.defaultRanges = make(map[int32]cachedReadRange)
+			}
+			r.defaultRanges[rgOrdinal] = cachedReadRange{rgMeta: rgmeta, rng: idxReadRange}
+			r.mu.Unlock()
+		}
 	}
 
-	if idxReadRange.ColIndex != nil || idxReadRange.OffsetIndex != nil {
-		return &RowGroupPageIndexReader{
-			input:            r.Input,
-			rowGroupMetadata: rgmeta,
-			props:            r.Props,
-			rgOrdinal:        int32(i),
-			idxReadRange:     idxReadRange,
-			fileDecryptor:    r.Decryptor,
-		}, nil
+	if idxReadRange.ColIndex == nil && idxReadRange.OffsetIndex == nil {
+		return nil, nil
 	}
 
-	// the row group does not have a page index or has not been requested by willneed
-	// simply return a nil pointer
-	return nil, nil
+	return &RowGroupPageIndexReader{
+		input:            r.Input,
+		rowGroupMetadata: rgmeta,
+		props:            r.Props,
+		rgOrdinal:        rgOrdinal,
+		idxReadRange:     idxReadRange,
+		fileDecryptor:    r.Decryptor,
+		cache:            r.activeCache(),
+	}, nil
 }
 
 func (r *PageIndexReader) WillNeed(rgIndices, colIndices []int32, selection PageIndexSelection) error {
@@ -582,24 +774,32 @@ func (r *PageIndexReader) WillNeed(rgIndices, colIndices []int32, selection Page
 		ranges[int32(ordinal)] = readRange
 	}
 
+	r.mu.Lock()
 	if r.idxReadRanges == nil {
 		r.idxReadRanges = make(map[int32]rgIndexReadRange)
 	}
 	for ordinal, readRange := range ranges {
 		r.idxReadRanges[ordinal] = readRange
 	}
+	r.mu.Unlock()
 	// TODO: possibly use read ranges to prefetch data of the input
 	return nil
 }
 
+// WillNotNeed advises that page indexes for rgIndices are not needed, clearing
+// any WillNeed selections and cached local entries for those row groups while
+// leaving an explicit external Cache unchanged.
 func (r *PageIndexReader) WillNotNeed(rgIndices []int32) {
-	if r.idxReadRanges == nil {
+	if len(rgIndices) == 0 {
 		return
 	}
-
+	r.mu.Lock()
 	for _, i := range rgIndices {
 		delete(r.idxReadRanges, i)
+		delete(r.defaultRanges, i)
 	}
+	r.mu.Unlock()
+	r.localCache.evictRowGroups(rgIndices)
 }
 
 type builderState int8

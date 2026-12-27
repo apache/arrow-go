@@ -1,0 +1,135 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: Substrait RC
+on:
+  push:
+    branches:
+      - '**'
+      - '!dependabot/**'
+    tags:
+      - 'substrait/v*-rc*'
+    # Path filters don't apply to tag pushes.
+    paths:
+      - '.github/workflows/substrait_rc.yml'
+      - 'dev/release/check_rat_report.py'
+      - 'dev/release/rat_exclude_files.txt'
+      - 'dev/release/run_rat.sh'
+      - 'dev/release/verify_substrait_rc.sh'
+      - 'substrait/**'
+  pull_request:
+    paths:
+      - '.github/workflows/substrait_rc.yml'
+      - 'dev/release/check_rat_report.py'
+      - 'dev/release/rat_exclude_files.txt'
+      - 'dev/release/run_rat.sh'
+      - 'dev/release/verify_substrait_rc.sh'
+      - 'substrait/**'
+concurrency:
+  group: ${{ github.repository }}-${{ github.event.pull_request.number || github.sha }}-${{ github.workflow }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  archive:
+    name: Archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5.0.1
+      - name: Prepare for tag
+        if: github.ref_type == 'tag'
+        run: |
+          # substrait/v0.1.0-rc1 -> 0.1.0
+          version=${GITHUB_REF_NAME#substrait/v}
+          version=${version%-rc*}
+          echo "VERSION=${version}" >> "${GITHUB_ENV}"
+      - name: Prepare for branch
+        if: github.ref_type == 'branch'
+        run: |
+          echo "VERSION=dev" >> "${GITHUB_ENV}"
+      - name: Archive
+        run: |
+          id="apache-arrow-go-substrait-${VERSION}"
+          tar_gz="${id}.tar.gz"
+          echo "TAR_GZ=${tar_gz}" >> "${GITHUB_ENV}"
+          git archive HEAD:substrait --prefix "${id}/" --output "${tar_gz}"
+          sha256sum "${tar_gz}" > "${tar_gz}.sha256"
+          sha512sum "${tar_gz}" > "${tar_gz}.sha512"
+      - name: Audit
+        run: |
+          dev/release/run_rat.sh "${TAR_GZ}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive
+          path: |
+            apache-arrow-go-substrait-*
+  verify:
+    name: Verify
+    needs:
+      - archive
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archive
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6.2.0
+        with:
+          go-version-file: substrait/go.mod
+      - name: Verify
+        run: |
+          tar_gz=$(echo apache-arrow-go-substrait-*.tar.gz)
+          version=${tar_gz#apache-arrow-go-substrait-}
+          version=${version%.tar.gz}
+          # rc isn't used with VERIFY_DOWNLOAD=0
+          VERIFY_DEFAULT=0 dev/release/verify_substrait_rc.sh "${version}" 0
+  upload:
+    name: Upload
+    if: github.ref_type == 'tag'
+    needs:
+      - verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archive
+      - name: Upload
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --latest=false \
+            --notes "Release candidate for the github.com/apache/arrow-go/substrait module." \
+            --prerelease \
+            --title "Apache Arrow Go Substrait ${GITHUB_REF_NAME#substrait/}" \
+            --verify-tag \
+            apache-arrow-go-substrait-*.tar.gz \
+            apache-arrow-go-substrait-*.tar.gz.sha*
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

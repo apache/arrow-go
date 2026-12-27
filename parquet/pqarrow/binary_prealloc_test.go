@@ -34,7 +34,7 @@ import (
 
 // writeParquetTable writes tbl to an in-memory parquet file using the given
 // row group size and writer properties, returning the raw bytes.
-func writeParquetTable(t *testing.T, tbl arrow.Table, rowGroupSize int64, writerProps *parquet.WriterProperties) []byte {
+func writeParquetTable(t testing.TB, tbl arrow.Table, rowGroupSize int64, writerProps *parquet.WriterProperties) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	require.NoError(t, pqarrow.WriteTable(tbl, &buf, rowGroupSize, writerProps, pqarrow.DefaultWriterProps()))

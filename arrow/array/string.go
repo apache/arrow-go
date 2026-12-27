@@ -92,6 +92,9 @@ func (a *String) ValueLen(i int) int {
 }
 
 func (a *String) ValueOffsets() []int32 {
+	if len(a.offsets) == 0 {
+		return []int32{0}
+	}
 	beg := a.data.offset
 	end := beg + a.data.length + 1
 	return a.offsets[beg:end]
@@ -100,7 +103,7 @@ func (a *String) ValueOffsets() []int32 {
 func (a *String) ValueBytes() []byte {
 	beg := a.data.offset
 	end := beg + a.data.length
-	if a.data.buffers[2] != nil {
+	if a.data.buffers[2] != nil && len(a.offsets) > 0 {
 		return a.array.data.buffers[2].Bytes()[a.offsets[beg]:a.offsets[end]]
 	}
 	return nil
@@ -169,15 +172,7 @@ func (a *String) ValueAsAny(i int) any {
 }
 
 func (a *String) MarshalJSON() ([]byte, error) {
-	vals := make([]interface{}, a.Len())
-	for i := 0; i < a.Len(); i++ {
-		if a.IsValid(i) {
-			vals[i] = a.Value(i)
-		} else {
-			vals[i] = nil
-		}
-	}
-	return json.Marshal(vals)
+	return appendJSONArray(nil, a)
 }
 
 // Validate performs a basic, O(1) consistency check on the array data.
@@ -318,6 +313,9 @@ func (a *LargeString) ValueLen(i int) int {
 }
 
 func (a *LargeString) ValueOffsets() []int64 {
+	if len(a.offsets) == 0 {
+		return []int64{0}
+	}
 	beg := a.data.offset
 	end := beg + a.data.length + 1
 	return a.offsets[beg:end]
@@ -326,7 +324,7 @@ func (a *LargeString) ValueOffsets() []int64 {
 func (a *LargeString) ValueBytes() []byte {
 	beg := a.data.offset
 	end := beg + a.data.length
-	if a.data.buffers[2] != nil {
+	if a.data.buffers[2] != nil && len(a.offsets) > 0 {
 		return a.array.data.buffers[2].Bytes()[a.offsets[beg]:a.offsets[end]]
 	}
 	return nil
@@ -395,11 +393,7 @@ func (a *LargeString) ValueAsAny(i int) any {
 }
 
 func (a *LargeString) MarshalJSON() ([]byte, error) {
-	vals := make([]interface{}, a.Len())
-	for i := 0; i < a.Len(); i++ {
-		vals[i] = a.GetOneForMarshal(i)
-	}
-	return json.Marshal(vals)
+	return appendJSONArray(nil, a)
 }
 
 // Validate performs a basic, O(1) consistency check on the array data.
@@ -597,11 +591,7 @@ func (a *StringView) ValueAsAny(i int) any {
 }
 
 func (a *StringView) MarshalJSON() ([]byte, error) {
-	vals := make([]interface{}, a.Len())
-	for i := 0; i < a.Len(); i++ {
-		vals[i] = a.GetOneForMarshal(i)
-	}
-	return json.Marshal(vals)
+	return appendJSONArray(nil, a)
 }
 
 func arrayEqualStringView(left, right *StringView) bool {

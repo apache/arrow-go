@@ -28,6 +28,7 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
 	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
+	"github.com/apache/arrow-go/v18/parquet/internal/zstdscope"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 )
 
@@ -42,13 +43,14 @@ type RowGroupReader struct {
 	rgMetadata    *metadata.RowGroupMetaData
 	rgIdx         int
 	props         *parquet.ReaderProperties
+	sourceSize    int64
 	fileDecryptor encryption.FileDecryptor
 	chunkCache    *chunkCache
+	zstd          *zstdscope.Scope
 
 	pageIndexReader   *metadata.PageIndexReader
 	rgPageIndexReader func() (*metadata.RowGroupPageIndexReader, error)
 	bufferPool        *sync.Pool
-	pageBuffers       chan pageReaderBuffers
 }
 
 // MetaData returns the metadata of the current Row Group
@@ -85,7 +87,10 @@ func (r *RowGroupReader) Column(i int) (ColumnChunkReader, error) {
 	}), nil
 }
 
-func columnChunkRange(fileMeta *metadata.FileMetaData, col *metadata.ColumnChunkMetaData) (start, length int64, err error) {
+// columnChunkRange returns the byte range of col, bounded by sourceSz, the size
+// of the source being read. Metadata may be supplied by the caller through
+// WithMetadata, so its own recorded source size only tightens the bound.
+func columnChunkRange(fileMeta *metadata.FileMetaData, col *metadata.ColumnChunkMetaData, sourceSz int64) (start, length int64, err error) {
 	colStart := col.DataPageOffset()
 	if col.HasDictionaryPage() && col.DictionaryPageOffset() > 0 && colStart > col.DictionaryPageOffset() {
 		colStart = col.DictionaryPageOffset()
@@ -99,12 +104,13 @@ func columnChunkRange(fileMeta *metadata.FileMetaData, col *metadata.ColumnChunk
 		return 0, 0, fmt.Errorf("invalid column chunk metadata, offset (%d) + length (%d) overflows int64", colStart, colLen)
 	}
 
-	sourceSz := fileMeta.GetSourceFileSize()
+	if metaSz := fileMeta.GetSourceFileSize(); metaSz > 0 && metaSz < sourceSz {
+		sourceSz = metaSz
+	}
 	legacy816 := fileMeta.WriterVersion().LessThan(metadata.Parquet816FixedVersion)
 	// colLen > sourceSz-colStart also rejects colLen > sourceSz without overflow,
-	// keeping the legacy padding below non-negative. Source size is 0 only for
-	// metadata supplied through WithMetadata.
-	if (legacy816 || sourceSz > 0) && (colStart > sourceSz || colLen > sourceSz-colStart) {
+	// keeping the legacy padding below non-negative.
+	if colStart > sourceSz || colLen > sourceSz-colStart {
 		return 0, 0, fmt.Errorf("invalid column chunk metadata, offset (%d) and length (%d) exceed source size (%d)", colStart, colLen, sourceSz)
 	}
 
@@ -143,7 +149,7 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 		}
 	}
 	if stream == nil {
-		colStart, colLen, err := columnChunkRange(r.fileMetadata, col)
+		colStart, colLen, err := columnChunkRange(r.fileMetadata, col, r.sourceSize)
 		if err != nil {
 			return nil, err
 		}
@@ -157,14 +163,16 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 	cryptoMetadata := col.CryptoMetadata()
 	if cryptoMetadata == nil {
 		pr := &serializedPageReader{
-			bufferPool:              r.pageBuffers,
+			poolScratch:             r.fileDecryptor == nil && isGoAllocator(r.props.Allocator()),
 			r:                       stream,
+			ownsStream:              true,
 			chunk:                   col,
 			colIdx:                  i,
 			pgIndexReader:           rgIdxRdr,
 			maxPageHeaderSize:       defaultMaxPageHeaderSize,
 			nrows:                   col.NumValues(),
 			mem:                     r.props.Allocator(),
+			zstd:                    r.zstd,
 			maxCompressedPageSize:   r.props.GetMaxCompressedPageSize(),
 			maxUncompressedPageSize: r.props.GetMaxUncompressedPageSize(),
 			// Streaming (PageStreamingEnabled) inputs; only the unencrypted path is
@@ -175,10 +183,15 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 			maxRepLevel: descr.MaxRepetitionLevel(),
 			maxDefLevel: descr.MaxDefinitionLevel(),
 		}
-		return pr, pr.init(col.Compression(), nil)
+		if err := pr.init(col.Compression(), nil); err != nil {
+			pr.releaseStream()
+			return nil, err
+		}
+		return pr, nil
 	}
 
 	if r.fileDecryptor == nil {
+		releaseBufferedReader(stream)
 		return nil, errors.New("column in rowgroup is encrypted, but no file decryptor")
 	}
 
@@ -203,6 +216,7 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 			maxPageHeaderSize:       defaultMaxPageHeaderSize,
 			nrows:                   col.NumValues(),
 			mem:                     r.props.Allocator(),
+			zstd:                    r.zstd,
 			maxCompressedPageSize:   r.props.GetMaxCompressedPageSize(),
 			maxUncompressedPageSize: r.props.GetMaxUncompressedPageSize(),
 			maxRepLevel:             descr.MaxRepetitionLevel(),
@@ -245,6 +259,7 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 		maxPageHeaderSize:       defaultMaxPageHeaderSize,
 		nrows:                   col.NumValues(),
 		mem:                     r.props.Allocator(),
+		zstd:                    r.zstd,
 		maxCompressedPageSize:   r.props.GetMaxCompressedPageSize(),
 		maxUncompressedPageSize: r.props.GetMaxUncompressedPageSize(),
 		maxRepLevel:             descr.MaxRepetitionLevel(),

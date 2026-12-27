@@ -31,11 +31,10 @@ import (
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/debug"
 	"github.com/apache/arrow-go/v18/parquet/internal/encoding"
+	format "github.com/apache/arrow-go/v18/parquet/internal/gen-go/parquet"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 )
-
-//go:generate go run ../../arrow/_tools/tmpl/main.go -i -data=../internal/encoding/physical_types.tmpldata column_writer_types.gen.go.tmpl
 
 // ColumnChunkWriter is the base interface for all columnwriters. To directly write
 // data to the column, you need to assert it to the correctly typed ColumnChunkWriter
@@ -185,7 +184,7 @@ type columnWriter struct {
 	currentEncoder encoding.TypedEncoder
 }
 
-func newColumnWriterBase(metaData *metadata.ColumnChunkMetaDataBuilder, pager PageWriter, useDict bool, enc parquet.Encoding, props *parquet.WriterProperties) columnWriter {
+func newColumnWriterBase(metaData *metadata.ColumnChunkMetaDataBuilder, pager PageWriter, useDict bool, enc parquet.Encoding, props *parquet.WriterProperties, traits encoding.EncoderTraits) columnWriter {
 	ret := columnWriter{
 		metaData:        metaData,
 		descr:           metaData.Descr(),
@@ -204,8 +203,17 @@ func newColumnWriterBase(metaData *metadata.ColumnChunkMetaDataBuilder, pager Pa
 		ret.compressedTemp = new(bytes.Buffer)
 	}
 	if props.StatisticsEnabledFor(ret.descr.Path()) && ret.descr.SortOrder() != schema.SortUNKNOWN {
-		ret.pageStatistics = metadata.NewStatistics(ret.descr, props.Allocator())
-		ret.chunkStatistics = metadata.NewStatistics(ret.descr, props.Allocator())
+		path := ret.descr.Path()
+		maxStatsSize := int64(-1)
+		if props.ColumnChunkBoundsObserver() == nil {
+			truncateLen := props.StatsTruncateLengthFor(path)
+			if ret.hasColumnIndex() {
+				truncateLen = max(truncateLen, props.ColumnIndexTruncateLengthFor(path))
+			}
+			maxStatsSize = metadata.StatisticsCollectionLimit(ret.descr, props.MaxStatsSizeFor(path), truncateLen)
+		}
+		ret.pageStatistics = metadata.NewStatisticsWithSizeLimit(ret.descr, props.Allocator(), maxStatsSize)
+		ret.chunkStatistics = metadata.NewStatisticsWithSizeLimit(ret.descr, props.Allocator(), maxStatsSize)
 	}
 
 	if props.StatisticsEnabledFor(ret.descr.Path()) && ret.descr.PhysicalType() == parquet.Types.ByteArray {
@@ -224,6 +232,16 @@ func newColumnWriterBase(metaData *metadata.ColumnChunkMetaDataBuilder, pager Pa
 	ret.reset()
 
 	ret.initBloomFilter()
+	ret.currentEncoder = traits.Encoder(format.Encoding(enc), useDict, ret.descr, ret.mem)
+	if alp, ok := ret.currentEncoder.(encoding.ALPEncoder); ok {
+		// The writer properties have already validated the size.
+		if err := alp.SetVectorSize(props.ALPVectorSizeFor(ret.descr.Path())); err != nil {
+			panic(err)
+		}
+	}
+	if useDict && ret.bloomFilter != nil {
+		ret.currentEncoder.(encoding.DictEncoder).EnableDictionaryReferenceTracking()
+	}
 	return ret
 }
 
@@ -376,6 +394,13 @@ func (w *columnWriter) commitWrite(numLevels, numValues int64) {
 	w.numDataValues += numValues
 }
 
+// Page and dictionary limits are checked only after a batch is encoded.
+// Allow at least 4 MiB so the first dictionary cost check can see repeated
+// large values, while keeping the existing 1 GiB safeguard for int32 page sizes.
+func (w *columnWriter) binaryBatchByteLimit() int64 {
+	return min(1<<30, max(4<<20, w.props.DataPageSize()))
+}
+
 func (w *columnWriter) checkPageSizeLimit() error {
 	// While dictionary encoding is active we size pages by raw input bytes
 	// instead of the RLE-indices' encoded size. Mirrors parquet-mr's
@@ -473,13 +498,10 @@ func (w *columnWriter) buildDataPageV1(defLevelsRLESize, repLevelsRLESize, uncom
 		uncompressedBytes = w.uncompressedData.Bytes()
 	}
 
-	pageStats, err := w.getPageStatistics()
+	pageStats, err := w.finalizePageStatistics()
 	if err != nil {
 		return err
 	}
-	pageStats.ApplyStatSizeLimits(int(w.props.MaxStatsSizeFor(w.descr.Path())))
-	pageStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
-	w.resetPageStatistics()
 
 	var data []byte
 	if w.pager.HasCompressor() {
@@ -554,13 +576,10 @@ func (w *columnWriter) buildDataPageV2(defLevelsRLESize, repLevelsRLESize, uncom
 		}
 	}
 
-	pageStats, err := w.getPageStatistics()
+	pageStats, err := w.finalizePageStatistics()
 	if err != nil {
 		return err
 	}
-	pageStats.ApplyStatSizeLimits(int(w.props.MaxStatsSizeFor(w.descr.Path())))
-	pageStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
-	w.resetPageStatistics()
 
 	numValues := int32(w.numBufferedValues)
 	numRows := int32(w.numBufferedRows)
@@ -816,26 +835,79 @@ func (w *columnWriter) maybeCalculateValidityBits(defLevels []int16, batchSize i
 	return
 }
 
-func (w *columnWriter) getPageStatistics() (enc metadata.EncodedStatistics, err error) {
-	if w.pageStatistics != nil {
-		enc, err = w.pageStatistics.Encode()
+func (w *columnWriter) hasColumnIndex() bool {
+	if p, ok := w.pager.(pageIndexState); ok {
+		return p.hasColumnIndexBuilder()
 	}
-	return
+	return w.props.PageIndexEnabledFor(w.descr.Path())
 }
 
-func (w *columnWriter) getChunkStatistics() (enc metadata.EncodedStatistics, err error) {
-	if w.chunkStatistics != nil {
+func clampInt64ToInt(n int64) int {
+	if n <= 0 {
+		return 0
+	}
+	if n > int64(math.MaxInt) {
+		return math.MaxInt
+	}
+	return int(n)
+}
+
+func (w *columnWriter) finalizePageStatistics() (metadata.EncodedStatistics, error) {
+	if w.pageStatistics == nil {
+		return metadata.EncodedStatistics{}, nil
+	}
+	path := w.descr.Path()
+	truncateLen := w.props.StatsTruncateLengthFor(path)
+	if w.hasColumnIndex() {
+		truncateLen = w.props.ColumnIndexTruncateLengthFor(path)
+	}
+	pageStats, err := metadata.EncodeStatisticsWithTruncation(w.pageStatistics, clampInt64ToInt(truncateLen))
+	if err != nil {
+		return pageStats, err
+	}
+	pageStats.ApplyStatSizeLimits(clampInt64ToInt(w.props.MaxStatsSizeFor(path)))
+	pageStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
+	w.chunkStatistics.Merge(w.pageStatistics)
+	w.pageStatistics.Reset()
+	clear(w.dictStatsSeen)
+	return pageStats, nil
+}
+
+func (w *columnWriter) finalizeChunkStatistics() error {
+	if w.chunkStatistics == nil || w.rowsWritten == 0 {
+		return nil
+	}
+	path := w.descr.Path()
+	truncateLen := clampInt64ToInt(w.props.StatsTruncateLengthFor(path))
+	var (
+		enc metadata.EncodedStatistics
+		err error
+	)
+	if observe := w.props.ColumnChunkBoundsObserver(); observe != nil {
+		// Observers receive the complete extrema before any truncation.
 		enc, err = w.chunkStatistics.Encode()
+		if err != nil {
+			return err
+		}
+		if enc.HasMin && enc.HasMax {
+			observe(parquet.ColumnChunkBounds{
+				Path: w.descr.ColumnPath(), RowGroup: w.rowGroupOrdinal, Column: w.columnOrdinal,
+				Min: enc.Min, Max: enc.Max,
+			})
+		}
+		enc.Truncate(w.descr, truncateLen)
+	} else {
+		enc, err = metadata.EncodeStatisticsWithTruncation(w.chunkStatistics, truncateLen)
+		if err != nil {
+			return err
+		}
 	}
-	return
-}
-
-func (w *columnWriter) resetPageStatistics() {
-	if w.chunkStatistics != nil {
-		w.chunkStatistics.Merge(w.pageStatistics)
-		w.pageStatistics.Reset()
-		clear(w.dictStatsSeen)
+	enc.ApplyStatSizeLimits(clampInt64ToInt(w.props.MaxStatsSizeFor(path)))
+	enc.Signed = schema.SortSIGNED == w.descr.SortOrder()
+	if enc.IsSet() {
+		w.metaData.SetStats(enc)
 	}
+	return nil
 }
 
 func (w *columnWriter) recordError(err error) error {
@@ -881,26 +953,8 @@ func (w *columnWriter) Close() (err error) {
 			return err
 		}
 
-		var chunkStats metadata.EncodedStatistics
-		chunkStats, err = w.getChunkStatistics()
-		if err != nil {
+		if err = w.finalizeChunkStatistics(); err != nil {
 			return err
-		}
-
-		if observe := w.props.ColumnChunkBoundsObserver(); observe != nil && w.rowsWritten > 0 && chunkStats.HasMin && chunkStats.HasMax {
-			observe(parquet.ColumnChunkBounds{
-				Path:     w.descr.ColumnPath(),
-				RowGroup: w.rowGroupOrdinal,
-				Column:   w.columnOrdinal,
-				Min:      chunkStats.Min,
-				Max:      chunkStats.Max,
-			})
-		}
-		chunkStats.ApplyStatSizeLimits(int(w.props.MaxStatsSizeFor(w.descr.Path())))
-		chunkStats.Signed = schema.SortSIGNED == w.descr.SortOrder()
-
-		if w.rowsWritten > 0 && chunkStats.IsSet() {
-			w.metaData.SetStats(chunkStats)
 		}
 		if w.rowsWritten > 0 && w.countGeoNulls {
 			// null_count only: min/max must not be written for a type whose

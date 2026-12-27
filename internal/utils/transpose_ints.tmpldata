@@ -1,34 +1,50 @@
 [
     {
         "Name": "Int8",
-        "Type": "int8"
+        "Type": "int8",
+        "AsmSrc": "int8",
+        "AsmDst": "uint8"
     },
     {
         "Name": "Uint8",
-        "Type": "uint8"
+        "Type": "uint8",
+        "AsmSrc": "uint8",
+        "AsmDst": "uint8"
     },
     {
         "Name": "Int16",
-        "Type": "int16"
+        "Type": "int16",
+        "AsmSrc": "int16",
+        "AsmDst": "uint16"
     },
     {
         "Name": "Uint16",
-        "Type": "uint16"
+        "Type": "uint16",
+        "AsmSrc": "uint16",
+        "AsmDst": "uint16"
     },
     {
         "Name": "Int32",
-        "Type": "int32"
+        "Type": "int32",
+        "AsmSrc": "int32",
+        "AsmDst": "uint32"
     },
     {
         "Name": "Uint32",
-        "Type": "uint32"
+        "Type": "uint32",
+        "AsmSrc": "uint32",
+        "AsmDst": "uint32"
     },
     {
         "Name": "Int64",
-        "Type": "int64"
+        "Type": "int64",
+        "AsmSrc": "uint64",
+        "AsmDst": "uint64"
     },
     {
         "Name": "Uint64",
-        "Type": "uint64"
+        "Type": "uint64",
+        "AsmSrc": "uint64",
+        "AsmDst": "uint64"
     }
 ]

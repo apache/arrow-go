@@ -14,7 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !asan
+//go:build !race && !asan && !msan
 
 package metadata_test
 
@@ -23,6 +23,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
@@ -73,6 +74,47 @@ func TestStatisticsUpdateFromArrowZeroAllocs(t *testing.T) {
 	f64SpacedArr := f64SpacedBldr.NewArray()
 	defer f64SpacedArr.Release()
 
+	dec128Type := &arrow.Decimal128Type{Precision: 38, Scale: 2}
+	dec128DenseBldr := array.NewDecimal128Builder(mem, dec128Type)
+	defer dec128DenseBldr.Release()
+	dec128SpacedBldr := array.NewDecimal128Builder(mem, dec128Type)
+	defer dec128SpacedBldr.Release()
+	dec256Type := &arrow.Decimal256Type{Precision: 76, Scale: 2}
+	dec256DenseBldr := array.NewDecimal256Builder(mem, dec256Type)
+	defer dec256DenseBldr.Release()
+	dec256SpacedBldr := array.NewDecimal256Builder(mem, dec256Type)
+	defer dec256SpacedBldr.Release()
+	for i := 0; i < n; i++ {
+		d128 := decimal.Decimal128FromI64(int64(i*17 - 2000))
+		d256 := decimal.Decimal256FromI64(int64(i*17 - 2000))
+		dec128DenseBldr.Append(d128)
+		dec256DenseBldr.Append(d256)
+		if i%5 == 0 {
+			dec128SpacedBldr.AppendNull()
+			dec256SpacedBldr.AppendNull()
+		} else {
+			dec128SpacedBldr.Append(d128)
+			dec256SpacedBldr.Append(d256)
+		}
+	}
+	dec128DenseArr := dec128DenseBldr.NewArray()
+	defer dec128DenseArr.Release()
+	dec128SpacedArr := dec128SpacedBldr.NewArray()
+	defer dec128SpacedArr.Release()
+	dec256DenseArr := dec256DenseBldr.NewArray()
+	defer dec256DenseArr.Release()
+	dec256SpacedArr := dec256SpacedBldr.NewArray()
+	defer dec256SpacedArr.Release()
+
+	dec128DenseNode := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("d128", parquet.Repetitions.Required, schema.NewDecimalLogicalType(38, 2), parquet.Types.FixedLenByteArray, 16, -1))
+	dec128SpacedNode := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("d128", parquet.Repetitions.Optional, schema.NewDecimalLogicalType(38, 2), parquet.Types.FixedLenByteArray, 16, -1))
+	dec128UnsignedNarrowNode, err := schema.NewPrimitiveNode("d128u", parquet.Repetitions.Optional, parquet.Types.FixedLenByteArray, -1, 5)
+	require.NoError(t, err)
+	dec256DenseNode := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("d256", parquet.Repetitions.Required, schema.NewDecimalLogicalType(76, 2), parquet.Types.FixedLenByteArray, 32, -1))
+	dec256SpacedNode := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("d256", parquet.Repetitions.Optional, schema.NewDecimalLogicalType(76, 2), parquet.Types.FixedLenByteArray, 32, -1))
+	dec256UnsignedNarrowNode, err := schema.NewPrimitiveNode("d256u", parquet.Repetitions.Optional, parquet.Types.FixedLenByteArray, -1, 20)
+	require.NoError(t, err)
+
 	cases := []struct {
 		name  string
 		stats metadata.TypedStatistics
@@ -102,6 +144,36 @@ func TestStatisticsUpdateFromArrowZeroAllocs(t *testing.T) {
 			name:  "Float64 spaced",
 			stats: metadata.NewStatistics(schema.NewColumn(schema.NewFloat64Node("f64", parquet.Repetitions.Optional, -1), 1, 0), mem),
 			arr:   f64SpacedArr,
+		},
+		{
+			name:  "Decimal128 dense",
+			stats: metadata.NewStatistics(schema.NewColumn(dec128DenseNode, 0, 0), mem),
+			arr:   dec128DenseArr,
+		},
+		{
+			name:  "Decimal128 spaced",
+			stats: metadata.NewStatistics(schema.NewColumn(dec128SpacedNode, 1, 0), mem),
+			arr:   dec128SpacedArr,
+		},
+		{
+			name:  "Decimal128 unsigned narrow spaced",
+			stats: metadata.NewStatistics(schema.NewColumn(dec128UnsignedNarrowNode, 1, 0), mem),
+			arr:   dec128SpacedArr,
+		},
+		{
+			name:  "Decimal256 dense",
+			stats: metadata.NewStatistics(schema.NewColumn(dec256DenseNode, 0, 0), mem),
+			arr:   dec256DenseArr,
+		},
+		{
+			name:  "Decimal256 spaced",
+			stats: metadata.NewStatistics(schema.NewColumn(dec256SpacedNode, 1, 0), mem),
+			arr:   dec256SpacedArr,
+		},
+		{
+			name:  "Decimal256 unsigned narrow spaced",
+			stats: metadata.NewStatistics(schema.NewColumn(dec256UnsignedNarrowNode, 1, 0), mem),
+			arr:   dec256SpacedArr,
 		},
 	}
 

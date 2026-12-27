@@ -115,6 +115,15 @@ func TestBufferSlice(t *testing.T) {
 	slice.Release()
 }
 
+func TestBufferSliceAppendDoesNotOverwriteParent(t *testing.T) {
+	buf := memory.NewBufferBytes([]byte("abcdef"))
+	slice := memory.SliceBuffer(buf, 1, 2)
+	defer slice.Release()
+
+	assert.Equal(t, "bcX", string(append(slice.Bytes(), 'X')))
+	assert.Equal(t, "abcdef", string(buf.Bytes()))
+}
+
 func TestBufferSliceInvalidRangeDoesNotLeak(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)

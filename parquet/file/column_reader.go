@@ -264,8 +264,6 @@ func (c *columnChunkReader) setPageReader(rdr PageReader) error {
 	}
 	c.rdr, c.err = rdr, nil
 	c.decoders = make(map[format.Encoding]encoding.TypedDecoder)
-	c.dictState = dictNotRead
-	c.numBuffered, c.numDecoded = 0, 0
 	return nil
 }
 
@@ -275,6 +273,10 @@ func (c *columnChunkReader) Close() error {
 	rdr := c.rdr
 	c.curPage = nil
 	c.rdr = nil
+	c.curDecoder = nil
+	c.decoders = nil
+	c.dictState = dictNotRead
+	c.numBuffered, c.numDecoded = 0, 0
 
 	if rdr != nil {
 		return rdr.Close()
@@ -311,8 +313,10 @@ func (c *columnChunkReader) HasNext() bool {
 	if c.err != nil {
 		return false
 	}
-	if c.numBuffered == 0 || c.numDecoded == c.numBuffered {
-		return c.readNewPage() && c.numBuffered != 0
+	for c.numBuffered == 0 || c.numDecoded == c.numBuffered {
+		if !c.readNewPage() {
+			return false
+		}
 	}
 	return true
 }
@@ -395,6 +399,9 @@ func (c *columnChunkReader) processPage() (bool, error) {
 
 // read a new page from the page reader
 func (c *columnChunkReader) readNewPage() bool {
+	if c.rdr == nil {
+		return false
+	}
 	for c.rdr.Next() { // keep going until we get a data page
 		c.curPage = c.rdr.Page()
 		if c.curPage == nil {
@@ -659,6 +666,9 @@ func (c *columnChunkReader) determineNumToRead(batchLen int64, defLvls, repLvls 
 // the page reader has moved, the reader stays stopped and returns the error
 // until a later SeekToRow succeeds.
 func (c *columnChunkReader) SeekToRow(rowIdx int64) error {
+	if c.rdr == nil {
+		return errPageReaderClosed
+	}
 	if err := c.pager().SeekToPageWithRow(rowIdx); err != nil {
 		if !errors.Is(err, errSeekRowOutOfRange) {
 			c.err = err
@@ -744,12 +754,12 @@ func (c *columnChunkReader) skipRows(nrows int64) (int64, error) {
 				c.err = err
 				return nrows - toSkip, err
 			}
-
-			skipped = max(ndefs, skipped)
-			if skipped == 0 {
-				c.err = errNoProgress(min(toSkip, c.numAvailValues()))
+			if int64(skipped) < nvals {
+				c.err = errShortPage(skipped, nvals)
 				return nrows - toSkip, c.err
 			}
+
+			skipped = max(ndefs, skipped)
 
 			toSkip -= int64(skipped)
 			c.consumeBufferedValues(int64(skipped))
@@ -805,10 +815,14 @@ func (c *columnChunkReader) skipRows(nrows int64) (int64, error) {
 				valuesToSkip = int64(levelsToSkip)
 			}
 
-			_, err = c.curDecoder.Discard(int(valuesToSkip))
+			discarded, err := c.curDecoder.Discard(int(valuesToSkip))
 			if err != nil {
 				c.err = err
 				return nrows - toSkip, err
+			}
+			if int64(discarded) < valuesToSkip {
+				c.err = errShortPage(discarded, valuesToSkip)
+				return nrows - toSkip, c.err
 			}
 
 			toSkip -= rowsSkipped
@@ -878,11 +892,12 @@ func (c *columnChunkReader) readBatchInPage(batchSize int64, totalRead int64, de
 	// levels stored with it and `read` will be the number of values, otherwise
 	// we use ndefs since it will be equal to or greater than read.
 	lvls = int64(utils.Max(ndefs, read))
-	// A decoder can hold fewer values than the page header claims. Zero progress
-	// without an error would leave callers that loop on HasNext spinning.
-	if lvls == 0 && err == nil && batchSize > 0 {
-		c.err = errNoProgress(min(batchSize, c.numAvailValues()))
-		return 0, 0, c.err
+	// A decoder can hold fewer values than the page header and definition
+	// levels claim. Report it rather than returning a short batch: on a required
+	// column a reader looping on HasNext would spin, and on an optional column
+	// the levels would no longer line up with the values.
+	if err == nil && int64(read) < toRead {
+		err = errShortPage(read, toRead)
 	}
 	c.consumeBufferedValues(lvls)
 
@@ -894,6 +909,6 @@ func (c *columnChunkReader) readBatchInPage(batchSize int64, totalRead int64, de
 	return lvls, read, err
 }
 
-func errNoProgress(expected int64) error {
-	return fmt.Errorf("parquet: decoded no values, expected %d: the page holds fewer values than its header claims", expected)
+func errShortPage(decoded int, expected int64) error {
+	return fmt.Errorf("parquet: decoded %d values, expected %d: the page holds fewer values than its header claims", decoded, expected)
 }

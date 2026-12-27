@@ -95,7 +95,9 @@ func (sh *ViewHeader) InlineBytes() (data []byte) {
 func (sh *ViewHeader) SetBytes(data []byte) int {
 	sh.size = int32(len(data))
 	if sh.IsInline() {
-		return copy(sh.data[:], data)
+		n := copy(sh.data[:], data)
+		clear(sh.data[n:])
+		return n
 	}
 	return copy(sh.data[:4], data)
 }
@@ -103,7 +105,9 @@ func (sh *ViewHeader) SetBytes(data []byte) int {
 func (sh *ViewHeader) SetString(data string) int {
 	sh.size = int32(len(data))
 	if sh.IsInline() {
-		return copy(sh.data[:], data)
+		n := copy(sh.data[:], data)
+		clear(sh.data[n:])
+		return n
 	}
 	return copy(sh.data[:4], data)
 }

@@ -229,6 +229,29 @@ func TestCSVWriterWritesMultipleRecordBatches(t *testing.T) {
 	assert.Equal(t, "id,label\n1,\"first, row\"\n2,\"line\nbreak\"\n3,last\n", output.String())
 }
 
+func TestCSVWriterSingleEmptyField(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	schema := arrow.NewSchema([]arrow.Field{{Name: "", Type: arrow.BinaryTypes.String}}, nil)
+	builder := array.NewRecordBuilder(mem, schema)
+	defer builder.Release()
+	builder.Field(0).(*array.StringBuilder).AppendValues([]string{"before", "", "after"}, nil)
+	record := builder.NewRecordBatch()
+	defer record.Release()
+
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf, schema, csv.WithHeader(true), csv.WithCRLF(true))
+	require.NoError(t, w.Write(record))
+	assert.Equal(t, "\"\"\r\nbefore\r\n\"\"\r\nafter\r\n", buf.String())
+
+	r := csv.NewReader(&buf, schema, csv.WithHeader(true), csv.WithChunk(-1), csv.WithAllocator(mem))
+	defer r.Release()
+	require.True(t, r.Next())
+	require.NoError(t, r.Err())
+	assert.Truef(t, array.RecordEqual(record, r.RecordBatch()), "expected %s, got %s", record, r.RecordBatch())
+}
+
 func TestCSVWriterChunkedRecord(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)

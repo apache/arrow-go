@@ -17,6 +17,7 @@
 package metadata
 
 import (
+	"bytes"
 	"encoding/binary"
 	"testing"
 
@@ -25,6 +26,26 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestByteArrayStatisticsSizeLimitMemory(t *testing.T) {
+	const limit = 4096
+	descr := schema.NewColumn(schema.NewByteArrayNode("value", parquet.Repetitions.Required, -1), 0, 0)
+	page := NewStatisticsWithSizeLimit(descr, nil, limit).(*ByteArrayStatistics)
+	chunk := NewStatisticsWithSizeLimit(descr, nil, limit).(*ByteArrayStatistics)
+	page.Update([]parquet.ByteArray{bytes.Repeat([]byte("m"), 8<<20)}, 0)
+	chunk.Merge(page)
+	for _, stats := range []*ByteArrayStatistics{page, chunk} {
+		require.Len(t, stats.min, limit)
+		require.Len(t, stats.max, limit)
+		// A bounded slice must not retain an allocation sized for the original value.
+		require.LessOrEqual(t, cap(stats.min), 2*limit)
+		require.LessOrEqual(t, cap(stats.max), 2*limit)
+		encoded, err := stats.Encode()
+		require.NoError(t, err)
+		require.Nil(t, encoded.Min)
+		require.Nil(t, encoded.Max)
+	}
+}
 
 func TestSignedByteArrayCompare(t *testing.T) {
 	s := ByteArrayStatistics{

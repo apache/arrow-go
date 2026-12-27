@@ -284,27 +284,33 @@ struct arithmetic_unary_op_impl {
     }
 };
 
+// Signed integer arithmetic on two's complement gives the same bits as
+// the unsigned type of one width, so signed types map to unsigned.
+template <bool ToUnsigned>
+static inline arrtype unsigned_type(const arrtype type) {
+    if constexpr (ToUnsigned) {
+        switch (type) {
+        case arrtype::INT8: return arrtype::UINT8;
+        case arrtype::INT16: return arrtype::UINT16;
+        case arrtype::INT32: return arrtype::UINT32;
+        case arrtype::INT64: return arrtype::UINT64;
+        default: break;
+        }
+    }
+    return type;
+}
+
 template <typename Op, template<typename...> typename Impl>
 static inline void arithmetic_op(const int type, const void* in_left, const void* in_right, void* output, const int len) {
-    const auto intype = static_cast<arrtype>(type);
-
-    switch (intype) {
+    switch (unsigned_type<true>(static_cast<arrtype>(type))) {
     case arrtype::UINT8:
         return Impl<uint8_t, Op>::exec(in_left, in_right, output, len);
-    case arrtype::INT8:
-        return Impl<int8_t, Op>::exec(in_left, in_right, output, len);
     case arrtype::UINT16:
         return Impl<uint16_t, Op>::exec(in_left, in_right, output, len);
-    case arrtype::INT16:
-        return Impl<int16_t, Op>::exec(in_left, in_right, output, len);
     case arrtype::UINT32:
         return Impl<uint32_t, Op>::exec(in_left, in_right, output, len);
-    case arrtype::INT32:
-        return Impl<int32_t, Op>::exec(in_left, in_right, output, len);
     case arrtype::UINT64:
         return Impl<uint64_t, Op>::exec(in_left, in_right, output, len);
-    case arrtype::INT64:
-        return Impl<int64_t, Op>::exec(in_left, in_right, output, len);
     case arrtype::FLOAT32:
         return Impl<float, Op>::exec(in_left, in_right, output, len);
     case arrtype::FLOAT64:
@@ -316,9 +322,7 @@ static inline void arithmetic_op(const int type, const void* in_left, const void
 
 template <typename Op, template <typename...> typename Impl, typename Input>
 static inline void arithmetic_op(const int otype, const void* input, void* output, const int len) {
-    const auto outtype = static_cast<arrtype>(otype);
-
-    switch (outtype) {
+    switch (unsigned_type<is_integral_v<Input>>(static_cast<arrtype>(otype))) {
     case arrtype::UINT8:
         return Impl<Input, Op, uint8_t>::exec(input, output, len);
     case arrtype::INT8:
@@ -347,9 +351,7 @@ static inline void arithmetic_op(const int otype, const void* input, void* outpu
 
 template <typename Op, template <typename...> typename Impl>
 static inline void arithmetic_op(const int type, const void* input, void* output, const int len) {
-    const auto intype = static_cast<arrtype>(type);
-
-    switch (intype) {
+    switch (unsigned_type<is_same_v<Op, Negate>>(static_cast<arrtype>(type))) {
     case arrtype::UINT8:
         return Impl<uint8_t, Op>::exec(input, output, len);
     case arrtype::INT8:
@@ -410,10 +412,10 @@ static inline void arithmetic_unary_impl_same_types(const int type, const int8_t
     const auto opt = static_cast<optype>(op);
 
     switch (opt) {
+    // AbsoluteValueChecked has the same body as AbsoluteValue.
     case optype::ABSOLUTE_VALUE:
-        return arithmetic_op<AbsoluteValue, Impl>(type, input, output, len);
     case optype::ABSOLUTE_VALUE_CHECKED:
-        return arithmetic_op<AbsoluteValueChecked, Impl>(type, input, output, len);
+        return arithmetic_op<AbsoluteValue, Impl>(type, input, output, len);
     case optype::NEGATE:
         return arithmetic_op<Negate, Impl>(type, input, output, len);
     case optype::NEGATE_CHECKED:
@@ -442,19 +444,18 @@ template <template <typename...> class Impl>
 static inline void arithmetic_binary_impl(const int type, const int8_t op, const void* in_left, const void* in_right, void* out, const int len) {
     const auto opt = static_cast<optype>(op);
 
+    // The checked ops only differ from the unchecked ones in overflow
+    // reporting done by the caller; the element code is the same.
     switch (opt) {
     case optype::ADD:
-        return arithmetic_op<Add, Impl>(type, in_left, in_right, out, len);
     case optype::ADD_CHECKED:
-        return arithmetic_op<AddChecked, Impl>(type, in_left, in_right, out, len);
+        return arithmetic_op<Add, Impl>(type, in_left, in_right, out, len);
     case optype::SUB:
-        return arithmetic_op<Sub, Impl>(type, in_left, in_right, out, len);
     case optype::SUB_CHECKED:
-        return arithmetic_op<SubChecked, Impl>(type, in_left, in_right, out, len);
+        return arithmetic_op<Sub, Impl>(type, in_left, in_right, out, len);
     case optype::MUL:
-        return arithmetic_op<Multiply, Impl>(type, in_left, in_right, out, len);
     case optype::MUL_CHECKED:
-        return arithmetic_op<MultiplyChecked, Impl>(type, in_left, in_right, out, len);
+        return arithmetic_op<Multiply, Impl>(type, in_left, in_right, out, len);
     default:
         // don't implement divide here as we can only divide on non-null entries
         // so we can avoid dividing by zero

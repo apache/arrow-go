@@ -22,6 +22,7 @@ package kernels
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -115,5 +116,47 @@ func TestPrimitiveComparisonsWithOutputOffset(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func testScalarArrayComparison[T arrow.NumericType](t *testing.T, scalar T, values ...T) {
+	t.Helper()
+
+	// Long enough for the vector loops and a remainder.
+	right := make([]T, 131)
+	for i := range right {
+		right[i] = values[i%len(values)]
+	}
+	leftBytes, rightBytes := arrow.GetBytes([]T{scalar}), arrow.GetBytes(right)
+
+	for _, op := range []CompareOperator{CmpEQ, CmpNE, CmpGT, CmpGE} {
+		t.Run(fmt.Sprintf("%s/%s", arrow.GetDataType[T](), op), func(t *testing.T) {
+			kernel, pureGo := genCompareKernel[T](op), genGoCompareKernel(getCmpOp[T](op))
+			for offset := 0; offset < 8; offset++ {
+				got, want := bytes.Repeat([]byte{0xa5}, 18), bytes.Repeat([]byte{0xa5}, 18)
+				kernel.funcSA(leftBytes, rightBytes, got, offset)
+				pureGo.funcSA(leftBytes, rightBytes, want, offset)
+				if !bytes.Equal(want, got) {
+					t.Fatalf("offset %d: expected %08b, got %08b", offset, want, got)
+				}
+			}
+		})
+	}
+}
+
+func TestScalarArrayComparisonAllTypes(t *testing.T) {
+	testScalarArrayComparison[int8](t, -1, -1, 1, math.MinInt8, math.MaxInt8, 0)
+	testScalarArrayComparison[uint8](t, 255, 255, 127, 128, 0, 1)
+	testScalarArrayComparison[int16](t, -1, -1, 255, math.MinInt16, math.MaxInt16, 0)
+	testScalarArrayComparison[uint16](t, math.MaxUint16, math.MaxUint16, 255, 1<<15, 0, 1)
+	testScalarArrayComparison[int32](t, -1, -1, 1<<16-1, math.MinInt32, math.MaxInt32, 0)
+	testScalarArrayComparison[uint32](t, math.MaxUint32, math.MaxUint32, 1<<16-1, 1<<31, 0, 1)
+	testScalarArrayComparison[int64](t, -1, -1, 1<<32-1, math.MinInt64, math.MaxInt64, 0)
+	testScalarArrayComparison[uint64](t, math.MaxUint64, math.MaxUint64, 1<<32-1, 1<<63, 0, 1)
+
+	nan, inf, negZero := math.NaN(), math.Inf(1), math.Copysign(0, -1)
+	for _, scalar := range []float64{nan, inf, negZero, 1.5} {
+		testScalarArrayComparison(t, scalar, nan, inf, -inf, 0, negZero, 1.5)
+		testScalarArrayComparison(t, float32(scalar), float32(nan), float32(inf), float32(-inf), 0, float32(negZero), 1.5)
 	}
 }

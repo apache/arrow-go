@@ -143,6 +143,8 @@ package cdata
 // void export_int32_array(const int32_t*, int64_t, struct ArrowArray*);
 // void export_str_array_with_nulls(int64_t nitems, struct ArrowArray* out);
 // int test1_is_released();
+// void export_watched_schema(const char* dict_format, struct ArrowSchema* out);
+// int get_watched_direct_releases();
 // void test_primitive(struct ArrowSchema* schema, const char* fmt);
 // void free_malloced_schemas(struct ArrowSchema**);
 // struct ArrowSchema** test_lists(const char** fmts, const char** names, const int* nullflags, const int n);
@@ -250,6 +252,19 @@ func isReleased(arr *CArrowArray) bool {
 
 func test1IsReleased() bool {
 	return C.test1_is_released() == 1
+}
+
+// watchedSchema returns struct<f0: dictionary<int32, dictFormat>> and a count of
+// the child and dictionary releases made other than by its own callback.
+func watchedSchema(dictFormat string) (*CArrowSchema, func() int) {
+	format := C.CString(dictFormat)
+	sc := (*CArrowSchema)(C.calloc(1, C.sizeof_struct_ArrowSchema))
+	C.export_watched_schema(format, sc)
+	return sc, func() int {
+		C.free(unsafe.Pointer(format))
+		C.free(unsafe.Pointer(sc))
+		return int(C.get_watched_direct_releases())
+	}
 }
 
 func testPrimitive(fmtstr string) CArrowSchema {

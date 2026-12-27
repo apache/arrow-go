@@ -291,3 +291,39 @@ func BenchmarkRleBatchLevelsPacked(b *testing.B) {
 		}
 	}
 }
+
+func TestBatchLevelsBufferedRuns(t *testing.T) {
+	// Repeated runs interspersed with groups of eight one-bit literals.
+	data := []byte{4, 1, 3, 0x55, 6, 0, 3, 0xf0, 4, 1}
+	want := []int16{1, 1, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1}
+	for batch := 1; batch <= len(want); batch++ {
+		dec := NewRleDecoder(bytes.NewReader(data), 1)
+		for pos := 0; pos < len(want); pos += batch {
+			end := min(pos+batch, len(want))
+			got := make([]int16, end-pos)
+			n, count, err := dec.GetBatchLevels(got, 1)
+			if err != nil || n != len(got) {
+				t.Fatalf("batch %d at %d: got %d levels, err %v", batch, pos, n, err)
+			}
+			for i, v := range got {
+				if v != want[pos+i] {
+					t.Fatalf("batch %d at %d: got %d, want %d", batch, pos+i, v, want[pos+i])
+				}
+				count -= int64(v)
+			}
+			if count != 0 {
+				t.Fatalf("batch %d at %d: incorrect max level count", batch, pos)
+			}
+		}
+	}
+}
+
+func TestBatchLevelsTruncatedLiteralRun(t *testing.T) {
+	// Two repeated levels followed by a 32-level literal run with only one byte.
+	dec := NewRleDecoder(bytes.NewReader([]byte{4, 1, 9, 0x55}), 1)
+	out := make([]int16, 34)
+	n, count, err := dec.GetBatchLevels(out, 1)
+	if n != 2 || count != 2 || err == nil {
+		t.Fatalf("got %d levels, %d defined, err %v", n, count, err)
+	}
+}

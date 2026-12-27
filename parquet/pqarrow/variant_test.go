@@ -36,7 +36,9 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/json"
 	"github.com/apache/arrow-go/v18/parquet"
+	"github.com/apache/arrow-go/v18/parquet/file"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
+	"github.com/apache/arrow-go/v18/parquet/schema"
 	"github.com/apache/arrow-go/v18/parquet/variant"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -385,6 +387,182 @@ func TestShreddedVariantListsUnderMissingParent(t *testing.T) {
 			}
 			require.NoError(t, reader.Err())
 			require.Len(t, input, row)
+		})
+	}
+}
+
+func assertVariantValueEqual(t *testing.T, want, got variant.Value) {
+	t.Helper()
+	require.Equal(t, want.Type(), got.Type())
+	switch want.BasicType() {
+	case variant.BasicObject:
+		exp := want.Value().(variant.ObjectValue)
+		act := got.Value().(variant.ObjectValue)
+		require.Equal(t, exp.NumElements(), act.NumElements())
+		for key, wantVal := range exp.Values() {
+			gotField, err := act.ValueByKey(key)
+			require.NoError(t, err, "missing key %q", key)
+			assertVariantValueEqual(t, wantVal, gotField.Value)
+		}
+	case variant.BasicArray:
+		exp := want.Value().(variant.ArrayValue)
+		act := got.Value().(variant.ArrayValue)
+		require.Equal(t, exp.Len(), act.Len())
+		for e, a := range zip(exp.Values(), act.Values()) {
+			assertVariantValueEqual(t, e, a)
+		}
+	default:
+		require.Equal(t, want.Value(), got.Value())
+	}
+}
+
+func TestShreddedVariantOmitValueParquetRoundTrip(t *testing.T) {
+	shredType := arrow.StructOf(
+		arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+		arrow.Field{Name: "nested", Type: arrow.StructOf(
+			arrow.Field{Name: "x", Type: arrow.PrimitiveTypes.Int64},
+		)},
+		arrow.Field{Name: "items", Type: arrow.ListOf(arrow.StructOf(
+			arrow.Field{Name: "k", Type: arrow.BinaryTypes.String},
+		))},
+	)
+
+	groupField := func(t *testing.T, g *schema.GroupNode, names ...string) *schema.GroupNode {
+		t.Helper()
+		cur := g
+		for _, name := range names {
+			idx := cur.FieldIndexByName(name)
+			require.GreaterOrEqual(t, idx, 0, "expected field %q in %s", name, cur.Name())
+			child, ok := cur.Field(idx).(*schema.GroupNode)
+			require.True(t, ok, "expected group node for %q", name)
+			cur = child
+		}
+		return cur
+	}
+
+	cases := []struct {
+		name               string
+		opt                extensions.ShreddedVariantOption
+		rows               []string
+		wantContainerValue bool
+		wantListElemValue  bool
+	}{
+		{
+			name: "omit_leaf_value",
+			opt:  extensions.WithOmitLeafValue(),
+			rows: []string{
+				`{"id":1,"nested":{"x":10,"extra":"ok"},"items":[{"k":"a"},null,{"k":"b","z":2}]}`,
+				`{"id":2,"nested":"fallback","items":[],"root_extra":true}`,
+				`{}`,
+				"",
+				`"scalar"`,
+			},
+			wantContainerValue: true,
+			wantListElemValue:  true,
+		},
+		{
+			name: "omit_all_field_values",
+			opt:  extensions.WithOmitAllFieldValues(),
+			rows: []string{
+				`{"id":1,"nested":{"x":10},"items":[{"k":"a"},{"k":"b"}]}`,
+				`{"id":2,"nested":{},"items":[],"root_extra":true}`,
+				`{}`,
+				"",
+				`"scalar"`,
+			},
+			wantContainerValue: false,
+			wantListElemValue:  false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			alloc := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer alloc.AssertSize(t, 0)
+
+			vt, err := extensions.NewShreddedVariantTypeWithOptions(shredType, tc.opt)
+			require.NoError(t, err)
+
+			bldr := extensions.NewVariantBuilder(alloc, vt)
+			defer bldr.Release()
+
+			expected := make([]variant.Value, len(tc.rows))
+			for i, row := range tc.rows {
+				if row == "" {
+					bldr.AppendNull()
+					continue
+				}
+				v, err := variant.ParseJSON(row, false)
+				require.NoError(t, err)
+				expected[i] = v
+				bldr.Append(v)
+			}
+
+			arr := bldr.NewArray()
+			defer arr.Release()
+
+			arrowSchema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: vt, Nullable: true}}, nil)
+			rec := array.NewRecordBatch(arrowSchema, []arrow.Array{arr}, int64(len(tc.rows)))
+			defer rec.Release()
+			tbl := array.NewTableFromRecords(arrowSchema, []arrow.RecordBatch{rec})
+			defer tbl.Release()
+
+			var encoded bytes.Buffer
+			require.NoError(t, pqarrow.WriteTable(
+				tbl, &encoded, 1024,
+				parquet.NewWriterProperties(parquet.WithAllocator(alloc)),
+				pqarrow.DefaultWriterProps(),
+			))
+
+			readProps := parquet.NewReaderProperties(alloc)
+			pqReader, err := file.NewParquetReader(bytes.NewReader(encoded.Bytes()), file.WithReadProps(readProps))
+			require.NoError(t, err)
+			rootGroup := groupField(t, pqReader.MetaData().Schema.Root(), "v")
+			require.GreaterOrEqual(t, rootGroup.FieldIndexByName("value"), 0, "root value must be present")
+			typedRoot := groupField(t, rootGroup, "typed_value")
+
+			idGroup := groupField(t, typedRoot, "id")
+			require.Equal(t, -1, idGroup.FieldIndexByName("value"), "leaf id must omit value")
+			require.GreaterOrEqual(t, idGroup.FieldIndexByName("typed_value"), 0)
+
+			nestedGroup := groupField(t, typedRoot, "nested")
+			require.Equal(t, tc.wantContainerValue, nestedGroup.FieldIndexByName("value") >= 0)
+			nestedX := groupField(t, nestedGroup, "typed_value", "x")
+			require.Equal(t, -1, nestedX.FieldIndexByName("value"), "nested leaf x must omit value")
+
+			itemsGroup := groupField(t, typedRoot, "items")
+			require.Equal(t, tc.wantContainerValue, itemsGroup.FieldIndexByName("value") >= 0)
+			listElem := groupField(t, itemsGroup, "typed_value", "list", "element")
+			require.Equal(t, tc.wantListElemValue, listElem.FieldIndexByName("value") >= 0)
+			elemK := groupField(t, listElem, "typed_value", "k")
+			require.Equal(t, -1, elemK.FieldIndexByName("value"), "list struct leaf k must omit value")
+			require.NoError(t, pqReader.Close())
+
+			result, err := pqarrow.ReadTable(t.Context(), bytes.NewReader(encoded.Bytes()), readProps, pqarrow.ArrowReadProperties{}, alloc)
+			require.NoError(t, err)
+			defer result.Release()
+			require.EqualValues(t, len(tc.rows), result.NumRows())
+
+			reader := array.NewTableReader(result, 1024)
+			defer reader.Release()
+
+			row := 0
+			for reader.Next() {
+				variants := reader.RecordBatch().Column(0).(*extensions.VariantArray)
+				for i := range variants.Len() {
+					if tc.rows[row] == "" {
+						require.True(t, variants.IsNull(i))
+					} else {
+						require.False(t, variants.IsNull(i))
+						got, err := variants.Value(i)
+						require.NoError(t, err)
+						assertVariantValueEqual(t, expected[row], got)
+					}
+					row++
+				}
+			}
+			require.NoError(t, reader.Err())
+			require.Equal(t, len(tc.rows), row)
 		})
 	}
 }

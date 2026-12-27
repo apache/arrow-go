@@ -19,6 +19,7 @@ package array
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -145,31 +146,11 @@ func (a *FixedSizeList) ValueAsAny(i int) any {
 }
 
 func (a *FixedSizeList) MarshalJSON() ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-
-	buf.WriteByte('[')
-	for i := 0; i < a.Len(); i++ {
-		if i != 0 {
-			buf.WriteByte(',')
-		}
-		if a.IsNull(i) {
-			enc.Encode(nil)
-			continue
-		}
-
-		slice := a.newListValue(i)
-		if err := enc.Encode(slice); err != nil {
-			return nil, err
-		}
-		slice.Release()
-	}
-	buf.WriteByte(']')
-	return buf.Bytes(), nil
+	return appendJSONArray(nil, a)
 }
 
 type FixedSizeListBuilder struct {
-	baseListBuilder
+	baseListBuilder[int32]
 	n int32 // number of elements in the fixed-size list.
 }
 
@@ -177,7 +158,7 @@ type FixedSizeListBuilder struct {
 // The created list builder will create a list whose elements will be of type etype.
 func NewFixedSizeListBuilder(mem memory.Allocator, n int32, etype arrow.DataType) *FixedSizeListBuilder {
 	fslb := &FixedSizeListBuilder{
-		baseListBuilder{
+		baseListBuilder[int32]{
 			builder: builder{mem: mem},
 			values:  NewBuilder(mem, etype),
 			dt:      arrow.FixedSizeListOf(n, etype),
@@ -193,7 +174,7 @@ func NewFixedSizeListBuilder(mem memory.Allocator, n int32, etype arrow.DataType
 // to ensure nullability context is preserved.
 func NewFixedSizeListBuilderWithField(mem memory.Allocator, n int32, field arrow.Field) *FixedSizeListBuilder {
 	fslb := &FixedSizeListBuilder{
-		baseListBuilder{
+		baseListBuilder[int32]{
 			builder: builder{mem: mem},
 			values:  NewBuilder(mem, field.Type),
 			dt:      arrow.FixedSizeListOfField(n, field),
@@ -383,6 +364,7 @@ func (b *FixedSizeListBuilder) UnmarshalOne(dec *json.Decoder) error {
 		b.AppendNull()
 	default:
 		return &json.UnmarshalTypeError{
+			Type:   reflect.TypeFor[[]any](),
 			Value:  fmt.Sprint(t),
 			Struct: b.dt.String(),
 		}

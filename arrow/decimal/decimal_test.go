@@ -316,6 +316,89 @@ func TestDecimalFromFloatValidation(t *testing.T) {
 	})
 }
 
+func testFloat32FitsInPrecision[T interface {
+	FitsInPrecision(int32) bool
+	Negate() T
+	comparable
+}](t *testing.T, maxPrec int32, fromFloat func(float32, int32, int32) (T, error), fromI64 func(int64) T) {
+	// The coefficients fit, but the nearest float32 is 10^prec.
+	for _, tt := range []struct {
+		v           float32
+		prec, scale int32
+		want        int64
+	}{
+		{1e11, 9, -2, 999999980},
+		{1e10, 9, -1, 1000000000},
+		{1e11, 14, 3, 99999997952000},
+	} {
+		if tt.prec > maxPrec || tt.want >= int64(math.Pow10(int(tt.prec))) {
+			_, err := fromFloat(tt.v, tt.prec, tt.scale)
+			assert.Error(t, err)
+			continue
+		}
+		want := fromI64(tt.want)
+		got, err := fromFloat(tt.v, tt.prec, tt.scale)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, "%v as decimal(%d, %d)", tt.v, tt.prec, tt.scale)
+		got, err = fromFloat(-tt.v, tt.prec, tt.scale)
+		require.NoError(t, err)
+		assert.Equal(t, want.Negate(), got, "%v as decimal(%d, %d)", -tt.v, tt.prec, tt.scale)
+	}
+
+	// Values just below a power of ten are the ones that can carry.
+	for prec := int32(1); prec <= maxPrec; prec++ {
+		for exp := -20; exp <= 38; exp++ {
+			v := float32(math.Pow10(exp))
+			for i := 0; i < 4; i++ {
+				if got, err := fromFloat(v, prec, prec-int32(exp)); err == nil {
+					assert.True(t, got.FitsInPrecision(prec), "%v as decimal(%d, %d)", v, prec, prec-int32(exp))
+				}
+				v = math.Nextafter32(v, 0)
+			}
+		}
+	}
+}
+
+func TestDecimalFromFloat32FitsInPrecision(t *testing.T) {
+	t.Run("decimal32", func(t *testing.T) {
+		testFloat32FitsInPrecision(t, 9, decimal.Decimal32FromFloat[float32], func(v int64) decimal.Decimal32 { return decimal.Decimal32(v) })
+	})
+	t.Run("decimal64", func(t *testing.T) {
+		testFloat32FitsInPrecision(t, 18, decimal.Decimal64FromFloat[float32], func(v int64) decimal.Decimal64 { return decimal.Decimal64(v) })
+	})
+	t.Run("decimal128", func(t *testing.T) {
+		testFloat32FitsInPrecision(t, 38, decimal.Decimal128FromFloat32, decimal.Decimal128FromI64)
+		want, err := decimal.Decimal128FromString("99999997952", 24, 13)
+		require.NoError(t, err)
+		got, err := decimal.Decimal128FromFloat32(1e11, 24, 13)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+	t.Run("decimal256", func(t *testing.T) {
+		testFloat32FitsInPrecision(t, 76, decimal.Decimal256FromFloat32, decimal.Decimal256FromI64)
+		want, err := decimal.Decimal256FromString("99999997952", 24, 13)
+		require.NoError(t, err)
+		got, err := decimal.Decimal256FromFloat32(1e11, 24, 13)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+}
+
+func testMinimumDoesNotFit[T interface{ FitsInPrecision(int32) bool }](t *testing.T, minimum T, maxPrec int32) {
+	for prec := int32(1); prec <= maxPrec; prec++ {
+		assert.False(t, minimum.FitsInPrecision(prec), "%T with precision %d", minimum, prec)
+	}
+}
+
+// The minimum has more digits than any precision allows, and no positive
+// counterpart for Abs to return.
+func TestMinimumDoesNotFitInPrecision(t *testing.T) {
+	testMinimumDoesNotFit(t, decimal.Decimal32(math.MinInt32), 9)
+	testMinimumDoesNotFit(t, decimal.Decimal64(math.MinInt64), 18)
+	testMinimumDoesNotFit(t, decimal.NewDecimal128(math.MinInt64, 0), 38)
+	testMinimumDoesNotFit(t, decimal.NewDecimal256(1<<63, 0, 0, 0), 76)
+}
+
 // roundScaledRef is v*10^scale rounded half to even, computed with big.Rat.
 func roundScaledRef(v float64, scale int32) *big.Int {
 	r := new(big.Rat).SetFloat64(v)
@@ -404,6 +487,70 @@ func TestDecimalFromFloat64MatchesExactRounding(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func testFloat32MatchesExactRounding[T interface{ ToString(int32) string }](
+	t *testing.T, maxPrec int32, vals []float32, fromFloat func(float32, int32, int32) (T, error),
+) {
+	limit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(maxPrec)), nil)
+	for _, v := range vals {
+		for scale := int32(0); scale <= maxPrec; scale++ {
+			want := roundScaledRef(float64(v), scale)
+			got, err := fromFloat(v, maxPrec, scale)
+			if new(big.Int).Abs(want).Cmp(limit) >= 0 {
+				require.Error(t, err, "%v scale %d", v, scale)
+				continue
+			}
+			require.NoError(t, err, "%v scale %d", v, scale)
+			require.Equal(t, want.String(), got.ToString(0), "%v scale %d", v, scale)
+		}
+	}
+}
+
+func TestDecimalFromFloat32MatchesExactRounding(t *testing.T) {
+	rng := rand.New(rand.NewPCG(32, 2026))
+	vals := []float32{0, 0.1, 0.5, 1.5, 2.5, 1.25, 123.456, 1 << 24, 123456792, 1e10, 1.8446746e+15,
+		math.SmallestNonzeroFloat32, math.MaxFloat32}
+	for i := 0; i < 1000; i++ {
+		vals = append(vals, float32(math.Ldexp(rng.Float64()+0.5, rng.IntN(200)-100)))
+	}
+	for _, v := range vals {
+		vals = append(vals, -v)
+	}
+
+	t.Run("decimal32", func(t *testing.T) {
+		testFloat32MatchesExactRounding(t, 9, vals, decimal.Decimal32FromFloat[float32])
+	})
+	t.Run("decimal64", func(t *testing.T) {
+		testFloat32MatchesExactRounding(t, 18, vals, decimal.Decimal64FromFloat[float32])
+	})
+	t.Run("decimal128", func(t *testing.T) {
+		testFloat32MatchesExactRounding(t, 38, vals, decimal.Decimal128FromFloat32)
+	})
+	t.Run("decimal256", func(t *testing.T) {
+		testFloat32MatchesExactRounding(t, 76, vals, decimal.Decimal256FromFloat32)
+	})
+}
+
+func TestDecimalFromFloat32NegativeScale(t *testing.T) {
+	// float32(1.2345679e10) is exactly 12345678848.
+	for _, tt := range []struct {
+		v    float32
+		want string
+	}{{1.2345679e10, "123456788"}, {-1.2345679e10, "-123456788"}} {
+		d32, err := decimal.Decimal32FromFloat(tt.v, 9, -2)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, d32.ToString(0))
+		d64, err := decimal.Decimal64FromFloat(tt.v, 18, -2)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, d64.ToString(0))
+		d128, err := decimal.Decimal128FromFloat32(tt.v, 38, -2)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, d128.ToString(0))
+		d256, err := decimal.Decimal256FromFloat32(tt.v, 76, -2)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, d256.ToString(0))
 	}
 }
 
@@ -1234,5 +1381,40 @@ func TestDecimal128FromBigInt(t *testing.T) {
 				_ = decimal.Decimal128FromBigInt(tc.val)
 			})
 		})
+	}
+}
+
+func TestDecimal32And64ToString(t *testing.T) {
+	tests := []struct {
+		scale int32
+		v32   decimal.Decimal32
+		v64   decimal.Decimal64
+		want  string
+	}{
+		{0, 0, 0, "0"},
+		{3, 0, 0, "0.000"},
+		{-3, 0, 0, "0"},
+		{2, 12345, 12345, "123.45"},
+		{2, -12345, -12345, "-123.45"},
+		{5, 12345, 12345, "0.12345"},
+		{-2, 12345, 12345, "1234500"},
+		{-2, -12345, -12345, "-1234500"},
+		{9, 2147483647, 2147483647, "2.147483647"},
+		{9, -2147483648, -2147483648, "-2.147483648"},
+		{0, 12345, 12345, "12345"},
+	}
+	for _, tt := range tests {
+		if got := tt.v32.ToString(tt.scale); got != tt.want {
+			t.Errorf("Decimal32(%d).ToString(%d) = %q, want %q", tt.v32, tt.scale, got, tt.want)
+		}
+		if got := tt.v64.ToString(tt.scale); got != tt.want {
+			t.Errorf("Decimal64(%d).ToString(%d) = %q, want %q", tt.v64, tt.scale, got, tt.want)
+		}
+	}
+	if got := decimal.Decimal64(-9223372036854775808).ToString(18); got != "-9.223372036854775808" {
+		t.Errorf("Decimal64 min ToString(18) = %q", got)
+	}
+	if got := decimal.Decimal64(9223372036854775807).ToString(0); got != "9223372036854775807" {
+		t.Errorf("Decimal64 max ToString(0) = %q", got)
 	}
 }

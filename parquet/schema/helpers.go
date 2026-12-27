@@ -38,7 +38,7 @@ func ListOf(n Node, rep parquet.Repetition, fieldID int32) (*GroupNode, error) {
 	return ListOfWithName(n.Name(), n, rep, fieldID)
 }
 
-// ListOf is a convenience helper function to create a properly structured
+// ListOfWithName is a convenience helper function to create a properly structured
 // list structure according to the Parquet Spec.
 //
 //	<list-repetition> group <name> (LIST) {
@@ -58,6 +58,29 @@ func ListOfWithName(listName string, element Node, rep parquet.Repetition, field
 		return nil, fmt.Errorf("parquet: element repetition must not be repeated, got: %s", element.RepetitionType())
 	}
 
+	return listWithLogicalType(listName, element, rep, ListLogicalType{}, fieldID)
+}
+
+// FiniteVectorOf builds a FINITE_VECTOR group with the given name and field ID.
+// The vector must be required or optional and have a positive number of
+// elements. The element must be a supported required primitive and is renamed
+// to "element".
+func FiniteVectorOf(name string, element Node, rep parquet.Repetition, numElements, fieldID int32) (*GroupNode, error) {
+	logical, err := NewFiniteVectorLogicalType(numElements)
+	if err != nil {
+		return nil, err
+	}
+	if rep != parquet.Repetitions.Required && rep != parquet.Repetitions.Optional {
+		return nil, fmt.Errorf("FINITE_VECTOR %q must be required or optional", name)
+	}
+	if !IsFiniteVectorElement(element) {
+		return nil, fmt.Errorf("FINITE_VECTOR %q must contain a supported required primitive element", name)
+	}
+
+	return listWithLogicalType(name, element, rep, logical, fieldID)
+}
+
+func listWithLogicalType(name string, element Node, rep parquet.Repetition, logical LogicalType, fieldID int32) (*GroupNode, error) {
 	switch n := element.(type) {
 	case *PrimitiveNode:
 		n.name = "element"
@@ -65,12 +88,12 @@ func ListOfWithName(listName string, element Node, rep parquet.Repetition, field
 		n.name = "element"
 	}
 
-	list, err := NewGroupNode("list" /* name */, parquet.Repetitions.Repeated, FieldList{element}, -1 /* fieldID */)
+	list, err := NewGroupNode("list", parquet.Repetitions.Repeated, FieldList{element}, -1)
 	if err != nil {
 		return nil, err
 	}
 
-	return NewGroupNodeLogical(listName, rep, FieldList{list}, ListLogicalType{}, fieldID)
+	return NewGroupNodeLogical(name, rep, FieldList{list}, logical, fieldID)
 }
 
 // MapOf is a convenience helper function to create a properly structured

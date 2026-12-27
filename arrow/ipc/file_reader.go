@@ -33,6 +33,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/internal/flatbuf"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/utils"
+	flatbuffers "github.com/google/flatbuffers/go"
 )
 
 type readerImpl interface {
@@ -275,8 +276,13 @@ func NewFileReader(r ReadAtSeeker, opts ...Option) (*FileReader, error) {
 	return &f, nil
 }
 
-func (f *FileReader) init(cfg *config) error {
-	var err error
+func (f *FileReader) init(cfg *config) (err error) {
+	// flatbuffer accessors panic on out-of-range offsets in malformed metadata
+	defer func() {
+		if pErr := recover(); pErr != nil {
+			err = utils.FormatRecoveredError("arrow/ipc: error reading file metadata", pErr)
+		}
+	}()
 	if cfg.footer.offset <= 0 {
 		cfg.footer.offset, err = f.r.getFooterEnd()
 		if err != nil {
@@ -289,6 +295,9 @@ func (f *FileReader) init(cfg *config) error {
 	if err != nil {
 		return fmt.Errorf("arrow/ipc: could not decode footer: %w", err)
 	}
+	if err = validateFooterBlocks(f.footer.data, f.footer.offset); err != nil {
+		return fmt.Errorf("arrow/ipc: could not decode footer: %w", err)
+	}
 
 	err = f.readSchema(cfg.ensureNativeEndian)
 	if err != nil {
@@ -299,7 +308,75 @@ func (f *FileReader) init(cfg *config) error {
 		return fmt.Errorf("arrow/ipc: inconsistent schema for reading (got: %v, want: %v)", f.schema, cfg.schema)
 	}
 
-	return err
+	return nil
+}
+
+// flatbufBlockSize is the encoded size of a flatbuf.Block struct.
+const flatbufBlockSize = 24
+
+// validateFooterBlocks checks that the footer's dictionary and record batch
+// block vectors lie inside the footer buffer, and that the blocks together
+// are no longer than the file. The FileReader indexes them lazily, after
+// construction, where an out-of-range offset would panic.
+func validateFooterBlocks(footer *flatbuf.Footer, fileSize int64) error {
+	const (
+		dictionariesSlot  = 8
+		recordBatchesSlot = 10
+	)
+	tbl := footer.Table()
+	size := int64(len(tbl.Bytes))
+	for _, slot := range []flatbuffers.VOffsetT{dictionariesSlot, recordBatchesSlot} {
+		o := flatbuffers.UOffsetT(tbl.Offset(slot))
+		if o == 0 {
+			continue
+		}
+		// The field holds the offset of the vector, whose first word is its
+		// length. Check both words lie inside the buffer before reading them.
+		field := int64(tbl.Pos) + int64(o)
+		if field+flatbuffers.SizeUOffsetT > size {
+			return fmt.Errorf("arrow/ipc: footer block vector offset %d exceeds footer size %d", field, size)
+		}
+		vec := field + int64(flatbuffers.GetUOffsetT(tbl.Bytes[field:]))
+		if vec+flatbuffers.SizeUOffsetT > size {
+			return fmt.Errorf("arrow/ipc: footer block vector at %d exceeds footer size %d", vec, size)
+		}
+		n := int64(flatbuffers.GetUOffsetT(tbl.Bytes[vec:]))
+		if end := vec + flatbuffers.SizeUOffsetT + n*flatbufBlockSize; end > size {
+			return fmt.Errorf("arrow/ipc: footer block vector of %d entries exceeds footer size %d", n, size)
+		}
+	}
+
+	// Each block is its own message in the file, so together they cannot be
+	// longer than the file. Without this, a footer listing one block many
+	// times makes reading every batch cost far more than the file's size.
+	var (
+		blk   flatbuf.Block
+		total int64
+	)
+	add := func(kind string, i int) error {
+		meta, body := int64(blk.MetaDataLength()), blk.BodyLength()
+		if meta < 0 || body < 0 {
+			return fmt.Errorf("arrow/ipc: invalid %s block %d: metadata=%d body=%d", kind, i, meta, body)
+		}
+		if body > fileSize || meta+body > fileSize-total {
+			return fmt.Errorf("arrow/ipc: footer blocks add up to more than the file size %d", fileSize)
+		}
+		total += meta + body
+		return nil
+	}
+	for i := range footer.DictionariesLength() {
+		footer.Dictionaries(&blk, i)
+		if err := add("dictionary", i); err != nil {
+			return err
+		}
+	}
+	for i := range footer.RecordBatchesLength() {
+		footer.RecordBatches(&blk, i)
+		if err := add("record batch", i); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (f *FileReader) readSchema(ensureNativeEndian bool) error {
@@ -604,6 +681,9 @@ func (src *ipcSource) buffer(i int) *memory.Buffer {
 
 		// check for an uncompressed buffer
 		if uncompressedSize != -1 {
+			if uncompressedSize < 0 || uncompressedSize > src.codec.MaxDecompressedLen(len(body)-8) {
+				panic(fmt.Errorf("arrow/ipc: invalid decompressed length %d for a %d-byte compressed buffer", uncompressedSize, len(body)-8))
+			}
 			raw = memory.NewResizableBuffer(src.mem)
 			raw.Resize(int(uncompressedSize))
 			if err := src.codec.Decompress(raw.Bytes(), body[8:]); err != nil {
@@ -627,6 +707,9 @@ func (src *ipcSource) fieldMetadata(i int) flatbuf.FieldNode {
 }
 
 func (src *ipcSource) variadicCount(i int) int64 {
+	if i >= src.meta.VariadicBufferCountsLength() {
+		panic("arrow/ipc: variadic buffer count index out of bound")
+	}
 	return src.meta.VariadicBufferCounts(i)
 }
 
@@ -652,10 +735,16 @@ func (ctx *arrayLoaderContext) buffer() *memory.Buffer {
 	return buf
 }
 
-func (ctx *arrayLoaderContext) variadic() int64 {
+// variadic returns the number of variadic data buffers of the next view
+// column. The count must fit in the buffers the message has left after the
+// column's validity and views buffers, since it sizes the column's buffer list.
+func (ctx *arrayLoaderContext) variadic() int {
 	v := ctx.src.variadicCount(ctx.ivariadic)
 	ctx.ivariadic++
-	return v
+	if v < 0 || v > int64(ctx.src.meta.BuffersLength()-ctx.ibuffer-2) {
+		panic(fmt.Errorf("arrow/ipc: variadic buffer count %d exceeds the buffers in the message", v))
+	}
+	return int(v)
 }
 
 func (ctx *arrayLoaderContext) loadArray(dt arrow.DataType) arrow.ArrayData {
@@ -795,10 +884,10 @@ func (ctx *arrayLoaderContext) loadBinary(dt arrow.DataType) arrow.ArrayData {
 
 func (ctx *arrayLoaderContext) loadBinaryView(dt arrow.DataType) arrow.ArrayData {
 	nVariadicBufs := ctx.variadic()
-	field, buffers := ctx.loadCommon(dt.ID(), 2+int(nVariadicBufs))
+	field, buffers := ctx.loadCommon(dt.ID(), 2+nVariadicBufs)
 	defer func() { memory.ReleaseBuffers(buffers) }()
 	buffers = append(buffers, ctx.buffer())
-	for i := 0; i < int(nVariadicBufs); i++ {
+	for i := 0; i < nVariadicBufs; i++ {
 		buffers = append(buffers, ctx.buffer())
 	}
 

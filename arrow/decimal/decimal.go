@@ -164,21 +164,47 @@ func (n Decimal64) Abs() Decimal64 {
 func (n Decimal32) FitsInPrecision(prec int32) bool {
 	debug.Assert(prec > 0, "precision must be > 0")
 	debug.Assert(prec <= 9, "precision must be <= 9")
-	return n.Abs() < Decimal32(math.Pow10(int(prec)))
+	abs := n.Abs()
+	// the minimum has no positive counterpart and stays negative
+	return abs >= 0 && abs < Decimal32(math.Pow10(int(prec)))
 }
 
 func (n Decimal64) FitsInPrecision(prec int32) bool {
 	debug.Assert(prec > 0, "precision must be > 0")
 	debug.Assert(prec <= 18, "precision must be <= 18")
-	return n.Abs() < Decimal64(math.Pow10(int(prec)))
+	abs := n.Abs()
+	// the minimum has no positive counterpart and stays negative
+	return abs >= 0 && abs < Decimal64(math.Pow10(int(prec)))
 }
 
 func (n Decimal32) ToString(scale int32) string {
-	return n.ToBigFloat(scale).Text('f', int(scale))
+	return formatDecimal(int64(n), scale)
 }
 
 func (n Decimal64) ToString(scale int32) string {
-	return n.ToBigFloat(scale).Text('f', int(scale))
+	return formatDecimal(int64(n), scale)
+}
+
+// formatDecimal writes v as a decimal number with scale digits after the point.
+func formatDecimal(v int64, scale int32) string {
+	value := strconv.FormatInt(v, 10)
+	if scale <= 0 {
+		if scale < 0 && v != 0 {
+			value += strings.Repeat("0", -int(scale))
+		}
+		return value
+	}
+
+	sign := ""
+	if v < 0 {
+		sign, value = "-", value[1:]
+	}
+	places := int(scale)
+	if len(value) <= places {
+		return sign + "0." + strings.Repeat("0", places-len(value)) + value
+	}
+	at := len(value) - places
+	return sign + value[:at] + "." + value[at:]
 }
 
 func decimalFromString[T interface {
@@ -279,9 +305,10 @@ func fromFloat[T Decimal32 | Decimal64, F float32 | float64](v F, prec, scale in
 		return 0, fmt.Errorf("invalid precision %d for converting float to Decimal", prec)
 	}
 
-	// float64 inputs are scaled exactly, as for Decimal128 and Decimal256.
-	// float32 inputs keep their float32 rounding, as FromFloat32 does there.
-	if f64, isFloat64 := any(v).(float64); isFloat64 && scale >= 0 && scale <= int32(MaxScale[T]()) {
+	// Inputs are scaled exactly, as for Decimal128 and Decimal256. Every float32
+	// is exact in float64.
+	f64 := float64(v)
+	if scale >= 0 && scale <= int32(MaxScale[T]()) {
 		neg := f64 < 0
 		absV := f64
 		if neg {
@@ -303,7 +330,6 @@ func fromFloat[T Decimal32 | Decimal64, F float32 | float64](v F, prec, scale in
 		return 0, fmt.Errorf("cannot convert %f to decimal(precision=%d, scale=%d)", absV, prec, scale)
 	}
 
-	f64 := float64(v)
 	if math.IsNaN(f64) || math.IsInf(f64, 0) {
 		return 0, fmt.Errorf("cannot convert %f to decimal%d", f64, unsafe.Sizeof(T(0))*8)
 	}
@@ -321,7 +347,7 @@ func fromFloat[T Decimal32 | Decimal64, F float32 | float64](v F, prec, scale in
 		return 0, err
 	}
 
-	dec := T(F(val))
+	dec := T(val)
 	if neg {
 		return -dec, nil
 	}

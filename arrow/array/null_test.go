@@ -17,6 +17,7 @@
 package array_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -116,4 +117,36 @@ func TestNullStringRoundTrip(t *testing.T) {
 	defer arr1.Release()
 
 	assert.True(t, array.Equal(arr, arr1))
+}
+
+func BenchmarkNullMarshalJSON(b *testing.B) {
+	a := array.NewNull(65536)
+	defer a.Release()
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := a.MarshalJSON(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestNullMarshalJSON(t *testing.T) {
+	for n, want := range []string{"[]", "[null]", "[null,null]", "[null,null,null]"} {
+		a := array.NewNull(n)
+		got, err := a.MarshalJSON()
+		a.Release()
+		assert.NoError(t, err)
+		assert.Equal(t, want, string(got))
+	}
+}
+
+func BenchmarkNullStandardJSON(b *testing.B) {
+	a := array.NewNull(65536)
+	defer a.Release()
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := json.Marshal(a); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

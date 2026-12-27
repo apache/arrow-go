@@ -552,6 +552,22 @@ func runEndEncodeImpl[R RunEndsType](ctx *exec.KernelCtx, batch *exec.ExecSpan, 
 		return err
 	}
 
+	if inputArr.Type.ID() == arrow.NULL {
+		reeType := arrow.RunEndEncodedOf(arrow.GetDataType[R](), arrow.Null)
+		*out = exec.ExecResult{
+			Type: reeType,
+			Len:  inputLen,
+			Children: []exec.ArraySpan{
+				{Type: reeType.RunEnds(), Len: 1},
+				{Type: reeType.Encoded(), Len: 1, Nulls: 1},
+			},
+		}
+		runEndsBuffer := ctx.Allocate(int(SizeOf[R]()))
+		out.Children[0].Buffers[1].WrapBuffer(runEndsBuffer)
+		arrow.GetData[R](out.Children[0].Buffers[1].Buf)[0] = R(inputLen)
+		return nil
+	}
+
 	enc = newEncoder[R](inputArr)
 	numValidRuns, numOutputRuns = enc.CountNumberOfRuns()
 	enc.PreallocOutput(ctx, numOutputRuns, out)
@@ -880,6 +896,13 @@ func runEndDecodeImpl[R RunEndsType](ctx *exec.KernelCtx, batch *exec.ExecSpan, 
 	inputArr := &batch.Values[0].Array
 
 	if inputArr.Len == 0 {
+		return nil
+	}
+
+	if inputArr.Children[1].Type.ID() == arrow.NULL {
+		out.Type = arrow.Null
+		out.Len = inputArr.Len
+		out.Nulls = inputArr.Len
 		return nil
 	}
 

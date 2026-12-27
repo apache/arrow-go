@@ -24,6 +24,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBinaryBuilder(t *testing.T) {
@@ -219,4 +220,99 @@ func TestBinaryBuilder_AllEmptyValues(t *testing.T) {
 		assert.Empty(t, ar3.Value(i), "value %d should be nil", i)
 		assert.Zero(t, len(ar3.Value(i)), "value %d should be empty slice", i)
 	}
+}
+
+type poisonAllocator struct {
+	memory.Allocator
+	fill byte
+}
+
+func (a *poisonAllocator) Allocate(size int) []byte {
+	buf := a.Allocator.Allocate(size)
+	for i := range buf {
+		buf[i] = a.fill
+	}
+	return buf
+}
+
+func (a *poisonAllocator) Reallocate(size int, b []byte) []byte {
+	oldLen := len(b)
+	buf := a.Allocator.Reallocate(size, b)
+	for i := oldLen; i < len(buf); i++ {
+		buf[i] = a.fill
+	}
+	return buf
+}
+
+func TestBinaryViewBuilderNonZeroingAllocator(t *testing.T) {
+	checked := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer checked.AssertSize(t, 0)
+	mem := &poisonAllocator{Allocator: checked, fill: 0xA5}
+
+	t.Run("BinaryViewBuilder", func(t *testing.T) {
+		b := array.NewBinaryViewBuilder(mem)
+		defer b.Release()
+
+		// Initial allocation (init): inline, null, empty, out-of-line, plus filled slots 4..11.
+		b.Append([]byte("a"))
+		b.AppendNull()
+		b.AppendEmptyValue()
+		b.Append([]byte("out-of-line-payload-value"))
+		for range 8 {
+			b.Append([]byte("0123456789ab"))
+		}
+
+		// Shrink below minBuilderCapacity (32) so slots 6..11 must be cleared in place.
+		b.Resize(6)
+		b.AppendEmptyValue()
+		b.AppendNull()
+		b.Append([]byte("hi"))
+
+		// Grow past initial capacity to exercise Resize growth clearing on Reallocate.
+		b.Resize(128)
+		b.AppendEmptyValues(25)
+		b.AppendNulls(2)
+		b.Append([]byte("xy"))
+
+		arr := b.NewBinaryViewArray()
+		defer arr.Release()
+
+		require.NoError(t, arr.ValidateFull())
+		assert.Equal(t, []byte("a"), arr.Value(0))
+		assert.True(t, arr.IsNull(1))
+		assert.Empty(t, arr.Value(2))
+		assert.Empty(t, arr.Value(6))
+		assert.False(t, arr.IsNull(6))
+		assert.True(t, arr.IsNull(7))
+		assert.Equal(t, []byte("hi"), arr.Value(8))
+		assert.Equal(t, []byte("xy"), arr.Value(arr.Len()-1))
+		for i := 0; i < arr.Len(); i++ {
+			if arr.IsNull(i) {
+				assert.Zero(t, *arr.ValueHeader(i))
+			}
+		}
+	})
+
+	t.Run("StringViewBuilder", func(t *testing.T) {
+		b := array.NewStringViewBuilder(mem)
+		defer b.Release()
+
+		b.Append("short")
+		b.AppendNull()
+		b.AppendEmptyValue()
+		b.AppendValues([]string{"ab", "", "out-of-line-string-value"}, []bool{true, false, true})
+		b.Resize(64)
+		b.AppendEmptyValues(30)
+		b.AppendNull()
+
+		arr := b.NewStringViewArray()
+		defer arr.Release()
+
+		require.NoError(t, arr.ValidateFull())
+		for i := 0; i < arr.Len(); i++ {
+			if arr.IsNull(i) {
+				assert.Zero(t, *arr.ValueHeader(i))
+			}
+		}
+	})
 }

@@ -34,6 +34,18 @@ type compareFunction struct {
 }
 
 func (fn *compareFunction) Execute(ctx context.Context, opt FunctionOptions, args ...Datum) (Datum, error) {
+	if len(args) == 2 {
+		if args[1].Kind() == KindScalar && isBinaryLikeDictionaryArray(args[0], true) {
+			if out, ok := liftDictionaryArray(ctx, fn, opt, args, 0); ok {
+				return out, nil
+			}
+		}
+		if args[0].Kind() == KindScalar && isBinaryLikeDictionaryArray(args[1], true) {
+			if out, ok := liftDictionaryArray(ctx, fn, opt, args, 1); ok {
+				return out, nil
+			}
+		}
+	}
 	return execInternal(ctx, fn, opt, -1, args...)
 }
 
@@ -44,7 +56,7 @@ func (fn *compareFunction) DispatchBest(vals ...arrow.DataType) (exec.Kernel, er
 
 	ensureDictionaryDecoded(vals...)
 
-	if hasDecimal(vals...) {
+	if hasDecimal(vals...) && !sameNarrowDecimalScale(vals[0], vals[1]) {
 		if err := castBinaryDecimalArgs(decPromoteAdd, vals...); err != nil {
 			return nil, err
 		}
@@ -80,6 +92,16 @@ func (fn *compareFunction) DispatchBest(vals ...arrow.DataType) (exec.Kernel, er
 	}
 
 	return fn.DispatchExact(vals...)
+}
+
+func sameNarrowDecimalScale(left, right arrow.DataType) bool {
+	if left.ID() != right.ID() {
+		return false
+	}
+	if left.ID() != arrow.DECIMAL32 && left.ID() != arrow.DECIMAL64 {
+		return false
+	}
+	return left.(arrow.DecimalType).GetScale() == right.(arrow.DecimalType).GetScale()
 }
 
 func validateTimestampTimezones(vals ...arrow.DataType) error {

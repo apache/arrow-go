@@ -72,7 +72,7 @@ func TestSub(t *testing.T) {
 	}{
 		{Num{bits: 0x0000}, Num{bits: 0x0000}, Num{bits: 0x0000}}, // 0 - 0 = 0
 		{Num{bits: 0x3c00}, Num{bits: 0x4000}, Num{bits: 0xBC00}}, // 1 - 2 = -1
-		{Num{bits: 0x4248}, Num{bits: 0x3245}, Num{bits: 0x41E3}}, // 3.141 - 0.196 = 2.944
+		{Num{bits: 0x4248}, Num{bits: 0x3245}, Num{bits: 0x41E4}}, // 3.141 - 0.196 = 2.945
 	} {
 		t.Run("sub", func(t *testing.T) {
 			n := tc.n.Sub(tc.rhs)
@@ -110,7 +110,7 @@ func TestDiv(t *testing.T) {
 	}{
 		{Num{bits: 0x0000}, Num{bits: 0x3c00}, Num{bits: 0x0000}}, // 0 / 1 = 0
 		{Num{bits: 0x3c00}, Num{bits: 0x4000}, Num{bits: 0x3800}}, // 1 / 2 = 0.5
-		{Num{bits: 0x4248}, Num{bits: 0x3245}, Num{bits: 0x4C01}}, // 3.141 * 0.196 = 16.02
+		{Num{bits: 0x4248}, Num{bits: 0x3245}, Num{bits: 0x4C02}}, // 3.141 * 0.196 = 16.03
 	} {
 		t.Run("div", func(t *testing.T) {
 			n := tc.n.Div(tc.rhs)
@@ -358,4 +358,28 @@ func TestSubnormalAndSpecialFloat32Conversions(t *testing.T) {
 	assert.True(t, negLowNaN.IsNaN())
 	assert.False(t, negLowNaN.IsInf())
 	assert.True(t, negLowNaN.Signbit())
+}
+
+func TestNewRoundsToNearestEven(t *testing.T) {
+	for _, tc := range []struct {
+		f32  uint32
+		want uint16
+	}{
+		{0x3e99999a, 0x34cd}, // 0.3
+		{0xbe99999a, 0xb4cd}, // -0.3
+		{0x45003000, 0x6802}, // 2051
+		{0x45001000, 0x6800}, // 2049, tie rounds down to even
+		{0x3f803000, 0x3c02}, // 1 + 3*2^-11, tie rounds up to even
+		{0x3f801080, 0x3c01}, // just above a tie
+		{0x477fef00, 0x7bff}, // 65519
+		{0x477ff000, 0x7c00}, // 65520 overflows to +Inf
+		{0xc77ff000, 0xfc00}, // -65520 overflows to -Inf
+		{0x33d6bf95, 0x0002}, // 1e-7, subnormal
+		{0x33c00000, 0x0002}, // 3*2^-25, subnormal tie rounds up to even
+		{0x33000000, 0x0000}, // 2^-25, tie rounds down to zero
+		{0x387ff000, 0x0400}, // 2^-14 - 2^-26 rounds up to the smallest normal
+	} {
+		got := New(math.Float32frombits(tc.f32))
+		assert.Equalf(t, tc.want, got.Uint16(), "New(%g)", math.Float32frombits(tc.f32))
+	}
 }

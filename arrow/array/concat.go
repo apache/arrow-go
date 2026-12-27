@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"slices"
 	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -69,13 +70,14 @@ type rng struct {
 
 // gatherFixedBuffers gathers up the buffer objects of the given index, specifically
 // returning only the slices of the buffers which are relevant to the passed in arrays
-// in case they are themselves slices of other arrays. nil buffers are ignored and not
-// in the output slice.
+// in case they are themselves slices of other arrays. A nil buffer gives an empty one, so
+// that the output has one buffer for each input.
 func gatherFixedBuffers(data []arrow.ArrayData, idx, byteWidth int) []*memory.Buffer {
 	out := make([]*memory.Buffer, 0, len(data))
 	for _, d := range data {
 		buf := d.Buffers()[idx]
 		if buf == nil {
+			out = append(out, memory.NewBufferBytes(nil))
 			continue
 		}
 
@@ -670,31 +672,41 @@ func concat(data []arrow.ArrayData, mem memory.Allocator) (arr arrow.ArrayData, 
 		out.buffers[1] = concatFixedWidthBuffers(data, 1, dt.BitWidth()/8, out.length, mem)
 	case arrow.BinaryViewDataType:
 		out.buffers = out.buffers[:2]
-		for _, d := range data {
-			for _, buf := range d.Buffers()[2:] {
-				buf.Retain()
-				out.buffers = append(out.buffers, buf)
-			}
-		}
-
 		out.buffers[1] = concatFixedWidthBuffers(data, 1, arrow.ViewHeaderSizeBytes, out.length, mem)
 
 		var (
-			s                  = arrow.ViewHeaderTraits.CastFromBytes(out.buffers[1].Bytes())
-			i                  = data[0].Len()
-			precedingBufsCount int
+			s         = arrow.ViewHeaderTraits.CastFromBytes(out.buffers[1].Bytes())
+			i         int
+			prevBufs  []*memory.Buffer
+			bufOffset int32
 		)
 
-		for idx := 1; idx < len(data); idx++ {
-			precedingBufsCount += len(data[idx-1].Buffers()) - 2
+		for _, d := range data {
+			// Consecutive slices of the same array share their data buffers,
+			// so only append them once.
+			if bufs := d.Buffers()[2:]; !slices.Equal(bufs, prevBufs) {
+				bufOffset = int32(len(out.buffers) - 2)
+				for _, buf := range bufs {
+					buf.Retain()
+					out.buffers = append(out.buffers, buf)
+				}
+				prevBufs = bufs
+			}
 
-			for end := i + data[idx].Len(); i < end; i++ {
+			end := i + d.Len()
+			// With an offset of 0 the buffers of d come first in the output, or
+			// no buffers were added yet, so the header indices are already right.
+			if bufOffset == 0 {
+				i = end
+				continue
+			}
+
+			for ; i < end; i++ {
 				if s[i].IsInline() {
 					continue
 				}
 
-				bufIndex := s[i].BufferIndex() + int32(precedingBufsCount)
-				s[i].SetIndexOffset(bufIndex, s[i].BufferOffset())
+				s[i].SetIndexOffset(s[i].BufferIndex()+bufOffset, s[i].BufferOffset())
 			}
 		}
 	case arrow.BinaryDataType:

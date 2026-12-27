@@ -87,10 +87,20 @@ jobs:
             bench_stat_${{ matrix.id }}.dat
             bench_stat_${{ matrix.id }}.dat.machine.json
           if-no-files-found: error
-          retention-days: 1
+          # Keep shard results long enough to re-post a run to Conbench
+          # (bench_adapt.py needs the .machine.json sidecars) after an outage.
+          retention-days: 7
   combine:
     needs: benchmark
     runs-on: ubuntu-latest
+    # Upload one run's results at a time instead of posting several runs'
+    # results to Conbench concurrently when merges land close together.
+    # queue: max keeps every waiting upload instead of replacing it with the
+    # newest one.
+    concurrency:
+      group: benchmark-upload-${{ github.ref }}
+      cancel-in-progress: false
+      queue: max
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1

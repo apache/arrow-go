@@ -213,36 +213,16 @@ func ReserveBinaryData(bldr *array.BinaryBuilder, required uint64) error {
 	return nil
 }
 
-const dictBinaryBatchSize = 1024
-
 func (d *DictByteArrayDecoder) ensureBinaryScratch() ([]uint64, [][]byte) {
-	if len(d.idxScratch) < dictBinaryBatchSize {
-		d.idxScratch = make([]uint64, dictBinaryBatchSize)
+	if len(d.valScratch) < dictBatchSize {
+		d.valScratch = make([][]byte, dictBatchSize)
 	}
-	if len(d.valScratch) < dictBinaryBatchSize {
-		d.valScratch = make([][]byte, dictBinaryBatchSize)
-	}
-	return d.idxScratch, d.valScratch
+	return d.ensureIdxScratch(dictBatchSize), d.valScratch
 }
 
 func (d *DictByteArrayDecoder) decodeDictBatch(dict *dictConverter[parquet.ByteArray], bldr *array.BinaryBuilder, batch int, indices []uint64, values [][]byte, maxWritten *int) (int, error) {
-	n, err := d.idxDecoder.GetBatch(indices[:batch])
-	d.nvals -= n
+	n, err := d.decodeValidatedIndexBatch(dict, indices[:batch], io.ErrUnexpectedEOF)
 	if err != nil {
-		return 0, err
-	}
-	if n != batch {
-		return 0, io.ErrUnexpectedEOF
-	}
-
-	var maxIndex uint64
-	for _, index := range indices[:n] {
-		maxIndex = max(maxIndex, index)
-	}
-	if maxIndex > math.MaxInt32 {
-		return 0, fmt.Errorf("parquet: dictionary index %d is out of range", maxIndex)
-	}
-	if err := dict.ensure(pqutils.IndexType(maxIndex)); err != nil {
 		return 0, err
 	}
 

@@ -24,6 +24,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/internal/json"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -319,4 +320,37 @@ func TestBooleanStringRoundTrip(t *testing.T) {
 	defer arr1.Release()
 
 	assert.True(t, array.Equal(arr, arr1))
+}
+
+func TestBooleanMarshalJSON(t *testing.T) {
+	pool := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer pool.AssertSize(t, 0)
+
+	b := array.NewBooleanBuilder(pool)
+	defer b.Release()
+
+	b.Append(true)
+	b.AppendNull()
+	b.Append(false)
+
+	arr := b.NewArray()
+	defer arr.Release()
+
+	out, err := json.Marshal(arr)
+	assert.NoError(t, err)
+	assert.Equal(t, `[true,null,false]`, string(out))
+
+	slice := array.NewSlice(arr, 1, 3)
+	defer slice.Release()
+	out, err = json.Marshal(slice)
+	assert.NoError(t, err)
+	assert.Equal(t, `[null,false]`, string(out))
+
+	emptyBuilder := array.NewBooleanBuilder(pool)
+	defer emptyBuilder.Release()
+	empty := emptyBuilder.NewArray()
+	defer empty.Release()
+	out, err = json.Marshal(empty)
+	assert.NoError(t, err)
+	assert.Equal(t, `[]`, string(out))
 }

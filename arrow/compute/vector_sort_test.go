@@ -1440,10 +1440,31 @@ func TestVectorSortIndicesCppChunkedParity(t *testing.T) {
 	})
 
 	t.Run("Float32NaNAcrossChunks", func(t *testing.T) {
-		// C++ uses the same chunks and expects a specific stable order among NaNs.
-		// Go's float comparator may not match C++ NaN ordering for chunked inputs; skip
-		// exact permutation parity until aligned with arrow-cpp.
-		t.Skip("chunked float32 NaN ordering differs from Apache Arrow C++ vector_sort_test.cc")
+		c0, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Float32, strings.NewReader("[null, 1]"))
+		require.NoError(t, err)
+		defer c0.Release()
+		c1, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Float32, strings.NewReader(`[3, null, "NaN"]`))
+		require.NoError(t, err)
+		defer c1.Release()
+		c2, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Float32, strings.NewReader(`["NaN", 1]`))
+		require.NoError(t, err)
+		defer c2.Release()
+		ch := arrow.NewChunked(arrow.PrimitiveTypes.Float32, []arrow.Array{c0, c1, c2})
+		defer ch.Release()
+		d := compute.NewDatumWithoutOwning(ch)
+
+		testSortIndicesUint64(t, ctx, d, compute.SortOptions{
+			{Order: kernels.Ascending, NullPlacement: kernels.NullsAtEnd},
+		}, []uint64{1, 6, 2, 4, 5, 0, 3})
+		testSortIndicesUint64(t, ctx, d, compute.SortOptions{
+			{Order: kernels.Ascending, NullPlacement: kernels.NullsAtStart},
+		}, []uint64{0, 3, 4, 5, 1, 6, 2})
+		testSortIndicesUint64(t, ctx, d, compute.SortOptions{
+			{Order: kernels.Descending, NullPlacement: kernels.NullsAtEnd},
+		}, []uint64{2, 1, 6, 4, 5, 0, 3})
+		testSortIndicesUint64(t, ctx, d, compute.SortOptions{
+			{Order: kernels.Descending, NullPlacement: kernels.NullsAtStart},
+		}, []uint64{0, 3, 4, 5, 2, 1, 6})
 	})
 }
 

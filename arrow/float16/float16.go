@@ -37,32 +37,41 @@ var (
 )
 
 // New creates a new half-precision floating point value from the provided
-// float32 value.
+// float32 value, rounding to the nearest representable value with ties to even.
 func New(f float32) Num {
 	b := math.Float32bits(f)
-	sn := uint16((b >> 31) & 0x1)
+	sn := uint16((b>>31)&0x1) << 15
 	exp := (b >> 23) & 0xff
 	res := int16(exp) - 127 + 15
-	fc := uint16(b>>13) & 0x3ff
 	switch {
 	case exp == 0:
-		res = 0
-		fc = 0
+		return Num{bits: sn}
 	case exp == 0xff:
-		res = 0x1f
+		fc := uint16(b>>13) & 0x3ff
 		if b&0x007fffff != 0 && fc == 0 {
 			fc = 0x200
 		}
+		return Num{bits: sn | 0x7c00 | fc}
 	case res > 0x1e:
-		res = 0x1f
-		fc = 0
+		return Num{bits: sn | 0x7c00}
 	case res < 0x01:
 		shift := uint(14 - res)
+		if shift > 24 {
+			return Num{bits: sn}
+		}
 		sig := (b & 0x007fffff) | 0x00800000
-		fc = uint16(sig >> shift)
-		res = 0
+		return Num{bits: sn | roundShift(sig, shift)}
 	}
-	return Num{bits: (sn << 15) | uint16(res<<10) | fc}
+	// Rounding up can carry into the exponent, which also yields +/-Inf
+	// when the result exceeds MaxNum.
+	return Num{bits: sn | roundShift(uint32(res)<<23|(b&0x007fffff), 13)}
+}
+
+// roundShift returns v >> shift rounded to the nearest integer, with ties to even.
+// Adding half minus one, plus the lowest bit that is kept, rounds ties to even
+// without a branch. v stays below 2^28, so the sum cannot overflow.
+func roundShift(v uint32, shift uint) uint16 {
+	return uint16((v + (1<<(shift-1) - 1) + (v>>shift)&1) >> shift)
 }
 
 func (f Num) Format(s fmt.State, verb rune) {

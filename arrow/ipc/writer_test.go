@@ -1172,6 +1172,102 @@ func TestWritePayload(t *testing.T) {
 	require.True(t, msg.Type() == MessageRecordBatch)
 }
 
+type poisonAllocator struct {
+	memory.Allocator
+}
+
+func (a *poisonAllocator) Free(b []byte) {
+	for i := range b {
+		b[i] = 0xDE
+	}
+	a.Allocator.Free(b)
+}
+
+func TestSlicedPayloadRetainsParentBuffers(t *testing.T) {
+	checked := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer checked.AssertSize(t, 0)
+	alloc := &poisonAllocator{Allocator: checked}
+
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+		{Name: "s", Type: arrow.BinaryTypes.String},
+	}, nil)
+
+	b := array.NewRecordBuilder(alloc, schema)
+	defer b.Release()
+
+	idB := b.Field(0).(*array.Int64Builder)
+	strB := b.Field(1).(*array.StringBuilder)
+	for i := range 20 {
+		idB.Append(int64(1000 + i))
+		strB.Append(fmt.Sprintf("val-%02d", i))
+	}
+	rec := b.NewRecordBatch()
+	sliced := rec.NewSlice(5, 12)
+
+	schemaPayload := GetSchemaPayload(sliced.Schema(), alloc)
+	defer schemaPayload.Release()
+	dataPayload, err := GetRecordBatchPayload(sliced, WithAllocator(alloc))
+	require.NoError(t, err)
+
+	// Retain meta and body buffers independently, then release the batch and payload.
+	// If truncated buffers did not retain their parent, Free() would poison them with 0xDE.
+	meta := dataPayload.Meta()
+	defer meta.Release()
+
+	retained := make([]*memory.Buffer, 0, len(dataPayload.BodyBuffers()))
+	for _, buf := range dataPayload.BodyBuffers() {
+		if buf != nil {
+			buf.Retain()
+		}
+		retained = append(retained, buf)
+	}
+	defer func() {
+		for _, buf := range retained {
+			if buf != nil {
+				buf.Release()
+			}
+		}
+	}()
+
+	dataPayload.Release()
+	sliced.Release()
+	rec.Release()
+
+	var body bytes.Buffer
+	for _, buf := range retained {
+		if buf == nil || buf.Len() == 0 {
+			continue
+		}
+		body.Write(buf.Bytes())
+		if rem := buf.Len() % 8; rem != 0 {
+			body.Write(make([]byte, 8-rem))
+		}
+	}
+
+	schemaMeta := schemaPayload.Meta()
+	defer schemaMeta.Release()
+	msgrdr := &testMsgReader{
+		messages: []*Message{
+			NewMessage(schemaMeta, memory.NewBufferBytes(nil)),
+			NewMessage(meta, memory.NewBufferBytes(body.Bytes())),
+		},
+	}
+	rdr, err := NewReaderFromMessageReader(msgrdr, WithAllocator(alloc))
+	require.NoError(t, err)
+	defer rdr.Release()
+
+	got, err := rdr.Read()
+	require.NoError(t, err)
+	require.EqualValues(t, 7, got.NumRows())
+	gotIDs := got.Column(0).(*array.Int64)
+	gotStrs := got.Column(1).(*array.String)
+	for i := range 7 {
+		assert.Equal(t, int64(1005+i), gotIDs.Value(i))
+		assert.Equal(t, fmt.Sprintf("val-%02d", 5+i), gotStrs.Value(i))
+	}
+}
+
 func TestReaderRejectsRecordBatchBeforeInitialDictionary(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
@@ -1613,3 +1709,106 @@ func TestZstdEncoderPool(t *testing.T) {
 type recordingPool struct{ put []any }
 
 func (p *recordingPool) Put(x any) { p.put = append(p.put, x) }
+
+func TestWriterFloatDictionaryExactComparison(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	dictType := &arrow.DictionaryType{
+		IndexType: arrow.PrimitiveTypes.Int32,
+		ValueType: arrow.PrimitiveTypes.Float64,
+	}
+	schema := arrow.NewSchema([]arrow.Field{{Name: "x", Type: dictType}}, nil)
+
+	makeBatch := func(vals []float64) arrow.RecordBatch {
+		vb := array.NewFloat64Builder(mem)
+		defer vb.Release()
+		for _, v := range vals {
+			vb.Append(v)
+		}
+		vArr := vb.NewArray()
+		defer vArr.Release()
+
+		ib := array.NewInt32Builder(mem)
+		defer ib.Release()
+		for i := range vals {
+			ib.Append(int32(i))
+		}
+		iArr := ib.NewArray()
+		defer iArr.Release()
+
+		dArr := array.NewDictionaryArray(dictType, iArr, vArr)
+		defer dArr.Release()
+		return array.NewRecordBatch(schema, []arrow.Array{dArr}, int64(len(vals)))
+	}
+
+	b1 := makeBatch([]float64{1e-6, 2e-6})
+	defer b1.Release()
+	b2 := makeBatch([]float64{7e-6, 9e-6})
+	defer b2.Release()
+	b3 := makeBatch([]float64{7e-6, 9e-6, 1.0})
+	defer b3.Release()
+
+	t.Run("stream replacement", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := NewWriter(&buf, WithAllocator(mem), WithSchema(schema))
+		require.NoError(t, w.Write(b1))
+		require.NoError(t, w.Write(b2))
+		require.NoError(t, w.Close())
+
+		r, err := NewReader(&buf, WithAllocator(mem))
+		require.NoError(t, err)
+		defer r.Release()
+
+		require.True(t, r.Next())
+		assert.True(t, array.RecordEqual(b1, r.RecordBatch()))
+		require.True(t, r.Next())
+		assert.True(t, array.RecordEqual(b2, r.RecordBatch()))
+		assert.False(t, r.Next())
+		assert.NoError(t, r.Err())
+	})
+
+	t.Run("stream delta prefix", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := NewWriter(&buf, WithAllocator(mem), WithSchema(schema), WithDictionaryDeltas(true))
+		require.NoError(t, w.Write(b1))
+		require.NoError(t, w.Write(b3))
+		require.NoError(t, w.Close())
+
+		r, err := NewReader(&buf, WithAllocator(mem))
+		require.NoError(t, err)
+		defer r.Release()
+
+		require.True(t, r.Next())
+		assert.True(t, array.RecordEqual(b1, r.RecordBatch()))
+		require.True(t, r.Next())
+		assert.True(t, array.RecordEqual(b3, r.RecordBatch()))
+		assert.False(t, r.Next())
+		assert.NoError(t, r.Err())
+	})
+
+	t.Run("file writer detects replacement", func(t *testing.T) {
+		var buf bytes.Buffer
+		w, err := NewFileWriter(&buf, WithAllocator(mem), WithSchema(schema))
+		require.NoError(t, err)
+		defer w.Close()
+		require.NoError(t, w.Write(b1))
+		err = w.Write(b2)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "Dictionary replacement detected")
+	})
+
+	t.Run("NaN dictionary values remain equal", func(t *testing.T) {
+		nan1 := makeBatch([]float64{math.NaN(), 1e-6})
+		defer nan1.Release()
+		nan2 := makeBatch([]float64{math.NaN(), 1e-6})
+		defer nan2.Release()
+
+		var buf bytes.Buffer
+		w, err := NewFileWriter(&buf, WithAllocator(mem), WithSchema(schema))
+		require.NoError(t, err)
+		require.NoError(t, w.Write(nan1))
+		require.NoError(t, w.Write(nan2))
+		require.NoError(t, w.Close())
+	})
+}

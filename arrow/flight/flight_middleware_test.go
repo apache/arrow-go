@@ -20,16 +20,20 @@ import (
 	"context"
 	"errors"
 	"io"
+	"runtime"
 	sync "sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/internal/arrdata"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 type ServerMiddlewareAddHeader struct {
@@ -261,6 +265,89 @@ func TestClientStreamMiddleware(t *testing.T) {
 	defer middleware.mx.Unlock()
 	assert.Equal(t, []string{"bar"}, middleware.md.Get("foo"))
 	assert.Equal(t, []string{"duper"}, middleware.md.Get("super"))
+}
+
+type completingStream struct {
+	grpc.ClientStream
+	ctx    context.Context
+	cancel context.CancelFunc
+	err    error
+}
+
+func (s *completingStream) Context() context.Context     { return s.ctx }
+func (s *completingStream) Header() (metadata.MD, error) { return nil, nil }
+func (s *completingStream) Trailer() metadata.MD         { return metadata.Pairs("result", "done") }
+func (s *completingStream) RecvMsg(any) error {
+	// gRPC ends the stream context before returning the final status.
+	s.cancel()
+	synctest.Wait()
+	return s.err
+}
+
+type completionMiddleware struct {
+	ClientTestSendHeaderMiddleware
+	results []error
+}
+
+func (m *completionMiddleware) CallCompleted(_ context.Context, err error) {
+	m.results = append(m.results, err)
+}
+
+func TestClientStreamCompletion(t *testing.T) {
+	serverErr := errors.New("server error")
+	closeErr := errors.New("connection closed")
+	canceled := status.Error(codes.Canceled, "stream canceled")
+	for _, tc := range []struct {
+		name                        string
+		recvErr, finishErr, wantErr error
+	}{
+		{"success", io.EOF, nil, nil},
+		{"failure", serverErr, nil, serverErr},
+		{"caller cancels without receiving", nil, nil, context.Canceled},
+		{"connection closes without receiving", nil, closeErr, closeErr},
+		{"caller and RPC both canceled", nil, canceled, context.Canceled},
+		{"server cancels RPC", nil, canceled, canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				m := &completionMiddleware{}
+				streamer := func(ctx context.Context, _ *grpc.StreamDesc, _ *grpc.ClientConn, _ string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+					streamCtx, end := context.WithCancel(ctx)
+					if tc.finishErr != nil {
+						// The RPC can finish before the interceptor gets the stream.
+						if tc.wantErr == context.Canceled {
+							cancel()
+						}
+						for _, opt := range opts {
+							if done, ok := opt.(grpc.OnFinishCallOption); ok {
+								done.OnFinish(tc.finishErr)
+							}
+						}
+						end()
+					}
+					return &completingStream{ctx: streamCtx, cancel: end, err: tc.recvErr}, nil
+				}
+				stream, err := flight.CreateClientMiddleware(m).Stream(ctx, &grpc.StreamDesc{ServerStreams: true}, nil, "/test", streamer)
+				require.NoError(t, err)
+				defer runtime.KeepAlive(stream)
+				if tc.recvErr != nil {
+					require.ErrorIs(t, stream.RecvMsg(nil), tc.recvErr)
+				} else if tc.wantErr == context.Canceled {
+					cancel()
+				}
+				synctest.Wait()
+				require.Len(t, m.results, 1)
+				require.ErrorIs(t, m.results[0], tc.wantErr)
+				if tc.wantErr == nil {
+					require.Equal(t, []string{"done"}, m.md.Get("result"))
+				} else {
+					require.Empty(t, m.md)
+				}
+			})
+		})
+	}
 }
 
 func TestClientStreamMiddlewareWithError(t *testing.T) {

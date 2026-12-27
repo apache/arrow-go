@@ -40,6 +40,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestArraySpanOwnsMultiBufferView(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	b := array.NewStringViewBuilder(mem)
+	defer b.Release()
+	first, second := strings.Repeat("a", 20000), strings.Repeat("b", 20000)
+	b.Append(first)
+	b.Append(second)
+	input := b.NewArray()
+	require.Greater(t, len(input.Data().Buffers()), 3)
+
+	var span, discarded exec.ArraySpan
+	span.TakeOwnership(input.Data())
+	discarded.TakeOwnership(input.Data())
+	input.Release()
+	discarded.Release()
+
+	// The remaining span owns the buffers until MakeArray transfers them.
+	got := span.MakeArray().(*array.StringView)
+	defer got.Release()
+	assert.Equal(t, first, got.Value(0))
+	assert.Equal(t, second, got.Value(1))
+}
+
 func TestBufferSpan_SetBuffer(t *testing.T) {
 	type fields struct {
 		Buf       []byte
@@ -1125,6 +1150,53 @@ func TestArraySpan_FillFromScalarRoundTripsViews(t *testing.T) {
 				expected.Release()
 				out.Release()
 			}
+		})
+	}
+}
+
+func TestArraySpan_SetMembersPreservesMultiBufferViews(t *testing.T) {
+	for _, dt := range []arrow.DataType{arrow.BinaryTypes.StringView, arrow.BinaryTypes.BinaryView} {
+		t.Run(dt.Name(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			b := array.NewBuilder(mem, dt)
+			defer b.Release()
+			appendString := b.(interface{ AppendString(string) }).AppendString
+			appendString(strings.Repeat("a", 20000))
+			b.AppendNull()
+			appendString("inline")
+			appendString(strings.Repeat("b", 20000))
+			appendString(strings.Repeat("c", 20000))
+			input := b.NewArray()
+			defer input.Release()
+			slice := array.NewSlice(input, 1, 5)
+			defer slice.Release()
+			var span exec.ArraySpan
+			for _, values := range []arrow.Array{input, slice} {
+				bufs := values.Data().Buffers()
+				require.Greater(t, len(bufs), 3)
+				span.SetMembers(values.Data())
+				require.Equal(t, len(bufs), span.NumBuffers())
+				got := span.MakeArray()
+				defer got.Release()
+				require.Len(t, got.Data().Buffers(), len(bufs))
+				for i, buf := range bufs {
+					assert.Same(t, buf, span.GetBuffer(i))
+					assert.Same(t, buf, got.Data().Buffers()[i])
+				}
+				assert.True(t, array.Equal(values, got))
+				span.Release()
+			}
+
+			// A subsequent inline-only chunk must not inherit any data buffers.
+			appendString("short")
+			inline := b.NewArray()
+			defer inline.Release()
+			span.SetMembers(inline.Data())
+			out := span.MakeData()
+			defer out.Release()
+			assert.Len(t, out.Buffers(), 2)
 		})
 	}
 }

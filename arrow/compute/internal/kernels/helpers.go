@@ -454,14 +454,9 @@ func ScalarBinaryBinaryArgsBoolOut(itrFn func(*exec.ArraySpan) exec.ArrayIter[[]
 	}
 }
 
-// SizeOf determines the size in number of bytes for an integer
-// based on the generic value in a way that the compiler should
-// be able to easily evaluate and create as a constant.
+// SizeOf returns the width of T in bytes.
 func SizeOf[T constraints.Integer]() uint {
-	x := uint16(1 << 8)
-	y := uint32(2 << 16)
-	z := uint64(4 << 32)
-	return 1 + uint(T(x))>>8 + uint(T(y))>>16 + uint(T(z))>>32
+	return uint(unsafe.Sizeof(T(0)))
 }
 
 // MinOf returns the minimum value for a given type since there is not
@@ -872,77 +867,6 @@ func (v *validityBuilder) Finish() (buf *memory.Buffer) {
 
 func (v *validityBuilder) reset() {
 	v.bitLength, v.falseCount = 0, 0
-}
-
-type execBufBuilder struct {
-	mem    memory.Allocator
-	buffer *memory.Buffer
-	data   []byte
-	sz     int
-}
-
-func (bldr *execBufBuilder) reserve(additional int) {
-	if bldr.buffer == nil {
-		bldr.buffer = memory.NewResizableBuffer(bldr.mem)
-	}
-
-	mincap := bldr.sz + additional
-	if mincap <= cap(bldr.data) {
-		return
-	}
-	bldr.buffer.ResizeNoShrink(mincap)
-	bldr.data = bldr.buffer.Buf()
-}
-
-func (bldr *execBufBuilder) unsafeAppend(data []byte) {
-	copy(bldr.data[bldr.sz:], data)
-	bldr.sz += len(data)
-}
-
-func (bldr *execBufBuilder) reset() {
-	bldr.sz = 0
-}
-
-func (bldr *execBufBuilder) finish() (buf *memory.Buffer) {
-	if bldr.buffer == nil {
-		buf = memory.NewBufferBytes(nil)
-		return
-	}
-	bldr.buffer.Resize(bldr.sz)
-	buf = bldr.buffer
-	bldr.buffer, bldr.data, bldr.sz = nil, nil, 0
-	return
-}
-
-type bufferBuilder[T arrow.FixedWidthType] struct {
-	execBufBuilder
-	zero T
-}
-
-func newBufferBuilder[T arrow.FixedWidthType](mem memory.Allocator) *bufferBuilder[T] {
-	return &bufferBuilder[T]{
-		execBufBuilder: execBufBuilder{
-			mem: mem,
-		},
-	}
-}
-
-func (b *bufferBuilder[T]) reserve(additional int) {
-	b.execBufBuilder.reserve(additional * int(unsafe.Sizeof(b.zero)))
-}
-
-func (b *bufferBuilder[T]) unsafeAppend(value T) {
-	b.execBufBuilder.unsafeAppend(arrow.GetBytes([]T{value}))
-}
-
-func (b *bufferBuilder[T]) unsafeAppendSlice(values []T) {
-	b.execBufBuilder.unsafeAppend(arrow.GetBytes(values))
-}
-
-func (b *bufferBuilder[T]) len() int { return b.sz / int(unsafe.Sizeof(b.zero)) }
-
-func (b *bufferBuilder[T]) cap() int {
-	return cap(b.data) / int(unsafe.Sizeof(b.zero))
 }
 
 func checkIndexBoundsImpl[T arrow.IntType | arrow.UintType](values *exec.ArraySpan, upperLimit uint64) error {

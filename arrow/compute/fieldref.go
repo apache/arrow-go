@@ -50,19 +50,6 @@ type listvals interface {
 	ListValues() arrow.Array
 }
 
-func getChildren(arr arrow.Array) (ret []arrow.Array) {
-	switch arr := arr.(type) {
-	case *array.Struct:
-		ret = make([]arrow.Array, arr.NumField())
-		for i := 0; i < arr.NumField(); i++ {
-			ret[i] = arr.Field(i)
-		}
-	case listvals:
-		ret = []arrow.Array{arr.ListValues()}
-	}
-	return
-}
-
 // FieldPath represents a path to a nested field using indices of child fields.
 // For example, given the indices {5, 9, 3} the field could be retrieved with:
 // schema.Field(5).Type().(*arrow.StructType).Field(9).Type().(*arrow.StructType).Field(3)
@@ -94,6 +81,10 @@ func (f FieldPath) String() string {
 // Get retrieves the corresponding nested child field by drilling through the schema's
 // fields as per the field path.
 func (f FieldPath) Get(s *arrow.Schema) (*arrow.Field, error) {
+	if len(f) == 1 && f[0] >= 0 && f[0] < s.NumFields() {
+		field := s.Field(f[0])
+		return &field, nil
+	}
 	return f.GetFieldFromSlice(s.Fields())
 }
 
@@ -130,22 +121,33 @@ func (f FieldPath) getArray(arrs []arrow.Array) (arrow.Array, error) {
 		return nil, ErrEmpty
 	}
 
-	var (
-		depth = 0
-		out   arrow.Array
-	)
-	for _, idx := range f {
-		if len(arrs) == 0 {
+	if len(arrs) == 0 {
+		return nil, ErrNoChildren
+	}
+	if f[0] < 0 || f[0] >= len(arrs) {
+		return nil, fmt.Errorf("%w. indices=%s", ErrIndexRange, f[:1])
+	}
+	out := arrs[f[0]]
+	for depth := 1; depth < len(f); depth++ {
+		idx := f[depth]
+		switch a := out.(type) {
+		case *array.Struct:
+			if a.NumField() == 0 {
+				return nil, fmt.Errorf("%w: %s", ErrNoChildren, out.DataType())
+			}
+			if idx >= 0 && idx < a.NumField() {
+				out = a.Field(idx)
+				continue
+			}
+		case listvals:
+			if idx == 0 {
+				out = a.ListValues()
+				continue
+			}
+		default:
 			return nil, fmt.Errorf("%w: %s", ErrNoChildren, out.DataType())
 		}
-
-		if idx < 0 || idx >= len(arrs) {
-			return nil, fmt.Errorf("%w. indices=%s", ErrIndexRange, f[:depth+1])
-		}
-
-		out = arrs[idx]
-		arrs = getChildren(out)
-		depth++
+		return nil, fmt.Errorf("%w. indices=%s", ErrIndexRange, f[:depth+1])
 	}
 	return out, nil
 }
@@ -500,10 +502,23 @@ func (f FieldRef) FindAllField(field arrow.Field) []FieldPath {
 	return f.impl.findAll(getFields(field.Type))
 }
 
+func (f FieldRef) findAllInSchema(schema *arrow.Schema) []FieldPath {
+	name, ok := f.impl.(nameRef)
+	if !ok {
+		return f.FindAll(schema.Fields())
+	}
+	indices := schema.FieldIndices(string(name))
+	paths := make([]FieldPath, len(indices))
+	for i := range indices {
+		paths[i] = indices[i : i+1 : i+1]
+	}
+	return paths
+}
+
 // FindOneOrNone is a convenience helper that will either return 1 fieldpath,
 // or an empty fieldpath, and will return an error if there are multiple matches.
 func (f FieldRef) FindOneOrNone(schema *arrow.Schema) (FieldPath, error) {
-	matches := f.FindAll(schema.Fields())
+	matches := f.findAllInSchema(schema)
 	if len(matches) > 1 {
 		return nil, fmt.Errorf("%w for %s in %s", ErrMultipleMatches, f, schema)
 	}
@@ -522,7 +537,7 @@ func (f FieldRef) FindOneOrNoneRecord(root arrow.RecordBatch) (FieldPath, error)
 // FindOne returns an error if the field isn't matched or if there are multiple matches
 // otherwise it returns the path to the single valid match.
 func (f FieldRef) FindOne(schema *arrow.Schema) (FieldPath, error) {
-	matches := f.FindAll(schema.Fields())
+	matches := f.findAllInSchema(schema)
 	if len(matches) == 0 {
 		return nil, fmt.Errorf("%w for %s in %s", ErrNoMatch, f, schema)
 	}
@@ -536,7 +551,7 @@ func (f FieldRef) FindOne(schema *arrow.Schema) (FieldPath, error) {
 // this FieldRef references.
 func (f FieldRef) GetAllColumns(root arrow.RecordBatch) ([]arrow.Array, error) {
 	out := make([]arrow.Array, 0)
-	for _, m := range f.FindAll(root.Schema().Fields()) {
+	for _, m := range f.findAllInSchema(root.Schema()) {
 		n, err := m.GetColumn(root)
 		if err != nil {
 			return nil, err
@@ -554,7 +569,7 @@ func (f FieldRef) GetOneField(schema *arrow.Schema) (*arrow.Field, error) {
 		return nil, err
 	}
 
-	return match.GetFieldFromSlice(schema.Fields())
+	return match.Get(schema)
 }
 
 // GetOneOrNone will return a field or a nil if the field is found or not, and
@@ -567,7 +582,7 @@ func (f FieldRef) GetOneOrNone(schema *arrow.Schema) (*arrow.Field, error) {
 	if len(match) == 0 {
 		return nil, nil
 	}
-	return match.GetFieldFromSlice(schema.Fields())
+	return match.Get(schema)
 }
 
 // GetOneColumnOrNone returns either a nil or the referenced array if it can be

@@ -963,14 +963,24 @@ func (f Field) Fingerprint() string {
 func (f Field) HasMetadata() bool { return f.Metadata.Len() != 0 }
 
 func (f Field) Equal(o Field) bool {
+	return fieldEqual(&f, &o, true)
+}
+
+// fieldEqual compares fields through pointers so callers that already hold
+// fields in slices do not copy two Field values per comparison. checkMetadata
+// matches the TypeEqual option: Field.Equal and Schema.Equal always compare
+// field metadata, while TypeEqual checks it only when requested.
+func fieldEqual(f, o *Field, checkMetadata bool) bool {
 	switch {
 	case f.Name != o.Name:
 		return false
 	case f.Nullable != o.Nullable:
 		return false
-	case !TypeEqual(f.Type, o.Type, CheckMetadata()):
+	case f.Type != o.Type && !typeEqual(f.Type, o.Type, checkMetadata):
 		return false
-	case !f.Metadata.Equal(o.Metadata):
+	case checkMetadata && f.Metadata.Len() != o.Metadata.Len():
+		return false
+	case checkMetadata && f.Metadata.Len() != 0 && !f.Metadata.Equal(o.Metadata):
 		return false
 	}
 	return true

@@ -59,8 +59,11 @@ func NewResizableBuffer(mem Allocator) *Buffer {
 	return b
 }
 
+// SliceBuffer returns a buffer that shares length bytes of buf, starting at
+// offset. The capacity is limited to length too, so appending to its Bytes
+// does not overwrite the bytes that follow in buf.
 func SliceBuffer(buf *Buffer, offset, length int) *Buffer {
-	data := buf.Bytes()[offset : offset+length]
+	data := buf.Bytes()[offset : offset+length : offset+length]
 	buf.Retain()
 	b := &Buffer{parent: buf, buf: data, length: length}
 	b.refCount.Add(1)

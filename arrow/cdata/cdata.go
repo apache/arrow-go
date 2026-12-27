@@ -156,12 +156,20 @@ func decodeCMetadata(md *C.char) arrow.Metadata {
 }
 
 // convert a C.ArrowSchema to an arrow.Field to maintain metadata with the schema
-func importSchema(schema *CArrowSchema) (ret arrow.Field, err error) {
+func importSchema(schema *CArrowSchema) (arrow.Field, error) {
+	if schema != nil {
+		// always release, even on error. Only the base structure: its callback
+		// releases the children and the dictionary, a consumer must not.
+		defer C.ArrowSchemaRelease(schema)
+	}
+	return importSchemaField(schema)
+}
+
+// importSchemaField converts schema and everything below it, releasing nothing.
+func importSchemaField(schema *CArrowSchema) (ret arrow.Field, err error) {
 	if schema == nil {
 		return ret, fmt.Errorf("%w: nil ArrowSchema", arrow.ErrInvalid)
 	}
-	// always release, even on error
-	defer C.ArrowSchemaRelease(schema)
 	if schema.format == nil {
 		return ret, fmt.Errorf("%w: ArrowSchema format is nil", arrow.ErrInvalid)
 	}
@@ -185,7 +193,7 @@ func importSchema(schema *CArrowSchema) (ret arrow.Field, err error) {
 		schemaChildren := unsafe.Slice(schema.children, schema.n_children)
 		childFields = make([]arrow.Field, schema.n_children)
 		for i, c := range schemaChildren {
-			childFields[i], err = importSchema((*CArrowSchema)(c))
+			childFields[i], err = importSchemaField((*CArrowSchema)(c))
 			if err != nil {
 				return
 			}
@@ -211,7 +219,7 @@ func importSchema(schema *CArrowSchema) (ret arrow.Field, err error) {
 			if !arrow.IsInteger(ret.Type.ID()) {
 				return ret, fmt.Errorf("%w: dictionary index type must be an integer", arrow.ErrInvalid)
 			}
-			valueField, err := importSchema(schema.dictionary)
+			valueField, err := importSchemaField(schema.dictionary)
 			if err != nil {
 				return ret, err
 			}

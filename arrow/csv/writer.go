@@ -17,10 +17,13 @@
 package csv
 
 import (
+	"bufio"
 	"encoding/csv"
 	"io"
 	"strconv"
+	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -35,6 +38,7 @@ type Writer struct {
 	customTypeConverter func(typ arrow.DataType, col arrow.Array) (result []string, handled bool)
 	once                sync.Once
 	schema              *arrow.Schema
+	buf                 *bufio.Writer
 	w                   *csv.Writer
 }
 
@@ -45,14 +49,15 @@ type Writer struct {
 // primitive types.
 // For BinaryType the writer will use base64 encoding with padding as per base64.StdEncoding.
 func NewWriter(w io.Writer, schema *arrow.Schema, opts ...Option) *Writer {
-
+	buf := bufio.NewWriter(w)
 	ww := &Writer{
 		boolFormatter:       strconv.FormatBool,                 // override by passing WithBoolWriter() as an option
 		nullValue:           "NULL",                             // override by passing WithNullWriter() as an option
 		stringReplacer:      func(x string) string { return x }, // override by passing WithStringsReplacer() as an option
 		customTypeConverter: nil,                                // override by passing WithCustomTypeConverter() as an option
 		schema:              schema,
-		w:                   csv.NewWriter(w),
+		buf:                 buf,
+		w:                   csv.NewWriter(buf),
 	}
 	for _, opt := range opts {
 		opt(ww)
@@ -108,7 +113,7 @@ func (w *Writer) Write(record arrow.RecordBatch) error {
 			for j := range columns {
 				row[j] = columns[j][i]
 			}
-			if err := w.w.Write(row); err != nil {
+			if err := w.writeRow(row); err != nil {
 				return err
 			}
 		}
@@ -139,8 +144,20 @@ func (w *Writer) writeHeader() error {
 	for i := range headers {
 		headers[i] = w.schema.Field(i).Name
 	}
-	if err := w.w.Write(headers); err != nil {
-		return err
+	return w.writeRow(headers)
+}
+
+func (w *Writer) writeRow(row []string) error {
+	if len(row) == 1 && row[0] == "" {
+		// Let encoding/csv reject an invalid delimiter before emitting any bytes.
+		if c := w.w.Comma; !utf8.ValidRune(c) || strings.ContainsRune("\x00\"\r\n\uFFFD", c) {
+			return w.w.Write(row)
+		}
+		// A lone empty field would be a blank line, which the reader skips.
+		// Add quotes to the shared buffer and let encoding/csv write the line ending.
+		if _, err := w.buf.WriteString(`""`); err != nil {
+			return err
+		}
 	}
-	return nil
+	return w.w.Write(row)
 }

@@ -96,6 +96,87 @@ func TestRecordReaderRowRanges(t *testing.T) {
 	}
 }
 
+func makeRepeatedRowRangeBatch(mem memory.Allocator, nrows int) arrow.RecordBatch {
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "id", Type: arrow.PrimitiveTypes.Int32},
+		{Name: "values", Type: arrow.ListOf(arrow.PrimitiveTypes.Int32), Nullable: true},
+	}, nil)
+	builder := array.NewRecordBuilder(mem, schema)
+	defer builder.Release()
+	ids := builder.Field(0).(*array.Int32Builder)
+	lists := builder.Field(1).(*array.ListBuilder)
+	values := lists.ValueBuilder().(*array.Int32Builder)
+	for i := range nrows {
+		ids.Append(int32(i))
+		lists.Append(i%5 != 0)
+		if i%5 > 1 {
+			values.Append(int32(i))
+			values.AppendNull()
+			for j := range i % 7 {
+				values.Append(int32(i + j))
+			}
+		}
+	}
+	return builder.NewRecordBatch()
+}
+
+func TestRecordReaderRowRangesRepeatedWithoutPageIndex(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	const rowsPerGroup = 60
+	input := makeRepeatedRowRangeBatch(mem, 6*rowsPerGroup)
+	defer input.Release()
+	tbl := array.NewTableFromRecords(input.Schema(), []arrow.RecordBatch{input})
+	defer tbl.Release()
+
+	var buf bytes.Buffer
+	props := parquet.NewWriterProperties(parquet.WithAllocator(mem), parquet.WithDataPageVersion(parquet.DataPageV1),
+		parquet.WithPageIndexEnabled(false), parquet.WithDictionaryDefault(false), parquet.WithDataPageSize(64), parquet.WithBatchSize(16))
+	require.NoError(t, pqarrow.WriteTable(tbl, &buf, rowsPerGroup, props, pqarrow.DefaultWriterProps()))
+
+	src := newCountingSource(buf.Bytes())
+	pf, err := file.NewParquetReader(src, file.WithReadProps(parquet.NewReaderProperties(mem)))
+	require.NoError(t, err)
+	defer pf.Close()
+	reader, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{BatchSize: 200, PreBuffer: true}, mem)
+	require.NoError(t, err)
+
+	// Skip an entire row group, then read a range spanning several groups.
+	src.reset()
+	ranges := []pqarrow.RowRange{{Start: 150, End: 340}, {Start: 345, End: 355}}
+	rr, err := reader.GetRecordReaderWithRowRanges(t.Context(), nil, nil, ranges)
+	require.NoError(t, err)
+	defer rr.Release()
+	checkBatch := func(start, end int64) {
+		t.Helper()
+		got, err := rr.Read()
+		require.NoError(t, err)
+		want := input.NewSlice(start, end)
+		defer want.Release()
+		require.Equal(t, end-start, got.NumRows())
+		require.True(t, array.RecordEqual(want, got), "rows [%d, %d)", start, end)
+	}
+	checkBatch(150, 340)
+	reads := src.count.Load()
+	checkBatch(345, 355)
+	require.Equal(t, reads, src.count.Load(), "reopened the current row group for a short gap")
+	require.False(t, rr.Next())
+	require.NoError(t, rr.Err())
+
+	// After a backward seek the serial pre-buffered reader must split
+	// the next batch at the new row group boundaries.
+	require.NoError(t, rr.SeekToRow(192))
+	checkBatch(347, 355)
+	require.NoError(t, rr.SeekToRow(1))
+	checkBatch(151, 340)
+
+	middle := computeRGBounds(t, buf.Bytes())[1]
+	for _, span := range src.snapshotSpans() {
+		require.False(t, middle.overlaps(span), "read skipped row group: %+v", span)
+	}
+}
+
 func TestRecordReaderRowRangeValidation(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)

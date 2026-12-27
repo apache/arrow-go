@@ -19,6 +19,7 @@ package array
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -29,7 +30,7 @@ import (
 	"github.com/apache/arrow-go/v18/internal/json"
 )
 
-type numericArray[T arrow.IntType | arrow.UintType | arrow.FloatType] struct {
+type numericArray[T arrow.NumericType] struct {
 	array
 	values []T
 }
@@ -37,7 +38,7 @@ type numericArray[T arrow.IntType | arrow.UintType | arrow.FloatType] struct {
 // initNumericArray initializes an already-allocated numericArray[T] in place.
 // It takes a pointer (rather than returning a value) so that the embedded
 // atomic refcount is never copied, which would otherwise trigger copylocks.
-func initNumericArray[T arrow.IntType | arrow.UintType | arrow.FloatType](a *numericArray[T], data arrow.ArrayData) {
+func initNumericArray[T arrow.NumericType](a *numericArray[T], data arrow.ArrayData) {
 	a.refCount.Add(1)
 	a.setData(data.(*Data))
 }
@@ -102,15 +103,61 @@ func (a *numericArray[T]) ValueAsAny(i int) any {
 }
 
 func (a *numericArray[T]) MarshalJSON() ([]byte, error) {
-	vals := make([]any, a.Len())
+	out := make([]byte, 0, a.Len()*12+2)
+	out = append(out, '[')
 	for i := range a.Len() {
-		if a.IsValid(i) {
-			vals[i] = a.values[i]
+		if i > 0 {
+			out = append(out, ',')
+		}
+		if a.IsNull(i) {
+			out = append(out, "null"...)
 		} else {
-			vals[i] = nil
+			out = appendNumericValue(out, a.values[i])
 		}
 	}
-	return json.Marshal(vals)
+	return append(out, ']'), nil
+}
+
+func appendNumericValue[T arrow.NumericType](out []byte, v T) []byte {
+	switch f := any(v).(type) {
+	case float32:
+		return appendFloatValue(out, float64(f), 32)
+	case float64:
+		return appendFloatValue(out, f, 64)
+	}
+	if v < 0 {
+		return strconv.AppendInt(out, int64(v), 10)
+	}
+	return strconv.AppendUint(out, uint64(v), 10)
+}
+
+func appendFloatValue(out []byte, v float64, bitSize int) []byte {
+	switch {
+	case math.IsNaN(v):
+		return append(out, `"NaN"`...)
+	case math.IsInf(v, 1):
+		return append(out, `"+Inf"`...)
+	case math.IsInf(v, -1):
+		return append(out, `"-Inf"`...)
+	}
+	format := byte('f')
+	abs := math.Abs(v)
+	if bitSize == 32 {
+		if a := float32(abs); a != 0 && (a < 1e-6 || a >= 1e21) {
+			format = 'e'
+		}
+	} else if abs != 0 && (abs < 1e-6 || abs >= 1e21) {
+		format = 'e'
+	}
+	out = strconv.AppendFloat(out, v, format, -1, bitSize)
+	if format == 'e' {
+		// Clean up e-09 to e-9, matching encoding/json.
+		if n := len(out); n >= 4 && out[n-4] == 'e' && out[n-3] == '-' && out[n-2] == '0' {
+			out[n-2] = out[n-1]
+			out = out[:n-1]
+		}
+	}
+	return out
 }
 
 type oneByteArrs[T int8 | uint8] struct {
@@ -131,18 +178,6 @@ func (a *oneByteArrs[T]) ValueAsAny(i int) any {
 	}
 
 	return a.values[i]
-}
-
-func (a *oneByteArrs[T]) MarshalJSON() ([]byte, error) {
-	vals := make([]any, a.Len())
-	for i := range a.Len() {
-		if a.IsValid(i) {
-			vals[i] = float64(a.values[i]) // prevent uint8/int8 from being seen as binary data
-		} else {
-			vals[i] = nil
-		}
-	}
-	return json.Marshal(vals)
 }
 
 type floatArray[T float32 | float64] struct {
@@ -181,14 +216,6 @@ func (a *floatArray[T]) ValueAsAny(i int) any {
 	}
 
 	return a.Value(i)
-}
-
-func (a *floatArray[T]) MarshalJSON() ([]byte, error) {
-	vals := make([]any, a.Len())
-	for i := range a.values {
-		vals[i] = a.GetOneForMarshal(i)
-	}
-	return json.Marshal(vals)
 }
 
 type dateArray[T interface {

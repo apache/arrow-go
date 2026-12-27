@@ -31,6 +31,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
@@ -317,6 +318,9 @@ func TestWriteDecimalRejectsValuesOutsidePrecision(t *testing.T) {
 		value     string
 		valuePrec int32
 	}{
+		{"decimal32_int32_precision", &arrow.Decimal32Type{Precision: 5, Scale: 2}, "100000", 6},
+		{"decimal64_int32_overflow", &arrow.Decimal64Type{Precision: 9, Scale: 2}, "3000000000", 10},
+		{"decimal64_int64_precision", &arrow.Decimal64Type{Precision: 12, Scale: 2}, "1000000000000", 13},
 		{"decimal128_int32", &arrow.Decimal128Type{Precision: 9}, "3000000000", 10},
 		{"decimal128_int64", &arrow.Decimal128Type{Precision: 18}, "10000000000000000000", 20},
 		{"decimal256_int32", &arrow.Decimal256Type{Precision: 9}, "3000000000", 10},
@@ -330,6 +334,20 @@ func TestWriteDecimalRejectsValuesOutsidePrecision(t *testing.T) {
 
 			var values arrow.Array
 			switch dtype := tt.dtype.(type) {
+			case *arrow.Decimal32Type:
+				val, err := strconv.ParseInt(tt.value, 10, 32)
+				require.NoError(t, err)
+				builder := array.NewDecimal32Builder(mem, dtype)
+				builder.Append(decimal.Decimal32(val))
+				values = builder.NewArray()
+				builder.Release()
+			case *arrow.Decimal64Type:
+				val, err := strconv.ParseInt(tt.value, 10, 64)
+				require.NoError(t, err)
+				builder := array.NewDecimal64Builder(mem, dtype)
+				builder.Append(decimal.Decimal64(val))
+				values = builder.NewArray()
+				builder.Release()
 			case *arrow.Decimal128Type:
 				value, err := decimal128.FromString(tt.value, tt.valuePrec, 0)
 				require.NoError(t, err)
@@ -370,6 +388,9 @@ func TestWriteDecimalRejectsTwoComplementMinimum(t *testing.T) {
 		dtype arrow.DecimalType
 		value any
 	}{
+		{"decimal32_int32", &arrow.Decimal32Type{Precision: 9}, decimal.Decimal32(math.MinInt32)},
+		{"decimal64_int32", &arrow.Decimal64Type{Precision: 9}, decimal.Decimal64(math.MinInt64)},
+		{"decimal64_int64", &arrow.Decimal64Type{Precision: 18}, decimal.Decimal64(math.MinInt64)},
 		{"decimal128_int32", &arrow.Decimal128Type{Precision: 9}, decimal128.New(-1<<63, 0)},
 		{"decimal128_int64", &arrow.Decimal128Type{Precision: 18}, decimal128.New(-1<<63, 0)},
 		{"decimal256_int32", &arrow.Decimal256Type{Precision: 9}, decimal256.New(1<<63, 0, 0, 0)},
@@ -383,6 +404,16 @@ func TestWriteDecimalRejectsTwoComplementMinimum(t *testing.T) {
 
 			var values arrow.Array
 			switch dtype := tt.dtype.(type) {
+			case *arrow.Decimal32Type:
+				builder := array.NewDecimal32Builder(mem, dtype)
+				builder.Append(tt.value.(decimal.Decimal32))
+				values = builder.NewArray()
+				builder.Release()
+			case *arrow.Decimal64Type:
+				builder := array.NewDecimal64Builder(mem, dtype)
+				builder.Append(tt.value.(decimal.Decimal64))
+				values = builder.NewArray()
+				builder.Release()
 			case *arrow.Decimal128Type:
 				builder := array.NewDecimal128Builder(mem, dtype)
 				builder.Append(tt.value.(decimal128.Num))
@@ -419,6 +450,9 @@ func TestWriteDecimalIgnoresValuesUnderNullParent(t *testing.T) {
 		value     string
 		valuePrec int32
 	}{
+		{"decimal32_int32_precision", &arrow.Decimal32Type{Precision: 5, Scale: 2}, "100000", 6},
+		{"decimal64_int32_overflow", &arrow.Decimal64Type{Precision: 9, Scale: 2}, "3000000000", 10},
+		{"decimal64_int64_precision", &arrow.Decimal64Type{Precision: 12, Scale: 2}, "1000000000000", 13},
 		{"decimal128_int32", &arrow.Decimal128Type{Precision: 9}, "3000000000", 10},
 		{"decimal128_int64", &arrow.Decimal128Type{Precision: 18}, "10000000000000000000", 20},
 		{"decimal256_int32", &arrow.Decimal256Type{Precision: 9}, "3000000000", 10},
@@ -432,6 +466,20 @@ func TestWriteDecimalIgnoresValuesUnderNullParent(t *testing.T) {
 
 			var values arrow.Array
 			switch dtype := tt.dtype.(type) {
+			case *arrow.Decimal32Type:
+				val, err := strconv.ParseInt(tt.value, 10, 32)
+				require.NoError(t, err)
+				builder := array.NewDecimal32Builder(mem, dtype)
+				builder.Append(decimal.Decimal32(val))
+				values = builder.NewArray()
+				builder.Release()
+			case *arrow.Decimal64Type:
+				val, err := strconv.ParseInt(tt.value, 10, 64)
+				require.NoError(t, err)
+				builder := array.NewDecimal64Builder(mem, dtype)
+				builder.Append(decimal.Decimal64(val))
+				values = builder.NewArray()
+				builder.Release()
 			case *arrow.Decimal128Type:
 				value, err := decimal128.FromString(tt.value, tt.valuePrec, 0)
 				require.NoError(t, err)
@@ -471,6 +519,123 @@ func TestWriteDecimalIgnoresValuesUnderNullParent(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, writer.Write(rec))
 			require.NoError(t, writer.Close())
+		})
+	}
+}
+
+func TestDecimal32And64RoundTrip(t *testing.T) {
+	tests := []struct {
+		name           string
+		dtype          arrow.DecimalType
+		storeAsInt     bool
+		storeSchema    bool
+		wantPhysType   parquet.Type
+		wantReadTypeID arrow.Type
+	}{
+		{"dec32_p7_int", &arrow.Decimal32Type{Precision: 7, Scale: 4}, true, true, parquet.Types.Int32, arrow.DECIMAL32},
+		{"dec32_p7_int_no_schema", &arrow.Decimal32Type{Precision: 7, Scale: 4}, true, false, parquet.Types.Int32, arrow.DECIMAL128},
+		{"dec32_p2_flba_1b", &arrow.Decimal32Type{Precision: 2, Scale: 1}, false, true, parquet.Types.FixedLenByteArray, arrow.DECIMAL32},
+		{"dec32_p4_flba_2b", &arrow.Decimal32Type{Precision: 4, Scale: 2}, false, true, parquet.Types.FixedLenByteArray, arrow.DECIMAL32},
+		{"dec32_p6_flba_3b", &arrow.Decimal32Type{Precision: 6, Scale: 3}, false, true, parquet.Types.FixedLenByteArray, arrow.DECIMAL32},
+		{"dec32_p9_flba_4b", &arrow.Decimal32Type{Precision: 9, Scale: 4}, false, true, parquet.Types.FixedLenByteArray, arrow.DECIMAL32},
+		{"dec64_p13_int", &arrow.Decimal64Type{Precision: 13, Scale: 4}, true, true, parquet.Types.Int64, arrow.DECIMAL64},
+		{"dec64_p13_int_no_schema", &arrow.Decimal64Type{Precision: 13, Scale: 4}, true, false, parquet.Types.Int64, arrow.DECIMAL128},
+		{"dec64_p9_int32", &arrow.Decimal64Type{Precision: 9, Scale: 2}, true, true, parquet.Types.Int32, arrow.DECIMAL64},
+		{"dec64_p11_flba_5b", &arrow.Decimal64Type{Precision: 11, Scale: 3}, false, true, parquet.Types.FixedLenByteArray, arrow.DECIMAL64},
+		{"dec64_p13_flba_6b", &arrow.Decimal64Type{Precision: 13, Scale: 4}, false, true, parquet.Types.FixedLenByteArray, arrow.DECIMAL64},
+		{"dec64_p15_flba_7b", &arrow.Decimal64Type{Precision: 15, Scale: 4}, false, true, parquet.Types.FixedLenByteArray, arrow.DECIMAL64},
+		{"dec64_p18_flba_8b", &arrow.Decimal64Type{Precision: 18, Scale: 6}, false, true, parquet.Types.FixedLenByteArray, arrow.DECIMAL64},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			var arr arrow.Array
+			var wantI64 []int64
+			var wantValid []bool
+
+			switch dtype := tt.dtype.(type) {
+			case *arrow.Decimal32Type:
+				b := array.NewDecimal32Builder(mem, dtype)
+				vals := []decimal.Decimal32{0, 42, -42, 99}
+				b.Append(vals[0])
+				b.AppendNull()
+				b.Append(vals[1])
+				b.Append(vals[2])
+				b.Append(vals[3])
+				arr = b.NewArray()
+				b.Release()
+				wantI64 = []int64{0, 0, 42, -42, 99}
+				wantValid = []bool{true, false, true, true, true}
+			case *arrow.Decimal64Type:
+				b := array.NewDecimal64Builder(mem, dtype)
+				vals := []decimal.Decimal64{0, 123456, -123456, 999999}
+				b.Append(vals[0])
+				b.AppendNull()
+				b.Append(vals[1])
+				b.Append(vals[2])
+				b.Append(vals[3])
+				arr = b.NewArray()
+				b.Release()
+				wantI64 = []int64{0, 0, 123456, -123456, 999999}
+				wantValid = []bool{true, false, true, true, true}
+			}
+			defer arr.Release()
+
+			sc := arrow.NewSchema([]arrow.Field{{Name: "dec", Type: tt.dtype, Nullable: true}}, nil)
+			rec := array.NewRecordBatch(sc, []arrow.Array{arr}, int64(arr.Len()))
+			defer rec.Release()
+
+			var arrOpts []pqarrow.WriterOption
+			arrOpts = append(arrOpts, pqarrow.WithAllocator(mem))
+			if tt.storeSchema {
+				arrOpts = append(arrOpts, pqarrow.WithStoreSchema())
+			}
+
+			var sink bytes.Buffer
+			writer, err := pqarrow.NewFileWriter(sc, &sink,
+				parquet.NewWriterProperties(parquet.WithStoreDecimalAsInteger(tt.storeAsInt)),
+				pqarrow.NewArrowWriterProperties(arrOpts...))
+			require.NoError(t, err)
+			require.NoError(t, writer.Write(rec))
+			require.NoError(t, writer.Close())
+
+			pr, err := file.NewParquetReader(bytes.NewReader(sink.Bytes()))
+			require.NoError(t, err)
+			defer pr.Close()
+
+			col := pr.MetaData().Schema.Column(0)
+			assert.Equal(t, tt.wantPhysType, col.PhysicalType())
+
+			fr, err := pqarrow.NewFileReader(pr, pqarrow.ArrowReadProperties{}, mem)
+			require.NoError(t, err)
+			tbl, err := fr.ReadTable(context.Background())
+			require.NoError(t, err)
+			defer tbl.Release()
+
+			readCol := tbl.Column(0)
+			assert.Equal(t, tt.wantReadTypeID, readCol.DataType().ID())
+			require.Equal(t, int64(len(wantI64)), tbl.NumRows())
+
+			chunk := readCol.Data().Chunk(0)
+			for i := range wantI64 {
+				assert.Equal(t, wantValid[i], chunk.IsValid(i), "row %d validity", i)
+				if !wantValid[i] {
+					continue
+				}
+				switch c := chunk.(type) {
+				case *array.Decimal32:
+					assert.Equal(t, decimal.Decimal32(wantI64[i]), c.Value(i), "row %d", i)
+				case *array.Decimal64:
+					assert.Equal(t, decimal.Decimal64(wantI64[i]), c.Value(i), "row %d", i)
+				case *array.Decimal128:
+					assert.Equal(t, decimal.Decimal128FromI64(wantI64[i]), c.Value(i), "row %d", i)
+				default:
+					t.Fatalf("unexpected chunk type %T", chunk)
+				}
+			}
 		})
 	}
 }
@@ -2708,6 +2873,27 @@ func (ps *ParquetIOTestSuite) TestArrowMapTypeRoundTrip() {
 	defer tbl.Release()
 
 	ps.roundTripTable(mem, tbl, true)
+}
+
+func (ps *ParquetIOTestSuite) TestArrowMapKeysSortedRoundTrip() {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(ps.T(), 0)
+
+	typ := arrow.MapOf(arrow.BinaryTypes.String, arrow.PrimitiveTypes.Int32)
+	typ.KeysSorted = true
+	for _, field := range []arrow.Field{
+		{Name: "f", Type: typ, Nullable: true},
+		{Name: "f", Type: arrow.StructOf(arrow.Field{Name: "m", Type: typ, Nullable: true}), Nullable: true},
+	} {
+		row := `{"f": [{"key": "a", "value": 1}, {"key": "b", "value": 2}]}`
+		if field.Type.ID() == arrow.STRUCT {
+			row = `{"f": {"m": [{"key": "a", "value": 1}, {"key": "b", "value": 2}]}}`
+		}
+		tbl, err := array.TableFromJSON(mem, arrow.NewSchema([]arrow.Field{field}, nil), []string{`[` + row + `, {"f": null}]`})
+		ps.Require().NoError(err)
+		ps.roundTripTable(mem, tbl, true)
+		tbl.Release()
+	}
 }
 
 func (ps *ParquetIOTestSuite) TestArrowExtensionTypeRoundTrip() {

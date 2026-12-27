@@ -1204,3 +1204,31 @@ func TestJSONNumberStrictValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestNestedJSONTypeErrors(t *testing.T) {
+	field := arrow.Field{Name: "a", Type: arrow.PrimitiveTypes.Int64}
+	check := func(t *testing.T, dt arrow.DataType, input string) {
+		t.Helper()
+		arr, _, err := array.FromJSON(memory.DefaultAllocator, dt, strings.NewReader(input))
+		if arr != nil {
+			defer arr.Release()
+		}
+		var typeErr *json.UnmarshalTypeError
+		require.ErrorAs(t, err, &typeErr)
+		require.NotNil(t, typeErr.Type)
+		require.NotEmpty(t, err.Error())
+	}
+
+	for _, dt := range []arrow.DataType{
+		arrow.StructOf(field), arrow.ListOf(field.Type), arrow.ListViewOf(field.Type),
+		arrow.FixedSizeListOf(1, field.Type), arrow.MapOf(arrow.BinaryTypes.String, field.Type),
+	} {
+		t.Run(dt.Name(), func(t *testing.T) { check(t, dt, `["x"]`) })
+	}
+	for _, mode := range []arrow.UnionMode{arrow.SparseMode, arrow.DenseMode} {
+		dt := arrow.UnionOf(mode, []arrow.Field{field}, []arrow.UnionTypeCode{1})
+		for _, input := range []string{`["x"]`, `[[0,1]]`, `[[2,1]]`, `[[1,1,2]]`} {
+			t.Run(dt.Name()+input, func(t *testing.T) { check(t, dt, input) })
+		}
+	}
+}

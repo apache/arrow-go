@@ -73,6 +73,10 @@ func swapType(dt arrow.DataType, data *array.Data) (err error) {
 
 	switch dt := dt.(type) {
 	case *arrow.Decimal128Type:
+		if data.Buffers()[1] == nil {
+			// the IPC reader loads an array of no rows without a data buffer
+			return
+		}
 		rawdata := arrow.Uint64Traits.CastFromBytes(data.Buffers()[1].Bytes())
 		length := data.Buffers()[1].Len() / arrow.Decimal128SizeBytes
 		for i := 0; i < length; i++ {
@@ -82,6 +86,9 @@ func swapType(dt arrow.DataType, data *array.Data) (err error) {
 			rawdata[idx+1] = tmp
 		}
 	case *arrow.Decimal256Type:
+		if data.Buffers()[1] == nil {
+			return
+		}
 		rawdata := arrow.Uint64Traits.CastFromBytes(data.Buffers()[1].Bytes())
 		length := data.Buffers()[1].Len() / arrow.Decimal256SizeBytes
 		for i := 0; i < length; i++ {
@@ -107,6 +114,9 @@ func swapType(dt arrow.DataType, data *array.Data) (err error) {
 	case *arrow.DayTimeIntervalType:
 		byteSwapBuffer(32, data.Buffers()[1])
 	case *arrow.MonthDayNanoIntervalType:
+		if data.Buffers()[1] == nil {
+			return
+		}
 		rawdata := arrow.MonthDayNanoIntervalTraits.CastFromBytes(data.Buffers()[1].Bytes())
 		for i, tmp := range rawdata {
 			rawdata[i].Days = int32(bits.ReverseBytes32(uint32(tmp.Days)))

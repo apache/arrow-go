@@ -28,7 +28,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/json"
-	"github.com/apache/arrow-go/v18/internal/utils"
 )
 
 // RunEndEncoded represents an array containing two children:
@@ -122,10 +121,9 @@ func (r *RunEndEncoded) LogicalValuesArray() arrow.Array {
 // of each run end, only over the range of run end values relative
 // to the logical offset/length range of the parent array.
 //
-// For arrays with an offset, this is not a slice of the existing
-// internal run ends array. Instead a new array is created with run-ends
-// that are adjusted so the new array can have an offset of 0. As a result
-// this method can be expensive to call for an array with a non-zero offset.
+// A non-empty array shares its run ends buffer only when it starts at
+// offset zero and ends on a run boundary. Other slices need a new buffer
+// to adjust the run ends to the logical range.
 //
 // # Example
 //
@@ -149,41 +147,43 @@ func (r *RunEndEncoded) LogicalValuesArray() arrow.Array {
 //
 // The return from this needs to be Released
 func (r *RunEndEncoded) LogicalRunEndsArray(mem memory.Allocator) arrow.Array {
-	physOffset := r.GetPhysicalOffset()
-	physLength := r.GetPhysicalLength()
-
-	if r.data.offset == 0 {
-		data := NewSliceData(r.data.childData[0], 0, int64(physLength))
-		defer data.Release()
-		return MakeFromData(data)
-	}
-
-	bldr := NewBuilder(mem, r.data.childData[0].DataType())
-	defer bldr.Release()
-	bldr.Resize(physLength)
-
+	start := r.GetPhysicalOffset()
+	end := start + r.GetPhysicalLength()
 	switch e := r.ends.(type) {
 	case *Int16:
-		for _, v := range e.Int16Values()[physOffset : physOffset+physLength] {
-			v -= int16(r.data.offset)
-			v = int16(utils.Min(int(v), r.data.length))
-			bldr.(*Int16Builder).Append(v)
-		}
+		return logicalRunEnds(r, e.Int16Values()[start:end], mem)
 	case *Int32:
-		for _, v := range e.Int32Values()[physOffset : physOffset+physLength] {
-			v -= int32(r.data.offset)
-			v = int32(utils.Min(int(v), r.data.length))
-			bldr.(*Int32Builder).Append(v)
-		}
+		return logicalRunEnds(r, e.Int32Values()[start:end], mem)
 	case *Int64:
-		for _, v := range e.Int64Values()[physOffset : physOffset+physLength] {
-			v -= int64(r.data.offset)
-			v = int64(utils.Min(int(v), r.data.length))
-			bldr.(*Int64Builder).Append(v)
-		}
+		return logicalRunEnds(r, e.Int64Values()[start:end], mem)
+	default:
+		panic("arrow/array: run ends must be int16, int32 or int64")
+	}
+}
+
+func logicalRunEnds[T int16 | int32 | int64](r *RunEndEncoded, ends []T, mem memory.Allocator) arrow.Array {
+	if len(ends) == 0 || (r.Offset() == 0 && ends[len(ends)-1] == T(r.Len())) {
+		return NewSlice(r.ends, 0, int64(len(ends)))
 	}
 
-	return bldr.NewArray()
+	buf := memory.NewResizableBuffer(mem)
+	defer buf.Release()
+	buf.Resize(len(ends) * sizeOf[T]())
+	out := arrow.GetData[T](buf.Bytes())
+	last := len(ends) - 1
+	if r.Offset() == 0 {
+		copy(out, ends[:last])
+	} else {
+		for i, v := range ends[:last] {
+			out[i] = v - T(r.Offset())
+		}
+	}
+	// The last run can extend past the slice, even at offset zero.
+	out[last] = T(r.Len())
+
+	data := NewData(r.ends.DataType(), len(ends), []*memory.Buffer{nil, buf}, nil, 0, 0)
+	defer data.Release()
+	return MakeFromData(data)
 }
 
 func (r *RunEndEncoded) setData(data *Data) {
@@ -367,11 +367,23 @@ func (r *RunEndEncoded) MarshalJSON() ([]byte, error) {
 func arrayRunEndEncodedEqual(l, r *RunEndEncoded) bool {
 	// types were already checked before getting here, so we know
 	// the encoded types are equal
+	valueEqual := newDiffValueEqual(l.values, r.values)
 	mr := encoded.NewMergedRuns([2]arrow.Array{l, r})
 	for mr.Next() {
 		lIndex := mr.IndexIntoArray(0)
 		rIndex := mr.IndexIntoArray(1)
-		if !SliceEqual(l.values, lIndex, lIndex+1, r.values, rIndex, rIndex+1) {
+		lNull, rNull := l.values.IsNull(int(lIndex)), r.values.IsNull(int(rIndex))
+		if lNull || rNull {
+			if lNull != rNull {
+				return false
+			}
+			continue
+		}
+		if valueEqual != nil {
+			if !valueEqual(int(lIndex), int(rIndex)) {
+				return false
+			}
+		} else if !SliceEqual(l.values, lIndex, lIndex+1, r.values, rIndex, rIndex+1) {
 			return false
 		}
 	}

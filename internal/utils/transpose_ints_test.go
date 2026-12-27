@@ -14,11 +14,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !noasm
-
 package utils_test
 
 import (
+	"math"
 	"math/rand"
 	"testing"
 
@@ -46,4 +45,56 @@ func BenchmarkTransposeASM(b *testing.B) {
 	for n := 0; n < b.N; n++ {
 		utils.TransposeInts(src, dest, mapping)
 	}
+}
+
+type integer interface {
+	~int8 | ~uint8 | ~int16 | ~uint16 | ~int32 | ~uint32 | ~int64 | ~uint64
+}
+
+func testTransposePair[S, D integer](t *testing.T, maxIndex int, mapping []int32) {
+	for n := 1; n <= 9; n++ {
+		src := make([]S, n)
+		dest := make([]D, n)
+		for i := range src {
+			// Start at the highest index, so uint8 and uint16 use their top bit.
+			src[i] = S(maxIndex - i*13)
+		}
+
+		utils.TransposeInts(src, dest, mapping)
+
+		for i, got := range dest {
+			if want := D(mapping[src[i]]); got != want {
+				t.Fatalf("%T to %T, length %d: dest[%d] = %v, want %v", src[i], got, n, i, got, want)
+			}
+		}
+	}
+}
+
+func testTransposeFrom[S integer](t *testing.T, maxIndex int, mapping []int32) {
+	testTransposePair[S, int8](t, maxIndex, mapping)
+	testTransposePair[S, uint8](t, maxIndex, mapping)
+	testTransposePair[S, int16](t, maxIndex, mapping)
+	testTransposePair[S, uint16](t, maxIndex, mapping)
+	testTransposePair[S, int32](t, maxIndex, mapping)
+	testTransposePair[S, uint32](t, maxIndex, mapping)
+	testTransposePair[S, int64](t, maxIndex, mapping)
+	testTransposePair[S, uint64](t, maxIndex, mapping)
+}
+
+func TestTransposeIntsAllPairs(t *testing.T) {
+	// Spread the values over all 32 bits, so they are negative or get cut off
+	// in some of the destination types.
+	mapping := make([]int32, math.MaxUint16+1)
+	for i := range mapping {
+		mapping[i] = int32(uint32(i) * 2654435761)
+	}
+
+	testTransposeFrom[int8](t, math.MaxInt8, mapping)
+	testTransposeFrom[uint8](t, math.MaxUint8, mapping)
+	testTransposeFrom[int16](t, math.MaxInt16, mapping)
+	testTransposeFrom[uint16](t, math.MaxUint16, mapping)
+	testTransposeFrom[int32](t, math.MaxUint16, mapping)
+	testTransposeFrom[uint32](t, math.MaxUint16, mapping)
+	testTransposeFrom[int64](t, math.MaxUint16, mapping)
+	testTransposeFrom[uint64](t, math.MaxUint16, mapping)
 }

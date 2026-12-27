@@ -22,6 +22,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
@@ -191,5 +192,65 @@ func BenchmarkStatisticsUpdateFromArrow(b *testing.B) {
 
 		descr := schema.NewColumn(schema.NewFloat64Node("f64", parquet.Repetitions.Required, -1), 0, 0)
 		benchUpdateFromArrow(b, metadata.NewStatistics(descr, mem), arr)
+	})
+
+	b.Run("Decimal128/Dense", func(b *testing.B) {
+		bldr := array.NewDecimal128Builder(mem, &arrow.Decimal128Type{Precision: 38, Scale: 2})
+		defer bldr.Release()
+		for i := 0; i < numValues; i++ {
+			bldr.Append(decimal.Decimal128FromI64(int64(i*17 - numValues*8)))
+		}
+		arr := bldr.NewArray()
+		defer arr.Release()
+
+		node := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("d128", parquet.Repetitions.Required, schema.NewDecimalLogicalType(38, 2), parquet.Types.FixedLenByteArray, 16, -1))
+		benchUpdateFromArrow(b, metadata.NewStatistics(schema.NewColumn(node, 0, 0), mem), arr)
+	})
+
+	b.Run("Decimal128/Spaced10pct", func(b *testing.B) {
+		bldr := array.NewDecimal128Builder(mem, &arrow.Decimal128Type{Precision: 38, Scale: 2})
+		defer bldr.Release()
+		for i := 0; i < numValues; i++ {
+			if i%10 == 0 {
+				bldr.AppendNull()
+			} else {
+				bldr.Append(decimal.Decimal128FromI64(int64(i*17 - numValues*8)))
+			}
+		}
+		arr := bldr.NewArray()
+		defer arr.Release()
+
+		node := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("d128", parquet.Repetitions.Optional, schema.NewDecimalLogicalType(38, 2), parquet.Types.FixedLenByteArray, 16, -1))
+		benchUpdateFromArrow(b, metadata.NewStatistics(schema.NewColumn(node, 1, 0), mem), arr)
+	})
+
+	b.Run("Decimal256/Dense", func(b *testing.B) {
+		bldr := array.NewDecimal256Builder(mem, &arrow.Decimal256Type{Precision: 76, Scale: 2})
+		defer bldr.Release()
+		for i := 0; i < numValues; i++ {
+			bldr.Append(decimal.Decimal256FromI64(int64(i*17 - numValues*8)))
+		}
+		arr := bldr.NewArray()
+		defer arr.Release()
+
+		node := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("d256", parquet.Repetitions.Required, schema.NewDecimalLogicalType(76, 2), parquet.Types.FixedLenByteArray, 32, -1))
+		benchUpdateFromArrow(b, metadata.NewStatistics(schema.NewColumn(node, 0, 0), mem), arr)
+	})
+
+	b.Run("Decimal256/Spaced10pct", func(b *testing.B) {
+		bldr := array.NewDecimal256Builder(mem, &arrow.Decimal256Type{Precision: 76, Scale: 2})
+		defer bldr.Release()
+		for i := 0; i < numValues; i++ {
+			if i%10 == 0 {
+				bldr.AppendNull()
+			} else {
+				bldr.Append(decimal.Decimal256FromI64(int64(i*17 - numValues*8)))
+			}
+		}
+		arr := bldr.NewArray()
+		defer arr.Release()
+
+		node := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("d256", parquet.Repetitions.Optional, schema.NewDecimalLogicalType(76, 2), parquet.Types.FixedLenByteArray, 32, -1))
+		benchUpdateFromArrow(b, metadata.NewStatistics(schema.NewColumn(node, 1, 0), mem), arr)
 	})
 }

@@ -17,6 +17,7 @@
 package array_test
 
 import (
+	"math/rand"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -92,6 +93,28 @@ func benchmarkBinaryArrays(n int, changed bool) (base, target *array.Binary) {
 	return
 }
 
+func benchmarkFloat64Arrays(n int, changed bool) (base, target *array.Float64) {
+	values := make([]float64, n)
+	for i := range values {
+		values[i] = float64(i) * 0.5
+	}
+	targetValues := append([]float64(nil), values...)
+	if changed {
+		targetValues[n-1]++
+	}
+
+	baseBuilder := array.NewFloat64Builder(memory.DefaultAllocator)
+	baseBuilder.AppendValues(values, nil)
+	base = baseBuilder.NewFloat64Array()
+	baseBuilder.Release()
+
+	targetBuilder := array.NewFloat64Builder(memory.DefaultAllocator)
+	targetBuilder.AppendValues(targetValues, nil)
+	target = targetBuilder.NewFloat64Array()
+	targetBuilder.Release()
+	return
+}
+
 func BenchmarkDiffInt64Equal(b *testing.B) {
 	base, target := benchmarkInt64Arrays(65536, false)
 	defer base.Release()
@@ -157,6 +180,75 @@ func BenchmarkDiffBinaryChangedLast(b *testing.B) {
 	defer base.Release()
 	defer target.Release()
 
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		diffBenchmarkEdits, _ = array.Diff(base, target)
+	}
+}
+
+func BenchmarkDiffFloat64Equal(b *testing.B) {
+	base, target := benchmarkFloat64Arrays(65536, false)
+	defer base.Release()
+	defer target.Release()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		diffBenchmarkEdits, _ = array.Diff(base, target)
+	}
+}
+
+func BenchmarkDiffFloat64ChangedLast(b *testing.B) {
+	base, target := benchmarkFloat64Arrays(65536, true)
+	defer base.Release()
+	defer target.Release()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		diffBenchmarkEdits, _ = array.Diff(base, target)
+	}
+}
+
+func BenchmarkDiffBooleanEqual(b *testing.B) {
+	values := make([]bool, 1<<20)
+	for i := range values {
+		values[i] = i%3 == 0
+	}
+	builder := array.NewBooleanBuilder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.AppendValues(values, nil)
+	base := builder.NewBooleanArray()
+	defer base.Release()
+	builder.AppendValues(values, nil)
+	target := builder.NewBooleanArray()
+	defer target.Release()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		diffBenchmarkEdits, _ = array.Diff(base, target)
+	}
+}
+
+func BenchmarkDiffBooleanDenseEdits(b *testing.B) {
+	values := make([]bool, 20000)
+	rng := rand.New(rand.NewSource(1))
+	for i := range values {
+		values[i] = rng.Intn(2) == 0
+	}
+	targetValues := append([]bool(nil), values...)
+	for i := 0; i < len(targetValues); i += 50 {
+		targetValues[i] = !targetValues[i]
+	}
+	builder := array.NewBooleanBuilder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.AppendValues(values, nil)
+	base := builder.NewBooleanArray()
+	defer base.Release()
+	builder.AppendValues(targetValues, nil)
+	target := builder.NewBooleanArray()
+	defer target.Release()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {

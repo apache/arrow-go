@@ -25,9 +25,25 @@ static inline void FULL_NAME(cast_tmpl_numeric)(const I* in, O* out, const int l
     }
 }
 
+// Integer inputs store the same bits in signed and unsigned outputs of one
+// width, so signed integer outputs map to the unsigned output case.
+template <bool ToUnsigned>
+static inline arrtype unsigned_type(const arrtype type) {
+    if constexpr (ToUnsigned) {
+        switch (type) {
+        case arrtype::INT8: return arrtype::UINT8;
+        case arrtype::INT16: return arrtype::UINT16;
+        case arrtype::INT32: return arrtype::UINT32;
+        case arrtype::INT64: return arrtype::UINT64;
+        default: break;
+        }
+    }
+    return type;
+}
+
 template <typename I>
 static inline void FULL_NAME(cast_type_numeric_impl)(const arrtype otype, const I* in, void* out, const int len) {
-    switch (otype) {
+    switch (unsigned_type<is_integral_v<I>>(otype)) {
     case arrtype::UINT8:
         FULL_NAME(cast_tmpl_numeric)(in, reinterpret_cast<uint8_t*>(out), len);
         break;

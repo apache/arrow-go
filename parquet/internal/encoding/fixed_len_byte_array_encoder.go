@@ -203,6 +203,46 @@ func (enc *DictFixedLenByteArrayEncoder) PutSpaced(in []parquet.FixedLenByteArra
 	})
 }
 
+// PutArrow writes fixed-width values already laid out in an Arrow value buffer
+// to a dictionary encoded column.
+func (enc *DictFixedLenByteArrayEncoder) PutArrow(values []byte) {
+	if len(values) == 0 {
+		return
+	}
+	if enc.typeLen <= 0 || len(values)%enc.typeLen != 0 {
+		panic("parquet: Arrow fixed-length values are not aligned to the type length")
+	}
+
+	memo := enc.memo.(BinaryMemoTable)
+	for off := 0; off < len(values); off += enc.typeLen {
+		memoIdx, found, err := memo.InsertOrGet(values[off : off+enc.typeLen])
+		if err != nil {
+			panic(err)
+		}
+		if !found {
+			enc.dictEncodedSize += enc.typeLen
+		}
+		enc.addIndex(memoIdx)
+	}
+	enc.AddRawSize(int64(len(values)))
+}
+
+// PutArrowSpaced writes fixed-width values from an Arrow value buffer to a
+// dictionary encoded column while skipping values whose validity bits are unset.
+func (enc *DictFixedLenByteArrayEncoder) PutArrowSpaced(values []byte, validBits []byte, validBitsOffset int64) {
+	if validBits == nil {
+		enc.PutArrow(values)
+		return
+	}
+	if enc.typeLen <= 0 || len(values)%enc.typeLen != 0 {
+		panic("parquet: Arrow fixed-length values are not aligned to the type length")
+	}
+
+	bitutils.VisitSetBitRunsNoErr(validBits, validBitsOffset, int64(len(values)/enc.typeLen), func(pos, length int64) {
+		enc.PutArrow(values[int(pos)*enc.typeLen : int(pos+length)*enc.typeLen])
+	})
+}
+
 func (enc *DictFixedLenByteArrayEncoder) NormalizeDict(values arrow.Array) (arrow.Array, error) {
 	values.Retain()
 	return values, nil
@@ -231,8 +271,8 @@ func (enc *DictFixedLenByteArrayEncoder) FallBackTo(fallback TypedEncoder) error
 // The passed in array must not have any nulls and this can only
 // be called on an empty encoder.
 func (enc *DictFixedLenByteArrayEncoder) PutDictionary(values arrow.Array) error {
-	if values.DataType().ID() != arrow.FIXED_SIZE_BINARY && values.DataType().ID() != arrow.DECIMAL {
-		return fmt.Errorf("%w: only fixed size binary and decimal128 arrays are supported", arrow.ErrInvalid)
+	if values.DataType().ID() != arrow.FIXED_SIZE_BINARY {
+		return fmt.Errorf("%w: only fixed size binary arrays are supported", arrow.ErrInvalid)
 	}
 
 	if values.DataType().(arrow.FixedWidthDataType).Bytes() != enc.typeLen {
@@ -244,13 +284,30 @@ func (enc *DictFixedLenByteArrayEncoder) PutDictionary(values arrow.Array) error
 		return err
 	}
 
-	enc.dictEncodedSize += enc.typeLen * values.Len()
-	data := values.Data().Buffers()[1].Bytes()[values.Data().Offset()*enc.typeLen:]
-	memo := enc.memo.(BinaryMemoTable)
-	for i := 0; i < values.Len(); i++ {
-		_, _, err := memo.InsertOrGet(data[i*enc.typeLen : (i+1)*enc.typeLen])
-		if err != nil {
-			return err
+	if values.Len() > 0 {
+		bufs := values.Data().Buffers()
+		if len(bufs) < 2 || bufs[1] == nil {
+			return fmt.Errorf("%w: fixed size binary value buffer is missing", arrow.ErrInvalid)
+		}
+		raw := bufs[1].Bytes()
+		offset := values.Data().Offset()
+		maxValues := 0
+		if enc.typeLen > 0 {
+			maxValues = len(raw) / enc.typeLen
+		}
+		if enc.typeLen <= 0 || offset < 0 || values.Len() > maxValues || offset > maxValues-values.Len() {
+			return fmt.Errorf("%w: fixed size binary value buffer is truncated", arrow.ErrInvalid)
+		}
+
+		enc.dictEncodedSize += enc.typeLen * values.Len()
+		start := offset * enc.typeLen
+		data := raw[start : start+values.Len()*enc.typeLen]
+		memo := enc.memo.(BinaryMemoTable)
+		for i := 0; i < values.Len(); i++ {
+			_, _, err := memo.InsertOrGet(data[i*enc.typeLen : (i+1)*enc.typeLen])
+			if err != nil {
+				return err
+			}
 		}
 	}
 

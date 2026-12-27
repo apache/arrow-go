@@ -258,7 +258,7 @@ func writeDictionaryPayloads(mem memory.Allocator, batch arrow.RecordBatch, isFi
 		}
 	}()
 
-	eqopt := array.WithNaNsEqual(true)
+	eqopts := []array.EqualOption{array.WithNaNsEqual(true), array.WithAbsTolerance(0)}
 	for _, pair := range dictionaries {
 		encoder.reset()
 		var (
@@ -271,7 +271,7 @@ func writeDictionaryPayloads(mem memory.Allocator, batch arrow.RecordBatch, isFi
 				continue
 			}
 			newLen, lastLen := pair.Dict.Len(), lastDict.Len()
-			if lastLen == newLen && array.ApproxEqual(lastDict, pair.Dict, eqopt) {
+			if lastLen == newLen && array.ApproxEqual(lastDict, pair.Dict, eqopts...) {
 				// same dictionary by value
 				// might cost CPU, but required for IPC file format
 				continue
@@ -283,7 +283,7 @@ func writeDictionaryPayloads(mem memory.Allocator, batch arrow.RecordBatch, isFi
 			if newLen > lastLen &&
 				emitDictDeltas &&
 				!hasNestedDict(pair.Dict.Data()) &&
-				(array.SliceApproxEqual(lastDict, 0, int64(lastLen), pair.Dict, 0, int64(lastLen), eqopt)) {
+				(array.SliceApproxEqual(lastDict, 0, int64(lastLen), pair.Dict, 0, int64(lastLen), eqopts...)) {
 				deltaStart = int64(lastLen)
 			}
 		}
@@ -682,8 +682,8 @@ func (w *recordEncoder) visit(p *Payload, arr arrow.Array) error {
 			// non-zero offset: slice the buffer
 			offset := int64(data.Offset()) * typeWidth
 			// send padding if available
-			len := min(bitutil.CeilByte64(arrLen*typeWidth), int64(values.Len())-offset)
-			values = memory.NewBufferBytes(values.Bytes()[offset : offset+len])
+			length := min(bitutil.CeilByte64(arrLen*typeWidth), int64(values.Len())-offset)
+			values = memory.SliceBuffer(values, int(offset), int(length))
 		default:
 			if values != nil {
 				values.Retain()
@@ -706,14 +706,14 @@ func (w *recordEncoder) visit(p *Payload, arr arrow.Array) error {
 		case needTruncate(int64(data.Offset()), values, totalDataBytes):
 			// slice data buffer to include the range we need now.
 			var (
-				beg int64 = 0
-				len       = min(paddedLength(totalDataBytes, kArrowAlignment), int64(totalDataBytes))
+				beg    int64 = 0
+				length       = totalDataBytes
 			)
 			if arr.Len() > 0 {
 				beg = arr.ValueOffset64(0)
 			}
 
-			values = memory.NewBufferBytes(data.Buffers()[2].Bytes()[beg : beg+len])
+			values = memory.SliceBuffer(values, int(beg), int(length))
 		default:
 			if values != nil {
 				values.Retain()

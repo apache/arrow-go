@@ -25,6 +25,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/arrow/float16"
@@ -56,6 +57,8 @@ func Test_fromArrowType(t *testing.T) {
 		{Name: "f20-duration_us", Type: arrow.FixedWidthTypes.Duration_us},
 		{Name: "f21-duration_ns", Type: arrow.FixedWidthTypes.Duration_ns},
 		{Name: "f22-d32", Type: arrow.FixedWidthTypes.Date32},
+		{Name: "f23-d32", Type: &arrow.Decimal32Type{Precision: 5, Scale: 2}},
+		{Name: "f24-d64", Type: &arrow.Decimal64Type{Precision: 10, Scale: 2}},
 	}
 
 	schema := arrow.NewSchema(fields, nil)
@@ -102,6 +105,8 @@ func Test_fromArrowType(t *testing.T) {
 	b.Field(20).(*array.DurationBuilder).Append(1)
 	testDate := time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC)
 	b.Field(21).(*array.Date32Builder).Append(arrow.Date32FromTime(testDate))
+	b.Field(22).(*array.Decimal32Builder).Append(decimal.Decimal32(123))
+	b.Field(23).(*array.Decimal64Builder).Append(decimal.Decimal64(123))
 
 	rec := b.NewRecordBatch()
 	defer rec.Release()
@@ -140,6 +145,8 @@ func Test_fromArrowType(t *testing.T) {
 	tf(t, 19, time.Duration(1000))                           // "f20-duration_us"
 	tf(t, 20, time.Duration(1))                              // "f21-duration_ns"
 	tf(t, 21, testDate)                                      // "f22-d32"
+	tf(t, 22, float64(1.23))                                 // "f23-d32"
+	tf(t, 23, float64(1.23))                                 // "f24-d64"
 }
 
 func TestFromArrowTypeReturnsNilForNullDate32(t *testing.T) {

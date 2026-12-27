@@ -482,7 +482,7 @@ func (d *dictEncoder) canPutDictionary(values arrow.Array) error {
 	case values.NullN() > 0:
 		return fmt.Errorf("%w: inserted dictionary cannot contain nulls",
 			arrow.ErrInvalid)
-	case d.NumEntries() > 0:
+	case d.NumEntries() > 0 || d.preservedDict != nil:
 		return fmt.Errorf("%w: can only call PutDictionary on an empty DictEncoder",
 			arrow.ErrInvalid)
 	}

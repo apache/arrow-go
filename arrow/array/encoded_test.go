@@ -361,6 +361,27 @@ func TestRLECompare(t *testing.T) {
 		assert.Truef(t, array.Equal(rleArray, dupArr), "expected: %sgot: %s", rleArray, dupArr)
 	})
 
+	t.Run("different values", func(t *testing.T) {
+		runEnds, _, _ := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[3, 5]`))
+		defer runEnds.Release()
+		leftVals, _, _ := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["a", "b"]`))
+		defer leftVals.Release()
+		rightVals, _, _ := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["a", null]`))
+		defer rightVals.Release()
+		changedVals, _, _ := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`["a", "c"]`))
+		defer changedVals.Release()
+
+		left := array.NewRunEndEncodedArray(runEnds, leftVals, 5, 0)
+		defer left.Release()
+		right := array.NewRunEndEncodedArray(runEnds, rightVals, 5, 0)
+		defer right.Release()
+		changed := array.NewRunEndEncodedArray(runEnds, changedVals, 5, 0)
+		defer changed.Release()
+
+		assert.False(t, array.Equal(left, right))
+		assert.False(t, array.Equal(left, changed))
+	})
+
 	t.Run("emptyArr", func(t *testing.T) {
 		emptyRuns, _, _ := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[]`))
 		emptyVals, _, _ := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(`[]`))
@@ -736,6 +757,57 @@ func TestLogicalRunEndsValuesArray(t *testing.T) {
 
 	assert.Truef(t, array.Equal(logicalValues, expectedValues), "expected: %s\ngot: %s", expectedValues, logicalValues)
 	assert.Equal(t, expectedRunEnds, logicalRunEnds.(*array.Int16).Int16Values())
+}
+
+func TestLogicalRunEndsArrayPrefix(t *testing.T) {
+	for _, typ := range []arrow.DataType{arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64} {
+		t.Run(typ.Name(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			ends, _, err := array.FromJSON(mem, typ, strings.NewReader(`[2, 5, 9]`))
+			require.NoError(t, err)
+			defer ends.Release()
+			arr := array.NewRunEndEncodedArray(ends, stringValues, 9, 0)
+			defer arr.Release()
+
+			prefix := array.NewSlice(arr, 0, 4).(*array.RunEndEncoded)
+			defer prefix.Release()
+			logical := prefix.LogicalRunEndsArray(mem)
+			defer logical.Release()
+			assert.True(t, arrow.TypeEqual(typ, logical.DataType()))
+			require.Equal(t, 2, logical.Len())
+			assert.EqualValues(t, 2, logical.GetOneForMarshal(0))
+			assert.EqualValues(t, 4, logical.GetOneForMarshal(1))
+			assert.EqualValues(t, 5, ends.GetOneForMarshal(1))
+
+			aligned := array.NewSlice(arr, 0, 5).(*array.RunEndEncoded)
+			defer aligned.Release()
+			shared := aligned.LogicalRunEndsArray(mem)
+			defer shared.Release()
+			require.Equal(t, 2, shared.Len())
+			assert.EqualValues(t, 5, shared.GetOneForMarshal(1))
+			assert.Same(t, ends.Data().Buffers()[1], shared.Data().Buffers()[1])
+		})
+	}
+}
+
+func TestLogicalRunEndsArrayWideEnd(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	// The physical end can exceed the range of int on 32-bit platforms.
+	b := array.NewInt64Builder(mem)
+	defer b.Release()
+	b.AppendValues([]int64{2, 3, 1 << 32}, nil)
+	ends := b.NewArray()
+	defer ends.Release()
+	arr := array.NewRunEndEncodedArray(ends, stringValues, 3, 1)
+	defer arr.Release()
+
+	logical := arr.LogicalRunEndsArray(mem)
+	defer logical.Release()
+	assert.Equal(t, []int64{1, 2, 3}, logical.(*array.Int64).Int64Values())
 }
 
 func TestLogicalRunEndsValuesArrayEmpty(t *testing.T) {

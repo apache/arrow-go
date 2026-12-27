@@ -1850,6 +1850,137 @@ func TestNoPreparedStatementImplemented(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestQueryDrainsBufferedRowsBeforeStreamError(t *testing.T) {
+	backend := &MockServer{
+		DataSchema: arrow.NewSchema([]arrow.Field{
+			{Name: "value", Type: &arrow.Int64Type{}, Nullable: false},
+		}, nil),
+		Data:      `[{"value": 1}]`,
+		DataError: "stream failed",
+	}
+
+	server := flight.NewServerWithMiddleware(nil)
+	server.RegisterFlightService(flightsql.NewFlightServer(backend))
+	require.NoError(t, server.Init("localhost:0"))
+	server.SetShutdownOnSignals(os.Interrupt, os.Kill)
+	go server.Serve()
+	defer server.Shutdown()
+
+	cfg := driver.DriverConfig{Timeout: 5 * time.Second, Address: server.Addr().String()}
+	db, err := sql.Open("flightsql", cfg.DSN())
+	require.NoError(t, err)
+	defer db.Close()
+
+	rows, err := db.Query("SELECT * FROM foo")
+	require.NoError(t, err)
+	defer rows.Close()
+
+	var got []int64
+	for rows.Next() {
+		var v int64
+		require.NoError(t, rows.Scan(&v))
+		got = append(got, v)
+	}
+	require.ErrorContains(t, rows.Err(), "stream failed")
+	require.Equal(t, []int64{1}, got)
+}
+
+func TestQueryStopsAfterEndpointStreamError(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "value", Type: &arrow.Int64Type{}, Nullable: false},
+	}, nil)
+	backend := &multiEndpointServer{schema: schema}
+
+	server := flight.NewServerWithMiddleware(nil)
+	server.RegisterFlightService(flightsql.NewFlightServer(backend))
+	require.NoError(t, server.Init("localhost:0"))
+	server.SetShutdownOnSignals(os.Interrupt, os.Kill)
+	go server.Serve()
+	defer server.Shutdown()
+
+	cfg := driver.DriverConfig{Timeout: 5 * time.Second, Address: server.Addr().String()}
+	db, err := sql.Open("flightsql", cfg.DSN())
+	require.NoError(t, err)
+	defer db.Close()
+
+	rows, err := db.Query("SELECT * FROM foo")
+	require.NoError(t, err)
+	defer rows.Close()
+
+	var got []int64
+	for rows.Next() {
+		var v int64
+		require.NoError(t, rows.Scan(&v))
+		got = append(got, v)
+	}
+	require.ErrorContains(t, rows.Err(), "stream failed")
+	require.Equal(t, []int64{1}, got)
+	require.Equal(t, []string{"first"}, backend.requestedTickets())
+}
+
+// multiEndpointServer serves rows from two endpoints. The first endpoint
+// returns a row followed by an error; the second endpoint must never be read.
+type multiEndpointServer struct {
+	flightsql.BaseServer
+	schema *arrow.Schema
+
+	mu        sync.Mutex
+	requested []string
+}
+
+func (s *multiEndpointServer) requestedTickets() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.requested...)
+}
+
+func (s *multiEndpointServer) GetFlightInfoStatement(_ context.Context, _ flightsql.StatementQuery, desc *flight.FlightDescriptor) (*flight.FlightInfo, error) {
+	endpoints := make([]*flight.FlightEndpoint, 0, 2)
+	for _, handle := range []string{"first", "second"} {
+		ticket, err := flightsql.CreateStatementQueryTicket([]byte(handle))
+		if err != nil {
+			return nil, err
+		}
+		endpoints = append(endpoints, &flight.FlightEndpoint{Ticket: &flight.Ticket{Ticket: ticket}})
+	}
+	return &flight.FlightInfo{
+		FlightDescriptor: desc,
+		Endpoint:         endpoints,
+		TotalRecords:     -1,
+		TotalBytes:       -1,
+	}, nil
+}
+
+func (s *multiEndpointServer) DoGetStatement(_ context.Context, ticket flightsql.StatementQueryTicket) (*arrow.Schema, <-chan flight.StreamChunk, error) {
+	handle := string(ticket.GetStatementHandle())
+	s.mu.Lock()
+	s.requested = append(s.requested, handle)
+	s.mu.Unlock()
+
+	var data string
+	switch handle {
+	case "first":
+		data = `[{"value": 1}]`
+	case "second":
+		data = `[{"value": 2}]`
+	default:
+		return nil, nil, fmt.Errorf("unknown ticket %q", handle)
+	}
+	record, _, err := array.RecordFromJSON(memory.DefaultAllocator, s.schema, strings.NewReader(data))
+	if err != nil {
+		return nil, nil, err
+	}
+	chunk := make(chan flight.StreamChunk)
+	go func() {
+		defer close(chunk)
+		chunk <- flight.StreamChunk{Data: record}
+		if handle == "first" {
+			chunk <- flight.StreamChunk{Err: errors.New("stream failed")}
+		}
+	}()
+	return s.schema, chunk, nil
+}
+
 // Mockup database server
 type MockServer struct {
 	flightsql.BaseServer
@@ -1857,6 +1988,7 @@ type MockServer struct {
 	PreparedStatementParameterSchema *arrow.Schema
 	PreparedStatementError           string
 	Data                             string
+	DataError                        string
 
 	ExpectedPreparedStatementSchema *arrow.Schema
 }
@@ -1915,6 +2047,9 @@ func (s *MockServer) DoGetStatement(ctx context.Context, ticket flightsql.Statem
 			Data: record,
 			Desc: nil,
 			Err:  nil,
+		}
+		if s.DataError != "" {
+			chunk <- flight.StreamChunk{Err: errors.New(s.DataError)}
 		}
 	}()
 	return s.DataSchema, chunk, nil

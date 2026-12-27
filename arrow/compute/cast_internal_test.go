@@ -24,19 +24,12 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/internal/types"
 )
 
-// TestCoalesceArrayDataExtensionOverDictOfView verifies that when an
-// extension's storage is dictionary<...view...>, coalesceArrayData
-// preserves the Dictionary() member when it unwraps and rewraps the
-// extension so the recursive DICTIONARY branch does not see a nil
-// dictionary. Driven directly at the coalesce helper because the full
-// cast pipeline for extension<dict<...>> hits a pre-existing SetMembers
-// gap unrelated to view coalescing (exec.ArraySpan.SetMembers does not
-// recognize a dictionary stored under an extension type).
-func TestCoalesceArrayDataExtensionOverDictOfView(t *testing.T) {
+func TestArraySpanExtensionOverDictOfView(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)
 
@@ -69,24 +62,24 @@ func TestCoalesceArrayDataExtensionOverDictOfView(t *testing.T) {
 		idx.Data().Buffers(), 0, 0, valsData)
 	defer extData.Release()
 
-	if !needsViewCoalesce(extData) {
-		t.Fatal("needsViewCoalesce should return true for extension<dict<multi-buffer view>>")
-	}
+	var span exec.ArraySpan
+	span.SetMembers(extData)
+	result := span.MakeData()
+	defer result.Release()
 
-	coalesced, err := coalesceArrayData(mem, extData)
-	if err != nil {
-		t.Fatalf("coalesceArrayData returned an error: %v", err)
+	if !arrow.TypeEqual(result.DataType(), extType) {
+		t.Errorf("result datatype mismatch: want %s, got %s", extType, result.DataType())
 	}
-	defer coalesced.Release()
-
-	if !arrow.TypeEqual(coalesced.DataType(), extType) {
-		t.Errorf("coalesced datatype mismatch: want %s, got %s", extType, coalesced.DataType())
-	}
-	dict := coalesced.Dictionary()
+	dict := result.Dictionary()
 	if dict == nil {
-		t.Fatal("coalesced extension<dict<view>> must preserve Dictionary()")
+		t.Fatal("extension<dict<view>> must preserve Dictionary()")
 	}
-	if got := len(dict.Buffers()); got > 3 {
-		t.Errorf("coalesced dictionary values must be single-buffer; got %d buffers", got)
+	if len(dict.Buffers()) != len(valsData.Buffers()) {
+		t.Fatal("dictionary lost view buffers")
+	}
+	for i, buf := range valsData.Buffers() {
+		if dict.Buffers()[i] != buf {
+			t.Errorf("dictionary buffer %d was copied", i)
+		}
 	}
 }

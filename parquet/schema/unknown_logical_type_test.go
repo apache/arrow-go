@@ -99,3 +99,64 @@ func TestInapplicableThriftLogicalType(t *testing.T) {
 	assert.Equal(t, ConvertedTypes.None, col.ConvertedType())
 	assert.Equal(t, SortUNKNOWN, col.SortOrder())
 }
+
+// A time unit added after this version decodes to an empty union, which is an
+// annotation this version does not recognize, so it is ignored the same way.
+func TestUnknownThriftTimeUnit(t *testing.T) {
+	for _, lt := range []*format.LogicalType{
+		{TIME: &format.TimeType{IsAdjustedToUTC: true, Unit: &format.TimeUnit{}}},
+		{TIMESTAMP: &format.TimestampType{IsAdjustedToUTC: true, Unit: &format.TimeUnit{}}},
+		{TIME: &format.TimeType{IsAdjustedToUTC: true}},
+	} {
+		node, err := PrimitiveNodeFromThrift(&format.SchemaElement{
+			Name:           "t",
+			Type:           format.TypePtr(format.Type_INT64),
+			RepetitionType: format.FieldRepetitionTypePtr(format.FieldRepetitionType_REQUIRED),
+			LogicalType:    lt,
+		})
+		require.NoError(t, err)
+		assert.True(t, node.LogicalType().IsNone())
+		assert.Equal(t, parquet.Types.Int64, node.PhysicalType())
+	}
+}
+
+// Annotations with out-of-range parameters must produce a schema or an error,
+// never a panic.
+func TestMalformedThriftLogicalTypes(t *testing.T) {
+	logicals := map[string]*format.LogicalType{
+		"decimal precision 0":     {DECIMAL: &format.DecimalType{Precision: 0, Scale: 0}},
+		"decimal negative scale":  {DECIMAL: &format.DecimalType{Precision: 5, Scale: -1}},
+		"decimal scale>precision": {DECIMAL: &format.DecimalType{Precision: 2, Scale: 5}},
+		"decimal huge precision":  {DECIMAL: &format.DecimalType{Precision: 1 << 30, Scale: 0}},
+		"int bit width 7":         {INTEGER: &format.IntType{BitWidth: 7, IsSigned: true}},
+		"int bit width 0":         {INTEGER: &format.IntType{BitWidth: 0, IsSigned: false}},
+		"int bit width -8":        {INTEGER: &format.IntType{BitWidth: -8, IsSigned: true}},
+		"timestamp nil unit":      {TIMESTAMP: &format.TimestampType{}},
+	}
+	physicals := []format.Type{format.Type_INT32, format.Type_INT64, format.Type_BYTE_ARRAY, format.Type_FIXED_LEN_BYTE_ARRAY}
+	for name, lt := range logicals {
+		for _, phys := range physicals {
+			assert.NotPanics(t, func() {
+				elems := []*format.SchemaElement{
+					{Name: "schema", NumChildren: thrift.Int32Ptr(1)},
+					{
+						Name:           "c",
+						Type:           format.TypePtr(phys),
+						TypeLength:     thrift.Int32Ptr(4),
+						RepetitionType: format.FieldRepetitionTypePtr(format.FieldRepetitionType_OPTIONAL),
+						LogicalType:    lt,
+					},
+				}
+				root, err := FromParquet(elems)
+				if err != nil {
+					return
+				}
+				col := NewSchema(root.(*GroupNode)).Column(0)
+				_ = col.SortOrder()
+				_ = col.LogicalType().String()
+				_, _ = col.LogicalType().ToConvertedType()
+				_ = col.String()
+			}, "%s on %s", name, phys)
+		}
+	}
+}
