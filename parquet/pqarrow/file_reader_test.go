@@ -1510,3 +1510,75 @@ func TestReadEncryptedFileWithMissingColumnKey(t *testing.T) {
 	_, err = fr.ReadRowGroups(context.Background(), []int{1}, []int{0})
 	assert.ErrorContains(t, err, `hidden column, no decryption key available for encrypted column "b"`)
 }
+
+type mixedColumnKeyRetriever struct {
+	t         *testing.T
+	lookupKey string
+}
+
+func (r mixedColumnKeyRetriever) GetKey(keyMetadata []byte) string {
+	r.t.Helper()
+	if string(keyMetadata) != "k1" {
+		r.t.Errorf("unexpected key ID %q, want only k1", keyMetadata)
+		return ""
+	}
+	return r.lookupKey
+}
+
+func TestReadEncryptedFileWithMixedColumnKeys(t *testing.T) {
+	const (
+		footerKey   = "test-footer-0001"
+		lookupKey   = "test-lookup-0001"
+		directKey   = "test-direct-0001"
+		overrideKey = "test-column-0001"
+	)
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	sc := arrow.NewSchema([]arrow.Field{
+		{Name: "lookup", Type: arrow.PrimitiveTypes.Int32},
+		{Name: "direct", Type: arrow.PrimitiveTypes.Int32},
+		{Name: "override", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+	}, nil)
+	want, err := array.TableFromJSON(mem, sc, []string{`[
+		{"lookup": 1, "direct": 2, "override": 3},
+		{"lookup": 4, "direct": 5, "override": null}
+	]`})
+	require.NoError(t, err)
+	defer want.Release()
+
+	enc := parquet.NewFileEncryptionProperties(footerKey,
+		parquet.WithEncryptedColumns(parquet.ColumnPathToEncryptionPropsMap{
+			"lookup":   parquet.NewColumnEncryptionProperties("lookup", parquet.WithKey(lookupKey), parquet.WithKeyID("k1")),
+			"direct":   parquet.NewColumnEncryptionProperties("direct", parquet.WithKey(directKey)),
+			"override": parquet.NewColumnEncryptionProperties("override", parquet.WithKey(overrideKey), parquet.WithKeyID("k3")),
+		}))
+	var buf bytes.Buffer
+	props := parquet.NewWriterProperties(parquet.WithAllocator(mem), parquet.WithEncryptionProperties(enc))
+	require.NoError(t, pqarrow.WriteTable(want, &buf, want.NumRows(), props, pqarrow.DefaultWriterProps()))
+
+	read := func(withDirectKey bool) (arrow.Table, error) {
+		keys := parquet.ColumnPathToDecryptionPropsMap{
+			"override": parquet.NewColumnDecryptionProperties("override", parquet.WithDecryptKey(overrideKey)),
+		}
+		if withDirectKey {
+			keys["direct"] = parquet.NewColumnDecryptionProperties("direct", parquet.WithDecryptKey(directKey))
+		}
+		rp := parquet.NewReaderProperties(mem)
+		rp.FileDecryptProps = parquet.NewFileDecryptionProperties(
+			parquet.WithFooterKey(footerKey),
+			parquet.WithColumnKeys(keys),
+			parquet.WithKeyRetriever(mixedColumnKeyRetriever{t: t, lookupKey: lookupKey}))
+		return pqarrow.ReadTable(t.Context(), bytes.NewReader(buf.Bytes()), rp, pqarrow.ArrowReadProperties{}, mem)
+	}
+
+	// The first read stops at direct, which has no key ID to pass to the retriever.
+	_, err = read(false)
+	require.ErrorContains(t, err, `no decryption key available for encrypted column "direct"`)
+
+	// This read reaches override. Its explicit key must take precedence over k3.
+	got, err := read(true)
+	require.NoError(t, err)
+	defer got.Release()
+	assertTableColumnsEqual(t, want, got)
+}
