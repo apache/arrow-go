@@ -30,6 +30,7 @@
 // is_in, string matching with starts_with, ends_with and match_substring,
 // byte lengths with binary_length, and Unicode length and case mapping with
 // utf8_length, utf8_upper and utf8_lower,
+// regular expression matching with match_substring_regex,
 // list_element and the null checks), vector functions (array_filter,
 // array_take, unique, dictionary_encode, cumulative_sum and the run-end
 // encode/decode functions) and the meta functions cast, filter, take, sort

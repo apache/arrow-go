@@ -32,6 +32,9 @@ import (
 // binary_view input match ASCII case folds only. String case folding uses
 // the tables of the Go toolchain's unicode package, so results can differ
 // between Go versions.
+//
+// MatchSubstringRegex interprets Pattern as a Go regular expression and
+// accepts only UTF-8 string types.
 type MatchSubstringOptions = kernels.MatchSubstringOptions
 
 var startsWithDoc = FunctionDoc{
@@ -51,6 +54,16 @@ var endsWithDoc = FunctionDoc{
 		"given pattern. The pattern must be given in MatchSubstringOptions.\n" +
 		"Null inputs emit null. Dictionary inputs are decoded to their value\n" +
 		"type, and extension inputs use their storage type.",
+	ArgNames:        []string{"strings"},
+	OptionsType:     "MatchSubstringOptions",
+	OptionsRequired: true,
+}
+
+var matchSubstringRegexDoc = FunctionDoc{
+	Summary: "Check if strings match a regular expression",
+	Description: "Match the pattern in MatchSubstringOptions at any position.\n" +
+		"The pattern uses Go regexp syntax. Only UTF-8 string types are supported.\n" +
+		"IgnoreCase enables Unicode simple case folding. Null inputs emit null.",
 	ArgNames:        []string{"strings"},
 	OptionsType:     "MatchSubstringOptions",
 	OptionsRequired: true,
@@ -122,6 +135,8 @@ func RegisterScalarString(reg FunctionRegistry) {
 			kernels.GetMatchSubstringKernels(kernels.MatchPrefix)},
 		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("ends_with", Unary(), endsWithDoc)},
 			kernels.GetMatchSubstringKernels(kernels.MatchSuffix)},
+		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("match_substring_regex", Unary(), matchSubstringRegexDoc)},
+			kernels.GetMatchSubstringKernels(kernels.MatchRegex)},
 		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("match_substring", Unary(), matchSubstringDoc)},
 			kernels.GetMatchSubstringKernels(kernels.MatchContains)},
 		{&unaryStringFunc{ScalarFunction: *NewScalarFunction("binary_length", Unary(), binaryLengthDoc)},
@@ -155,6 +170,14 @@ func StartsWith(ctx context.Context, opts MatchSubstringOptions, input Datum) (D
 // to their value type, and extension inputs use their storage type.
 func EndsWith(ctx context.Context, opts MatchSubstringOptions, input Datum) (Datum, error) {
 	return CallFunction(ctx, "ends_with", &opts, input)
+}
+
+// MatchSubstringRegex reports whether opts.Pattern matches anywhere in each
+// UTF-8 string. The pattern uses Go's regexp syntax, which excludes the RE2
+// escape \C. IgnoreCase enables Unicode simple case folding. Null values
+// produce null.
+func MatchSubstringRegex(ctx context.Context, opts MatchSubstringOptions, input Datum) (Datum, error) {
+	return CallFunction(ctx, "match_substring_regex", &opts, input)
 }
 
 // MatchSubstring returns, for each value in input, whether it contains
