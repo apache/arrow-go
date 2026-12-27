@@ -1007,8 +1007,14 @@ func isNanKernelExec[T float32 | float64](ctx *exec.KernelCtx, batch *exec.ExecS
 	outPrefix := int(out.Offset % 8)
 	outBuf := out.Buffers[1].Buf[out.Offset/8:]
 
-	inputBytes := getOffsetSpanBytes(&batch.Values[0].Array)
+	input := &batch.Values[0].Array
+	inputBytes := getOffsetSpanBytes(input)
 	knData.funcAA(inputBytes, inputBytes, outBuf, outPrefix)
+	if input.MayHaveNulls() {
+		// the value under a null is unspecified and can be NaN
+		bitutil.BitmapAnd(out.Buffers[1].Buf, input.Buffers[0].Buf,
+			out.Offset, input.Offset, out.Buffers[1].Buf, out.Offset, input.Len)
+	}
 	return nil
 }
 
