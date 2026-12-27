@@ -37,7 +37,6 @@ import (
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/compress"
 	"github.com/apache/arrow-go/v18/parquet/file"
-	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1512,6 +1511,20 @@ func TestReadEncryptedFileWithMissingColumnKey(t *testing.T) {
 	assert.ErrorContains(t, err, `hidden column, no decryption key available for encrypted column "b"`)
 }
 
+type mixedColumnKeyRetriever struct {
+	t         *testing.T
+	lookupKey string
+}
+
+func (r mixedColumnKeyRetriever) GetKey(keyMetadata []byte) string {
+	r.t.Helper()
+	if string(keyMetadata) != "k1" {
+		r.t.Errorf("unexpected key ID %q, want only k1", keyMetadata)
+		return ""
+	}
+	return r.lookupKey
+}
+
 func TestReadEncryptedFileWithMixedColumnKeys(t *testing.T) {
 	const (
 		footerKey   = "test-footer-0001"
@@ -1544,8 +1557,6 @@ func TestReadEncryptedFileWithMixedColumnKeys(t *testing.T) {
 	props := parquet.NewWriterProperties(parquet.WithAllocator(mem), parquet.WithEncryptionProperties(enc))
 	require.NoError(t, pqarrow.WriteTable(want, &buf, want.NumRows(), props, pqarrow.DefaultWriterProps()))
 
-	// Only k1 is available through the retriever. The explicit key for
-	// override must take precedence over k3 on both reads.
 	read := func(withDirectKey bool) (arrow.Table, error) {
 		keys := parquet.ColumnPathToDecryptionPropsMap{
 			"override": parquet.NewColumnDecryptionProperties("override", parquet.WithDecryptKey(overrideKey)),
@@ -1557,14 +1568,15 @@ func TestReadEncryptedFileWithMixedColumnKeys(t *testing.T) {
 		rp.FileDecryptProps = parquet.NewFileDecryptionProperties(
 			parquet.WithFooterKey(footerKey),
 			parquet.WithColumnKeys(keys),
-			parquet.WithKeyRetriever(encryption.StringKeyIDRetriever{"k1": lookupKey}))
+			parquet.WithKeyRetriever(mixedColumnKeyRetriever{t: t, lookupKey: lookupKey}))
 		return pqarrow.ReadTable(t.Context(), bytes.NewReader(buf.Bytes()), rp, pqarrow.ArrowReadProperties{}, mem)
 	}
 
-	// The direct column has no key ID to pass to the retriever.
+	// The first read stops at direct, which has no key ID to pass to the retriever.
 	_, err = read(false)
 	require.ErrorContains(t, err, `no decryption key available for encrypted column "direct"`)
 
+	// This read reaches override. Its explicit key must take precedence over k3.
 	got, err := read(true)
 	require.NoError(t, err)
 	defer got.Release()
