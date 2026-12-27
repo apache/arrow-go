@@ -1499,13 +1499,35 @@ func TestInferCSVOptions(t *testing.T) {
 }
 
 func TestCSVTime64RejectsExcessPrecision(t *testing.T) {
-	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
-	defer mem.AssertSize(t, 0)
-	schema := arrow.NewSchema([]arrow.Field{{Name: "time", Type: arrow.FixedWidthTypes.Time64us}}, nil)
-	r := csv.NewReader(strings.NewReader("00:00:00.0000001\n"), schema, csv.WithAllocator(mem))
-	defer r.Release()
-	require.True(t, r.Next())
-	require.True(t, r.RecordBatch().Column(0).IsNull(0))
-	require.ErrorContains(t, r.Err(), "microsecond precision")
-	require.False(t, r.Next())
+	for _, tc := range []struct {
+		name    string
+		typ     arrow.DataType
+		input   string
+		wantErr string
+	}{
+		{
+			name:    "time64us",
+			typ:     arrow.FixedWidthTypes.Time64us,
+			input:   "00:00:00.0000001\n",
+			wantErr: "microsecond precision",
+		},
+		{
+			name:    "time64ns",
+			typ:     arrow.FixedWidthTypes.Time64ns,
+			input:   "00:00:00.0000000001\n",
+			wantErr: "nanosecond precision",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+			schema := arrow.NewSchema([]arrow.Field{{Name: "time", Type: tc.typ}}, nil)
+			r := csv.NewReader(strings.NewReader(tc.input), schema, csv.WithAllocator(mem))
+			defer r.Release()
+			require.True(t, r.Next())
+			require.True(t, r.RecordBatch().Column(0).IsNull(0))
+			require.ErrorContains(t, r.Err(), tc.wantErr)
+			require.False(t, r.Next())
+		})
+	}
 }
