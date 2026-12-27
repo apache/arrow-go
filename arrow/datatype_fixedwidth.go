@@ -363,8 +363,6 @@ func (t Time32) FormattedString(unit TimeUnit) string {
 // unit needs to be only microseconds or nanoseconds and the string should be in the
 // form of HH:MM or HH:MM:SS[.zzzzzzzzz] where the fractions of a second are optional.
 func Time64FromString(val string, unit TimeUnit) (Time64, error) {
-	// don't need to check length for nanoseconds as Parse will already error
-	// if more than 9 digits are provided for the fractional second
 	switch unit {
 	case Microsecond:
 		if len(val) > 15 {
@@ -386,6 +384,12 @@ func Time64FromString(val string, unit TimeUnit) (Time64, error) {
 	}
 	if err != nil {
 		return 0, err
+	}
+	// time.Parse silently truncates fractional seconds beyond 9 digits.
+	if unit == Nanosecond {
+		if idx := strings.IndexAny(val, ".,"); idx != -1 && len(val)-idx-1 > 9 {
+			return 0, errors.New("cannot convert larger than nanosecond precision to time64ns")
+		}
 	}
 	t := out.Sub(time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC))
 	if unit == Microsecond {
