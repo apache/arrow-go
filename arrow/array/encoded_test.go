@@ -911,3 +911,57 @@ func TestRunEndEncodedUnmarshalNestedJSON(t *testing.T) {
 
 	assert.Truef(t, array.Equal(logicalValues, expectedValues), "expected: %s\ngot: %s", expectedValues, logicalValues)
 }
+
+func TestRunEndEncodedUnmarshalJSONInLists(t *testing.T) {
+	ree := arrow.RunEndEncodedOf(arrow.PrimitiveTypes.Int32, arrow.BinaryTypes.String)
+
+	for _, dt := range []arrow.DataType{
+		arrow.ListOf(ree),
+		arrow.LargeListOf(ree),
+		arrow.ListViewOf(ree),
+		arrow.LargeListViewOf(ree),
+		arrow.FixedSizeListOf(2, ree),
+	} {
+		t.Run(dt.Name(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			const testJSON = `[["a", "a"], ["a", "b"], ["c", null], [null, "c"]]`
+			arr, _, err := array.FromJSON(mem, dt, strings.NewReader(testJSON))
+			require.NoError(t, err)
+			defer arr.Release()
+
+			got, err := arr.MarshalJSON()
+			require.NoError(t, err)
+			assert.JSONEq(t, testJSON, string(got))
+
+			values := arr.(array.ListLike).ListValues().(*array.RunEndEncoded)
+			require.NoError(t, values.ValidateFull())
+			assert.Equal(t, []int32{3, 4, 5, 7, 8}, values.RunEndsArr().(*array.Int32).Int32Values())
+		})
+	}
+}
+
+func TestRunEndEncodedUnmarshalJSONAfterOtherValues(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	bldr := array.NewRunEndEncodedBuilder(mem, arrow.PrimitiveTypes.Int16, arrow.BinaryTypes.String)
+	defer bldr.Release()
+
+	// The null must not join the run that was added through the value builder.
+	bldr.Append(2)
+	bldr.ValueBuilder().(*array.StringBuilder).Append("a")
+	require.NoError(t, bldr.UnmarshalJSON([]byte(`[null]`)))
+	require.NoError(t, bldr.UnmarshalJSON([]byte(`[]`)))
+	require.NoError(t, bldr.UnmarshalJSON([]byte(`[null, "b"]`)))
+
+	arr := bldr.NewRunEndEncodedArray()
+	defer arr.Release()
+	require.NoError(t, arr.ValidateFull())
+
+	assert.Equal(t, []int16{2, 4, 5}, arr.RunEndsArr().(*array.Int16).Int16Values())
+	got, err := arr.MarshalJSON()
+	require.NoError(t, err)
+	assert.JSONEq(t, `["a", "a", null, null, "b"]`, string(got))
+}
