@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"sync"
 
 	"github.com/apache/arrow-go/v18/parquet/internal/encryption"
 	"github.com/apache/thrift/lib/go/thrift"
@@ -29,6 +30,10 @@ import (
 
 // default factory for creating thrift protocols for serialization/deserialization
 var protocolFactory = thrift.NewTCompactProtocolFactoryConf(&thrift.TConfiguration{})
+
+var streamSerPool = sync.Pool{
+	New: func() any { return NewThriftSerializer() },
+}
 
 // DeserializeThrift deserializes the bytes in buf into the given thrift msg type
 // returns the number of remaining bytes in the buffer that weren't needed for deserialization
@@ -43,7 +48,14 @@ func DeserializeThrift(msg thrift.TStruct, buf []byte) (remain uint64, err error
 // SerializeThriftStream writes out the serialized bytes of the passed in type
 // to the given writer stream.
 func SerializeThriftStream(msg thrift.TStruct, w io.Writer) error {
-	return msg.Write(context.TODO(), protocolFactory.GetProtocol(thrift.NewStreamTransportW(w)))
+	s := streamSerPool.Get().(*Serializer)
+	defer streamSerPool.Put(s)
+	b, err := s.Write(context.TODO(), msg)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(b)
+	return err
 }
 
 // DeserializeThriftStream populates the given msg by reading from the provided
