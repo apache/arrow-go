@@ -3753,6 +3753,154 @@ func arrayArrayKernel(b *testing.B, sz int, nullProp float64, op binaryOp, dt ar
 	})
 }
 
+func TestArithmeticSkipsNullSlots(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	t.Run("multiply checked", func(t *testing.T) {
+		lb := array.NewInt64Builder(mem)
+		defer lb.Release()
+		lb.AppendValues([]int64{1 << 62, 3}, []bool{false, true})
+		left := lb.NewArray()
+		defer left.Release()
+
+		rb := array.NewInt64Builder(mem)
+		defer rb.Release()
+		rb.AppendValues([]int64{4, 5}, nil)
+		right := rb.NewArray()
+		defer right.Release()
+
+		exp, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int64, strings.NewReader(`[null, 15]`))
+		require.NoError(t, err)
+		defer exp.Release()
+
+		out, err := compute.Multiply(ctx, compute.ArithmeticOptions{},
+			compute.NewDatumWithoutOwning(left), compute.NewDatumWithoutOwning(right))
+		require.NoError(t, err)
+		defer out.Release()
+		assertDatumsEqual(t, compute.NewDatumWithoutOwning(exp), out, nil, nil)
+
+		// array * scalar and scalar * array
+		sc := scalar.NewInt64Scalar(5)
+		out2, err := compute.Multiply(ctx, compute.ArithmeticOptions{},
+			compute.NewDatumWithoutOwning(left), compute.NewDatum(sc))
+		require.NoError(t, err)
+		defer out2.Release()
+		assertDatumsEqual(t, compute.NewDatumWithoutOwning(exp), out2, nil, nil)
+
+		out3, err := compute.Multiply(ctx, compute.ArithmeticOptions{},
+			compute.NewDatum(sc), compute.NewDatumWithoutOwning(left))
+		require.NoError(t, err)
+		defer out3.Release()
+		assertDatumsEqual(t, compute.NewDatumWithoutOwning(exp), out3, nil, nil)
+
+		// valid slot overflow still errors when nulls are also present
+		rbOv := array.NewInt64Builder(mem)
+		defer rbOv.Release()
+		rbOv.AppendValues([]int64{4, math.MaxInt64}, nil)
+		rightOv := rbOv.NewArray()
+		defer rightOv.Release()
+		_, err = compute.Multiply(ctx, compute.ArithmeticOptions{},
+			compute.NewDatumWithoutOwning(left), compute.NewDatumWithoutOwning(rightOv))
+		require.ErrorIs(t, err, arrow.ErrInvalid)
+	})
+
+	t.Run("abs checked", func(t *testing.T) {
+		b := array.NewInt64Builder(mem)
+		defer b.Release()
+		b.AppendValues([]int64{math.MinInt64, -3}, []bool{false, true})
+		in := b.NewArray()
+		defer in.Release()
+
+		exp, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int64, strings.NewReader(`[null, 3]`))
+		require.NoError(t, err)
+		defer exp.Release()
+
+		out, err := compute.AbsoluteValue(ctx, compute.ArithmeticOptions{}, compute.NewDatumWithoutOwning(in))
+		require.NoError(t, err)
+		defer out.Release()
+		assertDatumsEqual(t, compute.NewDatumWithoutOwning(exp), out, nil, nil)
+	})
+
+	t.Run("negate checked", func(t *testing.T) {
+		b := array.NewInt64Builder(mem)
+		defer b.Release()
+		b.AppendValues([]int64{math.MinInt64, -3}, []bool{false, true})
+		in := b.NewArray()
+		defer in.Release()
+
+		exp, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int64, strings.NewReader(`[null, 3]`))
+		require.NoError(t, err)
+		defer exp.Release()
+
+		out, err := compute.Negate(ctx, compute.ArithmeticOptions{}, compute.NewDatumWithoutOwning(in))
+		require.NoError(t, err)
+		defer out.Release()
+		assertDatumsEqual(t, compute.NewDatumWithoutOwning(exp), out, nil, nil)
+	})
+
+	t.Run("power unchecked", func(t *testing.T) {
+		ab := array.NewInt64Builder(mem)
+		defer ab.Release()
+		ab.AppendValues([]int64{2, 2}, nil)
+		base := ab.NewArray()
+		defer base.Release()
+
+		eb := array.NewInt64Builder(mem)
+		defer eb.Release()
+		eb.AppendValues([]int64{-2, 3}, []bool{false, true})
+		expIn := eb.NewArray()
+		defer expIn.Release()
+
+		exp, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int64, strings.NewReader(`[null, 8]`))
+		require.NoError(t, err)
+		defer exp.Release()
+
+		out, err := compute.Power(ctx, compute.ArithmeticOptions{NoCheckOverflow: true},
+			compute.NewDatumWithoutOwning(base), compute.NewDatumWithoutOwning(expIn))
+		require.NoError(t, err)
+		defer out.Release()
+		assertDatumsEqual(t, compute.NewDatumWithoutOwning(exp), out, nil, nil)
+	})
+
+	t.Run("time duration", func(t *testing.T) {
+		tb := array.NewTime32Builder(mem, arrow.FixedWidthTypes.Time32s.(*arrow.Time32Type))
+		defer tb.Release()
+		tb.AppendValues([]arrow.Time32{86399, 0, 10}, []bool{false, false, true})
+		times := tb.NewArray()
+		defer times.Release()
+
+		db := array.NewDurationBuilder(mem, arrow.FixedWidthTypes.Duration_s.(*arrow.DurationType))
+		defer db.Release()
+		db.AppendValues([]arrow.Duration{10, 10, 5}, nil)
+		durs := db.NewArray()
+		defer durs.Release()
+
+		expAdd, _, err := array.FromJSON(mem, arrow.FixedWidthTypes.Time32s, strings.NewReader(`[null, null, 15]`))
+		require.NoError(t, err)
+		defer expAdd.Release()
+
+		expSub, _, err := array.FromJSON(mem, arrow.FixedWidthTypes.Time32s, strings.NewReader(`[null, null, 5]`))
+		require.NoError(t, err)
+		defer expSub.Release()
+
+		for _, noCheck := range []bool{false, true} {
+			out, err := compute.Add(ctx, compute.ArithmeticOptions{NoCheckOverflow: noCheck},
+				compute.NewDatumWithoutOwning(times), compute.NewDatumWithoutOwning(durs))
+			require.NoError(t, err)
+			assertDatumsEqual(t, compute.NewDatumWithoutOwning(expAdd), out, nil, nil)
+			out.Release()
+
+			out, err = compute.Subtract(ctx, compute.ArithmeticOptions{NoCheckOverflow: noCheck},
+				compute.NewDatumWithoutOwning(times), compute.NewDatumWithoutOwning(durs))
+			require.NoError(t, err)
+			assertDatumsEqual(t, compute.NewDatumWithoutOwning(expSub), out, nil, nil)
+			out.Release()
+		}
+	})
+}
+
 func BenchmarkScalarArithmetic(b *testing.B) {
 	args := []struct {
 		sz       int
