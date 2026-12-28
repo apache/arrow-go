@@ -2070,6 +2070,38 @@ func (tk *TakeKernelTestTable) TestTakeTable() {
 	tk.assertChunkedTake(schm, tblJSON, []string{`[0, 1]`, `[2, 3]`}, tblJSON)
 }
 
+func (tk *TakeKernelTestTable) TestTakeTableOutOfBounds() {
+	fields := []arrow.Field{
+		{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		{Name: "b", Type: arrow.BinaryTypes.String, Nullable: true},
+	}
+	schm := arrow.NewSchema(fields, nil)
+
+	tblJSON := []string{
+		`[{"a": null, "b": "yo"}, {"a": 1, "b": ""}]`,
+		`[{"a": 2, "b": "hello"}, {"a": 4, "b": "eh"}]`}
+
+	tbl, err := array.TableFromJSON(tk.mem, schm, tblJSON)
+	tk.Require().NoError(err)
+	defer tbl.Release()
+
+	indices, _, err := array.FromJSON(tk.mem, arrow.PrimitiveTypes.Int8, strings.NewReader(`[0, 4]`))
+	tk.Require().NoError(err)
+	defer indices.Release()
+
+	// a failed column take must return the error rather than panic while
+	// releasing the columns that were never filled, serially or in parallel
+	for _, numParallel := range []int{1, 4} {
+		ectx := compute.DefaultExecCtx()
+		ectx.NumParallel = numParallel
+		ctx := compute.SetExecCtx(context.TODO(), ectx)
+
+		_, err := compute.Take(ctx, *compute.DefaultTakeOptions(),
+			&compute.TableDatum{Value: tbl}, &compute.ArrayDatum{Value: indices.Data()})
+		tk.ErrorIs(err, arrow.ErrIndex, "NumParallel=%d", numParallel)
+	}
+}
+
 // TestMapPreservesValueNullable verifies that Take preserves the Map's struct
 // child type exactly.  arrow.MapOf marks the value field Nullable: true; a
 // buggy selectMapImpl reconstructs the struct child via arrow.StructOf field
