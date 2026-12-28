@@ -31,6 +31,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/compute"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
 	"github.com/apache/arrow-go/v18/arrow/compute/internal/kernels"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/arrow/scalar"
@@ -904,6 +905,132 @@ func (c *CompareDecimalSuite) TestDiffParams() {
 
 					checkScalarBinary(c.T(), tc.fn, lhs, rhs, expected, nil)
 				})
+			}
+		})
+	}
+}
+
+func (c *CompareDecimalSuite) TestNarrowDecimalSIMD() {
+	const (
+		n      = 131 // exercises multiple SIMD vector groups plus an unaligned tail
+		offset = 3   // exercises non-zero slice offsets
+		total  = n + offset
+		scVal  = int64(-42)
+	)
+
+	ops := []struct {
+		fn  string
+		cmp func(a, b int64) bool
+	}{
+		{"equal", func(a, b int64) bool { return a == b }},
+		{"not_equal", func(a, b int64) bool { return a != b }},
+		{"less", func(a, b int64) bool { return a < b }},
+		{"less_equal", func(a, b int64) bool { return a <= b }},
+		{"greater", func(a, b int64) bool { return a > b }},
+		{"greater_equal", func(a, b int64) bool { return a >= b }},
+	}
+
+	buildBool := func(vals []int64, valid []bool, other func(i int) (int64, bool), cmp func(a, b int64) bool) arrow.Array {
+		b := array.NewBooleanBuilder(c.mem)
+		defer b.Release()
+		for i := range vals {
+			ov, ovalid := other(i)
+			if !valid[i] || !ovalid {
+				b.AppendNull()
+			} else {
+				b.Append(cmp(vals[i], ov))
+			}
+		}
+		return b.NewArray()
+	}
+
+	for _, id := range []arrow.Type{arrow.DECIMAL32, arrow.DECIMAL64} {
+		c.Run(id.String(), func() {
+			var (
+				dt             arrow.DecimalType
+				minVal, maxVal int64
+				sc             scalar.Scalar
+			)
+			if id == arrow.DECIMAL32 {
+				dt = &arrow.Decimal32Type{Precision: 9, Scale: 2}
+				minVal, maxVal = -999999999, 999999999
+				sc = scalar.NewDecimal32Scalar(decimal.Decimal32(scVal), dt)
+			} else {
+				dt = &arrow.Decimal64Type{Precision: 18, Scale: 4}
+				minVal, maxVal = -999999999999999999, 999999999999999999
+				sc = scalar.NewDecimal64Scalar(decimal.Decimal64(scVal), dt)
+			}
+
+			buildDec := func(vals []int64, valid []bool) arrow.Array {
+				if id == arrow.DECIMAL32 {
+					b := array.NewDecimal32Builder(c.mem, dt.(*arrow.Decimal32Type))
+					defer b.Release()
+					for i, v := range vals {
+						if !valid[i] {
+							b.AppendNull()
+						} else {
+							b.Append(decimal.Decimal32(v))
+						}
+					}
+					return b.NewArray()
+				}
+				b := array.NewDecimal64Builder(c.mem, dt.(*arrow.Decimal64Type))
+				defer b.Release()
+				for i, v := range vals {
+					if !valid[i] {
+						b.AppendNull()
+					} else {
+						b.Append(decimal.Decimal64(v))
+					}
+				}
+				return b.NewArray()
+			}
+
+			lVals, rVals := make([]int64, total), make([]int64, total)
+			lValid, rValid := make([]bool, total), make([]bool, total)
+			for i := 0; i < total; i++ {
+				lValid[i] = i%11 != 0
+				rValid[i] = i%13 != 0
+				switch i % 5 {
+				case 0:
+					lVals[i], rVals[i] = minVal, maxVal
+				case 1:
+					lVals[i], rVals[i] = maxVal, minVal
+				case 2:
+					lVals[i], rVals[i] = scVal, scVal
+				case 3:
+					lVals[i], rVals[i] = int64(-i), int64(i)
+				default:
+					lVals[i], rVals[i] = int64(i-50), scVal
+				}
+			}
+
+			lFull, rFull := buildDec(lVals, lValid), buildDec(rVals, rValid)
+			lArr := array.NewSlice(lFull, offset, total)
+			rArr := array.NewSlice(rFull, offset, total)
+			lFull.Release()
+			rFull.Release()
+			defer lArr.Release()
+			defer rArr.Release()
+
+			lDatum := &compute.ArrayDatum{Value: lArr.Data()}
+			rDatum := &compute.ArrayDatum{Value: rArr.Data()}
+			scDatum := compute.NewDatum(sc)
+			lv, rv := lVals[offset:], rVals[offset:]
+			lval, rval := lValid[offset:], rValid[offset:]
+
+			for _, op := range ops {
+				expAA := buildBool(lv, lval, func(i int) (int64, bool) { return rv[i], rval[i] }, op.cmp)
+				checkScalarBinary(c.T(), op.fn, lDatum, rDatum, &compute.ArrayDatum{Value: expAA.Data()}, nil)
+				expAA.Release()
+
+				expAS := buildBool(lv, lval, func(int) (int64, bool) { return scVal, true }, op.cmp)
+				checkScalarBinary(c.T(), op.fn, lDatum, scDatum, &compute.ArrayDatum{Value: expAS.Data()}, nil)
+				expAS.Release()
+
+				expSA := buildBool(rv, rval, func(int) (int64, bool) { return scVal, true }, func(a, b int64) bool { return op.cmp(b, a) })
+				checkScalarBinary(c.T(), op.fn, scDatum, rDatum, &compute.ArrayDatum{Value: expSA.Data()}, nil)
+				expSA.Release()
 			}
 		})
 	}
