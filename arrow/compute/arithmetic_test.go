@@ -2534,6 +2534,55 @@ func (s *ScalarBinaryTemporalArithmeticSuite) TestTemporalAddSub() {
 	}
 }
 
+func (s *ScalarBinaryTemporalArithmeticSuite) TestTime32DurationOverflow() {
+	for _, tt := range []struct {
+		time, duration arrow.DataType
+	}{
+		{arrow.FixedWidthTypes.Time32s, arrow.FixedWidthTypes.Duration_s},
+		{arrow.FixedWidthTypes.Time32ms, arrow.FixedWidthTypes.Duration_ms},
+	} {
+		s.Run(tt.time.String(), func() {
+			start := compute.NewDatum(scalar.NewTime32Scalar(32400, tt.time))
+			defer start.Release()
+
+			// Each duration would become zero if narrowed to Time32 before checking.
+			for _, delta := range []arrow.Duration{1 << 32, -1 << 32, math.MinInt64} {
+				duration := compute.NewDatum(scalar.NewDurationScalar(delta, tt.duration))
+				for _, op := range []binaryArithmeticFunc{compute.Add, compute.Subtract} {
+					out, err := op(s.ctx, compute.ArithmeticOptions{}, start, duration)
+					if out != nil {
+						out.Release()
+					}
+					s.ErrorIs(err, arrow.ErrInvalid)
+				}
+				duration.Release()
+			}
+
+			// A duration outside the Time32 range must only fail on valid rows.
+			deltas := s.getArr(tt.duration, "[1, 4294967296, -1]")
+			defer deltas.Release()
+			right := compute.NewDatum(deltas)
+			defer right.Release()
+			out, err := compute.Add(s.ctx, compute.ArithmeticOptions{}, start, right)
+			if out != nil {
+				out.Release()
+			}
+			s.ErrorIs(err, arrow.ErrInvalid)
+
+			times := s.getArr(tt.time, "[32400, null, 32400]")
+			defer times.Release()
+			left := compute.NewDatum(times)
+			defer left.Release()
+			out, err = compute.Add(s.ctx, compute.ArithmeticOptions{}, left, right)
+			s.Require().NoError(err)
+			defer out.Release()
+			want := s.getArr(tt.time, "[32401, null, 32399]")
+			defer want.Release()
+			assertDatumsEqual(s.T(), &compute.ArrayDatum{Value: want.Data()}, out, nil, nil)
+		})
+	}
+}
+
 func (s *ScalarBinaryTemporalArithmeticSuite) TestTime32SubtractChunked() {
 	// each chunk after the first is written at an offset into the
 	// shared output, and must not overwrite the earlier chunks
