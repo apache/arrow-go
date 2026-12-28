@@ -244,6 +244,12 @@ type ArrowReadProperties struct {
 	// CacheOptions controls coalescing and concurrency when PreBuffer is true.
 	// Zero-valued fields use parquet.DefaultCacheOptions defaults.
 	CacheOptions parquet.CacheOptions
+	// UseNarrowDecimals, if true, decodes Parquet DECIMAL columns with
+	// precision <= 9 as Decimal32 and precision <= 18 as Decimal64 when no
+	// stored ARROW:schema overrides the type and the physical
+	// FIXED_LEN_BYTE_ARRAY width (if used) fits within the narrow type's byte
+	// width (4 bytes for Decimal32, 8 bytes for Decimal64). Disabled by default.
+	UseNarrowDecimals bool
 
 	readDictIndices   map[int]struct{}
 	forceLargeIndices map[int]struct{}

@@ -534,6 +534,22 @@ func arrowDecimal(logical schema.DecimalLogicalType) arrow.DataType {
 	return &arrow.Decimal256Type{Precision: logical.Precision(), Scale: logical.Scale()}
 }
 
+func narrowDecimalType(dt arrow.DataType, physical parquet.Type, typeLen int) arrow.DataType {
+	d, ok := dt.(*arrow.Decimal128Type)
+	if !ok {
+		return dt
+	}
+	if d.Precision <= int32(decimal.MaxPrecision[decimal.Decimal32]()) &&
+		(physical != parquet.Types.FixedLenByteArray || typeLen <= arrow.Decimal32SizeBytes) {
+		return &arrow.Decimal32Type{Precision: d.Precision, Scale: d.Scale}
+	}
+	if d.Precision <= int32(decimal.MaxPrecision[decimal.Decimal64]()) &&
+		(physical != parquet.Types.FixedLenByteArray || typeLen <= arrow.Decimal64SizeBytes) {
+		return &arrow.Decimal64Type{Precision: d.Precision, Scale: d.Scale}
+	}
+	return dt
+}
+
 func arrowFromInt32(logical schema.LogicalType) (arrow.DataType, error) {
 	switch logtype := logical.(type) {
 	case schema.NoLogicalType:
@@ -836,6 +852,10 @@ func listToSchemaField(n *schema.GroupNode, currentLevels file.LevelInfo, ctx *s
 			return err
 		}
 
+		if ctx.props.UseNarrowDecimals {
+			arrowType = narrowDecimalType(arrowType, primitiveNode.PhysicalType(), primitiveNode.TypeLength())
+		}
+
 		if ctx.props.ReadDict(colIndex) && isDictionaryReadSupported(arrowType) {
 			arrowType = &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrowType}
 		}
@@ -1066,6 +1086,10 @@ func nodeToSchemaField(n schema.Node, currentLevels file.LevelInfo, ctx *schemaT
 	arrowType, err := getArrowType(primitive.PhysicalType(), primitive.LogicalType(), primitive.TypeLength())
 	if err != nil {
 		return err
+	}
+
+	if ctx.props.UseNarrowDecimals {
+		arrowType = narrowDecimalType(arrowType, primitive.PhysicalType(), primitive.TypeLength())
 	}
 
 	if ctx.props.ReadDict(colIndex) && isDictionaryReadSupported(arrowType) {
@@ -1305,8 +1329,8 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 		inferred.Field.Type = &arrow.DictionaryType{IndexType: dictOriginType.IndexType,
 			ValueType: inferred.Field.Type, Ordered: dictOriginType.Ordered}
 		modified = true
-	case arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL256:
-		if inferred.Field.Type.ID() == arrow.DECIMAL128 {
+	case arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256:
+		if arrow.IsDecimal(inferred.Field.Type.ID()) && !arrow.TypeEqual(origin.Type, inferred.Field.Type) {
 			inferred.Field.Type = origin.Type
 			modified = true
 		}
