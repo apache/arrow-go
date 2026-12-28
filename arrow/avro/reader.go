@@ -209,7 +209,7 @@ func (rr *OCFReader) initBuilder() {
 	rr.bldMap = newFieldPos()
 	rr.ldr = newDataLoader()
 	for idx, fb := range rr.bld.Fields() {
-		mapFieldBuilders(fb, rr.schema.Field(idx), rr.bldMap)
+		mapFieldBuilders(fb, rr.schema.Field(idx), rr.bldMap, rr.mem)
 	}
 	rr.ldr.drawTree(rr.bldMap)
 }
