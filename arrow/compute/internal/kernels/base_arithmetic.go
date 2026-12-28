@@ -673,44 +673,25 @@ func timeDurationOp[OutT, Arg0T, Arg1T ~int32 | ~int64](multiple int64, op Arith
 			}
 			return result
 		}))
-	case OpAddChecked:
-		shiftBy := (SizeOf[OutT]() * 8) - 1
-		// ie: uint32 does a >> 31 at the end, int32 does >> 30
-		if ^OutT(0) < 0 {
-			shiftBy--
-		}
-		return ScalarBinary(getGoArithmeticBinary(func(a Arg0T, b Arg1T, e *error) (result OutT) {
-			left, right := OutT(a), OutT(b)
-			result = left + right
-			carry := ((left & right) | ((left | right) &^ result)) >> shiftBy
-			if carry > 0 {
+	case OpAddChecked, OpSubChecked:
+		return ScalarBinaryNotNull(func(_ *exec.KernelCtx, a Arg0T, b Arg1T, e *error) OutT {
+			// Durations are always 64-bit, even for Time32. An offset of a
+			// day or more cannot keep a time of day within the same day.
+			delta := int64(b)
+			if delta <= -multiple || delta >= multiple {
 				*e = errOverflow
-				return
+				return 0
 			}
-			if result < 0 || multiple <= int64(result) {
+			if op == OpSubChecked {
+				delta = -delta
+			}
+			result := int64(a) + delta
+			if result < 0 || result >= multiple {
 				*e = fmt.Errorf("%w: %d is not within acceptable range of [0, %d) s", arrow.ErrInvalid, result, multiple)
+				return 0
 			}
-			return
-		}))
-	case OpSubChecked:
-		shiftBy := (SizeOf[OutT]() * 8) - 1
-		// ie: uint32 does a >> 31 at the end, int32 does >> 30
-		if ^OutT(0) < 0 {
-			shiftBy--
-		}
-		return ScalarBinary(getGoArithmeticBinary(func(a Arg0T, b Arg1T, e *error) (result OutT) {
-			left, right := OutT(a), OutT(b)
-			result = left - right
-			carry := ((^left & right) | (^(left ^ right) & result)) >> shiftBy
-			if carry > 0 {
-				*e = errOverflow
-				return
-			}
-			if result < 0 || multiple <= int64(result) {
-				*e = fmt.Errorf("%w: %d is not within acceptable range of [0, %d) s", arrow.ErrInvalid, result, multiple)
-			}
-			return
-		}))
+			return OutT(result)
+		})
 	}
 	return nil
 }
