@@ -181,11 +181,14 @@ func CastFsbToBinary[OffsetsT int32 | int64](ctx *exec.KernelCtx, batch *exec.Ex
 
 	out.Len = input.Len
 	out.Nulls = input.Nulls
-	if input.Offset == out.Offset {
-		out.Buffers[0].SetBuffer(input.GetBuffer(0))
-	} else {
-		out.Buffers[0].WrapBuffer(ctx.AllocateBitmap(input.Len))
-		bitutil.CopyBitmap(input.Buffers[0].Buf, int(input.Offset), int(input.Len), out.Buffers[0].Buf, int(out.Offset))
+	// an input without a validity bitmap is all valid, and so is the output
+	if len(input.Buffers[0].Buf) > 0 {
+		if input.Offset == out.Offset {
+			out.Buffers[0].SetBuffer(input.GetBuffer(0))
+		} else {
+			out.Buffers[0].WrapBuffer(ctx.AllocateBitmap(input.Len))
+			bitutil.CopyBitmap(input.Buffers[0].Buf, int(input.Offset), int(input.Len), out.Buffers[0].Buf, int(out.Offset))
+		}
 	}
 
 	// this buffer is preallocated
