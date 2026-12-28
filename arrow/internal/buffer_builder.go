@@ -96,6 +96,10 @@ func (b *BufferBuilder[T]) UnsafeAppendSlice(values []T) {
 func (b *BufferBuilder[T]) UnsafeAppendRepeated(value T, count int) {
 	i := len(b.data)
 	b.data = b.data[:i+count]
+	if unsafe.Sizeof(value) == 1 {
+		memory.Set(arrow.GetBytes(b.data[i:]), *(*byte)(unsafe.Pointer(&value)))
+		return
+	}
 	for j := i; j < len(b.data); j++ {
 		b.data[j] = value
 	}
