@@ -1372,8 +1372,7 @@ func (b *DenseUnionBuilder) AppendNulls(n int) {
 	// only append 1 null to the child builder, use the same offset twice
 	firstChildCode := b.codes[0]
 	childBuilder := b.typeIDtoBuilder[firstChildCode]
-	b.typesBuilder.ReserveGeometric(n)
-	b.offsetsBuilder.ReserveGeometric(n)
+	b.Reserve(n)
 	b.typesBuilder.UnsafeAppendRepeated(firstChildCode, n)
 	b.offsetsBuilder.UnsafeAppendRepeated(int32(childBuilder.Len()), n)
 	// only append a single null to the child builder, the offsets all refer to the same value
@@ -1404,8 +1403,7 @@ func (b *DenseUnionBuilder) AppendEmptyValues(n int) {
 	// only append 1 null to the child builder, use the same offset twice
 	firstChildCode := b.codes[0]
 	childBuilder := b.typeIDtoBuilder[firstChildCode]
-	b.typesBuilder.ReserveGeometric(n)
-	b.offsetsBuilder.ReserveGeometric(n)
+	b.Reserve(n)
 	b.typesBuilder.UnsafeAppendRepeated(firstChildCode, n)
 	b.offsetsBuilder.UnsafeAppendRepeated(int32(childBuilder.Len()), n)
 	// only append a single empty value to the child builder, the offsets all

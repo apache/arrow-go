@@ -30,16 +30,10 @@ type unionDimensions struct {
 	public, typeCodes, offsets int
 }
 
-// The legacy int32 buffer reports byte capacity; the typed buffer reports
-// element capacity. Normalize both to elements without inspecting storage.
 func unionDimensionCapacities(b UnionBuilder) unionDimensions {
 	switch x := b.(type) {
 	case *DenseUnionBuilder:
-		offsets := x.offsetsBuilder.Cap()
-		if _, legacy := any(x.offsetsBuilder).(*int32BufferBuilder); legacy {
-			offsets /= arrow.Int32SizeBytes
-		}
-		return unionDimensions{b.Cap(), x.typesBuilder.Cap(), offsets}
+		return unionDimensions{b.Cap(), x.typesBuilder.Cap(), x.offsetsBuilder.Cap()}
 	case *SparseUnionBuilder:
 		return unionDimensions{b.Cap(), x.typesBuilder.Cap(), 0}
 	default:
@@ -181,7 +175,7 @@ func TestUnionBuilderCapacityBoundariesAndCheckpoint(t *testing.T) {
 }
 
 // TestUnionBuilderRepeatedReserve observes actual dimension growth, not
-// allocator-specific final capacity. The same fixture runs on all source versions.
+// allocator-specific final capacity.
 func TestUnionBuilderRepeatedReserve(t *testing.T) {
 	const rows = 2048
 	fields := []arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}}

@@ -1810,6 +1810,39 @@ func BenchmarkUnionRepeatedReservation(b *testing.B) {
 	}
 }
 
+// BenchmarkUnionInitialReservation measures a single uneven initial reservation
+// followed by scalar appends that cross the reserved capacity.
+func BenchmarkUnionInitialReservation(b *testing.B) {
+	const rows = 1537
+	fields := []arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}}
+	codes := []arrow.UnionTypeCode{7}
+	for _, dense := range []bool{false, true} {
+		b.Run(fmt.Sprintf("dense=%t", dense), func(b *testing.B) {
+			var builder array.UnionBuilder
+			if dense {
+				builder = array.NewDenseUnionBuilder(memory.DefaultAllocator, arrow.DenseUnionOf(fields, codes))
+			} else {
+				builder = array.NewSparseUnionBuilder(memory.DefaultAllocator, arrow.SparseUnionOf(fields, codes))
+			}
+			defer builder.Release()
+			b.ReportAllocs()
+			for b.Loop() {
+				builder.Reserve(1500)
+				for i := 0; i < rows; i++ {
+					builder.Append(7)
+					builder.Child(0).(*array.Int32Builder).Append(int32(i))
+				}
+				out := builder.NewArray()
+				if out.Len() != rows {
+					out.Release()
+					b.Fatal("unexpected row count")
+				}
+				out.Release()
+			}
+		})
+	}
+}
+
 // TestUnionBulkBenchmarkLogicalOutput checks the larger exact bulk benchmark
 // workloads, including the builder reuse lifecycle, outside the timed loop.
 func TestUnionBulkBenchmarkLogicalOutput(t *testing.T) {
