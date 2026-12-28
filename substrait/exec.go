@@ -27,6 +27,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/compute"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/endian"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -718,6 +719,15 @@ func executeScalarBatch(ctx context.Context, input compute.ExecBatch, exp expr.E
 			return nil, arrow.ErrInvalid
 		}
 
+		if narrowed, idx := narrowDecimalCompareScalar(fname, args, argTypes); narrowed != nil {
+			defer narrowed.Release()
+			narrowedArgs := make([]compute.Datum, len(args))
+			copy(narrowedArgs, args)
+			narrowedArgs[idx] = narrowed
+			args = narrowedArgs
+			argTypes[idx] = narrowed.(compute.ArrayLikeDatum).Type()
+		}
+
 		k, err := fn.DispatchBest(argTypes...)
 		if err != nil {
 			return nil, err
@@ -786,4 +796,62 @@ func executeScalarBatch(ctx context.Context, input compute.ExecBatch, exp expr.E
 	}
 
 	return nil, arrow.ErrNotImplemented
+}
+
+func isBinaryComparisonFunc(name string) bool {
+	switch name {
+	case "equal", "not_equal", "less", "less_equal", "greater", "greater_equal":
+		return true
+	default:
+		return false
+	}
+}
+
+// narrowDecimalCompareScalar narrows a DECIMAL128 scalar operand to match a
+// DECIMAL32 or DECIMAL64 array operand in binary comparisons when the scalar
+// can be safely cast via Scalar.CastTo without precision or scale loss.
+// Substrait has a single Decimal type which literalToDatum decodes as
+// DECIMAL128; narrowing the scalar avoids widening the entire column array to
+// DECIMAL128 during comparison.
+func narrowDecimalCompareScalar(fname string, args []compute.Datum, argTypes []arrow.DataType) (compute.Datum, int) {
+	if len(args) != 2 || !isBinaryComparisonFunc(fname) {
+		return nil, -1
+	}
+
+	var arrIdx, scalarIdx int
+	switch {
+	case args[0].Kind() != compute.KindScalar && args[1].Kind() == compute.KindScalar:
+		arrIdx, scalarIdx = 0, 1
+	case args[1].Kind() != compute.KindScalar && args[0].Kind() == compute.KindScalar:
+		arrIdx, scalarIdx = 1, 0
+	default:
+		return nil, -1
+	}
+
+	arrType, scalarType := argTypes[arrIdx], argTypes[scalarIdx]
+	if scalarType.ID() != arrow.DECIMAL128 {
+		return nil, -1
+	}
+
+	var targetType arrow.DataType
+	switch arrType.ID() {
+	case arrow.DECIMAL32:
+		targetType = &arrow.Decimal32Type{
+			Precision: int32(decimal.MaxPrecision[decimal.Decimal32]()),
+			Scale:     arrType.(arrow.DecimalType).GetScale(),
+		}
+	case arrow.DECIMAL64:
+		targetType = &arrow.Decimal64Type{
+			Precision: int32(decimal.MaxPrecision[decimal.Decimal64]()),
+			Scale:     arrType.(arrow.DecimalType).GetScale(),
+		}
+	default:
+		return nil, -1
+	}
+
+	casted, err := args[scalarIdx].(*compute.ScalarDatum).Value.CastTo(targetType)
+	if err != nil {
+		return nil, -1
+	}
+	return compute.NewDatum(casted), scalarIdx
 }
