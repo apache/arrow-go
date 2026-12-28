@@ -2045,6 +2045,47 @@ func (ps *ParquetIOTestSuite) TestSingleColumnOptionalReadWrite() {
 	}
 }
 
+func (ps *ParquetIOTestSuite) TestNarrowDecimalListRoundTrip() {
+	for _, dt := range []arrow.DecimalType{
+		&arrow.Decimal32Type{Precision: 2, Scale: 1},
+		&arrow.Decimal32Type{Precision: 9, Scale: 4},
+		&arrow.Decimal64Type{Precision: 9, Scale: 2},
+		&arrow.Decimal64Type{Precision: 18, Scale: 6},
+	} {
+		for _, nulls := range []int{0, 10} {
+			ps.Run(fmt.Sprintf("%s/nulls=%d", dt, nulls), func() {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(ps.T(), 0)
+
+				var values arrow.Array
+				if nulls == 0 {
+					values = testutils.RandomNonNull(mem, dt, smallSize)
+				} else {
+					values = testutils.RandomNullable(dt, smallSize, nulls)
+				}
+				ps.Require().NotNil(values)
+				defer values.Release()
+				ps.Require().Equal(smallSize, values.Len())
+				ps.Require().True(arrow.TypeEqual(dt, values.DataType()))
+				ps.Equal(nulls, values.NullN())
+
+				// Start partway through the child validity bitmap.
+				child := array.NewSlice(values, 3, smallSize)
+				defer child.Release()
+				lists := makeListArray(child, 10, 2)
+				defer lists.Release()
+				chunked := arrow.NewChunked(lists.DataType(), []arrow.Array{lists})
+				defer chunked.Release()
+				tbl := makeSimpleTable(chunked, true)
+				defer tbl.Release()
+
+				// Without a stored Arrow schema, the reader widens decimals to Decimal128.
+				ps.roundTripTable(mem, tbl, true)
+			})
+		}
+	}
+}
+
 func (ps *ParquetIOTestSuite) TestSingleNullableListNullableColumnReadWrite() {
 	for _, dt := range fullTypeList {
 		ps.Run(dt.Name(), func() {
