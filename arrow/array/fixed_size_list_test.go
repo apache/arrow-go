@@ -19,6 +19,7 @@ package array_test
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -377,6 +378,37 @@ func TestFixedSizeListBuilderRejectsMismatchedValueLength(t *testing.T) {
 				func() { b.NewListArray() })
 		})
 	}
+}
+
+func TestFixedSizeListBuilderAppendWithSize(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	b := array.NewFixedSizeListBuilder(mem, 2, arrow.PrimitiveTypes.Int32)
+	defer b.Release()
+
+	// Generic code that appends to any list-like builder through
+	// VarLenListLikeBuilder must also work for fixed-size lists.
+	var lb array.Builder = b
+	vlb, ok := lb.(array.VarLenListLikeBuilder)
+	require.True(t, ok)
+
+	vb := b.ValueBuilder().(*array.Int32Builder)
+	vlb.AppendWithSize(true, 2)
+	vb.AppendValues([]int32{1, 2}, nil)
+	vlb.AppendNull()
+	vlb.AppendWithSize(true, 2)
+	vb.AppendValues([]int32{3, 4}, nil)
+
+	arr := b.NewArray()
+	defer arr.Release()
+
+	expected, _, err := array.FromJSON(mem, arrow.FixedSizeListOf(2, arrow.PrimitiveTypes.Int32),
+		strings.NewReader(`[[1, 2], null, [3, 4]]`))
+	require.NoError(t, err)
+	defer expected.Release()
+
+	assert.Truef(t, array.Equal(expected, arr), "expected %s, got %s", expected, arr)
 }
 
 func TestFixedSizeListStringRoundTrip(t *testing.T) {
