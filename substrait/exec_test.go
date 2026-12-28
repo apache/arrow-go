@@ -1844,3 +1844,76 @@ func TestToSubstraitTypeDecimal(t *testing.T) {
 		})
 	}
 }
+
+func TestFieldRefNarrowDecimal(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	tests := []struct {
+		name         string
+		typ          arrow.DataType
+		mismatchTyp  arrow.DataType
+		json         string
+		mismatchJSON string
+	}{
+		{
+			name:         "decimal32",
+			typ:          &arrow.Decimal32Type{Precision: 7, Scale: 2},
+			mismatchTyp:  &arrow.Decimal32Type{Precision: 7, Scale: 3},
+			json:         `[{"d": "123.45"}, {"d": null}, {"d": "-67.89"}]`,
+			mismatchJSON: `[{"d": "123.450"}, {"d": null}, {"d": "-67.890"}]`,
+		},
+		{
+			name:         "decimal64",
+			typ:          &arrow.Decimal64Type{Precision: 15, Scale: 4},
+			mismatchTyp:  &arrow.Decimal64Type{Precision: 16, Scale: 4},
+			json:         `[{"d": "123456.7890"}, {"d": null}, {"d": "-98765.4321"}]`,
+			mismatchJSON: `[{"d": "123456.7890"}, {"d": null}, {"d": "-98765.4321"}]`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc := arrow.NewSchema([]arrow.Field{{Name: "d", Type: tt.typ, Nullable: true}}, nil)
+			rec, _, err := array.RecordFromJSON(mem, sc, strings.NewReader(tt.json))
+			require.NoError(t, err)
+			defer rec.Release()
+			input := compute.NewDatumWithoutOwning(rec)
+
+			bldr := substrait.NewExprBuilder(extSet)
+			require.NoError(t, bldr.SetInputSchema(sc))
+			ctx := substrait.WithExtensionIDSet(compute.WithAllocator(context.Background(), mem), extSet)
+
+			ex, err := bldr.FieldRef("d").BuildExpr()
+			require.NoError(t, err)
+			result, err := substrait.ExecuteScalarExpression(ctx, sc, ex, input)
+			require.NoError(t, err)
+			assertEqual(t, rec.Column(0), result)
+			result.Release()
+
+			for _, c := range []struct{ fn, expected string }{
+				{"is_null", `[false, true, false]`},
+				{"is_not_null", `[true, false, true]`},
+			} {
+				fnEx, err := bldr.MustCallScalar(c.fn, nil, bldr.FieldRef("d")).BuildExpr()
+				require.NoError(t, err)
+				result, err := substrait.ExecuteScalarExpression(ctx, sc, fnEx, input)
+				require.NoError(t, err)
+				expected, _, err := array.FromJSON(mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(c.expected))
+				require.NoError(t, err)
+				assertEqual(t, expected, result)
+				expected.Release()
+				result.Release()
+			}
+
+			// Mismatched precision or scale must still fail.
+			mismatchSc := arrow.NewSchema([]arrow.Field{{Name: "d", Type: tt.mismatchTyp, Nullable: true}}, nil)
+			mismatchRec, _, err := array.RecordFromJSON(mem, mismatchSc, strings.NewReader(tt.mismatchJSON))
+			require.NoError(t, err)
+			defer mismatchRec.Release()
+
+			_, err = substrait.ExecuteScalarExpression(ctx, mismatchSc, ex, compute.NewDatumWithoutOwning(mismatchRec))
+			assert.ErrorIs(t, err, arrow.ErrInvalid)
+		})
+	}
+}
