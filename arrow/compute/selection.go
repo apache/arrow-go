@@ -147,7 +147,10 @@ func takeTableImpl(ctx context.Context, opts FunctionOptions, args ...Datum) (Da
 	cols := make([]arrow.Column, ncols)
 	defer func() {
 		for _, c := range cols {
-			c.Release()
+			// columns are left unset when a take fails
+			if c.Data() != nil {
+				c.Release()
+			}
 		}
 	}()
 
