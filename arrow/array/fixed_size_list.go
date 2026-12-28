@@ -210,6 +210,14 @@ func (b *FixedSizeListBuilder) Append(v bool) {
 	b.unsafeAppendBoolToBitmap(v)
 }
 
+// AppendWithSize is the same as Append: every element of a fixed-size list
+// has the list size of the type, so the size argument is ignored. It shadows
+// the variable-size list method so that the builder works through
+// VarLenListLikeBuilder.
+func (b *FixedSizeListBuilder) AppendWithSize(v bool, _ int) {
+	b.Append(v)
+}
+
 // AppendNull will append null values to the underlying values by itself
 func (b *FixedSizeListBuilder) AppendNull() {
 	b.Reserve(1)
