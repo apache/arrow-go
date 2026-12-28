@@ -527,12 +527,14 @@ func (lr *listReader) buildArray(lenBound int64) (*arrow.Chunked, error) {
 	var boundedLen int64
 	if lr.field.Type.ID() == arrow.LARGE_LIST {
 		offsetData := arrow.Int64Traits.CastFromBytes(offsetsBuffer.Bytes())
+		offsetData[0] = 0
 		if err = file.DefRepLevelsToListInfo(defLevels, repLevels, lr.info, &validityIO, offsetData); err != nil {
 			return nil, err
 		}
 		boundedLen = offsetData[int(validityIO.Read)]
 	} else {
 		offsetData := arrow.Int32Traits.CastFromBytes(offsetsBuffer.Bytes())
+		offsetData[0] = 0
 		if err = file.DefRepLevelsToListInfo(defLevels, repLevels, lr.info, &validityIO, offsetData); err != nil {
 			return nil, err
 		}
