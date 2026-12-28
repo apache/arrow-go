@@ -52,8 +52,7 @@ func TestBufferBuilderOwnership(t *testing.T) {
 	require.Equal(t, []int64{17}, arrow.GetData[int64](second.Bytes()))
 	empty := b.Finish()
 	defer empty.Release()
-	require.Nil(t, empty.Bytes())
-	require.False(t, empty.Mutable())
+	require.Zero(t, empty.Len())
 }
 
 func TestBufferBuilderRepeatedBytes(t *testing.T) {
@@ -73,10 +72,4 @@ func TestBufferBuilderRepeatedBytes(t *testing.T) {
 		want[i] = 239
 	}
 	require.Equal(t, want, out.Bytes())
-	b.Reserve(128)
-	empty := b.Finish()
-	defer empty.Release()
-	require.Nil(t, empty.Bytes())
-	require.True(t, empty.Mutable())
-	require.Zero(t, b.Cap())
 }

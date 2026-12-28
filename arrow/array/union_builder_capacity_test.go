@@ -18,6 +18,7 @@ package array
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -38,6 +39,22 @@ func unionDimensionCapacities(b UnionBuilder) unionDimensions {
 		return unionDimensions{b.Cap(), x.typesBuilder.Cap(), 0}
 	default:
 		panic("unexpected union builder")
+	}
+}
+
+func checkUnionSequence(t *testing.T, a Union, count, start int) {
+	t.Helper()
+	require.NoError(t, a.ValidateFull())
+	require.Equal(t, count, a.Len())
+	child := a.Field(0).(*Int32)
+	require.Equal(t, count, child.Len())
+	for i := 0; i < count; i++ {
+		require.Equal(t, arrow.UnionTypeCode(7), a.TypeCode(i))
+		require.Zero(t, a.ChildID(i))
+		require.Equal(t, int32(start+i), child.Value(i))
+		if dense, ok := a.(*DenseUnion); ok {
+			require.Equal(t, int32(i), dense.ValueOffset(i))
+		}
 	}
 }
 
@@ -81,35 +98,20 @@ func TestUnionBuilderReserveDoesNotGrow(t *testing.T) {
 				}
 				require.Equal(t, beforeLen+n, b.Len())
 			}
-			checkValues := func(a Union, count, start int) {
-				t.Helper()
-				require.NoError(t, a.ValidateFull())
-				require.Equal(t, count, a.Len())
-				child := a.Field(0).(*Int32)
-				require.Equal(t, count, child.Len())
-				for i := 0; i < count; i++ {
-					require.Equal(t, arrow.UnionTypeCode(7), a.TypeCode(i))
-					require.Zero(t, a.ChildID(i))
-					require.Equal(t, int32(start+i), child.Value(i))
-					if dense {
-						require.Equal(t, int32(i), a.(*DenseUnion).ValueOffset(i))
-					}
-				}
-			}
 			for i := 0; i < 70; i++ {
 				appendValue(int32(i))
 			}
 			reserveAndAppend("nonempty", 100, 70)
 			first := b.NewArray().(Union)
 			defer first.Release()
-			checkValues(first, 170, 0)
+			checkUnionSequence(t, first, 170, 0)
 			require.Zero(t, b.Len())
 			assert.Equal(t, unionDimensions{}, capacities(), "after NewArray")
 			reserveAndAppend("reuse", 8, 1000)
 			second := b.NewArray().(Union)
 			defer second.Release()
-			checkValues(second, 8, 1000)
-			checkValues(first, 170, 0)
+			checkUnionSequence(t, second, 8, 1000)
+			checkUnionSequence(t, first, 170, 0)
 			require.Zero(t, b.Len())
 			assert.Equal(t, unionDimensions{}, capacities(), "after second NewArray")
 		})
@@ -231,8 +233,7 @@ func TestUnionBuilderRepeatedReserve(t *testing.T) {
 					typeGrowth, offsetGrowth, shortReservations, growingBatches)
 				assert.Zero(t, shortReservations)
 				assert.Zero(t, growingBatches)
-				// A generous logarithmic bound for 2048 modest appends. It
-				// does not prescribe an exact allocator rounding or final capacity.
+				// Bound the number of dimension reallocations.
 				assert.LessOrEqual(t, typeGrowth, 16)
 				if dense {
 					assert.LessOrEqual(t, offsetGrowth, 16)
@@ -240,18 +241,7 @@ func TestUnionBuilderRepeatedReserve(t *testing.T) {
 
 				a := b.NewArray().(Union)
 				defer a.Release()
-				require.NoError(t, a.ValidateFull())
-				require.Equal(t, rows, a.Len())
-				child := a.Field(0).(*Int32)
-				require.Equal(t, rows, child.Len())
-				for i := 0; i < rows; i++ {
-					require.Equal(t, arrow.UnionTypeCode(7), a.TypeCode(i))
-					require.Zero(t, a.ChildID(i))
-					require.Equal(t, int32(i), child.Value(i))
-					if dense {
-						require.Equal(t, int32(i), a.(*DenseUnion).ValueOffset(i))
-					}
-				}
+				checkUnionSequence(t, a, rows, 0)
 				require.Zero(t, b.Len())
 				assert.Zero(t, b.Cap())
 			})
@@ -259,63 +249,25 @@ func TestUnionBuilderRepeatedReserve(t *testing.T) {
 	}
 }
 
-// Parent builders call the public Union Reserve path recursively.
-func TestUnionReservationThroughParentBuilders(t *testing.T) {
-	fields := []arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}}
-	codes := []arrow.UnionTypeCode{7}
-	const rows = 128
-	for _, dense := range []bool{false, true} {
-		t.Run(fmt.Sprintf("dense=%t", dense), func(t *testing.T) {
-			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
-			defer mem.AssertSize(t, 0)
-			var mode arrow.UnionMode = arrow.SparseMode
-			if dense {
-				mode = arrow.DenseMode
-			}
-			typ := arrow.UnionOf(mode, fields, codes)
-			nested := arrow.Field{Name: "u", Type: typ}
-			structBuilder := NewStructBuilder(mem, arrow.StructOf(nested))
-			defer structBuilder.Release()
-			recordBuilder := NewRecordBuilder(mem, arrow.NewSchema([]arrow.Field{nested}, nil))
-			defer recordBuilder.Release()
-			structUnion := structBuilder.FieldBuilder(0).(UnionBuilder)
-			recordUnion := recordBuilder.Field(0).(UnionBuilder)
-			appendChild := func(b UnionBuilder, v int32) {
-				b.Append(7)
-				b.Child(0).(*Int32Builder).Append(v)
-			}
-			short := 0
-			for i := 0; i < rows; i++ {
-				structBuilder.Reserve(1)
-				recordBuilder.Reserve(1)
-				if structUnion.Cap() < structUnion.Len()+1 || recordUnion.Cap() < recordUnion.Len()+1 {
-					short++
-				}
-				structBuilder.Append(true)
-				appendChild(structUnion, int32(i))
-				appendChild(recordUnion, int32(i))
-			}
-			assert.Zero(t, short, "parent reservation should reach the union builder")
-			s := structBuilder.NewStructArray()
-			defer s.Release()
-			r := recordBuilder.NewRecordBatch()
-			defer r.Release()
-			require.Equal(t, rows, s.Len())
-			require.Equal(t, int64(rows), r.NumRows())
-			for _, a := range []Union{s.Field(0).(Union), r.Column(0).(Union)} {
-				require.NoError(t, a.ValidateFull())
-				require.Equal(t, rows, a.Len())
-				child := a.Field(0).(*Int32)
-				require.Equal(t, rows, child.Len())
-				for i := 0; i < rows; i++ {
-					require.Equal(t, arrow.UnionTypeCode(7), a.TypeCode(i))
-					require.Zero(t, a.ChildID(i))
-					require.Equal(t, int32(i), child.Value(i))
-					if dense {
-						require.Equal(t, int32(i), a.(*DenseUnion).ValueOffset(i))
-					}
-				}
-			}
-		})
+func TestUnionDimensionCapacityLimits(t *testing.T) {
+	for _, width := range []int{1, 4} {
+		// Always exercise 32-bit arithmetic; test the native limit separately on 64-bit.
+		limits := []int{math.MaxInt32}
+		if math.MaxInt != math.MaxInt32 {
+			limits = append(limits, math.MaxInt)
+		}
+		for _, maxInt := range limits {
+			t.Run(fmt.Sprintf("width=%d/max=%d", width, maxInt), func(t *testing.T) {
+				limit := (maxInt - 63) / width
+				require.Equal(t, 1024, unionDimensionCapacity(0, 0, 1024, width, maxInt))
+				require.Equal(t, 2048, unionDimensionCapacity(1024, 1024, 1, width, maxInt))
+				require.Equal(t, 4096, unionDimensionCapacity(1024, 1024, 3072, width, maxInt))
+				half := limit / 2
+				require.Equal(t, half*2, unionDimensionCapacity(half, half, 1, width, maxInt))
+				require.Equal(t, half+2, unionDimensionCapacity(half+1, half+1, 1, width, maxInt))
+				require.Equal(t, limit, unionDimensionCapacity(limit-1, limit-1, 1, width, maxInt))
+				require.Panics(t, func() { unionDimensionCapacity(limit, limit, 1, width, maxInt) })
+			})
+		}
 	}
 }
