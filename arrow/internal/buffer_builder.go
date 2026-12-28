@@ -131,6 +131,10 @@ func (b *BufferBuilder[T]) UnsafeAppendSlice(values []T) {
 func (b *BufferBuilder[T]) UnsafeAppendRepeated(value T, count int) {
 	i := len(b.data)
 	b.data = b.data[:i+count]
+	if unsafe.Sizeof(value) == 1 {
+		memory.Set(arrow.GetBytes(b.data[i:]), *(*byte)(unsafe.Pointer(&value)))
+		return
+	}
 	for j := i; j < len(b.data); j++ {
 		b.data[j] = value
 	}
@@ -146,8 +150,9 @@ func (b *BufferBuilder[T]) Truncate(n int) {
 
 // Finish transfers ownership of the buffer to the caller and resets the builder.
 func (b *BufferBuilder[T]) Finish() *memory.Buffer {
-	if b.buf == nil {
-		return memory.NewBufferBytes(nil)
+	if b.Len() == 0 {
+		b.Release()
+		return memory.NewBufferBytes([]byte{})
 	}
 	var zero T
 	b.buf.Resize(len(b.data) * int(unsafe.Sizeof(zero)))

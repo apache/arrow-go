@@ -52,5 +52,31 @@ func TestBufferBuilderOwnership(t *testing.T) {
 	require.Equal(t, []int64{17}, arrow.GetData[int64](second.Bytes()))
 	empty := b.Finish()
 	defer empty.Release()
-	require.Zero(t, empty.Len())
+	require.Empty(t, empty.Bytes())
+	require.NotNil(t, empty.Bytes())
+}
+
+func TestBufferBuilderRepeatedBytes(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+	b := internal.NewBufferBuilder[int8](mem)
+	defer b.Release()
+	b.UnsafeAppendRepeated(-1, 0)
+	b.Reserve(257)
+	b.UnsafeAppend(3)
+	b.UnsafeAppendRepeated(-17, 256)
+	out := b.Finish()
+	defer out.Release()
+	want := make([]byte, 257)
+	want[0] = 3
+	for i := 1; i < len(want); i++ {
+		want[i] = 239
+	}
+	require.Equal(t, want, out.Bytes())
+	b.Reserve(128)
+	empty := b.Finish()
+	defer empty.Release()
+	require.NotNil(t, empty.Bytes())
+	require.Empty(t, empty.Bytes())
+	require.Zero(t, b.Cap())
 }
