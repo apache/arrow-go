@@ -1509,3 +1509,57 @@ func TestCSVTime64RejectsExcessPrecision(t *testing.T) {
 	require.ErrorContains(t, r.Err(), "microsecond precision")
 	require.False(t, r.Next())
 }
+
+func TestCSVExtensionParseError(t *testing.T) {
+	cases := []struct {
+		name  string
+		ext   arrow.ExtensionType
+		input string
+	}{
+		{
+			name:  "opaque_int64",
+			ext:   extensions.NewOpaqueType(arrow.PrimitiveTypes.Int64, "id", "vendor"),
+			input: "1,notanint\n2,42\n",
+		},
+		{
+			name:  "opaque_timestamp",
+			ext:   extensions.NewOpaqueType(arrow.FixedWidthTypes.Timestamp_s, "ts", "vendor"),
+			input: "1,notats\n2,2024-01-02T03:04:05Z\n",
+		},
+		{
+			name:  "opaque_bool",
+			ext:   extensions.NewOpaqueType(arrow.FixedWidthTypes.Boolean, "flag", "vendor"),
+			input: "1,notabool\n2,true\n",
+		},
+		{
+			name:  "uuid",
+			ext:   extensions.NewUUIDType(),
+			input: "1,notauuid\n2,12345678-1234-5678-1234-567812345678\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+
+			schema := arrow.NewSchema([]arrow.Field{
+				{Name: "id", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
+				{Name: "ext", Type: tc.ext, Nullable: true},
+			}, nil)
+
+			r := csv.NewReader(strings.NewReader(tc.input), schema,
+				csv.WithAllocator(mem), csv.WithChunk(-1))
+			defer r.Release()
+
+			require.True(t, r.Next())
+			require.Error(t, r.Err())
+
+			rec := r.RecordBatch()
+			require.Equal(t, int64(2), rec.NumRows())
+			assert.True(t, rec.Column(1).IsNull(0))
+			assert.False(t, rec.Column(1).IsNull(1))
+			assert.False(t, r.Next())
+		})
+	}
+}

@@ -1198,9 +1198,12 @@ func (r *Reader) parseExtension(field array.Builder, str string) {
 		field.AppendNull()
 		return
 	}
+	n := field.Len()
 	if err := field.AppendValueFromString(str); err != nil {
 		r.setParseError(err)
-		field.AppendNull()
+		if field.Len() == n {
+			field.AppendNull()
+		}
 		return
 	}
 }
