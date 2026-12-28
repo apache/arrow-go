@@ -1213,3 +1213,31 @@ func TestListBuildersResizeShrinksDimensionBuffers(t *testing.T) {
 		})
 	}
 }
+
+// Empty ListView dimensions retain the shared BufferBuilder's ownership semantics.
+func TestListViewEmptyBufferOwnership(t *testing.T) {
+	for _, typ := range []arrow.DataType{
+		arrow.ListViewOf(arrow.PrimitiveTypes.Int32),
+		arrow.LargeListViewOf(arrow.PrimitiveTypes.Int32),
+	} {
+		t.Run(typ.ID().String(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+			builder := array.NewBuilder(mem, typ)
+			defer builder.Release()
+			for _, reserve := range []bool{false, true} {
+				if reserve {
+					builder.Reserve(128)
+				}
+				out := builder.NewArray()
+				defer out.Release()
+				require.Zero(t, out.Len())
+				for _, buf := range out.Data().Buffers()[1:3] {
+					require.NotNil(t, buf)
+					require.Nil(t, buf.Bytes())
+					require.Equal(t, reserve, buf.Mutable())
+				}
+			}
+		})
+	}
+}

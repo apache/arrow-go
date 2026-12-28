@@ -1024,9 +1024,19 @@ func (b *unionBuilder) nextTypeID() arrow.UnionTypeCode {
 	return arrow.UnionTypeCode(id)
 }
 
+// finishUnionBuffer preserves non-nil empty raw dimensions without changing
+// the shared builder's empty-buffer ownership semantics.
+func finishUnionBuffer[T arrow.FixedWidthType](b *internal.BufferBuilder[T]) *memory.Buffer {
+	if b.Len() == 0 {
+		b.Release()
+		return memory.NewBufferBytes([]byte{})
+	}
+	return b.Finish()
+}
+
 func (b *unionBuilder) newData() *Data {
 	length := b.typesBuilder.Len()
-	typesBuffer := b.typesBuilder.Finish()
+	typesBuffer := finishUnionBuffer(b.typesBuilder)
 	defer typesBuffer.Release()
 	childData := make([]arrow.ArrayData, len(b.children))
 	for i, b := range b.children {
@@ -1439,7 +1449,7 @@ func (b *DenseUnionBuilder) Release() {
 
 func (b *DenseUnionBuilder) newData() *Data {
 	data := b.unionBuilder.newData()
-	data.buffers = append(data.buffers, b.offsetsBuilder.Finish())
+	data.buffers = append(data.buffers, finishUnionBuffer(b.offsetsBuilder))
 	return data
 }
 

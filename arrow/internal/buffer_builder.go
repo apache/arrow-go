@@ -150,9 +150,8 @@ func (b *BufferBuilder[T]) Truncate(n int) {
 
 // Finish transfers ownership of the buffer to the caller and resets the builder.
 func (b *BufferBuilder[T]) Finish() *memory.Buffer {
-	if b.Len() == 0 {
-		b.Release()
-		return memory.NewBufferBytes([]byte{})
+	if b.buf == nil {
+		return memory.NewBufferBytes(nil)
 	}
 	var zero T
 	b.buf.Resize(len(b.data) * int(unsafe.Sizeof(zero)))
