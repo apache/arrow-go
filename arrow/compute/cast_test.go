@@ -2027,6 +2027,17 @@ func (c *CastSuite) TestDecimalUnsafeUpscaleOverflow() {
 func (c *CastSuite) TestFloatingToDecimal() {
 	for _, fltType := range []arrow.DataType{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64} {
 		c.Run("from "+fltType.String(), func() {
+			// Exactly halfway between adjacent multiples of 100000, ties go to even.
+			for _, decType := range []arrow.DataType{
+				&arrow.Decimal32Type{Precision: 5, Scale: -5},
+				&arrow.Decimal64Type{Precision: 5, Scale: -5},
+				&arrow.Decimal128Type{Precision: 5, Scale: -5},
+				&arrow.Decimal256Type{Precision: 5, Scale: -5},
+			} {
+				c.checkCast(fltType, decType,
+					`[650000, -650000, null, 750000, -750000]`, `["600000", "-600000", null, "800000", "-800000"]`)
+			}
+
 			for _, decType := range []arrow.DataType{
 				&arrow.Decimal32Type{Precision: 5, Scale: 2},
 				&arrow.Decimal64Type{Precision: 5, Scale: 2},

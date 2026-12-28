@@ -308,13 +308,13 @@ func fromFloat[T Decimal32 | Decimal64, F float32 | float64](v F, prec, scale in
 	// Inputs are scaled exactly, as for Decimal128 and Decimal256. Every float32
 	// is exact in float64.
 	f64 := float64(v)
-	if scale >= 0 && scale <= int32(MaxScale[T]()) {
+	if maxScale := int32(MaxScale[T]()); scale >= -maxScale && scale <= maxScale {
 		neg := f64 < 0
 		absV := f64
 		if neg {
 			absV = -absV
 		}
-		// scale <= 18 here, so roundScaledFloat64 only fails for NaN/Inf or past 2^127.
+		// |scale| <= 18 here, so roundScaledFloat64 only fails for NaN/Inf or past 2^127.
 		if hi, lo, ok := roundScaledFloat64(absV, scale); ok {
 			if hi != 0 || lo >= pow10U128[prec].lo {
 				return 0, fmt.Errorf("cannot convert %f to decimal(precision=%d, scale=%d)", absV, prec, scale)
