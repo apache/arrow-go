@@ -1818,3 +1818,299 @@ func TestFieldRefNestedTypeIgnoresFieldNames(t *testing.T) {
 		})
 	}
 }
+
+func TestToSubstraitTypeDecimal(t *testing.T) {
+	cases := []struct {
+		name string
+		dt   arrow.DataType
+		prec int32
+		scl  int32
+	}{
+		{"decimal32", &arrow.Decimal32Type{Precision: 7, Scale: 2}, 7, 2},
+		{"decimal64", &arrow.Decimal64Type{Precision: 15, Scale: 4}, 15, 4},
+		{"decimal128", &arrow.Decimal128Type{Precision: 30, Scale: 6}, 30, 6},
+		{"decimal256", &arrow.Decimal256Type{Precision: 50, Scale: 8}, 50, 8},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := substrait.ToSubstraitType(tc.dt, true, extSet)
+			require.NoError(t, err)
+			dec, ok := st.(*types.DecimalType)
+			require.True(t, ok)
+			assert.Equal(t, tc.prec, dec.Precision)
+			assert.Equal(t, tc.scl, dec.Scale)
+			assert.Equal(t, types.NullabilityNullable, dec.Nullability)
+		})
+	}
+}
+
+func TestFieldRefNarrowDecimal(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	tests := []struct {
+		name         string
+		typ          arrow.DataType
+		mismatchTyp  arrow.DataType
+		json         string
+		mismatchJSON string
+	}{
+		{
+			name:         "decimal32",
+			typ:          &arrow.Decimal32Type{Precision: 7, Scale: 2},
+			mismatchTyp:  &arrow.Decimal32Type{Precision: 7, Scale: 3},
+			json:         `[{"d": "123.45"}, {"d": null}, {"d": "-67.89"}]`,
+			mismatchJSON: `[{"d": "123.450"}, {"d": null}, {"d": "-67.890"}]`,
+		},
+		{
+			name:         "decimal64",
+			typ:          &arrow.Decimal64Type{Precision: 15, Scale: 4},
+			mismatchTyp:  &arrow.Decimal64Type{Precision: 16, Scale: 4},
+			json:         `[{"d": "123456.7890"}, {"d": null}, {"d": "-98765.4321"}]`,
+			mismatchJSON: `[{"d": "123456.7890"}, {"d": null}, {"d": "-98765.4321"}]`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc := arrow.NewSchema([]arrow.Field{{Name: "d", Type: tt.typ, Nullable: true}}, nil)
+			rec, _, err := array.RecordFromJSON(mem, sc, strings.NewReader(tt.json))
+			require.NoError(t, err)
+			defer rec.Release()
+			input := compute.NewDatumWithoutOwning(rec)
+
+			bldr := substrait.NewExprBuilder(extSet)
+			require.NoError(t, bldr.SetInputSchema(sc))
+			ctx := substrait.WithExtensionIDSet(compute.WithAllocator(context.Background(), mem), extSet)
+
+			ex, err := bldr.FieldRef("d").BuildExpr()
+			require.NoError(t, err)
+			result, err := substrait.ExecuteScalarExpression(ctx, sc, ex, input)
+			require.NoError(t, err)
+			assertEqual(t, rec.Column(0), result)
+			result.Release()
+
+			for _, c := range []struct{ fn, expected string }{
+				{"is_null", `[false, true, false]`},
+				{"is_not_null", `[true, false, true]`},
+			} {
+				fnEx, err := bldr.MustCallScalar(c.fn, nil, bldr.FieldRef("d")).BuildExpr()
+				require.NoError(t, err)
+				result, err := substrait.ExecuteScalarExpression(ctx, sc, fnEx, input)
+				require.NoError(t, err)
+				expected, _, err := array.FromJSON(mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(c.expected))
+				require.NoError(t, err)
+				assertEqual(t, expected, result)
+				expected.Release()
+				result.Release()
+			}
+
+			// Mismatched precision or scale must still fail.
+			mismatchSc := arrow.NewSchema([]arrow.Field{{Name: "d", Type: tt.mismatchTyp, Nullable: true}}, nil)
+			mismatchRec, _, err := array.RecordFromJSON(mem, mismatchSc, strings.NewReader(tt.mismatchJSON))
+			require.NoError(t, err)
+			defer mismatchRec.Release()
+
+			_, err = substrait.ExecuteScalarExpression(ctx, mismatchSc, ex, compute.NewDatumWithoutOwning(mismatchRec))
+			assert.ErrorIs(t, err, arrow.ErrInvalid)
+		})
+	}
+}
+
+type trackingAllocator struct {
+	memory.Allocator
+	totalAllocated int
+}
+
+func (a *trackingAllocator) Allocate(size int) []byte {
+	a.totalAllocated += size
+	return a.Allocator.Allocate(size)
+}
+
+func (a *trackingAllocator) Reallocate(size int, b []byte) []byte {
+	if size > len(b) {
+		a.totalAllocated += size - len(b)
+	}
+	return a.Allocator.Reallocate(size, b)
+}
+
+func makeDecimalLiteral(t *testing.T, val string, prec, scale int32) expr.Literal {
+	t.Helper()
+	b, _, s, err := expr.DecimalStringToBytes(val)
+	require.NoError(t, err)
+	require.Equal(t, scale, s)
+	lit, err := expr.NewLiteral(&types.Decimal{
+		Value:     b[:16],
+		Precision: prec,
+		Scale:     scale,
+	}, false)
+	require.NoError(t, err)
+	return lit
+}
+
+func TestNarrowDecimalCompare(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	tests := []struct {
+		name     string
+		typ      arrow.DecimalType
+		json     string
+		litVal   string
+		negVal   string
+		overflow string
+	}{
+		{
+			name:     "decimal32",
+			typ:      &arrow.Decimal32Type{Precision: 7, Scale: 2},
+			json:     `[{"d": "-67.89"}, {"d": "123.45"}, {"d": null}, {"d": "200.00"}]`,
+			litVal:   "123.45",
+			negVal:   "-67.89",
+			overflow: "1000000000.00",
+		},
+		{
+			name:     "decimal64",
+			typ:      &arrow.Decimal64Type{Precision: 15, Scale: 4},
+			json:     `[{"d": "-98765.4321"}, {"d": "123456.7890"}, {"d": null}, {"d": "200000.0000"}]`,
+			litVal:   "123456.7890",
+			negVal:   "-98765.4321",
+			overflow: "1000000000000000.0000",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prec, scale := tt.typ.GetPrecision(), tt.typ.GetScale()
+			sc := arrow.NewSchema([]arrow.Field{{Name: "d", Type: tt.typ, Nullable: true}}, nil)
+			rec, _, err := array.RecordFromJSON(mem, sc, strings.NewReader(tt.json))
+			require.NoError(t, err)
+			defer rec.Release()
+			input := compute.NewDatumWithoutOwning(rec)
+
+			bldr := substrait.NewExprBuilder(extSet)
+			require.NoError(t, bldr.SetInputSchema(sc))
+			ctx := substrait.WithExtensionIDSet(compute.WithAllocator(context.Background(), mem), extSet)
+
+			check := func(t *testing.T, ex expr.Expression, wantJSON string) {
+				t.Helper()
+				result, err := substrait.ExecuteScalarExpression(ctx, sc, ex, input)
+				require.NoError(t, err)
+				defer result.Release()
+				expected, _, err := array.FromJSON(mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(wantJSON))
+				require.NoError(t, err)
+				defer expected.Release()
+				assertEqual(t, expected, result)
+			}
+
+			lit := makeDecimalLiteral(t, tt.litVal, prec, scale)
+
+			// All 6 binary comparison operators in both (col, lit) and (lit, col) orders.
+			opCases := []struct {
+				fn     string
+				colLit string
+				litCol string
+			}{
+				{"equal", `[false, true, null, false]`, `[false, true, null, false]`},
+				{"not_equal", `[true, false, null, true]`, `[true, false, null, true]`},
+				{"less", `[true, false, null, false]`, `[false, false, null, true]`},
+				{"less_equal", `[true, true, null, false]`, `[false, true, null, true]`},
+				{"greater", `[false, false, null, true]`, `[true, false, null, false]`},
+				{"greater_equal", `[false, true, null, true]`, `[true, true, null, false]`},
+			}
+
+			for _, oc := range opCases {
+				t.Run(oc.fn+"/col_lit", func(t *testing.T) {
+					ex, err := bldr.MustCallScalar(oc.fn, nil, bldr.FieldRef("d"), bldr.Literal(lit)).BuildExpr()
+					require.NoError(t, err)
+					check(t, ex, oc.colLit)
+				})
+
+				t.Run(oc.fn+"/lit_col", func(t *testing.T) {
+					ex, err := bldr.MustCallScalar(oc.fn, nil, bldr.Literal(lit), bldr.FieldRef("d")).BuildExpr()
+					require.NoError(t, err)
+					check(t, ex, oc.litCol)
+				})
+			}
+
+			t.Run("negative_literal", func(t *testing.T) {
+				negLit := makeDecimalLiteral(t, tt.negVal, prec, scale)
+				ex, err := bldr.MustCallScalar("equal", nil, bldr.FieldRef("d"), bldr.Literal(negLit)).BuildExpr()
+				require.NoError(t, err)
+				check(t, ex, `[true, false, null, false]`)
+			})
+
+			t.Run("null_literal", func(t *testing.T) {
+				nullLit := expr.NewNullLiteral(&types.DecimalType{
+					Precision:   prec,
+					Scale:       scale,
+					Nullability: types.NullabilityNullable,
+				})
+				ex, err := bldr.MustCallScalar("equal", nil, bldr.FieldRef("d"), bldr.Literal(nullLit)).BuildExpr()
+				require.NoError(t, err)
+				check(t, ex, `[null, null, null, null]`)
+			})
+
+			t.Run("col_col", func(t *testing.T) {
+				ex, err := bldr.MustCallScalar("equal", nil, bldr.FieldRef("d"), bldr.FieldRef("d")).BuildExpr()
+				require.NoError(t, err)
+				check(t, ex, `[true, true, null, true]`)
+			})
+
+			// Literal that overflows narrow decimal max precision falls back to Decimal128.
+			t.Run("overflow_fallback", func(t *testing.T) {
+				bigLit := makeDecimalLiteral(t, tt.overflow, prec, scale)
+				ex, err := bldr.MustCallScalar("less", nil, bldr.FieldRef("d"), bldr.Literal(bigLit)).BuildExpr()
+				require.NoError(t, err)
+				check(t, ex, `[true, true, null, true]`)
+			})
+
+			// Verify a large batch is NOT widened to Decimal128 during comparison in either operand order.
+			t.Run("no_widening_allocation", func(t *testing.T) {
+				const n = 4096
+				var col arrow.Array
+				switch dt := tt.typ.(type) {
+				case *arrow.Decimal32Type:
+					ab := array.NewDecimal32Builder(mem, dt)
+					for i := 0; i < n; i++ {
+						ab.Append(decimal.Decimal32(i))
+					}
+					col = ab.NewArray()
+					ab.Release()
+				case *arrow.Decimal64Type:
+					ab := array.NewDecimal64Builder(mem, dt)
+					for i := 0; i < n; i++ {
+						ab.Append(decimal.Decimal64(i))
+					}
+					col = ab.NewArray()
+					ab.Release()
+				}
+				defer col.Release()
+
+				largeRec := array.NewRecordBatch(sc, []arrow.Array{col}, n)
+				defer largeRec.Release()
+
+				colLitEx, err := bldr.MustCallScalar("greater", nil, bldr.FieldRef("d"), bldr.Literal(lit)).BuildExpr()
+				require.NoError(t, err)
+				litColEx, err := bldr.MustCallScalar("less", nil, bldr.Literal(lit), bldr.FieldRef("d")).BuildExpr()
+				require.NoError(t, err)
+
+				for name, ex := range map[string]expr.Expression{"col_lit": colLitEx, "lit_col": litColEx} {
+					t.Run(name, func(t *testing.T) {
+						track := &trackingAllocator{Allocator: mem}
+						trackCtx := substrait.WithExtensionIDSet(compute.WithAllocator(context.Background(), track), extSet)
+
+						result, err := substrait.ExecuteScalarExpression(trackCtx, sc, ex, compute.NewDatumWithoutOwning(largeRec))
+						require.NoError(t, err)
+						defer result.Release()
+
+						// Widening n rows to Decimal128 would allocate n*16 (65536) bytes;
+						// narrow comparison only allocates the boolean output bitmap (~512 bytes) plus small scratch.
+						assert.Less(t, track.totalAllocated, n*arrow.Decimal128SizeBytes,
+							"comparison unexpectedly allocated enough bytes to widen column to Decimal128")
+					})
+				}
+			})
+		})
+	}
+}
