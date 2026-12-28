@@ -757,11 +757,44 @@ func TestRecordReaderSeekToRowRepeatedV1WithoutPageIndex(t *testing.T) {
 		[]arrow.Column{column}, nrows)
 	defer tbl.Release()
 
-	for _, pageVersion := range []parquet.DataPageVersion{parquet.DataPageV1, parquet.DataPageV2} {
-		t.Run(fmt.Sprintf("page-v%d", int(pageVersion)+1), func(t *testing.T) {
+	const (
+		footerKey = "0123456789012345"
+		columnKey = "1234567890123456"
+		leaf      = "lst.list.element"
+	)
+	for _, tc := range []struct {
+		name    string
+		version parquet.DataPageVersion
+		encrypt *parquet.FileEncryptionProperties
+		decrypt *parquet.FileDecryptionProperties
+	}{
+		{name: "page-v1", version: parquet.DataPageV1},
+		{name: "page-v2", version: parquet.DataPageV2},
+		{
+			name:    "page-v1-footer-key",
+			version: parquet.DataPageV1,
+			encrypt: parquet.NewFileEncryptionProperties(footerKey),
+			decrypt: parquet.NewFileDecryptionProperties(parquet.WithFooterKey(footerKey)),
+		},
+		{
+			name:    "page-v1-column-key",
+			version: parquet.DataPageV1,
+			encrypt: parquet.NewFileEncryptionProperties(footerKey,
+				parquet.WithEncryptedColumns(parquet.ColumnPathToEncryptionPropsMap{
+					leaf: parquet.NewColumnEncryptionProperties(leaf, parquet.WithKey(columnKey)),
+				})),
+			decrypt: parquet.NewFileDecryptionProperties(
+				parquet.WithFooterKey(footerKey),
+				parquet.WithColumnKeys(parquet.ColumnPathToDecryptionPropsMap{
+					leaf: parquet.NewColumnDecryptionProperties(leaf, parquet.WithDecryptKey(columnKey)),
+				})),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			wrProps := parquet.NewWriterProperties(
-				parquet.WithDataPageVersion(pageVersion),
+				parquet.WithDataPageVersion(tc.version),
+				parquet.WithEncryptionProperties(tc.encrypt),
 				parquet.WithDictionaryDefault(false),
 				parquet.WithDataPageSize(256),
 				parquet.WithBatchSize(16),
@@ -771,7 +804,11 @@ func TestRecordReaderSeekToRowRepeatedV1WithoutPageIndex(t *testing.T) {
 
 			for _, seekRow := range []int64{0, 1, 150, 299} {
 				t.Run(fmt.Sprintf("seek=%d", seekRow), func(t *testing.T) {
-					pf, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()), file.WithReadProps(parquet.NewReaderProperties(mem)))
+					props := parquet.NewReaderProperties(mem)
+					if tc.decrypt != nil {
+						props.FileDecryptProps = tc.decrypt.Clone("")
+					}
+					pf, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()), file.WithReadProps(props))
 					require.NoError(t, err)
 					defer pf.Close()
 
