@@ -17,10 +17,12 @@
 package testutils
 
 import (
+	"math"
 	"math/rand/v2"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
@@ -176,6 +178,10 @@ func RandomNonNull(mem memory.Allocator, dt arrow.DataType, size int) arrow.Arra
 			bldr.Append(buf)
 		}
 		return bldr.NewArray()
+	case arrow.DECIMAL32:
+		return randomNarrowDecimals(array.NewDecimal32Builder(mem, dt.(*arrow.Decimal32Type)), size, 0)
+	case arrow.DECIMAL64:
+		return randomNarrowDecimals(array.NewDecimal64Builder(mem, dt.(*arrow.Decimal64Type)), size, 0)
 	case arrow.DECIMAL:
 		dectype := dt.(*arrow.Decimal128Type)
 		bldr := array.NewDecimal128Builder(mem, dectype)
@@ -194,6 +200,27 @@ func RandomNonNull(mem memory.Allocator, dt arrow.DataType, size int) arrow.Arra
 		return bldr.NewArray()
 	}
 	return nil
+}
+
+func randomNarrowDecimals[T decimal.Decimal32 | decimal.Decimal64](b interface {
+	array.Builder
+	Append(T)
+}, size, numNulls int) arrow.Array {
+	defer b.Release()
+	b.Reserve(size)
+
+	// The signed range has 2*10^precision - 1 values, which fits in int64 up to precision 18.
+	limit := int64(math.Pow10(int(b.Type().(arrow.DecimalType).GetPrecision()))) - 1
+	r := rand.New(rand.NewChaCha8([32]byte{}))
+	for i := range size {
+		v := r.Int64N(2*limit+1) - limit
+		if i%2 == 0 && i/2 < numNulls {
+			b.AppendNull()
+		} else {
+			b.Append(T(v))
+		}
+	}
+	return b.NewArray()
 }
 
 // RandomNullable generates a random arrow array of length size with approximately numNulls,
@@ -485,6 +512,10 @@ func RandomNullable(dt arrow.DataType, size int, numNulls int) arrow.Array {
 			bldr.Append(buf)
 		}
 		return bldr.NewArray()
+	case arrow.DECIMAL32:
+		return randomNarrowDecimals(array.NewDecimal32Builder(memory.DefaultAllocator, dt.(*arrow.Decimal32Type)), size, numNulls)
+	case arrow.DECIMAL64:
+		return randomNarrowDecimals(array.NewDecimal64Builder(memory.DefaultAllocator, dt.(*arrow.Decimal64Type)), size, numNulls)
 	case arrow.DECIMAL:
 		dectype := dt.(*arrow.Decimal128Type)
 		bldr := array.NewDecimal128Builder(memory.DefaultAllocator, dectype)
