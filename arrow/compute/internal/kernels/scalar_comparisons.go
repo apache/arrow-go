@@ -230,16 +230,6 @@ type decCmp[T dec.DecimalTypes] struct {
 	Ge func(T, T) bool
 }
 
-var dec32Cmp = decCmp[dec.Decimal32]{
-	Gt: func(a, b dec.Decimal32) bool { return a > b },
-	Ge: func(a, b dec.Decimal32) bool { return a >= b },
-}
-
-var dec64Cmp = decCmp[dec.Decimal64]{
-	Gt: func(a, b dec.Decimal64) bool { return a > b },
-	Ge: func(a, b dec.Decimal64) bool { return a >= b },
-}
-
 var dec128Cmp = decCmp[dec.Decimal128]{
 	Gt: func(a, b dec.Decimal128) bool { return a.Greater(b) },
 	Ge: func(a, b dec.Decimal128) bool { return a.GreaterEqual(b) },
@@ -382,20 +372,6 @@ func genDecimalCompareKernel[T dec.DecimalTypes](op CompareOperator) (ex exec.Ar
 
 	var def T
 	switch any(def).(type) {
-	case dec.Decimal32:
-		cmp := getCmpDec(op, dec32Cmp)
-		data = &CompareData{
-			funcAA: comparePrimitiveArrayArray(cmp.arrArr),
-			funcAS: comparePrimitiveArrayScalar(cmp.arrScalar),
-			funcSA: comparePrimitiveScalarArray(cmp.scalarArr),
-		}
-	case dec.Decimal64:
-		cmp := getCmpDec(op, dec64Cmp)
-		data = &CompareData{
-			funcAA: comparePrimitiveArrayArray(cmp.arrArr),
-			funcAS: comparePrimitiveArrayScalar(cmp.arrScalar),
-			funcSA: comparePrimitiveScalarArray(cmp.scalarArr),
-		}
 	case dec.Decimal128:
 		cmp := getCmpDec(op, dec128Cmp)
 		data = &CompareData{
@@ -717,8 +693,8 @@ func CompareKernels(op CompareOperator) []exec.ScalarKernel {
 	in32, in64 := exec.NewIDInput(arrow.DECIMAL32), exec.NewIDInput(arrow.DECIMAL64)
 	in128, in256 := exec.NewIDInput(arrow.DECIMAL128), exec.NewIDInput(arrow.DECIMAL256)
 	kns = append(kns,
-		decimalCompareKernel[dec.Decimal32](in32, op),
-		decimalCompareKernel[dec.Decimal64](in64, op),
+		numericCompareKernel[int32](in32, op),
+		numericCompareKernel[int64](in64, op),
 		decimalCompareKernel[dec.Decimal128](in128, op),
 		decimalCompareKernel[dec.Decimal256](in256, op))
 
