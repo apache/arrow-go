@@ -424,6 +424,12 @@ func TestGoKmsWrittenReadByPyarrow(t *testing.T) {
 			ColumnKeys:      map[string][]string{"column_master": {"a", "b"}},
 			PlaintextFooter: true,
 		}},
+		{"plaintext_footer_ctr", encryption.EncryptionConfiguration{
+			FooterKeyID:     "footer_master",
+			ColumnKeys:      map[string][]string{"column_master": {"a", "b"}},
+			PlaintextFooter: true,
+			Algorithm:       parquet.AesCtr,
+		}},
 		{"ctr_256", encryption.EncryptionConfiguration{
 			FooterKeyID:       "footer_master",
 			ColumnKeys:        map[string][]string{"column_master": {"a", "b"}},
@@ -436,6 +442,26 @@ func TestGoKmsWrittenReadByPyarrow(t *testing.T) {
 		t.Run(config.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "go_kms.parquet")
 			writeGoKmsFile(t, path, config.cfg)
+
+			// PyArrow can read either footer mode with the KMS, so a successful
+			// round trip alone doesn't tell us which one the writer used.
+			raw, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, len(raw), 4)
+			magic := string(raw[len(raw)-4:])
+			if config.cfg.PlaintextFooter {
+				require.Equal(t, "PAR1", magic)
+				fr, err := file.NewParquetReader(bytes.NewReader(raw))
+				require.NoError(t, err)
+				defer fr.Close()
+
+				meta := fr.MetaData()
+				require.True(t, meta.IsSetEncryptionAlgorithm())
+				assert.Equal(t, config.cfg.Algorithm, meta.EncryptionAlgorithm().Algo)
+				assert.NotEmpty(t, meta.GetFooterSigningKeyMetadata())
+			} else {
+				require.Equal(t, "PARE", magic)
+			}
 
 			out := interopPython(t, "read-kms", path)
 			got := map[string]string{}
