@@ -642,19 +642,43 @@ func TestDecimal32And64RoundTrip(t *testing.T) {
 
 func TestReadNarrowDecimalsWithoutStoredSchema(t *testing.T) {
 	tests := []struct {
-		name           string
-		dtype          arrow.DecimalType
-		storeAsInt     bool
-		wantPhysType   parquet.Type
-		wantReadTypeID arrow.Type
+		name         string
+		dtype        arrow.DecimalType
+		storeAsInt   bool
+		wantPhysType parquet.Type
+		wantNarrow   arrow.DataType
+		wantWide     arrow.DataType
 	}{
-		{"dec32_p7_int", &arrow.Decimal32Type{Precision: 7, Scale: 4}, true, parquet.Types.Int32, arrow.DECIMAL32},
-		{"dec32_p9_int", &arrow.Decimal32Type{Precision: 9, Scale: 2}, true, parquet.Types.Int32, arrow.DECIMAL32},
-		{"dec32_p9_flba", &arrow.Decimal32Type{Precision: 9, Scale: 4}, false, parquet.Types.FixedLenByteArray, arrow.DECIMAL32},
-		{"dec64_p10_int", &arrow.Decimal64Type{Precision: 10, Scale: 2}, true, parquet.Types.Int64, arrow.DECIMAL64},
-		{"dec64_p18_int", &arrow.Decimal64Type{Precision: 18, Scale: 4}, true, parquet.Types.Int64, arrow.DECIMAL64},
-		{"dec64_p18_flba", &arrow.Decimal64Type{Precision: 18, Scale: 6}, false, parquet.Types.FixedLenByteArray, arrow.DECIMAL64},
-		{"dec128_p19_flba", &arrow.Decimal128Type{Precision: 19, Scale: 4}, false, parquet.Types.FixedLenByteArray, arrow.DECIMAL128},
+		{"dec32_p7_int", &arrow.Decimal32Type{Precision: 7, Scale: 4}, true, parquet.Types.Int32, &arrow.Decimal32Type{Precision: 7, Scale: 4}, &arrow.Decimal128Type{Precision: 7, Scale: 4}},
+		{"dec32_p9_int", &arrow.Decimal32Type{Precision: 9, Scale: 2}, true, parquet.Types.Int32, &arrow.Decimal32Type{Precision: 9, Scale: 2}, &arrow.Decimal128Type{Precision: 9, Scale: 2}},
+		{"dec32_p9_flba", &arrow.Decimal32Type{Precision: 9, Scale: 4}, false, parquet.Types.FixedLenByteArray, &arrow.Decimal32Type{Precision: 9, Scale: 4}, &arrow.Decimal128Type{Precision: 9, Scale: 4}},
+		{"dec64_p10_int", &arrow.Decimal64Type{Precision: 10, Scale: 2}, true, parquet.Types.Int64, &arrow.Decimal64Type{Precision: 10, Scale: 2}, &arrow.Decimal128Type{Precision: 10, Scale: 2}},
+		{"dec64_p18_int", &arrow.Decimal64Type{Precision: 18, Scale: 4}, true, parquet.Types.Int64, &arrow.Decimal64Type{Precision: 18, Scale: 4}, &arrow.Decimal128Type{Precision: 18, Scale: 4}},
+		{"dec64_p18_flba", &arrow.Decimal64Type{Precision: 18, Scale: 6}, false, parquet.Types.FixedLenByteArray, &arrow.Decimal64Type{Precision: 18, Scale: 6}, &arrow.Decimal128Type{Precision: 18, Scale: 6}},
+		{"dec128_p19_flba", &arrow.Decimal128Type{Precision: 19, Scale: 4}, false, parquet.Types.FixedLenByteArray, &arrow.Decimal128Type{Precision: 19, Scale: 4}, &arrow.Decimal128Type{Precision: 19, Scale: 4}},
+	}
+
+	assertDecimalCol := func(t *testing.T, readCol *arrow.Column, wantType arrow.DataType, wantI64 []int64, wantValid []bool) {
+		t.Helper()
+		require.Truef(t, arrow.TypeEqual(wantType, readCol.DataType()), "got type %s, want %s", readCol.DataType(), wantType)
+		require.Equal(t, len(wantI64), readCol.Len())
+		chunk := readCol.Data().Chunk(0)
+		for i := range wantI64 {
+			assert.Equal(t, wantValid[i], chunk.IsValid(i), "row %d validity", i)
+			if !wantValid[i] {
+				continue
+			}
+			switch c := chunk.(type) {
+			case *array.Decimal32:
+				assert.Equal(t, decimal.Decimal32(wantI64[i]), c.Value(i), "row %d", i)
+			case *array.Decimal64:
+				assert.Equal(t, decimal.Decimal64(wantI64[i]), c.Value(i), "row %d", i)
+			case *array.Decimal128:
+				assert.Equal(t, decimal.Decimal128FromI64(wantI64[i]), c.Value(i), "row %d", i)
+			default:
+				t.Fatalf("unexpected chunk type %T", chunk)
+			}
+		}
 	}
 
 	for _, tt := range tests {
@@ -712,38 +736,29 @@ func TestReadNarrowDecimalsWithoutStoredSchema(t *testing.T) {
 			require.NoError(t, writer.Write(rec))
 			require.NoError(t, writer.Close())
 
-			pr, err := file.NewParquetReader(bytes.NewReader(sink.Bytes()))
-			require.NoError(t, err)
-			defer pr.Close()
-			require.Nil(t, pr.MetaData().KeyValueMetadata().FindValue("ARROW:schema"))
-			assert.Equal(t, tt.wantPhysType, pr.MetaData().Schema.Column(0).PhysicalType())
+			for _, tc := range []struct {
+				name   string
+				narrow bool
+				want   arrow.DataType
+			}{
+				{"narrow=true", true, tt.wantNarrow},
+				{"narrow=false", false, tt.wantWide},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					pr, err := file.NewParquetReader(bytes.NewReader(sink.Bytes()))
+					require.NoError(t, err)
+					defer pr.Close()
+					require.Nil(t, pr.MetaData().KeyValueMetadata().FindValue("ARROW:schema"))
+					assert.Equal(t, tt.wantPhysType, pr.MetaData().Schema.Column(0).PhysicalType())
 
-			fr, err := pqarrow.NewFileReader(pr, pqarrow.ArrowReadProperties{UseNarrowDecimals: true}, mem)
-			require.NoError(t, err)
-			tbl, err := fr.ReadTable(context.Background())
-			require.NoError(t, err)
-			defer tbl.Release()
+					fr, err := pqarrow.NewFileReader(pr, pqarrow.ArrowReadProperties{UseNarrowDecimals: tc.narrow}, mem)
+					require.NoError(t, err)
+					tbl, err := fr.ReadTable(context.Background())
+					require.NoError(t, err)
+					defer tbl.Release()
 
-			readCol := tbl.Column(0)
-			assert.Equal(t, tt.wantReadTypeID, readCol.DataType().ID())
-			require.Equal(t, int64(len(wantI64)), tbl.NumRows())
-
-			chunk := readCol.Data().Chunk(0)
-			for i := range wantI64 {
-				assert.Equal(t, wantValid[i], chunk.IsValid(i), "row %d validity", i)
-				if !wantValid[i] {
-					continue
-				}
-				switch c := chunk.(type) {
-				case *array.Decimal32:
-					assert.Equal(t, decimal.Decimal32(wantI64[i]), c.Value(i), "row %d", i)
-				case *array.Decimal64:
-					assert.Equal(t, decimal.Decimal64(wantI64[i]), c.Value(i), "row %d", i)
-				case *array.Decimal128:
-					assert.Equal(t, decimal.Decimal128FromI64(wantI64[i]), c.Value(i), "row %d", i)
-				default:
-					t.Fatalf("unexpected chunk type %T", chunk)
-				}
+					assertDecimalCol(t, tbl.Column(0), tc.want, wantI64, wantValid)
+				})
 			}
 		})
 	}

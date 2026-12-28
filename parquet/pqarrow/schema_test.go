@@ -1503,3 +1503,207 @@ func TestReadVariantWithoutValueField(t *testing.T) {
 	assert.Nil(t, vt.Value().Type)
 	assert.Equal(t, arrow.PrimitiveTypes.Int32, vt.TypedValue().Type)
 }
+
+func TestUseNarrowDecimalsSchemaMapping(t *testing.T) {
+	tests := []struct {
+		name       string
+		physical   parquet.Type
+		typeLen    int
+		precision  int32
+		scale      int32
+		wantNarrow arrow.DataType
+		wantWide   arrow.DataType
+	}{
+		{"int32_p9", parquet.Types.Int32, -1, 9, 2, &arrow.Decimal32Type{Precision: 9, Scale: 2}, &arrow.Decimal128Type{Precision: 9, Scale: 2}},
+		{"int64_p9", parquet.Types.Int64, -1, 9, 2, &arrow.Decimal32Type{Precision: 9, Scale: 2}, &arrow.Decimal128Type{Precision: 9, Scale: 2}},
+		{"int64_p18", parquet.Types.Int64, -1, 18, 4, &arrow.Decimal64Type{Precision: 18, Scale: 4}, &arrow.Decimal128Type{Precision: 18, Scale: 4}},
+		{"byte_array_p9", parquet.Types.ByteArray, -1, 9, 2, &arrow.Decimal32Type{Precision: 9, Scale: 2}, &arrow.Decimal128Type{Precision: 9, Scale: 2}},
+		{"byte_array_p18", parquet.Types.ByteArray, -1, 18, 4, &arrow.Decimal64Type{Precision: 18, Scale: 4}, &arrow.Decimal128Type{Precision: 18, Scale: 4}},
+		{"flba4_p9", parquet.Types.FixedLenByteArray, 4, 9, 2, &arrow.Decimal32Type{Precision: 9, Scale: 2}, &arrow.Decimal128Type{Precision: 9, Scale: 2}},
+		{"flba8_p9_narrows_to_dec64", parquet.Types.FixedLenByteArray, 8, 9, 2, &arrow.Decimal64Type{Precision: 9, Scale: 2}, &arrow.Decimal128Type{Precision: 9, Scale: 2}},
+		{"flba16_p9_stays_dec128", parquet.Types.FixedLenByteArray, 16, 9, 2, &arrow.Decimal128Type{Precision: 9, Scale: 2}, &arrow.Decimal128Type{Precision: 9, Scale: 2}},
+		{"flba8_p18", parquet.Types.FixedLenByteArray, 8, 18, 4, &arrow.Decimal64Type{Precision: 18, Scale: 4}, &arrow.Decimal128Type{Precision: 18, Scale: 4}},
+		{"flba16_p18_stays_dec128", parquet.Types.FixedLenByteArray, 16, 18, 4, &arrow.Decimal128Type{Precision: 18, Scale: 4}, &arrow.Decimal128Type{Precision: 18, Scale: 4}},
+		{"flba16_p19", parquet.Types.FixedLenByteArray, 16, 19, 4, &arrow.Decimal128Type{Precision: 19, Scale: 4}, &arrow.Decimal128Type{Precision: 19, Scale: 4}},
+		{"flba32_p39", parquet.Types.FixedLenByteArray, 32, 39, 4, &arrow.Decimal256Type{Precision: 39, Scale: 4}, &arrow.Decimal256Type{Precision: 39, Scale: 4}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pqNode := schema.MustPrimitive(schema.NewPrimitiveNodeLogical(
+				"dec", parquet.Repetitions.Optional,
+				schema.NewDecimalLogicalType(tt.precision, tt.scale),
+				tt.physical, tt.typeLen, -1,
+			))
+			pqSchema := schema.NewSchema(schema.MustGroup(schema.NewGroupNode(
+				"schema", parquet.Repetitions.Required, schema.FieldList{pqNode}, -1,
+			)))
+
+			gotNarrow, err := pqarrow.FromParquet(pqSchema, &pqarrow.ArrowReadProperties{UseNarrowDecimals: true}, nil)
+			require.NoError(t, err)
+			assert.Truef(t, arrow.TypeEqual(tt.wantNarrow, gotNarrow.Field(0).Type),
+				"narrow=true: expected %s, got %s", tt.wantNarrow, gotNarrow.Field(0).Type)
+
+			gotWide, err := pqarrow.FromParquet(pqSchema, &pqarrow.ArrowReadProperties{UseNarrowDecimals: false}, nil)
+			require.NoError(t, err)
+			assert.Truef(t, arrow.TypeEqual(tt.wantWide, gotWide.Field(0).Type),
+				"narrow=false: expected %s, got %s", tt.wantWide, gotWide.Field(0).Type)
+		})
+	}
+}
+
+type testDecimalExtType struct{ arrow.ExtensionBase }
+type testDecimalExtArray struct{ array.ExtensionArrayBase }
+
+func (*testDecimalExtType) ArrayType() reflect.Type { return reflect.TypeFor[testDecimalExtArray]() }
+func (*testDecimalExtType) ExtensionName() string   { return "test.decimal128_ext" }
+func (*testDecimalExtType) Serialize() string       { return "" }
+func (t *testDecimalExtType) ExtensionEquals(other arrow.ExtensionType) bool {
+	rhs, ok := other.(*testDecimalExtType)
+	return ok && arrow.TypeEqual(t.StorageType(), rhs.StorageType())
+}
+func (*testDecimalExtType) Deserialize(storage arrow.DataType, _ string) (arrow.ExtensionType, error) {
+	return &testDecimalExtType{ExtensionBase: arrow.ExtensionBase{Storage: storage}}, nil
+}
+
+func TestUseNarrowDecimalsRespectsStoredSchema(t *testing.T) {
+	decExt := &testDecimalExtType{
+		ExtensionBase: arrow.ExtensionBase{Storage: &arrow.Decimal128Type{Precision: 9, Scale: 2}},
+	}
+	require.NoError(t, arrow.RegisterExtensionType(decExt))
+	defer func() {
+		require.NoError(t, arrow.UnregisterExtensionType(decExt.ExtensionName()))
+	}()
+
+	tests := []struct {
+		name       string
+		precision  int32
+		scale      int32
+		storedType arrow.DataType
+	}{
+		{
+			name:       "decimal128_9_2",
+			precision:  9,
+			scale:      2,
+			storedType: &arrow.Decimal128Type{Precision: 9, Scale: 2},
+		},
+		{
+			name:       "decimal128_18_4",
+			precision:  18,
+			scale:      4,
+			storedType: &arrow.Decimal128Type{Precision: 18, Scale: 4},
+		},
+		{
+			name:       "decimal64_9_2",
+			precision:  9,
+			scale:      2,
+			storedType: &arrow.Decimal64Type{Precision: 9, Scale: 2},
+		},
+		{
+			name:       "decimal256_9_2",
+			precision:  9,
+			scale:      2,
+			storedType: &arrow.Decimal256Type{Precision: 9, Scale: 2},
+		},
+		{
+			name:       "extension_decimal128_9_2",
+			precision:  9,
+			scale:      2,
+			storedType: decExt,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pqNode := schema.MustPrimitive(schema.NewPrimitiveNodeLogical(
+				"dec",
+				parquet.Repetitions.Optional,
+				schema.NewDecimalLogicalType(tt.precision, tt.scale),
+				parquet.Types.FixedLenByteArray,
+				int(pqarrow.DecimalSize(tt.precision)),
+				-1,
+			))
+			pqSchema := schema.NewSchema(schema.MustGroup(schema.NewGroupNode(
+				"schema", parquet.Repetitions.Required, schema.FieldList{pqNode}, -1,
+			)))
+
+			origin := arrow.NewSchema([]arrow.Field{{
+				Name:     "dec",
+				Type:     tt.storedType,
+				Nullable: true,
+			}}, nil)
+			serialized := flight.SerializeSchema(origin, memory.DefaultAllocator)
+			kv := metadata.NewKeyValueMetadata()
+			kv.Append("ARROW:schema", base64.StdEncoding.EncodeToString(serialized))
+
+			got, err := pqarrow.FromParquet(pqSchema, &pqarrow.ArrowReadProperties{UseNarrowDecimals: true}, kv)
+			require.NoError(t, err)
+			require.Equal(t, 1, got.NumFields())
+			assert.Truef(t, arrow.TypeEqual(tt.storedType, got.Field(0).Type),
+				"expected %s, got %s", tt.storedType, got.Field(0).Type)
+		})
+	}
+}
+
+func TestUseNarrowDecimalsTwoLevelList(t *testing.T) {
+	list9 := schema.Must(schema.NewGroupNodeLogical("list9", parquet.Repetitions.Optional, schema.FieldList{
+		schema.MustPrimitive(schema.NewPrimitiveNodeLogical(
+			"element",
+			parquet.Repetitions.Repeated,
+			schema.NewDecimalLogicalType(9, 2),
+			parquet.Types.FixedLenByteArray,
+			int(pqarrow.DecimalSize(9)),
+			-1,
+		)),
+	}, schema.NewListLogicalType(), -1))
+	list18 := schema.Must(schema.NewGroupNodeLogical("list18", parquet.Repetitions.Optional, schema.FieldList{
+		schema.MustPrimitive(schema.NewPrimitiveNodeLogical(
+			"element",
+			parquet.Repetitions.Repeated,
+			schema.NewDecimalLogicalType(18, 4),
+			parquet.Types.FixedLenByteArray,
+			int(pqarrow.DecimalSize(18)),
+			-1,
+		)),
+	}, schema.NewListLogicalType(), -1))
+
+	pqSchema := schema.NewSchema(schema.MustGroup(schema.NewGroupNode(
+		"schema", parquet.Repetitions.Required, schema.FieldList{list9, list18}, -1,
+	)))
+
+	tests := []struct {
+		name              string
+		useNarrowDecimals bool
+		want9             arrow.DataType
+		want18            arrow.DataType
+	}{
+		{
+			name:              "narrow_true",
+			useNarrowDecimals: true,
+			want9:             &arrow.Decimal32Type{Precision: 9, Scale: 2},
+			want18:            &arrow.Decimal64Type{Precision: 18, Scale: 4},
+		},
+		{
+			name:              "narrow_false",
+			useNarrowDecimals: false,
+			want9:             &arrow.Decimal128Type{Precision: 9, Scale: 2},
+			want18:            &arrow.Decimal128Type{Precision: 18, Scale: 4},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := pqarrow.FromParquet(pqSchema, &pqarrow.ArrowReadProperties{UseNarrowDecimals: tt.useNarrowDecimals}, nil)
+			require.NoError(t, err)
+			require.Equal(t, 2, got.NumFields())
+
+			got9, ok := got.Field(0).Type.(*arrow.ListType)
+			require.True(t, ok)
+			assert.Truef(t, arrow.TypeEqual(tt.want9, got9.Elem()), "list9: expected %s, got %s", tt.want9, got9.Elem())
+
+			got18, ok := got.Field(1).Type.(*arrow.ListType)
+			require.True(t, ok)
+			assert.Truef(t, arrow.TypeEqual(tt.want18, got18.Elem()), "list18: expected %s, got %s", tt.want18, got18.Elem())
+		})
+	}
+}
