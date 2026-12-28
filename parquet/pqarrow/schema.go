@@ -534,6 +534,20 @@ func arrowDecimal(logical schema.DecimalLogicalType) arrow.DataType {
 	return &arrow.Decimal256Type{Precision: logical.Precision(), Scale: logical.Scale()}
 }
 
+func narrowDecimalType(dt arrow.DataType) arrow.DataType {
+	d, ok := dt.(*arrow.Decimal128Type)
+	if !ok {
+		return dt
+	}
+	if d.Precision <= int32(decimal.MaxPrecision[decimal.Decimal32]()) {
+		return &arrow.Decimal32Type{Precision: d.Precision, Scale: d.Scale}
+	}
+	if d.Precision <= int32(decimal.MaxPrecision[decimal.Decimal64]()) {
+		return &arrow.Decimal64Type{Precision: d.Precision, Scale: d.Scale}
+	}
+	return dt
+}
+
 func arrowFromInt32(logical schema.LogicalType) (arrow.DataType, error) {
 	switch logtype := logical.(type) {
 	case schema.NoLogicalType:
@@ -836,6 +850,10 @@ func listToSchemaField(n *schema.GroupNode, currentLevels file.LevelInfo, ctx *s
 			return err
 		}
 
+		if ctx.props.UseNarrowDecimals {
+			arrowType = narrowDecimalType(arrowType)
+		}
+
 		if ctx.props.ReadDict(colIndex) && isDictionaryReadSupported(arrowType) {
 			arrowType = &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrowType}
 		}
@@ -1066,6 +1084,10 @@ func nodeToSchemaField(n schema.Node, currentLevels file.LevelInfo, ctx *schemaT
 	arrowType, err := getArrowType(primitive.PhysicalType(), primitive.LogicalType(), primitive.TypeLength())
 	if err != nil {
 		return err
+	}
+
+	if ctx.props.UseNarrowDecimals {
+		arrowType = narrowDecimalType(arrowType)
 	}
 
 	if ctx.props.ReadDict(colIndex) && isDictionaryReadSupported(arrowType) {

@@ -640,6 +640,115 @@ func TestDecimal32And64RoundTrip(t *testing.T) {
 	}
 }
 
+func TestReadNarrowDecimalsWithoutStoredSchema(t *testing.T) {
+	tests := []struct {
+		name           string
+		dtype          arrow.DecimalType
+		storeAsInt     bool
+		wantPhysType   parquet.Type
+		wantReadTypeID arrow.Type
+	}{
+		{"dec32_p7_int", &arrow.Decimal32Type{Precision: 7, Scale: 4}, true, parquet.Types.Int32, arrow.DECIMAL32},
+		{"dec32_p9_int", &arrow.Decimal32Type{Precision: 9, Scale: 2}, true, parquet.Types.Int32, arrow.DECIMAL32},
+		{"dec32_p9_flba", &arrow.Decimal32Type{Precision: 9, Scale: 4}, false, parquet.Types.FixedLenByteArray, arrow.DECIMAL32},
+		{"dec64_p10_int", &arrow.Decimal64Type{Precision: 10, Scale: 2}, true, parquet.Types.Int64, arrow.DECIMAL64},
+		{"dec64_p18_int", &arrow.Decimal64Type{Precision: 18, Scale: 4}, true, parquet.Types.Int64, arrow.DECIMAL64},
+		{"dec64_p18_flba", &arrow.Decimal64Type{Precision: 18, Scale: 6}, false, parquet.Types.FixedLenByteArray, arrow.DECIMAL64},
+		{"dec128_p19_flba", &arrow.Decimal128Type{Precision: 19, Scale: 4}, false, parquet.Types.FixedLenByteArray, arrow.DECIMAL128},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			var arr arrow.Array
+			var wantI64 []int64
+			var wantValid []bool
+
+			switch dtype := tt.dtype.(type) {
+			case *arrow.Decimal32Type:
+				b := array.NewDecimal32Builder(mem, dtype)
+				b.Append(0)
+				b.AppendNull()
+				b.Append(42)
+				b.Append(-42)
+				arr = b.NewArray()
+				b.Release()
+				wantI64 = []int64{0, 0, 42, -42}
+				wantValid = []bool{true, false, true, true}
+			case *arrow.Decimal64Type:
+				b := array.NewDecimal64Builder(mem, dtype)
+				b.Append(0)
+				b.AppendNull()
+				b.Append(123456)
+				b.Append(-123456)
+				arr = b.NewArray()
+				b.Release()
+				wantI64 = []int64{0, 0, 123456, -123456}
+				wantValid = []bool{true, false, true, true}
+			case *arrow.Decimal128Type:
+				b := array.NewDecimal128Builder(mem, dtype)
+				b.Append(decimal.Decimal128FromI64(0))
+				b.AppendNull()
+				b.Append(decimal.Decimal128FromI64(987654321))
+				b.Append(decimal.Decimal128FromI64(-987654321))
+				arr = b.NewArray()
+				b.Release()
+				wantI64 = []int64{0, 0, 987654321, -987654321}
+				wantValid = []bool{true, false, true, true}
+			}
+			defer arr.Release()
+
+			sc := arrow.NewSchema([]arrow.Field{{Name: "dec", Type: tt.dtype, Nullable: true}}, nil)
+			rec := array.NewRecordBatch(sc, []arrow.Array{arr}, int64(arr.Len()))
+			defer rec.Release()
+
+			var sink bytes.Buffer
+			writer, err := pqarrow.NewFileWriter(sc, &sink,
+				parquet.NewWriterProperties(parquet.WithStoreDecimalAsInteger(tt.storeAsInt)),
+				pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem)))
+			require.NoError(t, err)
+			require.NoError(t, writer.Write(rec))
+			require.NoError(t, writer.Close())
+
+			pr, err := file.NewParquetReader(bytes.NewReader(sink.Bytes()))
+			require.NoError(t, err)
+			defer pr.Close()
+			require.Nil(t, pr.MetaData().KeyValueMetadata().FindValue("ARROW:schema"))
+			assert.Equal(t, tt.wantPhysType, pr.MetaData().Schema.Column(0).PhysicalType())
+
+			fr, err := pqarrow.NewFileReader(pr, pqarrow.ArrowReadProperties{UseNarrowDecimals: true}, mem)
+			require.NoError(t, err)
+			tbl, err := fr.ReadTable(context.Background())
+			require.NoError(t, err)
+			defer tbl.Release()
+
+			readCol := tbl.Column(0)
+			assert.Equal(t, tt.wantReadTypeID, readCol.DataType().ID())
+			require.Equal(t, int64(len(wantI64)), tbl.NumRows())
+
+			chunk := readCol.Data().Chunk(0)
+			for i := range wantI64 {
+				assert.Equal(t, wantValid[i], chunk.IsValid(i), "row %d validity", i)
+				if !wantValid[i] {
+					continue
+				}
+				switch c := chunk.(type) {
+				case *array.Decimal32:
+					assert.Equal(t, decimal.Decimal32(wantI64[i]), c.Value(i), "row %d", i)
+				case *array.Decimal64:
+					assert.Equal(t, decimal.Decimal64(wantI64[i]), c.Value(i), "row %d", i)
+				case *array.Decimal128:
+					assert.Equal(t, decimal.Decimal128FromI64(wantI64[i]), c.Value(i), "row %d", i)
+				default:
+					t.Fatalf("unexpected chunk type %T", chunk)
+				}
+			}
+		})
+	}
+}
+
 func TestWriteDecimalRejectsOverflowAfterEmptyList(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
