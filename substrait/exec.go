@@ -569,10 +569,16 @@ func execFieldRef(ctx context.Context, e *expr.FieldReference, input compute.Exe
 	if !typeEqualIgnoringFieldNames(valueType, expectedType) {
 		// substrait doesn't have a LARGE_STRING or LARGE_BINARY type, so we
 		// need to special case check if we got a LARGE_STRING or LARGE_BINARY
-		// type when we expected a STRING or BINARY type.
+		// type when we expected a STRING or BINARY type. Similarly, substrait
+		// has a single Decimal type which maps back to DECIMAL128, so allow
+		// DECIMAL32 or DECIMAL64 columns with matching precision and scale.
 		switch {
 		case expectedType.ID() == arrow.STRING && valueType.ID() == arrow.LARGE_STRING:
 		case expectedType.ID() == arrow.BINARY && valueType.ID() == arrow.LARGE_BINARY:
+		case expectedType.ID() == arrow.DECIMAL128 &&
+			(valueType.ID() == arrow.DECIMAL32 || valueType.ID() == arrow.DECIMAL64) &&
+			expectedType.(arrow.DecimalType).GetPrecision() == valueType.(arrow.DecimalType).GetPrecision() &&
+			expectedType.(arrow.DecimalType).GetScale() == valueType.(arrow.DecimalType).GetScale():
 		default:
 			if owned {
 				out.Release()
