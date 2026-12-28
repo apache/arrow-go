@@ -1570,32 +1570,6 @@ func TestUnionDimensionBufferReuse(t *testing.T) {
 	}
 	assert.Equal(t, int32(99), fourth.Field(0).(*array.Int32).Value(0))
 }
-func BenchmarkUnionDimensionBuilderBulk(b *testing.B) {
-	fields := []arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}}
-	codes := []arrow.UnionTypeCode{7}
-	b.Run("dense", func(b *testing.B) {
-		builder := array.NewDenseUnionBuilder(memory.DefaultAllocator, arrow.DenseUnionOf(fields, codes))
-		defer builder.Release()
-		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			builder.AppendNulls(1024)
-			builder.AppendEmptyValues(1024)
-			out := builder.NewDenseUnionArray()
-			out.Release()
-		}
-	})
-	b.Run("sparse", func(b *testing.B) {
-		builder := array.NewSparseUnionBuilder(memory.DefaultAllocator, arrow.SparseUnionOf(fields, codes))
-		defer builder.Release()
-		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			builder.AppendNulls(1024)
-			builder.AppendEmptyValues(1024)
-			out := builder.NewSparseUnionArray()
-			out.Release()
-		}
-	})
-}
 
 // TestUnionFreshEmptyDimensionBuffers checks logical empty dimensions and reuse,
 // independent of the raw backing buffer's reservation size.
@@ -1799,15 +1773,15 @@ func TestUnionBuilderLogicalEmptyAndDenseNulls(t *testing.T) {
 	assert.Zero(t, dense.Cap())
 }
 
-// BenchmarkUnionBuilderReservation compares initialized rows, not reserved
-// storage. Run unchanged against both source versions.
-func BenchmarkUnionBuilderReservation(b *testing.B) {
+// BenchmarkUnionRepeatedReservation covers repeated explicit reservations,
+// including the case where only two larger batches fill the same row count.
+func BenchmarkUnionRepeatedReservation(b *testing.B) {
+	const rows = 2048
 	fields := []arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}}
 	codes := []arrow.UnionTypeCode{7}
-	const rows = 1024
 	for _, dense := range []bool{false, true} {
-		for _, reserve := range []bool{false, true} {
-			b.Run(fmt.Sprintf("dense=%t/reserve=%t", dense, reserve), func(b *testing.B) {
+		for _, batch := range []int{1, 16, rows / 2} {
+			b.Run(fmt.Sprintf("dense=%t/batch=%d", dense, batch), func(b *testing.B) {
 				var builder array.UnionBuilder
 				if dense {
 					builder = array.NewDenseUnionBuilder(memory.DefaultAllocator, arrow.DenseUnionOf(fields, codes))
@@ -1816,18 +1790,18 @@ func BenchmarkUnionBuilderReservation(b *testing.B) {
 				}
 				defer builder.Release()
 				b.ReportAllocs()
-				b.ResetTimer()
-				for i := 0; i < b.N; i++ {
-					if reserve {
-						builder.Reserve(rows)
-					}
-					for j := 0; j < rows; j++ {
-						builder.Append(7)
-						builder.Child(0).(*array.Int32Builder).Append(int32(j))
+				for b.Loop() {
+					for start := 0; start < rows; start += batch {
+						builder.Reserve(batch)
+						for i := 0; i < batch; i++ {
+							builder.Append(7)
+							builder.Child(0).(*array.Int32Builder).Append(int32(start + i))
+						}
 					}
 					out := builder.NewArray()
 					if out.Len() != rows {
-						b.Fatalf("got %d rows, want %d", out.Len(), rows)
+						out.Release()
+						b.Fatalf("unexpected row count")
 					}
 					out.Release()
 				}
@@ -1836,38 +1810,61 @@ func BenchmarkUnionBuilderReservation(b *testing.B) {
 	}
 }
 
-// BenchmarkUnionBuilderExcessReservation isolates the normal lifecycle of
-// initialized rows or an empty array after an explicit excess reservation.
-// Run both source versions with identical row counts, allocator and options.
-func BenchmarkUnionBuilderExcessReservation(b *testing.B) {
-	fields := []arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}}
-	codes := []arrow.UnionTypeCode{7}
-	const capacity = 4096
-	for _, dense := range []bool{false, true} {
-		for _, rows := range []int{1024, 0} {
-			b.Run(fmt.Sprintf("dense=%t/rows=%d", dense, rows), func(b *testing.B) {
-				var builder array.UnionBuilder
-				if dense {
-					builder = array.NewDenseUnionBuilder(memory.DefaultAllocator, arrow.DenseUnionOf(fields, codes))
-				} else {
-					builder = array.NewSparseUnionBuilder(memory.DefaultAllocator, arrow.SparseUnionOf(fields, codes))
-				}
-				defer builder.Release()
-				b.ReportAllocs()
-				b.ResetTimer()
-				for i := 0; i < b.N; i++ {
-					builder.Reserve(capacity)
-					for j := 0; j < rows; j++ {
-						builder.Append(7)
-						builder.Child(0).(*array.Int32Builder).Append(int32(j))
+// TestUnionBulkBenchmarkLogicalOutput checks the larger exact bulk benchmark
+// workloads, including the builder reuse lifecycle, outside the timed loop.
+func TestUnionBulkBenchmarkLogicalOutput(t *testing.T) {
+	for _, tc := range bulkUnionBuilderFactories {
+		for _, rows := range []int{1024, 65536} {
+			for _, empty := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/rows_%d/empty=%t", tc.name, rows, empty), func(t *testing.T) {
+					mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+					defer mem.AssertSize(t, 0)
+					builder := tc.new(mem)
+					defer builder.Release()
+
+					appendBatch := func() array.Union {
+						if empty {
+							builder.AppendEmptyValues(rows)
+						} else {
+							builder.AppendNulls(rows)
+						}
+						return builder.NewArray().(array.Union)
 					}
-					out := builder.NewArray()
-					if out.Len() != rows {
-						b.Fatalf("got %d rows, want %d", out.Len(), rows)
+					check := func(result array.Union) {
+						t.Helper()
+						require.NoError(t, result.ValidateFull())
+						require.Equal(t, rows, result.Len())
+						child := result.Field(0).(*array.String)
+						for i := 0; i < rows; i++ {
+							if result.TypeCode(i) != 8 || result.ChildID(i) != 0 {
+								t.Fatalf("row %d: unexpected selected child", i)
+							}
+							offset := i
+							if dense, ok := result.(*array.DenseUnion); ok {
+								offset = int(dense.ValueOffset(i))
+							}
+							if offset < 0 || offset >= child.Len() {
+								t.Fatalf("row %d: invalid selected child offset", i)
+							}
+							if child.IsNull(offset) == empty {
+								t.Fatalf("row %d: unexpected null validity", i)
+							}
+							if empty && child.Value(offset) != "" {
+								t.Fatalf("row %d: expected empty string", i)
+							}
+						}
 					}
-					out.Release()
-				}
-			})
+					first := appendBatch()
+					defer first.Release()
+					check(first)
+					require.Zero(t, builder.Len())
+					second := appendBatch()
+					defer second.Release()
+					check(second)
+					check(first)
+					require.Zero(t, builder.Len())
+				})
+			}
 		}
 	}
 }

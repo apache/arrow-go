@@ -53,6 +53,41 @@ func (b *BufferBuilder[T]) Reserve(additional int) {
 	b.Resize(b.Len() + additional)
 }
 
+// ReserveGeometric makes room for additional values, growing the reservation
+// geometrically when more storage is needed. Reserve remains the exact-request
+// alternative. The first allocation and requests near the capacity limit use
+// only the required capacity (subject to allocator rounding).
+func (b *BufferBuilder[T]) ReserveGeometric(additional int) {
+	if additional <= b.Cap()-b.Len() {
+		return
+	}
+	var zero T
+	width := int(unsafe.Sizeof(zero))
+	b.Resize(geometricBufferCapacity(b.Len(), b.Cap(), additional, width, math.MaxInt))
+}
+
+// bufferCapacityLimit includes the allocator's 64-byte rounding.
+func bufferCapacityLimit(width, maxInt int) int {
+	return (maxInt - 63) / width
+}
+
+// geometricBufferCapacity is independent of allocation, including when tested
+// against different integer and element-width limits.
+func geometricBufferCapacity(length, capacity, additional, width, maxInt int) int {
+	if additional <= capacity-length {
+		return capacity
+	}
+	limit := bufferCapacityLimit(width, maxInt)
+	if additional > limit-length {
+		panic("arrow: buffer capacity overflow")
+	}
+	required := length + additional
+	if capacity == 0 || capacity > limit/2 {
+		return required
+	}
+	return max(required, capacity*2)
+}
+
 // Resize adjusts the reserved capacity without discarding existing values.
 func (b *BufferBuilder[T]) Resize(capacity int) {
 	length := b.Len()
@@ -60,7 +95,7 @@ func (b *BufferBuilder[T]) Resize(capacity int) {
 	var zero T
 	width := int(unsafe.Sizeof(zero))
 	// memory.Buffer rounds its allocations up to a multiple of 64 bytes.
-	if capacity > (math.MaxInt-63)/width {
+	if capacity > bufferCapacityLimit(width, math.MaxInt) {
 		panic("arrow: buffer capacity overflow")
 	}
 	if b.buf == nil {

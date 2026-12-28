@@ -1037,43 +1037,6 @@ func (b *unionBuilder) newData() *Data {
 	return NewData(b.Type(), length, []*memory.Buffer{nil, typesBuffer}, childData, 0, 0)
 }
 
-// unionGrowthCapacity computes a safe element capacity for implicit appends.
-// maxInt is supplied explicitly so the arithmetic can be tested without allocation.
-func unionGrowthCapacity(length, capacity, additional, width, maxInt int) int {
-	if additional <= capacity-length {
-		return capacity
-	}
-	if additional > maxInt-length {
-		panic("arrow: union buffer capacity overflow")
-	}
-	required := length + additional
-	// Match BufferBuilder.Resize's byte bound, including 64-byte rounding.
-	maxCapacity := (maxInt - 63) / width
-	if required > maxCapacity {
-		panic("arrow: union buffer capacity overflow")
-	}
-	// A first reservation needs only the requested amount. Near the limit,
-	// prefer the valid required capacity rather than an oversized growth target.
-	if capacity == 0 || capacity > maxCapacity/2 {
-		return required
-	}
-	return max(required, capacity*2)
-}
-
-func reserveUnionDimension[T arrow.FixedWidthType](b *internal.BufferBuilder[T], additional, width int) {
-	want := unionGrowthCapacity(b.Len(), b.Cap(), additional, width, math.MaxInt)
-	if want != b.Cap() {
-		b.Resize(want)
-	}
-}
-
-func appendUnionDimension[T arrow.FixedWidthType](b *internal.BufferBuilder[T], value T, width int) {
-	if b.Len() == b.Cap() {
-		reserveUnionDimension(b, 1, width)
-	}
-	b.UnsafeAppend(value)
-}
-
 // SparseUnionBuilder is used to build a Sparse Union array using the Append
 // methods. You can also add new types to the union on the fly by using
 // AppendChild.
@@ -1117,7 +1080,7 @@ func NewSparseUnionBuilderWithBuilders(mem memory.Allocator, typ *arrow.SparseUn
 }
 
 func (b *SparseUnionBuilder) Reserve(n int) {
-	b.typesBuilder.Reserve(n)
+	b.typesBuilder.ReserveGeometric(n)
 }
 
 func (b *SparseUnionBuilder) Resize(n int) {
@@ -1132,7 +1095,8 @@ func (b *SparseUnionBuilder) truncate(n int) {
 // (implementation-defined) to the rest of the children.
 func (b *SparseUnionBuilder) AppendNull() {
 	firstChildCode := b.codes[0]
-	appendUnionDimension(b.typesBuilder, firstChildCode, 1)
+	b.typesBuilder.ReserveGeometric(1)
+	b.typesBuilder.UnsafeAppend(firstChildCode)
 	b.typeIDtoBuilder[firstChildCode].AppendNull()
 	for _, c := range b.codes[1:] {
 		b.typeIDtoBuilder[c].AppendEmptyValue()
@@ -1147,7 +1111,7 @@ func (b *SparseUnionBuilder) AppendNulls(n int) {
 	}
 
 	firstChildCode := b.codes[0]
-	reserveUnionDimension(b.typesBuilder, n, 1)
+	b.typesBuilder.ReserveGeometric(n)
 	for _, c := range b.codes {
 		b.typeIDtoBuilder[c].Reserve(n)
 	}
@@ -1163,7 +1127,8 @@ func (b *SparseUnionBuilder) AppendNulls(n int) {
 // to each child, and appends the type of the first typecode to the typeid
 // buffer.
 func (b *SparseUnionBuilder) AppendEmptyValue() {
-	appendUnionDimension(b.typesBuilder, b.codes[0], 1)
+	b.typesBuilder.ReserveGeometric(1)
+	b.typesBuilder.UnsafeAppend(b.codes[0])
 	for _, c := range b.codes {
 		b.typeIDtoBuilder[c].AppendEmptyValue()
 	}
@@ -1176,7 +1141,7 @@ func (b *SparseUnionBuilder) AppendEmptyValues(n int) {
 		return
 	}
 
-	reserveUnionDimension(b.typesBuilder, n, 1)
+	b.typesBuilder.ReserveGeometric(n)
 	firstChildCode := b.codes[0]
 	for _, c := range b.codes {
 		b.typeIDtoBuilder[c].Reserve(n)
@@ -1197,7 +1162,8 @@ func (b *SparseUnionBuilder) AppendEmptyValues(n int) {
 // this is not enforced and any value is theoretically allowed and will be
 // ignored).
 func (b *SparseUnionBuilder) Append(nextType arrow.UnionTypeCode) {
-	appendUnionDimension(b.typesBuilder, nextType, 1)
+	b.typesBuilder.ReserveGeometric(1)
+	b.typesBuilder.UnsafeAppend(nextType)
 }
 
 func (b *SparseUnionBuilder) NewArray() arrow.Array {
@@ -1368,8 +1334,8 @@ func (b *DenseUnionBuilder) Cap() int {
 }
 
 func (b *DenseUnionBuilder) Reserve(n int) {
-	b.typesBuilder.Reserve(n)
-	b.offsetsBuilder.Reserve(n)
+	b.typesBuilder.ReserveGeometric(n)
+	b.offsetsBuilder.ReserveGeometric(n)
 }
 
 func (b *DenseUnionBuilder) Resize(n int) {
@@ -1387,8 +1353,10 @@ func (b *DenseUnionBuilder) truncate(n int) {
 func (b *DenseUnionBuilder) AppendNull() {
 	firstChildCode := b.codes[0]
 	childBuilder := b.typeIDtoBuilder[firstChildCode]
-	appendUnionDimension(b.typesBuilder, firstChildCode, 1)
-	appendUnionDimension(b.offsetsBuilder, int32(childBuilder.Len()), 4)
+	b.typesBuilder.ReserveGeometric(1)
+	b.typesBuilder.UnsafeAppend(firstChildCode)
+	b.offsetsBuilder.ReserveGeometric(1)
+	b.offsetsBuilder.UnsafeAppend(int32(childBuilder.Len()))
 	childBuilder.AppendNull()
 }
 
@@ -1404,8 +1372,8 @@ func (b *DenseUnionBuilder) AppendNulls(n int) {
 	// only append 1 null to the child builder, use the same offset twice
 	firstChildCode := b.codes[0]
 	childBuilder := b.typeIDtoBuilder[firstChildCode]
-	reserveUnionDimension(b.typesBuilder, n, 1)
-	reserveUnionDimension(b.offsetsBuilder, n, 4)
+	b.typesBuilder.ReserveGeometric(n)
+	b.offsetsBuilder.ReserveGeometric(n)
 	b.typesBuilder.UnsafeAppendRepeated(firstChildCode, n)
 	b.offsetsBuilder.UnsafeAppendRepeated(int32(childBuilder.Len()), n)
 	// only append a single null to the child builder, the offsets all refer to the same value
@@ -1417,8 +1385,10 @@ func (b *DenseUnionBuilder) AppendNulls(n int) {
 func (b *DenseUnionBuilder) AppendEmptyValue() {
 	firstChildCode := b.codes[0]
 	childBuilder := b.typeIDtoBuilder[firstChildCode]
-	appendUnionDimension(b.typesBuilder, firstChildCode, 1)
-	appendUnionDimension(b.offsetsBuilder, int32(childBuilder.Len()), 4)
+	b.typesBuilder.ReserveGeometric(1)
+	b.typesBuilder.UnsafeAppend(firstChildCode)
+	b.offsetsBuilder.ReserveGeometric(1)
+	b.offsetsBuilder.UnsafeAppend(int32(childBuilder.Len()))
 	childBuilder.AppendEmptyValue()
 }
 
@@ -1434,8 +1404,8 @@ func (b *DenseUnionBuilder) AppendEmptyValues(n int) {
 	// only append 1 null to the child builder, use the same offset twice
 	firstChildCode := b.codes[0]
 	childBuilder := b.typeIDtoBuilder[firstChildCode]
-	reserveUnionDimension(b.typesBuilder, n, 1)
-	reserveUnionDimension(b.offsetsBuilder, n, 4)
+	b.typesBuilder.ReserveGeometric(n)
+	b.offsetsBuilder.ReserveGeometric(n)
 	b.typesBuilder.UnsafeAppendRepeated(firstChildCode, n)
 	b.offsetsBuilder.UnsafeAppendRepeated(int32(childBuilder.Len()), n)
 	// only append a single empty value to the child builder, the offsets all
@@ -1446,13 +1416,15 @@ func (b *DenseUnionBuilder) AppendEmptyValues(n int) {
 // Append appends the necessary offset and type code to the builder
 // and must be followed up with an append to the appropriate child builder
 func (b *DenseUnionBuilder) Append(nextType arrow.UnionTypeCode) {
-	appendUnionDimension(b.typesBuilder, nextType, 1)
+	b.typesBuilder.ReserveGeometric(1)
+	b.typesBuilder.UnsafeAppend(nextType)
 	bldr := b.typeIDtoBuilder[nextType]
 	if bldr.Len() == kMaxElems {
 		panic("a dense UnionArray cannot contain more than 2^31 - 1 elements from a single child")
 	}
 
-	appendUnionDimension(b.offsetsBuilder, int32(bldr.Len()), 4)
+	b.offsetsBuilder.ReserveGeometric(1)
+	b.offsetsBuilder.UnsafeAppend(int32(bldr.Len()))
 }
 
 func (b *DenseUnionBuilder) Release() {
