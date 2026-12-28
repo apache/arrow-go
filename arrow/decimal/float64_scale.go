@@ -40,14 +40,15 @@ func float64Parts(v float64) (m uint64, e int, ok bool) {
 }
 
 // roundScaledFloat64 returns v*10^scale for a non-negative v, rounded to the
-// nearest integer with ties to even, as the 128-bit value hi:lo. The product
-// is exact before that one rounding: with v = m*2^e and m < 2^53, m*10^scale
-// fits in 127 bits for scale <= 22 and in 180 bits for scale <= 38. ok is
-// false when scale is outside [0, 38], v is not finite, or the rounded result
-// needs more than 127 bits; the caller then needs the big.Int path.
+// nearest integer with ties to even, as the 128-bit value hi:lo. For scales
+// in [-38, 38], ok is false only for non-finite v or a result needing more
+// than 127 bits. Decimal256 can fall back to big.Int for wider values.
 func roundScaledFloat64(v float64, scale int32) (hi, lo uint64, ok bool) {
-	if scale < 0 || int(scale) >= len(pow10U128) {
+	if scale < -maxScale256 || int(scale) >= len(pow10U128) {
 		return 0, 0, false
+	}
+	if scale < 0 {
+		return roundDividedFloat64(v, -scale)
 	}
 	if scale <= 22 {
 		// 10^scale is exact in float64 here. Below 2^52 every half-integer is
@@ -169,16 +170,57 @@ func roundScaledMantissa192(m uint64, e int, pw struct{ hi, lo uint64 }) (hi, lo
 	return q1, q0, true
 }
 
-// roundScaledFloat64Big returns v*mult rounded to the nearest integer, ties to
+// roundDividedFloat64 rounds v / 10^places for 1 <= places <= 76. Every
+// halfway point is an integer. A fractional part can only affect the result
+// when the integer part lands exactly on a tie, in which case we round up.
+func roundDividedFloat64(v float64, places int32) (hi, lo uint64, ok bool) {
+	if v < 0x1p64 {
+		if places > 19 {
+			return 0, 0, true
+		}
+		n, d := uint64(v), pow10U128[places].lo
+		q, r := n/d, n%d
+		if r > d/2 || (r == d/2 && (q&1 != 0 || float64(n) != v)) {
+			q++
+		}
+		return 0, q, true
+	}
+	if v >= 0x1p256 || math.IsNaN(v) {
+		return 0, 0, false
+	}
+	// Above 2^64 the input is integral. For Decimal128, any value that
+	// could fit after division is below 10^76 < 2^256.
+	q, r := divModU256(splitPositiveFloat64_256(v).arr, scaleMultipliers256[places].arr)
+	if c := cmpU256(r, scaleMultipliersHalf256[places].arr); c > 0 || (c == 0 && q[0]&1 != 0) {
+		q = incU256(q)
+	}
+	return q[1], q[0], q[3]|q[2] == 0 && q[1] < 1<<63
+}
+
+// roundScaledFloat64Big returns v*10^scale rounded to the nearest integer, ties to
 // even, computed exactly from the binary value of a non-negative v. It returns
 // nil when v is not finite.
-func roundScaledFloat64Big(v float64, mult *big.Int) *big.Int {
+func roundScaledFloat64Big(v float64, scale int32) *big.Int {
 	m, e, ok := float64Parts(v)
 	if !ok {
 		return nil
 	}
 	c := new(big.Int).SetUint64(m)
-	c.Mul(c, mult)
+	if scale < 0 {
+		d := scaleMultipliersBig256[-scale]
+		if e >= 0 {
+			c.Lsh(c, uint(e))
+		} else {
+			d = new(big.Int).Lsh(d, uint(-e))
+		}
+		r := new(big.Int)
+		c.QuoRem(c, d, r)
+		if cmp := r.Lsh(r, 1).Cmp(d); cmp > 0 || (cmp == 0 && c.Bit(0) != 0) {
+			c.Add(c, bigIntOne)
+		}
+		return c
+	}
+	c.Mul(c, scaleMultipliersBig256[scale])
 	if e >= 0 {
 		return c.Lsh(c, uint(e))
 	}

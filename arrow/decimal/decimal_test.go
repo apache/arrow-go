@@ -402,7 +402,13 @@ func TestMinimumDoesNotFitInPrecision(t *testing.T) {
 // roundScaledRef is v*10^scale rounded half to even, computed with big.Rat.
 func roundScaledRef(v float64, scale int32) *big.Int {
 	r := new(big.Rat).SetFloat64(v)
-	r.Mul(r, new(big.Rat).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)))
+	exp := big.NewInt(int64(scale))
+	pow := new(big.Rat).SetInt(new(big.Int).Exp(big.NewInt(10), exp.Abs(exp), nil))
+	if scale < 0 {
+		r.Quo(r, pow)
+	} else {
+		r.Mul(r, pow)
+	}
 	q, m := new(big.Int).QuoRem(r.Num(), r.Denom(), new(big.Int))
 	m.Abs(m).Lsh(m, 1)
 	if c := m.Cmp(r.Denom()); c > 0 || (c == 0 && q.Bit(0) == 1) {
@@ -490,12 +496,12 @@ func TestDecimalFromFloat64MatchesExactRounding(t *testing.T) {
 	}
 }
 
-func testFloat32MatchesExactRounding[T interface{ ToString(int32) string }](
-	t *testing.T, maxPrec int32, vals []float32, fromFloat func(float32, int32, int32) (T, error),
+func testFloatMatchesExactRounding[F float32 | float64, T interface{ ToString(int32) string }](
+	t *testing.T, maxPrec int32, vals []F, fromFloat func(F, int32, int32) (T, error),
 ) {
 	limit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(maxPrec)), nil)
 	for _, v := range vals {
-		for scale := int32(0); scale <= maxPrec; scale++ {
+		for scale := -maxPrec; scale <= maxPrec; scale++ {
 			want := roundScaledRef(float64(v), scale)
 			got, err := fromFloat(v, maxPrec, scale)
 			if new(big.Int).Abs(want).Cmp(limit) >= 0 {
@@ -520,17 +526,31 @@ func TestDecimalFromFloat32MatchesExactRounding(t *testing.T) {
 	}
 
 	t.Run("decimal32", func(t *testing.T) {
-		testFloat32MatchesExactRounding(t, 9, vals, decimal.Decimal32FromFloat[float32])
+		testFloatMatchesExactRounding(t, 9, vals, decimal.Decimal32FromFloat[float32])
 	})
 	t.Run("decimal64", func(t *testing.T) {
-		testFloat32MatchesExactRounding(t, 18, vals, decimal.Decimal64FromFloat[float32])
+		testFloatMatchesExactRounding(t, 18, vals, decimal.Decimal64FromFloat[float32])
 	})
 	t.Run("decimal128", func(t *testing.T) {
-		testFloat32MatchesExactRounding(t, 38, vals, decimal.Decimal128FromFloat32)
+		testFloatMatchesExactRounding(t, 38, vals, decimal.Decimal128FromFloat32)
 	})
 	t.Run("decimal256", func(t *testing.T) {
-		testFloat32MatchesExactRounding(t, 76, vals, decimal.Decimal256FromFloat32)
+		testFloatMatchesExactRounding(t, 76, vals, decimal.Decimal256FromFloat32)
 	})
+}
+
+func TestDecimalFromFloat64ScaleBoundaries(t *testing.T) {
+	// Check both sides of an exact tie at scale -5 and inputs that need
+	// more than one word before or after division.
+	vals := []float64{650000, math.Nextafter(650000, 0), math.Nextafter(650000, math.Inf(1)),
+		750000, 0x1p63, 0x1p64, 0x1p128, 0x1p255, 0x1p256, 0x1p500, math.MaxFloat64}
+	for _, v := range vals {
+		vals = append(vals, -v)
+	}
+	testFloatMatchesExactRounding(t, 9, vals, decimal.Decimal32FromFloat[float64])
+	testFloatMatchesExactRounding(t, 18, vals, decimal.Decimal64FromFloat[float64])
+	testFloatMatchesExactRounding(t, 38, vals, decimal.Decimal128FromFloat)
+	testFloatMatchesExactRounding(t, 76, vals, decimal.Decimal256FromFloat)
 }
 
 func TestDecimalFromFloat32NegativeScale(t *testing.T) {
