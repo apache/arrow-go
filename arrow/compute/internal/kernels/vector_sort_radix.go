@@ -67,6 +67,10 @@ func sortIndicesSingleIntRadix(ctx *exec.KernelCtx, arr arrow.Array, indices []u
 		radixSortNullableIntegerIndices(ctx, arr, indices, values.Values(), 8, 1<<63, order, nullPlacement)
 	case *array.Duration:
 		radixSortNullableIntegerIndices(ctx, arr, indices, values.Values(), 8, 1<<63, order, nullPlacement)
+	case *array.Decimal32:
+		radixSortNullableIntegerIndices(ctx, arr, indices, values.Values(), 4, 1<<31, order, nullPlacement)
+	case *array.Decimal64:
+		radixSortNullableIntegerIndices(ctx, arr, indices, values.Values(), 8, 1<<63, order, nullPlacement)
 	default:
 		return false
 	}

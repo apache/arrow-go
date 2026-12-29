@@ -29,6 +29,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
+	dec "github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
@@ -100,6 +101,8 @@ func TestRadixSortIntegerIndices(t *testing.T) {
 	t.Run("uint64", func(t *testing.T) { checkRadixIntegerType[uint64](t, 8, 0) })
 	t.Run("timestamp", func(t *testing.T) { checkRadixIntegerType[arrow.Timestamp](t, 8, 1<<63) })
 	t.Run("date32", func(t *testing.T) { checkRadixIntegerType[arrow.Date32](t, 4, 1<<31) })
+	t.Run("decimal32", func(t *testing.T) { checkRadixIntegerType[dec.Decimal32](t, 4, 1<<31) })
+	t.Run("decimal64", func(t *testing.T) { checkRadixIntegerType[dec.Decimal64](t, 8, 1<<63) })
 }
 
 func TestSortIndicesSingleChunkRadixSliced(t *testing.T) {
@@ -369,7 +372,7 @@ func TestSortIndicesSingleChunkNullableIntegerRadix(t *testing.T) {
 			valid[i] = pattern != "all-null" && i%13 != 0
 		}
 
-		for _, kind := range []string{"int64", "uint32", "date32", "timestamp"} {
+		for _, kind := range []string{"int64", "uint32", "date32", "timestamp", "decimal32", "decimal64"} {
 			t.Run(pattern+"/"+kind, func(t *testing.T) {
 				var full arrow.Array
 				switch kind {
@@ -405,6 +408,24 @@ func TestSortIndicesSingleChunkNullableIntegerRadix(t *testing.T) {
 					b.AppendValues(timestamps, valid)
 					full = b.NewArray()
 					b.Release()
+				case "decimal32":
+					dec32 := make([]dec.Decimal32, len(values))
+					for i, value := range values {
+						dec32[i] = dec.Decimal32(value)
+					}
+					b := array.NewDecimal32Builder(mem, &arrow.Decimal32Type{Precision: 9, Scale: 2})
+					b.AppendValues(dec32, valid)
+					full = b.NewArray()
+					b.Release()
+				case "decimal64":
+					dec64 := make([]dec.Decimal64, len(values))
+					for i, value := range values {
+						dec64[i] = dec.Decimal64(value)
+					}
+					b := array.NewDecimal64Builder(mem, &arrow.Decimal64Type{Precision: 18, Scale: 4})
+					b.AppendValues(dec64, valid)
+					full = b.NewArray()
+					b.Release()
 				}
 				defer full.Release()
 
@@ -437,12 +458,14 @@ func TestSortIndicesSingleChunkNullableIntegerRadix(t *testing.T) {
 							}
 							var diff int
 							switch kind {
-							case "int64", "timestamp":
+							case "int64", "timestamp", "decimal64":
 								diff = cmp.Compare(values[ai], values[bi])
 							case "uint32":
 								diff = cmp.Compare(uint32(values[ai]), uint32(values[bi]))
 							case "date32":
 								diff = cmp.Compare(arrow.Date32(values[ai]), arrow.Date32(values[bi]))
+							case "decimal32":
+								diff = cmp.Compare(dec.Decimal32(values[ai]), dec.Decimal32(values[bi]))
 							}
 							if order == Descending {
 								return -diff
