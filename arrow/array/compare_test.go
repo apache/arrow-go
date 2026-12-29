@@ -26,6 +26,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/internal/arrdata"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -1048,6 +1049,73 @@ func TestArrayEqualFixedWidthIgnoresNullValues(t *testing.T) {
 	different := makeSlicedInt64EqualityArray(rightValues, valid, 5)
 	defer different.Release()
 	assert.False(t, array.Equal(left, different))
+}
+
+func makeDecimal32Array(values []int64, valid []bool) arrow.Array {
+	b := array.NewDecimal32Builder(memory.DefaultAllocator, &arrow.Decimal32Type{Precision: 9, Scale: 2})
+	defer b.Release()
+	converted := make([]decimal.Decimal32, len(values))
+	for i, v := range values {
+		converted[i] = decimal.Decimal32(v)
+	}
+	b.AppendValues(converted, valid)
+	return b.NewArray()
+}
+
+func makeDecimal64Array(values []int64, valid []bool) arrow.Array {
+	b := array.NewDecimal64Builder(memory.DefaultAllocator, &arrow.Decimal64Type{Precision: 18, Scale: 2})
+	defer b.Release()
+	converted := make([]decimal.Decimal64, len(values))
+	for i, v := range values {
+		converted[i] = decimal.Decimal64(v)
+	}
+	b.AppendValues(converted, valid)
+	return b.NewArray()
+}
+
+func TestNarrowDecimalEquality(t *testing.T) {
+	allValid := make([]bool, fixedWidthEqualityTestLength)
+	for i := range allValid {
+		allValid[i] = true
+	}
+	for name, factory := range map[string]fixedWidthArrayFactory{
+		"decimal32": makeDecimal32Array,
+		"decimal64": makeDecimal64Array,
+	} {
+		for pattern, valid := range map[string][]bool{
+			"all-valid":        allValid,
+			"sparse-null":      fixedWidthEqualityValidity(),
+			"alternating-null": makeValidityEvery(2)(fixedWidthEqualityTestLength),
+		} {
+			t.Run(name+"/"+pattern, func(t *testing.T) {
+				// Different offsets and different values behind nulls.
+				sliced := func(offset int, last int64) arrow.Array {
+					values := make([]int64, offset+len(valid))
+					for i, present := range valid {
+						values[offset+i] = int64(i - 30)
+						if !present {
+							values[offset+i] = int64(offset)
+						}
+					}
+					values[len(values)-1] = last
+					base := factory(values, append(make([]bool, offset), valid...))
+					defer base.Release()
+					return array.NewSlice(base, int64(offset), int64(base.Len()))
+				}
+
+				left := sliced(3, 42)
+				defer left.Release()
+				right := sliced(5, 42)
+				defer right.Release()
+				different := sliced(5, 43)
+				defer different.Release()
+				assert.True(t, array.Equal(left, right))
+				assert.True(t, array.ApproxEqual(left, right))
+				assert.False(t, array.Equal(left, different))
+				assert.False(t, array.ApproxEqual(left, different, array.WithAbsTolerance(1)))
+			})
+		}
+	}
 }
 
 func TestArrayEqualFixedWidthTimestamp(t *testing.T) {

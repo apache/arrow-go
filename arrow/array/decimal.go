@@ -122,6 +122,15 @@ func arrayEqualDecimal[T interface {
 	decimal.DecimalTypes
 	decimal.Num[T]
 }](left, right *baseDecimal[T]) bool {
+	switch any(left).(type) {
+	case *Decimal32, *Decimal64:
+		// Many short valid runs can cost more to compare than individual
+		// values. Keep the scalar loop for small or null-heavy arrays.
+		if left.Len() >= 8 && left.NullN() <= left.Len()/8 {
+			return arrayEqualFixedWidth(left, right)
+		}
+	}
+
 	for i := 0; i < left.Len(); i++ {
 		if left.IsNull(i) {
 			continue

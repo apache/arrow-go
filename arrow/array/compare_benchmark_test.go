@@ -34,6 +34,8 @@ func BenchmarkEqualFixedWidth(b *testing.B) {
 	}{
 		{"int32", makeInt32Array},
 		{"int64", makeInt64Array},
+		{"decimal32", makeDecimal32Array},
+		{"decimal64", makeDecimal64Array},
 	}
 	nullPatterns := []struct {
 		name  string
