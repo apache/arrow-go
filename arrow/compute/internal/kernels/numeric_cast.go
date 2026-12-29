@@ -31,6 +31,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
+	"github.com/apache/arrow-go/v18/internal/utils"
 	"golang.org/x/exp/constraints"
 )
 
@@ -582,6 +583,37 @@ func safeRescaleDecimal32Out(inputType arrow.Type, outScale, outPrecision, inSca
 	})
 }
 
+// At equal scales, every value fits if both extrema fit. Check them in
+// Decimal64 before converting to avoid overflow on narrowing.
+func castSameScaleDecimal(in, out *exec.ArraySpan, precision int32) error {
+	if in.Type.ID() == arrow.DECIMAL32 {
+		src := exec.GetSpanValues[int32](in, 1)
+		lo, hi := utils.GetMinMaxInt32(src)
+		if !dec.Decimal64(lo).FitsInPrecision(precision) || !dec.Decimal64(hi).FitsInPrecision(precision) {
+			return fmt.Errorf("%w: decimal value does not fit in precision", arrow.ErrInvalid)
+		}
+		if out.Type.ID() == arrow.DECIMAL32 {
+			copy(exec.GetSpanValues[int32](out, 1), src)
+		} else {
+			dst := exec.GetSpanValues[int64](out, 1)
+			castNumericUnsafe(arrow.INT32, arrow.INT64, arrow.GetBytes(src), arrow.GetBytes(dst), len(src))
+		}
+	} else {
+		src := exec.GetSpanValues[int64](in, 1)
+		lo, hi := utils.GetMinMaxInt64(src)
+		if !dec.Decimal64(lo).FitsInPrecision(precision) || !dec.Decimal64(hi).FitsInPrecision(precision) {
+			return fmt.Errorf("%w: decimal value does not fit in precision", arrow.ErrInvalid)
+		}
+		if out.Type.ID() == arrow.DECIMAL64 {
+			copy(exec.GetSpanValues[int64](out, 1), src)
+		} else {
+			dst := exec.GetSpanValues[int32](out, 1)
+			castNumericUnsafe(arrow.INT64, arrow.INT32, arrow.GetBytes(src), arrow.GetBytes(dst), len(src))
+		}
+	}
+	return nil
+}
+
 func CastDecimalToDecimal(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
 	var (
 		opts              = ctx.State.(CastState)
@@ -643,6 +675,13 @@ func CastDecimalToDecimal(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.E
 				return unsafeDownscaleDecimal256Out(inType.ID(), inScale-outScale)(ctx, batch, out)
 			}
 		}
+	}
+
+	in := &batch.Values[0].Array
+	if inScale == outScale && in.Len > 0 && !in.MayHaveNulls() &&
+		(inType.ID() == arrow.DECIMAL32 || inType.ID() == arrow.DECIMAL64) &&
+		(outType.ID() == arrow.DECIMAL32 || outType.ID() == arrow.DECIMAL64) {
+		return castSameScaleDecimal(in, out, outPrecision)
 	}
 
 	// safe rescale

@@ -1957,6 +1957,50 @@ func (c *CastSuite) TestDecimalToNarrowDecimal() {
 	})
 }
 
+func (c *CastSuite) TestSameScaleNarrowDecimals() {
+	// The two values outside the slice exceed the target precision.
+	valid := strings.Repeat(`"-99999.99","99999.99",`, 64) + `"0.00"`
+	for _, from := range []arrow.DataType{
+		&arrow.Decimal32Type{Precision: 9, Scale: 2},
+		&arrow.Decimal64Type{Precision: 15, Scale: 2},
+	} {
+		high := `"100000.00"`
+		if from.ID() == arrow.DECIMAL64 {
+			// The unscaled integer would wrap to zero if narrowed before checking.
+			high = `"42949672.96"`
+		}
+		input, _, err := array.FromJSON(c.mem, from, strings.NewReader(`["-100000.00",`+valid+","+high+"]"))
+		c.Require().NoError(err)
+		defer input.Release()
+		values := array.NewSlice(input, 1, int64(input.Len()-1))
+		defer values.Release()
+		c.Require().Zero(values.NullN())
+
+		for _, to := range []arrow.DataType{
+			&arrow.Decimal32Type{Precision: 7, Scale: 2},
+			&arrow.Decimal64Type{Precision: 7, Scale: 2},
+		} {
+			want, _, err := array.FromJSON(c.mem, to, strings.NewReader("["+valid+"]"))
+			c.Require().NoError(err)
+			defer want.Release()
+
+			got, err := compute.CastToType(context.Background(), values, to)
+			c.Require().NoError(err)
+			defer got.Release()
+			assertArraysEqual(c.T(), want, got)
+
+			// Include one out-of-range value at a time to exercise both bounds.
+			for _, start := range []int64{0, 1} {
+				bad := array.NewSlice(input, start, start+int64(input.Len()-1))
+				defer bad.Release()
+				c.Require().Zero(bad.NullN())
+				_, err := compute.CastToType(context.Background(), bad, to)
+				c.Require().ErrorIs(err, arrow.ErrInvalid)
+			}
+		}
+	}
+}
+
 func (c *CastSuite) TestDecimalUnsafeUpscaleOverflow() {
 	cases := []struct {
 		name  string
@@ -4934,6 +4978,34 @@ func benchmarkFloatingToIntegerCast(b *testing.B, fromType, toType arrow.DataTyp
 			b.Fatal(err)
 		}
 		out.Release()
+	}
+}
+
+func BenchmarkCastSameScaleDecimal(b *testing.B) {
+	data := "[" + strings.Repeat(`"-123.45","678.90",`, 32767) + `"0.00","1.00"]`
+	for _, from := range []arrow.DataType{
+		&arrow.Decimal32Type{Precision: 9, Scale: 2},
+		&arrow.Decimal64Type{Precision: 15, Scale: 2},
+	} {
+		input, _, err := array.FromJSON(memory.DefaultAllocator, from, strings.NewReader(data))
+		require.NoError(b, err)
+		defer input.Release()
+		for _, to := range []arrow.DataType{
+			&arrow.Decimal32Type{Precision: 7, Scale: 2},
+			&arrow.Decimal64Type{Precision: 7, Scale: 2},
+		} {
+			b.Run(from.Name()+"_to_"+to.Name(), func(b *testing.B) {
+				opts := compute.SafeCastOptions(to)
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					out, err := compute.CastArray(context.Background(), input, opts)
+					if err != nil {
+						b.Fatal(err)
+					}
+					out.Release()
+				}
+			})
+		}
 	}
 }
 
