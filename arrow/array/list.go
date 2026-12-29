@@ -1507,7 +1507,7 @@ func rangeOfValuesUsed(input arrow.ArrayData) (int, int) {
 		return 0, 0
 	}
 	var minOffset, maxEnd int
-	switch input.DataType().(type) {
+	switch storageType(input.DataType()).(type) {
 	case *arrow.ListViewType:
 		minOffset = int(minListViewOffset[int32](input))
 		maxEnd = int(maxListViewEnd[int32](input))
