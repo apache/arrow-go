@@ -845,10 +845,11 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			data = arrow.Int64Traits.CastFromBytes(ctx.dataBuffer.Bytes())
 			arr := leafArr.(*array.Decimal32)
 			precision, hasPrecision := targetDecimalPrecision(cw)
-			if hasPrecision {
+			// The magnitude of any int32 fits in ten decimal digits.
+			if hasPrecision && !decimal64FitsTargetPrecision(math.MinInt32, precision) {
 				if err := validatePresentDecimalValues(arr, defLevels, cw.LevelInfo(), func(idx int) error {
 					val := arr.Value(idx)
-					if !decimal64FitsTargetPrecision(decimal.Decimal64(val), precision) {
+					if !decimal32FitsTargetPrecision(val, precision) {
 						return fmt.Errorf("%w: Decimal32 value at index %d does not fit Parquet DECIMAL precision %d", arrow.ErrInvalid, idx, precision)
 					}
 					return nil
@@ -1051,7 +1052,7 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			}
 			if hasValues {
 				arr := leafArr.(*array.Decimal32)
-				valueBuf = encodeDecimalToBuffer(ctx.dataBuffer, arr, arr.Values(), typeLen, encodeDecimal32Run)
+				valueBuf, err = encodeDecimalToBuffer(ctx.dataBuffer, wr, arr, arr.Values(), defLevels, encodeDecimal32Run)
 			}
 		case *arrow.Decimal64Type:
 			if typeLen < int(DecimalSize(dt.Precision)) || typeLen > arrow.Decimal64SizeBytes {
@@ -1059,7 +1060,7 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			}
 			if hasValues {
 				arr := leafArr.(*array.Decimal64)
-				valueBuf = encodeDecimalToBuffer(ctx.dataBuffer, arr, arr.Values(), typeLen, encodeDecimal64Run)
+				valueBuf, err = encodeDecimalToBuffer(ctx.dataBuffer, wr, arr, arr.Values(), defLevels, encodeDecimal64Run)
 			}
 		case *arrow.Decimal128Type:
 			if typeLen < int(DecimalSize(dt.Precision)) || typeLen > arrow.Decimal128SizeBytes {
@@ -1067,7 +1068,7 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			}
 			if hasValues {
 				arr := leafArr.(*array.Decimal128)
-				valueBuf = encodeDecimalToBuffer(ctx.dataBuffer, arr, arr.Values(), typeLen, encodeDecimal128Run)
+				valueBuf, err = encodeDecimalToBuffer(ctx.dataBuffer, wr, arr, arr.Values(), defLevels, encodeDecimal128Run)
 			}
 		case *arrow.Decimal256Type:
 			if typeLen < int(DecimalSize(dt.Precision)) || typeLen > arrow.Decimal256SizeBytes {
@@ -1075,7 +1076,7 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			}
 			if hasValues {
 				arr := leafArr.(*array.Decimal256)
-				valueBuf = encodeDecimalToBuffer(ctx.dataBuffer, arr, arr.Values(), typeLen, encodeDecimal256Run)
+				valueBuf, err = encodeDecimalToBuffer(ctx.dataBuffer, wr, arr, arr.Values(), defLevels, encodeDecimal256Run)
 			}
 		case *arrow.Float16Type:
 			if typeLen != arrow.Float16SizeBytes {
@@ -1095,6 +1096,9 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			}
 		default:
 			return fmt.Errorf("%w: invalid column type to write to FixedLenByteArray: %s", arrow.ErrInvalid, leafArr.DataType().Name())
+		}
+		if err != nil {
+			return err
 		}
 		return writeFixedLenArrowBytes(wr, valueBuf, typeLen, leafArr, defLevels, repLevels, maybeParentNulls, noNulls)
 	default:
@@ -1129,7 +1133,24 @@ func writeFixedLenArrowBytes(wr *file.FixedLenByteArrayColumnChunkWriter, valueB
 	return err
 }
 
-func encodeDecimalToBuffer[T any](buf *memory.Buffer, arr arrow.Array, vals []T, typeLen int, encodeRun func([]byte, []T, int, int, int)) []byte {
+func encodeDecimalToBuffer[T interface{ FitsInPrecision(int32) bool }](
+	buf *memory.Buffer, wr *file.FixedLenByteArrayColumnChunkWriter, arr arrow.Array,
+	vals []T, defLevels []int16, encodeRun func([]byte, []T, int, int, int),
+) ([]byte, error) {
+	// Different precisions can use the same number of bytes. Only narrowing
+	// the precision requires checking the individual values.
+	if precision, ok := targetDecimalPrecision(wr); ok && precision < arr.DataType().(arrow.DecimalType).GetPrecision() {
+		if err := validatePresentDecimalValues(arr, defLevels, wr.LevelInfo(), func(idx int) error {
+			if !vals[idx].FitsInPrecision(precision) {
+				return fmt.Errorf("%w: decimal value at index %d does not fit Parquet DECIMAL precision %d", arrow.ErrInvalid, idx, precision)
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	typeLen := wr.Descr().TypeLength()
 	buf.ResizeNoShrink(arr.Len() * typeLen)
 	dst := buf.Bytes()
 	// Arrays with nulls always carry a validity bitmap here: lazyNoNulls keeps
@@ -1141,7 +1162,7 @@ func encodeDecimalToBuffer[T any](buf *memory.Buffer, arr arrow.Array, vals []T,
 			encodeRun(dst, vals, int(pos), int(pos+length), typeLen)
 		})
 	}
-	return dst
+	return dst, nil
 }
 
 func encodeDecimal32Run(dst []byte, vals []decimal.Decimal32, start, end, typeLen int) {

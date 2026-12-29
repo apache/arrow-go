@@ -270,28 +270,35 @@ func TestDecimal32ToWiderInt64RejectsScaleChange(t *testing.T) {
 	assert.ErrorContains(t, err, "scale")
 }
 
-func TestWriteColumnDataDecimalScale(t *testing.T) {
+func TestWriteColumnDataDecimal(t *testing.T) {
 	for _, tc := range []struct {
-		name               string
-		id                 arrow.Type
-		precision, scale   int32
-		asInteger, allNull bool
+		name             string
+		id               arrow.Type
+		srcPrec, dstPrec int32
+		dstScale         int32
+		asInteger        bool
+		value, wantErr   string
 	}{
-		{"int32", arrow.DECIMAL32, 9, 0, true, false},
-		{"int64", arrow.DECIMAL64, 18, 4, true, false},
-		{"fixed_len_byte_array", arrow.DECIMAL128, 23, 0, false, false},
-		{"all_null", arrow.DECIMAL32, 9, 0, true, true},
+		{"int32_scale", arrow.DECIMAL32, 9, 9, 0, true, "-4.56", "scale"},
+		{"int64_scale", arrow.DECIMAL64, 18, 18, 4, true, "-4.56", "scale"},
+		{"fixed_len_scale", arrow.DECIMAL128, 23, 23, 0, false, "-4.56", "scale"},
+		{"all_null", arrow.DECIMAL32, 9, 9, 0, true, "", ""},
+		// Precisions 8 and 9 both take four bytes in Parquet.
+		{"fixed_len_boundary", arrow.DECIMAL32, 9, 8, 2, false, "999999.99", ""},
+		{"fixed_len_overflow", arrow.DECIMAL32, 9, 8, 2, false, "1000000.00", "precision"},
+		{"fixed_len_negative", arrow.DECIMAL64, 9, 8, 2, false, "-1000000.00", "precision"},
+		{"fixed_len_null", arrow.DECIMAL128, 9, 8, 2, false, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			src, err := arrow.NewDecimalType(tc.id, tc.precision, 2)
+			src, err := arrow.NewDecimalType(tc.id, tc.srcPrec, 2)
 			require.NoError(t, err)
-			dst, err := arrow.NewDecimalType(tc.id, tc.precision, tc.scale)
+			dst, err := arrow.NewDecimalType(tc.id, tc.dstPrec, tc.dstScale)
 			require.NoError(t, err)
 			b := array.NewBuilder(memory.DefaultAllocator, src)
 			defer b.Release()
 			b.AppendNull()
-			if !tc.allNull {
-				require.NoError(t, b.AppendValueFromString("-4.56"))
+			if tc.value != "" {
+				require.NoError(t, b.AppendValueFromString(tc.value))
 			}
 			values := b.NewArray()
 			defer values.Release()
@@ -304,11 +311,11 @@ func TestWriteColumnDataDecimalScale(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, writer.NewRowGroupChecked())
 			err = writer.WriteColumnData(values)
-			if tc.allNull {
+			if tc.wantErr == "" {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, arrow.ErrInvalid)
-				assert.ErrorContains(t, err, "scale")
+				assert.ErrorContains(t, err, tc.wantErr)
 			}
 			require.NoError(t, writer.Close())
 		})
