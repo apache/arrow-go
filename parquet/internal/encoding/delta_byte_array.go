@@ -226,10 +226,7 @@ func (d *DeltaByteArrayDecoder) setDiscardLastValue(prefix, suffix parquet.ByteA
 // blocks of suffix data in order to initialize the decoder.
 func (d *DeltaByteArrayDecoder) SetData(nvalues int, data []byte) error {
 	d.lastVal = nil
-	prefixLenDec := DeltaBitPackInt32Decoder{
-		decoder: newDecoderBase(d.encoding, d.descr),
-		mem:     d.mem,
-	}
+	prefixLenDec := d.lengthDecoder()
 
 	if err := prefixLenDec.SetData(nvalues, data); err != nil {
 		return err
