@@ -917,8 +917,9 @@ type FileBloomFilterBuilder struct {
 	Schema    *schema.Schema
 	Encryptor encryption.FileEncryptor
 
-	rgMetaBldrs  []*RowGroupMetaDataBuilder
-	bloomFilters []map[string]BloomFilterBuilder
+	rgMetaBldrs      []*RowGroupMetaDataBuilder
+	bloomFilters     []map[string]BloomFilterBuilder
+	writtenRowGroups int
 }
 
 func (f *FileBloomFilterBuilder) AppendRowGroup(rgMeta *RowGroupMetaDataBuilder, filters map[string]BloomFilterBuilder) {
@@ -941,10 +942,11 @@ func (f *FileBloomFilterBuilder) Release() {
 	}
 	f.rgMetaBldrs = nil
 	f.bloomFilters = nil
+	f.writtenRowGroups = 0
 }
 
 func (f *FileBloomFilterBuilder) WriteTo(w utils.WriterTell) error {
-	if len(f.rgMetaBldrs) == 0 || len(f.bloomFilters) == 0 {
+	if len(f.rgMetaBldrs) == 0 || len(f.bloomFilters) == 0 || f.writtenRowGroups >= len(f.rgMetaBldrs) {
 		return nil
 	}
 
@@ -952,8 +954,10 @@ func (f *FileBloomFilterBuilder) WriteTo(w utils.WriterTell) error {
 		hdr        format.BloomFilterHeader
 		serializer = thrift.NewThriftSerializer()
 	)
-	for rg, rgMeta := range f.rgMetaBldrs {
+	for rg := f.writtenRowGroups; rg < len(f.rgMetaBldrs); rg++ {
+		rgMeta := f.rgMetaBldrs[rg]
 		if len(f.bloomFilters[rg]) == 0 {
+			f.writtenRowGroups = rg + 1
 			continue
 		}
 
@@ -1006,6 +1010,7 @@ func (f *FileBloomFilterBuilder) WriteTo(w utils.WriterTell) error {
 				return err
 			}
 		}
+		f.writtenRowGroups = rg + 1
 	}
 	return nil
 }
