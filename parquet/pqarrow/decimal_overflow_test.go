@@ -19,11 +19,14 @@ package pqarrow_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -250,4 +253,78 @@ func TestDecimalIntegerNullRoundTrip(t *testing.T) {
 	require.Len(t, result.Values(), 2)
 	assert.True(t, result.IsNull(0))
 	assert.Equal(t, decimal128.FromI64(42), result.Value(1))
+}
+
+func TestDecimalIntegerPrecisionSlice(t *testing.T) {
+	for _, tc := range []struct {
+		dtype     arrow.DataType
+		physical  parquet.Type
+		precision int32
+		values    string
+	}{
+		{&arrow.Decimal32Type{Precision: 9}, parquet.Types.Int32, 5, `[-100000, 99999, 0, -99999, 100000, -100001]`},
+		{&arrow.Decimal64Type{Precision: 18}, parquet.Types.Int64, 12, `[-1000000000000, 999999999999, 0, -999999999999, 1000000000000, -1000000000001]`},
+	} {
+		t.Run(tc.dtype.Name(), func(t *testing.T) {
+			values, _, err := array.FromJSON(memory.DefaultAllocator, tc.dtype, strings.NewReader(tc.values))
+			require.NoError(t, err)
+			defer values.Release()
+
+			// Both out-of-range neighbors are outside the slice.
+			valid := array.NewSlice(values, 1, 4)
+			defer valid.Release()
+			require.NoError(t, writeDecimalInteger(valid, tc.physical, tc.precision))
+
+			// Check each sign separately. With both extremes out of range,
+			// the writer must still report the first invalid index in the slice.
+			for _, invalid := range []struct {
+				start, end int64
+				want       string
+			}{
+				{0, 4, "index 0 "},
+				{1, 5, "index 3 "},
+				{1, 6, "index 3 "},
+			} {
+				slice := array.NewSlice(values, invalid.start, invalid.end)
+				err := writeDecimalInteger(slice, tc.physical, tc.precision)
+				slice.Release()
+				require.ErrorIs(t, err, arrow.ErrInvalid)
+				require.ErrorContains(t, err, invalid.want)
+			}
+		})
+	}
+}
+
+func BenchmarkWriteDecimalInteger(b *testing.B) {
+	const n = 64 * 1024
+	props := parquet.NewWriterProperties(parquet.WithStoreDecimalAsInteger(true), parquet.WithDictionaryDefault(false))
+	for _, dt := range []arrow.DecimalType{
+		&arrow.Decimal32Type{Precision: 9, Scale: 2},
+		&arrow.Decimal64Type{Precision: 18, Scale: 2},
+	} {
+		b.Run(dt.Name(), func(b *testing.B) {
+			builder := array.NewBuilder(memory.DefaultAllocator, dt)
+			defer builder.Release()
+			builder.Reserve(n)
+			for i := range n {
+				switch ab := builder.(type) {
+				case *array.Decimal32Builder:
+					ab.Append(decimal.Decimal32(i - n/2))
+				case *array.Decimal64Builder:
+					ab.Append(decimal.Decimal64(i - n/2))
+				}
+			}
+			arr := builder.NewArray()
+			defer arr.Release()
+			sc := arrow.NewSchema([]arrow.Field{{Name: "v", Type: dt}}, nil)
+			tbl := array.NewTableFromSlice(sc, [][]arrow.Array{{arr}})
+			defer tbl.Release()
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := pqarrow.WriteTable(tbl, io.Discard, n, props, pqarrow.DefaultWriterProps()); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }

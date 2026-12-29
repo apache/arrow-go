@@ -645,8 +645,18 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			}
 		case arrow.DECIMAL32:
 			arr := leafArr.(*array.Decimal32)
+			data = arrow.GetValues[int32](arr.Data(), 1)
 			precision, hasPrecision := targetDecimalPrecision(cw)
 			if hasPrecision {
+				// If both extrema fit, every value in the batch fits.
+				// On overflow, fall through to find the first invalid index.
+				if len(data) > 1 && len(defLevels) == 0 && arr.Data().NullN() == 0 {
+					lo, hi := utils.GetMinMaxInt32(data)
+					if decimal32FitsTargetPrecision(decimal.Decimal32(lo), precision) &&
+						decimal32FitsTargetPrecision(decimal.Decimal32(hi), precision) {
+						break
+					}
+				}
 				if err := validatePresentDecimalValues(arr, defLevels, cw.LevelInfo(), func(idx int) error {
 					val := arr.Value(idx)
 					if !decimal32FitsTargetPrecision(val, precision) {
@@ -656,10 +666,6 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 				}); err != nil {
 					return err
 				}
-			}
-			if leafArr.Data().Buffers()[1] != nil {
-				data = arrow.Int32Traits.CastFromBytes(leafArr.Data().Buffers()[1].Bytes())
-				data = data[leafArr.Data().Offset() : leafArr.Data().Offset()+leafArr.Len()]
 			}
 		case arrow.TIME32:
 			if leafArr.DataType().(*arrow.Time32Type).Unit != arrow.Second {
@@ -849,8 +855,16 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			}
 		case arrow.DECIMAL64:
 			arr := leafArr.(*array.Decimal64)
+			data = arrow.GetValues[int64](arr.Data(), 1)
 			precision, hasPrecision := targetDecimalPrecision(cw)
 			if hasPrecision {
+				if len(data) > 1 && len(defLevels) == 0 && arr.Data().NullN() == 0 {
+					lo, hi := utils.GetMinMaxInt64(data)
+					if decimal64FitsTargetPrecision(decimal.Decimal64(lo), precision) &&
+						decimal64FitsTargetPrecision(decimal.Decimal64(hi), precision) {
+						break
+					}
+				}
 				if err := validatePresentDecimalValues(arr, defLevels, cw.LevelInfo(), func(idx int) error {
 					val := arr.Value(idx)
 					if !decimal64FitsTargetPrecision(val, precision) {
@@ -860,10 +874,6 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 				}); err != nil {
 					return err
 				}
-			}
-			if leafArr.Data().Buffers()[1] != nil {
-				data = arrow.Int64Traits.CastFromBytes(leafArr.Data().Buffers()[1].Bytes())
-				data = data[leafArr.Data().Offset() : leafArr.Data().Offset()+leafArr.Len()]
 			}
 		case arrow.DECIMAL128:
 			ctx.dataBuffer.ResizeNoShrink(arrow.Int64Traits.BytesRequired(leafArr.Len()))
