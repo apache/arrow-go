@@ -123,8 +123,25 @@ given by "indices". Nulls in "indices" emit null in the output`,
 
 func takeTableColumn(ctx context.Context, opts FunctionOptions, tbl arrow.Table, indices Datum, cols []arrow.Column, i int) error {
 	inCol := tbl.Column(i)
+	values := inCol.Data()
+	if nrows := tbl.NumRows(); nrows < int64(values.Len()) {
+		wasMultiChunk := len(values.Chunks()) > 1
+		values = array.NewChunkedSlice(values, 0, nrows)
+		defer values.Release()
+
+		// Keep the chunked kernel when slicing removes a chunk boundary.
+		// In particular, the chunked binary kernel checks output offset overflow.
+		if idx, ok := indices.(*ArrayDatum); ok && wasMultiChunk &&
+			len(values.Chunks()) <= 1 && kernels.ChunkedTakeSupported(values.DataType()) {
+			chunks := idx.Chunks()
+			defer chunks[0].Release()
+			chunkedIndices := arrow.NewChunked(idx.Type(), chunks)
+			defer chunkedIndices.Release()
+			indices = &ChunkedDatum{Value: chunkedIndices}
+		}
+	}
 	result, err := CallFunction(ctx, "take", opts,
-		&ChunkedDatum{Value: inCol.Data()},
+		&ChunkedDatum{Value: values},
 		indices)
 	if err != nil {
 		return err
@@ -147,7 +164,9 @@ func takeTableImpl(ctx context.Context, opts FunctionOptions, args ...Datum) (Da
 	cols := make([]arrow.Column, ncols)
 	defer func() {
 		for _, c := range cols {
-			c.Release()
+			if c.Data() != nil {
+				c.Release()
+			}
 		}
 	}()
 
@@ -178,7 +197,12 @@ func takeTableImpl(ctx context.Context, opts FunctionOptions, args ...Datum) (Da
 }
 
 func takeRecordColumn(ctx context.Context, opts FunctionOptions, rb arrow.RecordBatch, indices Datum, cols []arrow.Array, i int) error {
-	out, err := CallFunction(ctx, "array_take", opts, &ArrayDatum{Value: rb.Column(i).Data()}, indices)
+	values := rb.Column(i)
+	if nrows := rb.NumRows(); nrows < int64(values.Len()) {
+		values = array.NewSlice(values, 0, nrows)
+		defer values.Release()
+	}
+	out, err := CallFunction(ctx, "array_take", opts, &ArrayDatum{Value: values.Data()}, indices)
 	if err != nil {
 		return err
 	}
@@ -343,6 +367,13 @@ func takeChunkedImpl(ctx context.Context, opts FunctionOptions, args ...Datum) (
 
 	if kernels.ChunkedTakeSupported(chunked.DataType()) {
 		return CallFunction(ctx, "array_take", opts, args[0], &ChunkedDatum{Value: chnkArg})
+	}
+
+	// An empty logical slice can have no chunks to concatenate.
+	if len(chunked.Chunks()) == 0 {
+		values := array.MakeArrayOfNull(GetAllocator(ctx), chunked.DataType(), 0)
+		defer values.Release()
+		return takeArrayImpl(ctx, opts, &ArrayDatum{Value: values.Data()}, &ChunkedDatum{Value: chnkArg})
 	}
 
 	values, err := array.Concatenate(chunked.Chunks(), GetAllocator(ctx))
@@ -870,8 +901,14 @@ func FilterTable(ctx context.Context, tbl arrow.Table, filter Datum, opts *Filte
 	// last input element will be the filter array
 	nCols := tbl.NumCols()
 	inputs := make([][]arrow.Array, nCols+1)
+	nrows := tbl.NumRows()
 	for i := int64(0); i < nCols; i++ {
-		inputs[i] = tbl.Column(int(i)).Data().Chunks()
+		values := tbl.Column(int(i)).Data()
+		if nrows < int64(values.Len()) {
+			values = array.NewChunkedSlice(values, 0, nrows)
+			defer values.Release()
+		}
+		inputs[i] = values.Chunks()
 	}
 
 	switch ft := filter.(type) {
