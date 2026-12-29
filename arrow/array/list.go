@@ -576,7 +576,9 @@ func (b *baseListBuilder[T]) AppendValueFromString(s string) error {
 		return nil
 	}
 
-	return b.UnmarshalOne(json.NewDecoder(strings.NewReader(s)))
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	return b.UnmarshalOne(dec)
 }
 
 func (b *baseListBuilder[T]) UnmarshalOne(dec *json.Decoder) error {
@@ -1331,7 +1333,9 @@ func (b *baseListViewBuilder[T]) AppendValueFromString(s string) error {
 		return nil
 	}
 
-	return b.UnmarshalOne(json.NewDecoder(strings.NewReader(s)))
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	return b.UnmarshalOne(dec)
 }
 
 func (b *baseListViewBuilder[T]) UnmarshalOne(dec *json.Decoder) error {

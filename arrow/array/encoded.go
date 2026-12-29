@@ -639,7 +639,9 @@ func (b *RunEndEncodedBuilder) UnmarshalOne(dec *json.Decoder) error {
 	b.Append(1)
 	b.lastUnmarshalled = value
 	b.unmarshalled = true
-	return b.ValueBuilder().UnmarshalOne(json.NewDecoder(bytes.NewReader(data)))
+	valueDec := json.NewDecoder(bytes.NewReader(data))
+	valueDec.UseNumber()
+	return b.ValueBuilder().UnmarshalOne(valueDec)
 }
 
 // Unmarshal can't be used in conjunction with AppendValueFromString (as it calls UnmarshalOne)
