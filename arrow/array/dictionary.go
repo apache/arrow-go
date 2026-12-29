@@ -620,11 +620,11 @@ func createMemoTable(mem memory.Allocator, dt arrow.DataType) (ret hashing.MemoT
 		ret = hashing.NewMemoTable[int16](0)
 	case arrow.UINT16:
 		ret = hashing.NewMemoTable[uint16](0)
-	case arrow.INT32:
+	case arrow.INT32, arrow.DECIMAL32:
 		ret = hashing.NewMemoTable[int32](0)
 	case arrow.UINT32:
 		ret = hashing.NewMemoTable[uint32](0)
-	case arrow.INT64:
+	case arrow.INT64, arrow.DECIMAL64:
 		ret = hashing.NewMemoTable[int64](0)
 	case arrow.UINT64:
 		ret = hashing.NewMemoTable[uint64](0)
@@ -638,7 +638,7 @@ func createMemoTable(mem memory.Allocator, dt arrow.DataType) (ret hashing.MemoT
 		ret = hashing.NewMemoTable[float32](0)
 	case arrow.FLOAT64:
 		ret = hashing.NewMemoTable[float64](0)
-	case arrow.BINARY, arrow.BINARY_VIEW, arrow.FIXED_SIZE_BINARY, arrow.DECIMAL32, arrow.DECIMAL64,
+	case arrow.BINARY, arrow.BINARY_VIEW, arrow.FIXED_SIZE_BINARY,
 		arrow.DECIMAL128, arrow.DECIMAL256, arrow.INTERVAL_DAY_TIME, arrow.INTERVAL_MONTH_DAY_NANO,
 		arrow.LARGE_BINARY, arrow.STRING, arrow.STRING_VIEW, arrow.LARGE_STRING:
 		ret = hashing.NewBinaryMemoTable(mem, 0, 0)
@@ -739,7 +739,6 @@ func createBinaryDictBuilder(mem memory.Allocator, idxbldr IndexBuilder, memo ha
 }
 
 func createFixedSizeDictBuilder[T fsbType](mem memory.Allocator, idxbldr IndexBuilder, memo hashing.MemoTable, dt *arrow.DictionaryType, init arrow.Array) DictionaryBuilder {
-	var z T
 	ret := &fixedSizeDictionaryBuilder[T]{
 		dictionaryBuilder: dictionaryBuilder{
 			builder:    builder{mem: mem},
@@ -747,7 +746,6 @@ func createFixedSizeDictBuilder[T fsbType](mem memory.Allocator, idxbldr IndexBu
 			memoTable:  memo,
 			dt:         dt,
 		},
-		byteWidth: int(unsafe.Sizeof(z)),
 	}
 	ret.refCount.Add(1)
 
@@ -1208,15 +1206,9 @@ func getvalFn(arr arrow.Array) func(i int) interface{} {
 	case *StringView:
 		return func(i int) interface{} { return typedarr.Value(i) }
 	case *Decimal32:
-		return func(i int) interface{} {
-			val := typedarr.Value(i)
-			return (*(*[arrow.Decimal32SizeBytes]byte)(unsafe.Pointer(&val)))[:]
-		}
+		return func(i int) interface{} { return int32(typedarr.Value(i)) }
 	case *Decimal64:
-		return func(i int) interface{} {
-			val := typedarr.Value(i)
-			return (*(*[arrow.Decimal64SizeBytes]byte)(unsafe.Pointer(&val)))[:]
-		}
+		return func(i int) interface{} { return int64(typedarr.Value(i)) }
 	case *Decimal128:
 		return func(i int) interface{} {
 			val := typedarr.Value(i)
@@ -1534,41 +1526,52 @@ type fsbType interface {
 
 type fixedSizeDictionaryBuilder[T fsbType] struct {
 	dictionaryBuilder
-	byteWidth int
+}
+
+func (b *fixedSizeDictionaryBuilder[T]) getOrInsert(v T) (int, bool, error) {
+	// Keep the integer keys in sync with getvalFn for bulk appends and unification.
+	switch d := any(v).(type) {
+	case decimal.Decimal32:
+		return b.memoTable.(*hashing.Int32MemoTable).InsertOrGet(int32(d))
+	case decimal.Decimal64:
+		return b.memoTable.(*hashing.Int64MemoTable).InsertOrGet(int64(d))
+	default:
+		return b.memoTable.(*hashing.BinaryMemoTable).InsertOrGet(arrow.GetBytes([]T{v}))
+	}
 }
 
 func (b *fixedSizeDictionaryBuilder[T]) Append(v T) error {
-	// TODO: it is safe to ignore the value returned by the calls to `appendValue()`
-	// and `appendBytes()` here since `Append()` is statically typed and the only
-	// case in which these method error is when trying to insert an invalid
-	// `interface{}` into the `memoTable`.
-	//
-	// This would be a breaking change to the public API of `fixedSizeDictionaryBuilder`,
-	// so it needs to happen over a major release.
-	if v, ok := any(v).([]byte); ok {
-		return b.appendBytes(v[:b.byteWidth])
-	}
-
-	sliceHdr := struct {
-		Addr *T
-		Len  int
-		Cap  int
-	}{&v, b.byteWidth, b.byteWidth}
-	slice := *(*[]byte)(unsafe.Pointer(&sliceHdr))
-	return b.appendValue(slice)
+	idx, _, err := b.getOrInsert(v)
+	b.idxBuilder.Append(idx)
+	b.length++
+	return err
 }
 
-func (b *fixedSizeDictionaryBuilder[T]) InsertDictValues(arr arrValues[T]) (err error) {
-	data := arrow.GetBytes(arr.Values())
-	for i := 0; len(data) > 0; i++ {
+// AppendArray uses the same typed path as Append to avoid boxing each value.
+func (b *fixedSizeDictionaryBuilder[T]) AppendArray(arr arrow.Array) error {
+	debug.Assert(arrow.TypeEqual(b.dt.ValueType, arr.DataType()), "wrong value type of array to append to dict")
+	values := arr.(arrow.TypedArray[T])
+	b.Reserve(arr.Len())
+	for i := 0; i < arr.Len(); i++ {
+		if arr.IsNull(i) {
+			b.AppendNull()
+		} else if err := b.Append(values.Value(i)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *fixedSizeDictionaryBuilder[T]) InsertDictValues(arr arrValues[T]) error {
+	values := arr.Values()
+	for i := range values {
 		if arr.IsNull(i) {
 			b.memoTable.GetOrInsertNull()
-		} else if err = b.insertDictBytes(data[:b.byteWidth]); err != nil {
-			break
+		} else if _, _, err := b.getOrInsert(values[i]); err != nil {
+			return err
 		}
-		data = data[b.byteWidth:]
 	}
-	return
+	return nil
 }
 
 type FixedSizeBinaryDictionaryBuilder struct {

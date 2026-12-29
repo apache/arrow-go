@@ -30,6 +30,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
+	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/decimal256"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -1111,6 +1112,84 @@ func TestFixedSizeBinaryDictionaryStringRoundTrip(t *testing.T) {
 	defer arr1.Release()
 
 	assert.True(t, array.Equal(arr, arr1))
+}
+
+func TestNarrowDecimalDictionary(t *testing.T) {
+	for _, dt := range []arrow.DataType{
+		&arrow.Decimal32Type{Precision: 9, Scale: 2},
+		&arrow.Decimal64Type{Precision: 18, Scale: 2},
+	} {
+		t.Run(dt.Name(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			typ := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: dt}
+			seed, _, err := array.FromJSON(mem, dt, strings.NewReader(`["-1.25", null]`))
+			require.NoError(t, err)
+			defer seed.Release()
+			b := array.NewDictionaryBuilderWithDict(mem, typ, seed)
+			defer b.Release()
+
+			// All entry points must use the same unscaled value as the dictionary key.
+			switch typed := b.(type) {
+			case *array.Decimal32DictionaryBuilder:
+				require.NoError(t, typed.Append(-125))
+			case *array.Decimal64DictionaryBuilder:
+				require.NoError(t, typed.Append(-125))
+			default:
+				t.Fatalf("unexpected builder %T", b)
+			}
+			b.AppendEmptyValue()
+			values, _, err := array.FromJSON(mem, dt, strings.NewReader(`["0.00", null, "4.25", "-1.25"]`))
+			require.NoError(t, err)
+			defer values.Release()
+			require.NoError(t, b.AppendArray(values))
+			got := b.NewDictionaryArray()
+			defer got.Release()
+			want, err := array.DictArrayFromJSON(mem, typ, "[0, 2, 2, null, 3, 0]", `["-1.25", null, "0.00", "4.25"]`)
+			require.NoError(t, err)
+			defer want.Release()
+			require.True(t, array.Equal(want, got))
+
+			u, err := array.NewDictionaryUnifier(mem, dt)
+			require.NoError(t, err)
+			defer u.Release()
+			require.NoError(t, u.Unify(seed))
+			indices, err := u.UnifyAndTranspose(values)
+			require.NoError(t, err)
+			defer indices.Release()
+			checkTransposeMap(t, indices, []int32{2, 1, 3, 0})
+			_, unified, err := u.GetResult()
+			require.NoError(t, err)
+			defer unified.Release()
+			require.True(t, array.Equal(got.Dictionary(), unified))
+		})
+	}
+}
+
+func BenchmarkNarrowDecimalDictionary(b *testing.B) {
+	b.Run("decimal32", func(b *testing.B) {
+		benchmarkDecimalDictionary[decimal.Decimal32](b, &arrow.Decimal32Type{Precision: 9, Scale: 2})
+	})
+	b.Run("decimal64", func(b *testing.B) {
+		benchmarkDecimalDictionary[decimal.Decimal64](b, &arrow.Decimal64Type{Precision: 18, Scale: 2})
+	})
+}
+
+func benchmarkDecimalDictionary[T decimal.Decimal32 | decimal.Decimal64](b *testing.B, dt arrow.DataType) {
+	typ := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int16, ValueType: dt}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		builder := array.NewDictionaryBuilder(memory.DefaultAllocator, typ)
+		builder.Reserve(4096)
+		typed := builder.(interface{ Append(T) error })
+		for j := 0; j < 4096; j++ {
+			if err := typed.Append(T(j%512 - 256)); err != nil {
+				b.Fatal(err)
+			}
+		}
+		builder.NewDictionaryArray().Release()
+		builder.Release()
+	}
 }
 
 func TestDecimal128DictionaryBuilderBasic(t *testing.T) {
