@@ -295,6 +295,38 @@ func TestDecimalIntegerPrecisionSlice(t *testing.T) {
 	}
 }
 
+func TestDecimalIntegerOptionalSlice(t *testing.T) {
+	for _, tc := range []struct {
+		dtype    arrow.DataType
+		physical parquet.Type
+	}{
+		{&arrow.Decimal32Type{Precision: 9}, parquet.Types.Int32},
+		{&arrow.Decimal64Type{Precision: 18}, parquet.Types.Int64},
+	} {
+		t.Run(tc.dtype.Name(), func(t *testing.T) {
+			values, _, err := array.FromJSON(memory.DefaultAllocator, tc.dtype,
+				strings.NewReader(`[null,1,2,3,4,5,6,7,8,null,100000,5]`))
+			require.NoError(t, err)
+			defer values.Release()
+
+			// Use a non-byte-aligned slice with an initially unknown null count.
+			for _, end := range []int64{9, 10, 12} {
+				arr := array.NewSlice(values, 1, end)
+				require.Equal(t, array.UnknownNullCount, arr.Data().NullN())
+				_, err := writeDecimalIntegerData(arr, tc.physical, 5, parquet.Repetitions.Optional)
+				arr.Release()
+				if end == 12 {
+					// The first value after the null is out of range.
+					require.ErrorIs(t, err, arrow.ErrInvalid)
+					require.ErrorContains(t, err, "index 9 ")
+				} else {
+					require.NoError(t, err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkWriteDecimalInteger(b *testing.B) {
 	const n = 64 * 1024
 	props := parquet.NewWriterProperties(parquet.WithStoreDecimalAsInteger(true), parquet.WithDictionaryDefault(false))
@@ -302,29 +334,44 @@ func BenchmarkWriteDecimalInteger(b *testing.B) {
 		&arrow.Decimal32Type{Precision: 9, Scale: 2},
 		&arrow.Decimal64Type{Precision: 18, Scale: 2},
 	} {
-		b.Run(dt.Name(), func(b *testing.B) {
-			builder := array.NewBuilder(memory.DefaultAllocator, dt)
-			defer builder.Release()
-			builder.Reserve(n)
-			for i := range n {
-				switch ab := builder.(type) {
-				case *array.Decimal32Builder:
-					ab.Append(decimal.Decimal32(i - n/2))
-				case *array.Decimal64Builder:
-					ab.Append(decimal.Decimal64(i - n/2))
+		for _, tc := range []struct {
+			name      string
+			nullable  bool
+			nullEvery int
+		}{
+			{"required", false, 0},
+			{"optional", true, 0},
+			{"one_percent_nulls", true, 100},
+			{"alternating_nulls", true, 2},
+		} {
+			b.Run(dt.Name()+"/"+tc.name, func(b *testing.B) {
+				builder := array.NewBuilder(memory.DefaultAllocator, dt)
+				defer builder.Release()
+				builder.Reserve(n)
+				for i := range n {
+					if tc.nullEvery != 0 && i%tc.nullEvery == 0 {
+						builder.AppendNull()
+						continue
+					}
+					switch ab := builder.(type) {
+					case *array.Decimal32Builder:
+						ab.Append(decimal.Decimal32(i - n/2))
+					case *array.Decimal64Builder:
+						ab.Append(decimal.Decimal64(i - n/2))
+					}
 				}
-			}
-			arr := builder.NewArray()
-			defer arr.Release()
-			sc := arrow.NewSchema([]arrow.Field{{Name: "v", Type: dt}}, nil)
-			tbl := array.NewTableFromSlice(sc, [][]arrow.Array{{arr}})
-			defer tbl.Release()
-			b.ReportAllocs()
-			for b.Loop() {
-				if err := pqarrow.WriteTable(tbl, io.Discard, n, props, pqarrow.DefaultWriterProps()); err != nil {
-					b.Fatal(err)
+				arr := builder.NewArray()
+				defer arr.Release()
+				sc := arrow.NewSchema([]arrow.Field{{Name: "v", Type: dt, Nullable: tc.nullable}}, nil)
+				tbl := array.NewTableFromSlice(sc, [][]arrow.Array{{arr}})
+				defer tbl.Release()
+				b.ReportAllocs()
+				for b.Loop() {
+					if err := pqarrow.WriteTable(tbl, io.Discard, n, props, pqarrow.DefaultWriterProps()); err != nil {
+						b.Fatal(err)
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 }

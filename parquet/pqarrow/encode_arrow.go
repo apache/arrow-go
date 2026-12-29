@@ -154,6 +154,44 @@ func decimal256FitsTargetPrecision(val decimal.Decimal256, precision int32) bool
 	return val.FitsInPrecision(precision)
 }
 
+// decimalBatchFits checks contiguous spans of present values. Return false
+// to let validatePresentDecimalValues locate the first error or handle nesting.
+func decimalBatchFits(arr arrow.Array, defLevels []int16, col *schema.Column, fits func(start, end int) bool) bool {
+	n := arr.Len()
+	if n < 2 {
+		return false
+	}
+	if len(defLevels) == 0 {
+		return (lazyNoNulls(arr) || arr.NullN() == 0) && fits(0, n)
+	}
+	// A single definition level on an optional leaf means there are
+	// no nullable or repeated ancestors to mask values in the array.
+	if len(defLevels) != n || col.MaxDefinitionLevel() != 1 ||
+		col.SchemaNode().RepetitionType() != parquet.Repetitions.Optional {
+		return false
+	}
+
+	nulls := arr.NullN()
+	if nulls == 0 {
+		return fits(0, n)
+	}
+	if nulls == n {
+		return true
+	}
+	// Avoid a min/max call per short run on fragmented bitmaps.
+	// Use the scalar path above one null per eight values.
+	if nulls > n/8 {
+		return false
+	}
+	runs := bitutils.NewSetBitRunReader(arr.NullBitmapBytes(), int64(arr.Data().Offset()), int64(n))
+	for run := runs.NextRun(); !run.AtEnd(); run = runs.NextRun() {
+		if !fits(int(run.Pos), int(run.Pos+run.Length)) {
+			return false
+		}
+	}
+	return true
+}
+
 // validatePresentDecimalValues visits only values represented by a definition
 // level. Values below the repeated ancestor definition level are list
 // placeholders and do not have a corresponding entry in arr.
@@ -648,14 +686,12 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			data = arrow.GetValues[int32](arr.Data(), 1)
 			precision, hasPrecision := targetDecimalPrecision(cw)
 			if hasPrecision {
-				// If both extrema fit, every value in the batch fits.
-				// On overflow, fall through to find the first invalid index.
-				if len(data) > 1 && len(defLevels) == 0 && arr.Data().NullN() == 0 {
-					lo, hi := utils.GetMinMaxInt32(data)
-					if decimal32FitsTargetPrecision(decimal.Decimal32(lo), precision) &&
-						decimal32FitsTargetPrecision(decimal.Decimal32(hi), precision) {
-						break
-					}
+				if decimalBatchFits(arr, defLevels, cw.Descr(), func(start, end int) bool {
+					lo, hi := utils.GetMinMaxInt32(data[start:end])
+					return decimal32FitsTargetPrecision(decimal.Decimal32(lo), precision) &&
+						decimal32FitsTargetPrecision(decimal.Decimal32(hi), precision)
+				}) {
+					break
 				}
 				if err := validatePresentDecimalValues(arr, defLevels, cw.LevelInfo(), func(idx int) error {
 					val := arr.Value(idx)
@@ -858,12 +894,12 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			data = arrow.GetValues[int64](arr.Data(), 1)
 			precision, hasPrecision := targetDecimalPrecision(cw)
 			if hasPrecision {
-				if len(data) > 1 && len(defLevels) == 0 && arr.Data().NullN() == 0 {
-					lo, hi := utils.GetMinMaxInt64(data)
-					if decimal64FitsTargetPrecision(decimal.Decimal64(lo), precision) &&
-						decimal64FitsTargetPrecision(decimal.Decimal64(hi), precision) {
-						break
-					}
+				if decimalBatchFits(arr, defLevels, cw.Descr(), func(start, end int) bool {
+					lo, hi := utils.GetMinMaxInt64(data[start:end])
+					return decimal64FitsTargetPrecision(decimal.Decimal64(lo), precision) &&
+						decimal64FitsTargetPrecision(decimal.Decimal64(hi), precision)
+				}) {
+					break
 				}
 				if err := validatePresentDecimalValues(arr, defLevels, cw.LevelInfo(), func(idx int) error {
 					val := arr.Value(idx)
