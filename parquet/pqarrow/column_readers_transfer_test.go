@@ -32,6 +32,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/file"
+	"github.com/apache/arrow-go/v18/parquet/schema"
 	"github.com/stretchr/testify/require"
 )
 
@@ -104,6 +105,10 @@ func requireConvertedBuffer[In parquetInteger](t *testing.T, buf []byte, values 
 		requireConvertedValues(t, arrow.Time32Traits.CastFromBytes(buf), values)
 	case arrow.TIME64:
 		requireConvertedValues(t, arrow.Time64Traits.CastFromBytes(buf), values)
+	case arrow.DECIMAL32:
+		requireConvertedValues(t, arrow.Decimal32Traits.CastFromBytes(buf), values)
+	case arrow.DECIMAL64:
+		requireConvertedValues(t, arrow.Decimal64Traits.CastFromBytes(buf), values)
 	default:
 		t.Fatalf("unexpected data type: %v", dt)
 	}
@@ -282,14 +287,20 @@ func TestTransferColumnDataSameWidthDispatch(t *testing.T) {
 		{"Int32ToUint32", parquet.Types.Int32, arrow.PrimitiveTypes.Uint32, true},
 		{"Int32ToDate32", parquet.Types.Int32, arrow.FixedWidthTypes.Date32, true},
 		{"Int32ToTime32ms", parquet.Types.Int32, arrow.FixedWidthTypes.Time32ms, true},
+		{"Int32ToDecimal32", parquet.Types.Int32, &arrow.Decimal32Type{Precision: 9, Scale: 2}, true},
 		{"Int64ToUint64", parquet.Types.Int64, arrow.PrimitiveTypes.Uint64, true},
 		{"Int64ToTime64us", parquet.Types.Int64, arrow.FixedWidthTypes.Time64us, true},
+		{"Int64ToDecimal64", parquet.Types.Int64, &arrow.Decimal64Type{Precision: 18, Scale: 4}, true},
 		{"Int64ToUint32Fallback", parquet.Types.Int64, arrow.PrimitiveTypes.Uint32, false},
 		{"Int64ToDate32Fallback", parquet.Types.Int64, arrow.FixedWidthTypes.Date32, false},
 		{"Int64ToTime32Fallback", parquet.Types.Int64, arrow.FixedWidthTypes.Time32ms, false},
 		{"Int32ToUint64Fallback", parquet.Types.Int32, arrow.PrimitiveTypes.Uint64, false},
 		{"Int32ToTime64Fallback", parquet.Types.Int32, arrow.FixedWidthTypes.Time64us, false},
+		{"Int32ToDecimal64Fallback", parquet.Types.Int32, &arrow.Decimal64Type{Precision: 18, Scale: 4}, false},
 	}
+
+	int32Descr := schema.NewColumn(schema.NewInt32Node("c", parquet.Repetitions.Optional, -1), 1, 0)
+	int64Descr := schema.NewColumn(schema.NewInt64Node("c", parquet.Repetitions.Optional, -1), 1, 0)
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -298,12 +309,15 @@ func TestTransferColumnDataSameWidthDispatch(t *testing.T) {
 
 			var raw []byte
 			var length int
+			var descr *schema.Column
 			if tc.physicalType == parquet.Types.Int32 {
 				raw = arrow.Int32Traits.CastToBytes(int32Values)
 				length = len(int32Values)
+				descr = int32Descr
 			} else {
 				raw = arrow.Int64Traits.CastToBytes(int64Values)
 				length = len(int64Values)
+				descr = int64Descr
 			}
 
 			valuesBuf := memory.NewResizableBuffer(mem)
@@ -323,7 +337,7 @@ func TestTransferColumnDataSameWidthDispatch(t *testing.T) {
 				}
 			}()
 
-			chunked, err := transferColumnData(rdr, tc.dt, nil, mem)
+			chunked, err := transferColumnData(rdr, tc.dt, descr, mem)
 			require.NoError(t, err)
 			defer chunked.Release()
 
