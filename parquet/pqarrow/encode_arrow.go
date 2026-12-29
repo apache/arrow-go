@@ -832,11 +832,17 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			ctx.dataBuffer.ResizeNoShrink(arrow.Int64Traits.BytesRequired(leafArr.Len()))
 			data = arrow.Int64Traits.CastFromBytes(ctx.dataBuffer.Bytes())
 			arr := leafArr.(*array.Decimal32)
-			precision, hasPrecision := targetDecimalPrecision(cw)
-			if hasPrecision {
+			if target, ok := cw.Descr().LogicalType().(schema.DecimalLogicalType); ok {
+				precision := target.Precision()
+				scale := arr.DataType().(*arrow.Decimal32Type).Scale
+				// Widening the unscaled integer is exact, but does not rescale it.
+				scaleMismatch := precision > int32(decimal.MaxPrecision[decimal.Decimal32]()) && target.Scale() != scale
 				if err := validatePresentDecimalValues(arr, defLevels, cw.LevelInfo(), func(idx int) error {
+					if scaleMismatch {
+						return fmt.Errorf("%w: Decimal32 scale %d does not match Parquet DECIMAL scale %d", arrow.ErrInvalid, scale, target.Scale())
+					}
 					val := arr.Value(idx)
-					if !decimal32FitsTargetPrecision(val, precision) {
+					if !decimal64FitsTargetPrecision(decimal.Decimal64(val), precision) {
 						return fmt.Errorf("%w: Decimal32 value at index %d does not fit Parquet DECIMAL precision %d", arrow.ErrInvalid, idx, precision)
 					}
 					return nil

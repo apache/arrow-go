@@ -227,6 +227,48 @@ func TestDecimalIntegerNullBackingValues(t *testing.T) {
 	}
 }
 
+func TestDecimal32ToInt64Precision(t *testing.T) {
+	builder := array.NewDecimal32Builder(memory.DefaultAllocator, &arrow.Decimal32Type{Precision: 9})
+	defer builder.Release()
+	builder.Append(-999999999)
+	builder.AppendNull()
+	builder.Append(999999999)
+	arr := builder.NewArray()
+	defer arr.Release()
+
+	for _, precision := range []int32{10, 18} {
+		data, err := writeDecimalIntegerData(arr, parquet.Types.Int64, precision, parquet.Repetitions.Optional)
+		require.NoError(t, err, "precision %d", precision)
+		reader, err := file.NewParquetReader(bytes.NewReader(data))
+		require.NoError(t, err)
+		defer reader.Close()
+
+		col, err := reader.RowGroup(0).Column(0)
+		require.NoError(t, err)
+		values := make([]int64, arr.Len())
+		defs := make([]int16, arr.Len())
+		total, n, err := col.(*file.Int64ColumnChunkReader).ReadBatch(int64(arr.Len()), values, defs, nil)
+		require.NoError(t, err)
+		require.EqualValues(t, arr.Len(), total)
+		assert.Equal(t, []int16{1, 0, 1}, defs)
+		assert.Equal(t, []int64{-999999999, 999999999}, values[:n])
+	}
+
+	_, err := writeDecimalIntegerData(arr, parquet.Types.Int64, 8, parquet.Repetitions.Optional)
+	require.ErrorIs(t, err, arrow.ErrInvalid)
+}
+
+func TestDecimal32ToWiderInt64RejectsScaleChange(t *testing.T) {
+	builder := array.NewDecimal32Builder(memory.DefaultAllocator, &arrow.Decimal32Type{Precision: 9, Scale: 2})
+	defer builder.Release()
+	builder.Append(123) // 1.23 must not become 123 in a scale-zero column.
+	arr := builder.NewArray()
+	defer arr.Release()
+
+	err := writeDecimalInteger(arr, parquet.Types.Int64, 10)
+	require.ErrorIs(t, err, arrow.ErrInvalid)
+}
+
 func TestDecimalIntegerNullRoundTrip(t *testing.T) {
 	arr := makeNullableDecimalArray(t, "decimal128", "2147483648")
 	defer arr.Release()
