@@ -367,7 +367,9 @@ func importSchemaField(schema *CArrowSchema) (ret arrow.Field, err error) {
 			if !ok || st.NumFields() != 2 {
 				return ret, fmt.Errorf("%w: map child must be a struct with exactly 2 fields", arrow.ErrInvalid)
 			}
-			dt = arrow.MapOf(st.Field(0).Type, st.Field(1).Type)
+			key := st.Field(0)
+			key.Nullable = false
+			dt = arrow.MapOfFields(key, st.Field(1))
 			dt.(*arrow.MapType).KeysSorted = (schema.flags & C.ARROW_FLAG_MAP_KEYS_SORTED) != 0
 		case 'u': // union
 			if len(f) < 3 {

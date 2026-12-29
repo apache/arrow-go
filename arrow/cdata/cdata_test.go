@@ -387,6 +387,10 @@ func TestMapSchemas(t *testing.T) {
 	}{
 		{arrow.MapOf(arrow.PrimitiveTypes.Int8, arrow.BinaryTypes.String), false, []string{"+m", "+s", "c", "u"}, []string{"", "entries", "key", "value"}, []int64{flagIsNullable, 0, 0, flagIsNullable}},
 		{arrow.MapOf(arrow.PrimitiveTypes.Int8, arrow.BinaryTypes.String), true, []string{"+m", "+s", "c", "u"}, []string{"", "entries", "key", "value"}, []int64{flagIsNullable | flagMapKeysSorted, 0, 0, flagIsNullable}},
+		{arrow.MapOfFields(
+			arrow.Field{Name: "key", Type: arrow.PrimitiveTypes.Int8, Nullable: false},
+			arrow.Field{Name: "value", Type: arrow.BinaryTypes.String, Nullable: false},
+		), false, []string{"+m", "+s", "c", "u"}, []string{"", "entries", "key", "value"}, []int64{flagIsNullable, 0, 0, 0}},
 	}
 
 	for _, tt := range tests {
@@ -399,11 +403,47 @@ func TestMapSchemas(t *testing.T) {
 			assert.NoError(t, err)
 
 			tt.typ.KeysSorted = tt.keysSorted
-			assert.True(t, arrow.TypeEqual(tt.typ, f.Type))
+			assert.Truef(t, arrow.TypeEqual(tt.typ, f.Type), "want %s, got %s", tt.typ, f.Type)
+			assert.Equal(t, tt.typ.ItemField().Nullable, f.Type.(*arrow.MapType).ItemField().Nullable)
 
 			assert.True(t, schemaIsReleased(top))
 		})
 	}
+
+	t.Run("preserves key and value metadata", func(t *testing.T) {
+		keyMeta := arrow.MetadataFrom(map[string]string{"km": "kv"})
+		valMeta := arrow.MetadataFrom(map[string]string{"vm": "vv"})
+		want := arrow.MapOfFields(
+			arrow.Field{Name: "key", Type: arrow.BinaryTypes.String, Nullable: false, Metadata: keyMeta},
+			arrow.Field{Name: "value", Type: arrow.PrimitiveTypes.Int64, Nullable: false, Metadata: valMeta},
+		)
+		var cs CArrowSchema
+		ExportArrowSchema(arrow.NewSchema([]arrow.Field{{Name: "m", Type: want, Nullable: true}}, nil), &cs)
+		defer ReleaseCArrowSchema(&cs)
+
+		sc, err := ImportCArrowSchema(&cs)
+		require.NoError(t, err)
+		got, ok := sc.Field(0).Type.(*arrow.MapType)
+		require.True(t, ok)
+		assert.Equal(t, want.KeyField().Metadata, got.KeyField().Metadata)
+		assert.Equal(t, want.ItemField().Metadata, got.ItemField().Metadata)
+		assert.False(t, got.ItemField().Nullable)
+		assert.True(t, arrow.TypeEqual(want, got))
+	})
+
+	t.Run("treats nullable map key as non-nullable", func(t *testing.T) {
+		sc := testMap([]string{"+m", "+s", "c", "u"}, []string{"", "entries", "key", "value"}, []int64{flagIsNullable, 0, flagIsNullable, 0})
+		defer freeMallocedSchemas(sc)
+
+		top := (*[1]*CArrowSchema)(unsafe.Pointer(sc))[0]
+		f, err := ImportCArrowField(top)
+		require.NoError(t, err)
+		got, ok := f.Type.(*arrow.MapType)
+		require.True(t, ok)
+		assert.False(t, got.KeyField().Nullable)
+		assert.False(t, got.ItemField().Nullable)
+		assert.True(t, schemaIsReleased(top))
+	})
 }
 
 func TestSchema(t *testing.T) {
