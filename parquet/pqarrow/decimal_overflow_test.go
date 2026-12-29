@@ -267,6 +267,52 @@ func TestDecimal32ToWiderInt64RejectsScaleChange(t *testing.T) {
 
 	err := writeDecimalInteger(arr, parquet.Types.Int64, 10)
 	require.ErrorIs(t, err, arrow.ErrInvalid)
+	assert.ErrorContains(t, err, "scale")
+}
+
+func TestWriteColumnDataDecimalScale(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		id                 arrow.Type
+		precision, scale   int32
+		asInteger, allNull bool
+	}{
+		{"int32", arrow.DECIMAL32, 9, 0, true, false},
+		{"int64", arrow.DECIMAL64, 18, 4, true, false},
+		{"fixed_len_byte_array", arrow.DECIMAL128, 23, 0, false, false},
+		{"all_null", arrow.DECIMAL32, 9, 0, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, err := arrow.NewDecimalType(tc.id, tc.precision, 2)
+			require.NoError(t, err)
+			dst, err := arrow.NewDecimalType(tc.id, tc.precision, tc.scale)
+			require.NoError(t, err)
+			b := array.NewBuilder(memory.DefaultAllocator, src)
+			defer b.Release()
+			b.AppendNull()
+			if !tc.allNull {
+				require.NoError(t, b.AppendValueFromString("-4.56"))
+			}
+			values := b.NewArray()
+			defer values.Release()
+
+			sc := arrow.NewSchema([]arrow.Field{{Name: "amount", Type: dst, Nullable: true}}, nil)
+			var sink bytes.Buffer
+			writer, err := pqarrow.NewFileWriter(sc, &sink,
+				parquet.NewWriterProperties(parquet.WithStoreDecimalAsInteger(tc.asInteger)),
+				pqarrow.DefaultWriterProps())
+			require.NoError(t, err)
+			require.NoError(t, writer.NewRowGroupChecked())
+			err = writer.WriteColumnData(values)
+			if tc.allNull {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, arrow.ErrInvalid)
+				assert.ErrorContains(t, err, "scale")
+			}
+			require.NoError(t, writer.Close())
+		})
+	}
 }
 
 func TestDecimalIntegerNullRoundTrip(t *testing.T) {
