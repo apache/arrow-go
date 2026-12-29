@@ -26,6 +26,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/compute/exec"
+	dec "github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
@@ -67,6 +68,10 @@ func newChunkedSortTestArray(tb testing.TB, mem memory.Allocator, dt arrow.DataT
 			b.(*array.TimestampBuilder).Append(arrow.Timestamp(v))
 		case arrow.DURATION:
 			b.(*array.DurationBuilder).Append(arrow.Duration(v))
+		case arrow.DECIMAL32:
+			b.(*array.Decimal32Builder).Append(dec.Decimal32(v))
+		case arrow.DECIMAL64:
+			b.(*array.Decimal64Builder).Append(dec.Decimal64(v))
 		default:
 			tb.Fatalf("unsupported type %s", dt)
 		}
@@ -99,6 +104,8 @@ func TestSortIndicesChunkedIntegersMatchComparatorPath(t *testing.T) {
 		arrow.FixedWidthTypes.Time64ns,
 		&arrow.TimestampType{Unit: arrow.Nanosecond},
 		arrow.FixedWidthTypes.Duration_ns,
+		&arrow.Decimal32Type{Precision: 9, Scale: 2},
+		&arrow.Decimal64Type{Precision: 18, Scale: 4},
 	}
 	nullPatterns := []int{0, 1, 37, 100}
 	keys := []SortKey{
