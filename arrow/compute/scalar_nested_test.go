@@ -231,6 +231,8 @@ func TestListElementNumericChildren(t *testing.T) {
 		arrow.FixedWidthTypes.Float16,
 		arrow.PrimitiveTypes.Float32,
 		arrow.PrimitiveTypes.Float64,
+		&arrow.Decimal32Type{Precision: 6, Scale: 2},
+		&arrow.Decimal64Type{Precision: 12, Scale: 2},
 	}
 	for _, childType := range childTypes {
 		t.Run(childType.String(), func(t *testing.T) {
@@ -2266,6 +2268,51 @@ func BenchmarkListElement(b *testing.B) {
 				result.Release()
 			}
 		})
+	}
+}
+
+func BenchmarkListElementNarrowDecimal(b *testing.B) {
+	const rows = 65_536
+	for _, dt := range []arrow.DecimalType{
+		&arrow.Decimal32Type{Precision: 9, Scale: 4},
+		&arrow.Decimal64Type{Precision: 18, Scale: 6},
+	} {
+		for _, nullable := range []bool{false, true} {
+			b.Run(fmt.Sprintf("%s/nullable=%t", dt.Name(), nullable), func(b *testing.B) {
+				builder := array.NewListBuilder(memory.DefaultAllocator, dt)
+				values := builder.ValueBuilder()
+				builder.Reserve(rows)
+				values.Reserve(3 * rows)
+				for i := 0; i < rows; i++ {
+					if nullable && i%29 == 17 {
+						builder.AppendNull()
+						continue
+					}
+					builder.Append(true)
+					for j := 0; j < 3; j++ {
+						if nullable && (3*i+j)%13 == 0 {
+							values.AppendNull()
+						} else {
+							values.AppendEmptyValue()
+						}
+					}
+				}
+				input := builder.NewArray()
+				builder.Release()
+				defer input.Release()
+				lists := &compute.ArrayDatum{Value: input.Data()}
+				index := &compute.ScalarDatum{Value: scalar.NewInt64Scalar(1)}
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					result, err := compute.ListElement(context.Background(), lists, index)
+					if err != nil {
+						b.Fatal(err)
+					}
+					result.Release()
+				}
+			})
+		}
 	}
 }
 

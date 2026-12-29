@@ -548,7 +548,8 @@ func listElementTake(ctx *exec.KernelCtx, values *exec.ArraySpan, indices arrow.
 	switch id := values.Type.ID(); {
 	case id == arrow.NULL:
 		return true, NullTake(&takeCtx, batch, out)
-	case arrow.IsPrimitive(id):
+	// Narrow decimals can use the integer fast path when the child has no nulls.
+	case arrow.IsPrimitive(id), (id == arrow.DECIMAL32 || id == arrow.DECIMAL64) && !values.MayHaveNulls():
 		return true, PrimitiveTake(&takeCtx, batch, out)
 	case arrow.IsBinaryLike(id):
 		return true, TakeExec(VarBinaryImpl[int32])(&takeCtx, batch, out)
