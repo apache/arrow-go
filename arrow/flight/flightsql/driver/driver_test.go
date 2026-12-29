@@ -1885,23 +1885,98 @@ func TestQueryDrainsBufferedRowsBeforeStreamError(t *testing.T) {
 	require.Equal(t, []int64{1}, got)
 }
 
-func TestQueryStopsAfterEndpointStreamError(t *testing.T) {
-	schema := arrow.NewSchema([]arrow.Field{
-		{Name: "value", Type: &arrow.Int64Type{}, Nullable: false},
-	}, nil)
-	backend := &multiEndpointServer{schema: schema}
-
-	server := flight.NewServerWithMiddleware(nil)
-	server.RegisterFlightService(flightsql.NewFlightServer(backend))
-	require.NoError(t, server.Init("localhost:0"))
-	server.SetShutdownOnSignals(os.Interrupt, os.Kill)
-	go server.Serve()
-	defer server.Shutdown()
-
-	cfg := driver.DriverConfig{Timeout: 5 * time.Second, Address: server.Addr().String()}
-	db, err := sql.Open("flightsql", cfg.DSN())
+func TestQueryColumnsAcrossEndpoints(t *testing.T) {
+	releaseSecond := make(chan struct{})
+	backend := &multiEndpointServer{
+		firstData:     `[{"value": 7}]`,
+		secondData:    `[{"value": 7}]`,
+		releaseSecond: releaseSecond,
+	}
+	db := openMultiEndpointDB(t, backend)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, err := db.QueryContext(ctx, "SELECT * FROM foo")
 	require.NoError(t, err)
-	defer db.Close()
+	defer rows.Close()
+
+	wantColumns := []string{"value"}
+	columns, err := rows.Columns()
+	require.NoError(t, err)
+	require.Equal(t, wantColumns, columns)
+	close(releaseSecond)
+	for i := 0; i < 100; i++ {
+		columns, err := rows.Columns()
+		require.NoError(t, err)
+		require.Equal(t, wantColumns, columns)
+	}
+
+	for _, want := range []int64{7, 7} {
+		require.True(t, rows.Next())
+		var got int64
+		require.NoError(t, rows.Scan(&got))
+		require.Equal(t, want, got)
+	}
+	require.False(t, rows.Next())
+	require.NoError(t, rows.Err())
+	require.Equal(t, []string{"first", "second"}, backend.requestedTickets())
+}
+
+func TestQueryEmptyEndpoints(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		secondData string
+	}{
+		{name: "empty first", secondData: `[{"value": 7}]`},
+		{name: "all empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openMultiEndpointDB(t, &multiEndpointServer{secondData: tc.secondData})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			rows, err := db.QueryContext(ctx, "SELECT * FROM foo")
+			require.NoError(t, err)
+			defer rows.Close()
+
+			columns, err := rows.Columns()
+			require.NoError(t, err)
+			require.Equal(t, []string{"value"}, columns)
+			if tc.secondData != "" {
+				require.True(t, rows.Next())
+				var value int64
+				require.NoError(t, rows.Scan(&value))
+				require.Equal(t, int64(7), value)
+			}
+			require.False(t, rows.Next())
+			require.NoError(t, rows.Err())
+		})
+	}
+}
+
+func TestQueryCloseBeforeSecondEndpointResponds(t *testing.T) {
+	backend := &multiEndpointServer{
+		firstData:     `[{"value": 7}]`,
+		releaseSecond: make(chan struct{}),
+	}
+	db := openMultiEndpointDB(t, backend)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, err := db.QueryContext(ctx, "SELECT * FROM foo")
+	require.NoError(t, err)
+	defer rows.Close()
+	require.Eventually(t, func() bool {
+		return len(backend.requestedTickets()) == 2
+	}, time.Second, time.Millisecond)
+	require.NoError(t, rows.Close())
+	require.NoError(t, ctx.Err())
+}
+
+func TestQueryStopsAfterEndpointStreamError(t *testing.T) {
+	backend := &multiEndpointServer{
+		firstData:  `[{"value": 1}]`,
+		secondData: `[{"value": 2}]`,
+		firstError: errors.New("stream failed"),
+	}
+	db := openMultiEndpointDB(t, backend)
 
 	rows, err := db.Query("SELECT * FROM foo")
 	require.NoError(t, err)
@@ -1918,11 +1993,26 @@ func TestQueryStopsAfterEndpointStreamError(t *testing.T) {
 	require.Equal(t, []string{"first"}, backend.requestedTickets())
 }
 
-// multiEndpointServer serves rows from two endpoints. The first endpoint
-// returns a row followed by an error; the second endpoint must never be read.
+func openMultiEndpointDB(t *testing.T, backend *multiEndpointServer) *sql.DB {
+	t.Helper()
+	server := flight.NewServerWithMiddleware(nil)
+	server.RegisterFlightService(flightsql.NewFlightServer(backend))
+	require.NoError(t, server.Init("localhost:0"))
+	go server.Serve()
+	t.Cleanup(server.Shutdown)
+
+	cfg := driver.DriverConfig{Timeout: 5 * time.Second, Address: server.Addr().String()}
+	db, err := sql.Open("flightsql", cfg.DSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
 type multiEndpointServer struct {
 	flightsql.BaseServer
-	schema *arrow.Schema
+	firstData, secondData string
+	firstError            error
+	releaseSecond         <-chan struct{}
 
 	mu        sync.Mutex
 	requested []string
@@ -1951,7 +2041,7 @@ func (s *multiEndpointServer) GetFlightInfoStatement(_ context.Context, _ flight
 	}, nil
 }
 
-func (s *multiEndpointServer) DoGetStatement(_ context.Context, ticket flightsql.StatementQueryTicket) (*arrow.Schema, <-chan flight.StreamChunk, error) {
+func (s *multiEndpointServer) DoGetStatement(ctx context.Context, ticket flightsql.StatementQueryTicket) (*arrow.Schema, <-chan flight.StreamChunk, error) {
 	handle := string(ticket.GetStatementHandle())
 	s.mu.Lock()
 	s.requested = append(s.requested, handle)
@@ -1960,25 +2050,34 @@ func (s *multiEndpointServer) DoGetStatement(_ context.Context, ticket flightsql
 	var data string
 	switch handle {
 	case "first":
-		data = `[{"value": 1}]`
+		data = s.firstData
 	case "second":
-		data = `[{"value": 2}]`
+		if s.releaseSecond != nil {
+			select {
+			case <-s.releaseSecond:
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
+		}
+		data = s.secondData
 	default:
 		return nil, nil, fmt.Errorf("unknown ticket %q", handle)
 	}
-	record, _, err := array.RecordFromJSON(memory.DefaultAllocator, s.schema, strings.NewReader(data))
-	if err != nil {
-		return nil, nil, err
-	}
-	chunk := make(chan flight.StreamChunk)
-	go func() {
-		defer close(chunk)
-		chunk <- flight.StreamChunk{Data: record}
-		if handle == "first" {
-			chunk <- flight.StreamChunk{Err: errors.New("stream failed")}
+
+	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int64}}, nil)
+	chunks := make(chan flight.StreamChunk, 2)
+	if data != "" {
+		record, _, err := array.RecordFromJSON(memory.DefaultAllocator, schema, strings.NewReader(data))
+		if err != nil {
+			return nil, nil, err
 		}
-	}()
-	return s.schema, chunk, nil
+		chunks <- flight.StreamChunk{Data: record}
+	}
+	if handle == "first" && s.firstError != nil {
+		chunks <- flight.StreamChunk{Err: s.firstError}
+	}
+	close(chunks)
+	return schema, chunks, nil
 }
 
 // Mockup database server

@@ -48,8 +48,8 @@ type Rows struct {
 	currentRecord arrow.RecordBatch
 	// currentRow tracks the position (row) within currentRecord.
 	currentRow uint64
-	// initializedChan prevents the row being used before properly initialized.
-	initializedChan chan bool
+	// initializedChan is closed after the schema is published.
+	initializedChan chan struct{}
 	// streamError stores the error that interrupted streaming.
 	streamError    error
 	streamErrorMux sync.RWMutex
@@ -60,7 +60,7 @@ type Rows struct {
 func newRows() *Rows {
 	return &Rows{
 		recordChan:      make(chan arrow.RecordBatch, recordChanBufferSizeDefault),
-		initializedChan: make(chan bool),
+		initializedChan: make(chan struct{}),
 	}
 }
 
@@ -575,12 +575,14 @@ func (c *Connection) QueryContext(ctx context.Context, query string, args []driv
 func (r *Rows) streamRecordset(ctx context.Context, c *flightsql.Client, endpoints []*flight.FlightEndpoint) {
 	defer close(r.recordChan)
 
-	// initializeOnceOnly ensures the {r.initializedChan} is valued once only, preventing a deadlock.
-	initializeOnceOnly := &sync.Once{}
-
-	defer func() { // in case of error, init anyway.
-		initializeOnceOnly.Do(func() { r.initializedChan <- true })
-	}()
+	// Publish the schema when the first non-empty batch is queued. If streaming
+	// ends before then, publish the last schema seen, if any.
+	var schema *arrow.Schema
+	initialize := sync.OnceFunc(func() {
+		r.schema = schema
+		close(r.initializedChan)
+	})
+	defer initialize()
 
 	// reads each endpoint.
 	for _, endpoint := range endpoints {
@@ -598,7 +600,7 @@ func (r *Rows) streamRecordset(ctx context.Context, c *flightsql.Client, endpoin
 
 			defer reader.Release()
 
-			r.schema = reader.Schema()
+			schema = reader.Schema()
 
 			// reads each record into a blocking channel
 			for reader.Next() {
@@ -620,7 +622,7 @@ func (r *Rows) streamRecordset(ctx context.Context, c *flightsql.Client, endpoin
 					return
 				}
 
-				go initializeOnceOnly.Do(func() { r.initializedChan <- true })
+				initialize()
 			}
 
 			if err := reader.Err(); err != nil && !errors.Is(err, io.EOF) {
