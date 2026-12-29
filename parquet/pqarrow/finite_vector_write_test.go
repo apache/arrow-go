@@ -349,6 +349,52 @@ func TestWriteNestedFiniteVector(t *testing.T) {
 	}
 }
 
+func TestWriteFiniteVectorRecordPrefix(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	typ := arrow.FixedSizeListOf(2, arrow.PrimitiveTypes.Float32)
+	sc := arrow.NewSchema([]arrow.Field{{Name: "v", Type: typ}}, nil)
+	values, _, err := array.FromJSON(mem, typ, strings.NewReader(`[[0, 0], [1, 2], [3, 4], [5, "NaN"], [7, 8]]`))
+	require.NoError(t, err)
+	defer values.Release()
+	col := array.NewSlice(values, 1, 5)
+	defer col.Release()
+	want := array.NewSlice(values, 1, 3)
+	defer want.Release()
+
+	for _, tc := range []struct {
+		name  string
+		write func(*pqarrow.FileWriter, arrow.RecordBatch) error
+	}{
+		{"Write", (*pqarrow.FileWriter).Write},
+		{"WriteBuffered", (*pqarrow.FileWriter).WriteBuffered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sink bytes.Buffer
+			props := pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem),
+				pqarrow.WithMaxConcurrency(1), pqarrow.WithFiniteVectorLogicalType(), pqarrow.WithStoreSchema())
+			writer, err := pqarrow.NewFileWriter(sc, &sink, nil, props)
+			require.NoError(t, err)
+			defer writer.Close()
+
+			write := func(rows int64) error {
+				rec := array.NewRecordBatch(sc, []arrow.Array{col}, rows)
+				defer rec.Release()
+				return tc.write(writer, rec)
+			}
+			require.NoError(t, write(0))
+			require.NoError(t, write(2))
+			require.ErrorContains(t, write(3), "contains a non-finite element")
+			require.NoError(t, writer.Close())
+
+			got := readListTestColumn(t, mem, sink.Bytes())
+			defer got.Release()
+			require.True(t, array.Equal(want, got), "got %s, want %s", got, want)
+		})
+	}
+}
+
 func TestWriteSlicedFiniteVector(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)

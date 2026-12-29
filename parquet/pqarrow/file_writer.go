@@ -25,6 +25,7 @@ import (
 	"io"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -473,9 +474,19 @@ func (fw *FileWriter) Write(rec arrow.RecordBatch) error {
 }
 
 func (fw *FileWriter) validateRecordVectors(rec arrow.RecordBatch) error {
-	return fw.validateVectorColumns(func(i int) []arrow.Array {
-		return []arrow.Array{rec.Column(i)}
+	var slices []arrow.Array
+	err := fw.validateVectorColumns(func(i int) []arrow.Array {
+		col := rec.Column(i)
+		if int64(col.Len()) > rec.NumRows() {
+			col = array.NewSlice(col, 0, rec.NumRows())
+			slices = append(slices, col)
+		}
+		return []arrow.Array{col}
 	})
+	for _, col := range slices {
+		col.Release()
+	}
+	return err
 }
 
 // validateVectorColumns uses the writer's level builder to visit only the
@@ -562,7 +573,7 @@ func (fw *FileWriter) writeRecordBatchColumns(rec arrow.RecordBatch) error {
 		return fw.writeColumnsParallel(columns, 0, rec.NumRows())
 	}
 	for i := 0; i < int(rec.NumCols()); i++ {
-		if err := fw.writeColumnData(rec.Column(i), true); err != nil {
+		if err := fw.writeColumnData(rec.Column(i), rec.NumRows(), true); err != nil {
 			return err
 		}
 	}
@@ -743,16 +754,16 @@ func (fw *FileWriter) writeColumnChunked(data *arrow.Chunked, offset, size int64
 // it is based on the current column of the row group writer allowing progressive building
 // of the file by columns without needing a full record or table to write.
 func (fw *FileWriter) WriteColumnData(data arrow.Array) error {
-	return fw.writeColumnData(data, false)
-}
-
-func (fw *FileWriter) writeColumnData(data arrow.Array, vectorsValidated bool) error {
 	if fw.closed {
 		return fmt.Errorf("invalid write call: FileWriter is already closed")
 	}
+	return fw.writeColumnData(data, int64(data.Len()), false)
+}
+
+func (fw *FileWriter) writeColumnData(data arrow.Array, size int64, vectorsValidated bool) error {
 	chunked := arrow.NewChunked(data.DataType(), []arrow.Array{data})
 	defer chunked.Release()
-	return fw.writeColumnChunked(chunked, 0, int64(data.Len()), vectorsValidated)
+	return fw.writeColumnChunked(chunked, 0, size, vectorsValidated)
 }
 
 // FileMetadata returns the current state of the FileMetadata that would be written
