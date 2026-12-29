@@ -95,7 +95,7 @@ func (a *FixedSizeBinary) GetOneForMarshal(i int) interface{} {
 		return nil
 	}
 
-	return a.Value(i)
+	return nonNilBytes(a.Value(i))
 }
 
 func (a *FixedSizeBinary) ValueAsAny(i int) any {

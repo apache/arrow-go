@@ -119,9 +119,6 @@ func appendJSONString(dst []byte, s string) []byte {
 }
 
 func appendJSONBase64(dst []byte, src []byte) []byte {
-	if src == nil {
-		return append(dst, "null"...)
-	}
 	dst = append(dst, '"')
 	dst = base64.StdEncoding.AppendEncode(dst, src)
 	return append(dst, '"')
@@ -343,9 +340,6 @@ func jsonArrayCapacity(arr arrow.Array) int {
 				continue
 			}
 			v := values.Value(i)
-			if v == nil {
-				continue
-			}
 			if len(v) > (maxSize-size)/4*3 {
 				return 0
 			}
