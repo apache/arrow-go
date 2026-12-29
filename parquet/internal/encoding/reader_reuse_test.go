@@ -350,3 +350,56 @@ func BenchmarkLevelDecoderMultiPage(b *testing.B) {
 		})
 	}
 }
+
+func encodeDeltaBytesPage(t testing.TB, kind parquet.Encoding, values []parquet.ByteArray) []byte {
+	t.Helper()
+	enc := encoding.NewEncoder(parquet.Types.ByteArray, kind, false, nil, memory.DefaultAllocator).(encoding.ByteArrayEncoder)
+	defer enc.Release()
+	enc.Put(values)
+	buf, err := enc.FlushValues()
+	require.NoError(t, err)
+	defer buf.Release()
+	return append([]byte(nil), buf.Bytes()...)
+}
+
+func BenchmarkDeltaBytesSetDataMultiPage(b *testing.B) {
+	for _, kind := range []parquet.Encoding{parquet.Encodings.DeltaLengthByteArray, parquet.Encodings.DeltaByteArray} {
+		b.Run(kind.String(), func(b *testing.B) {
+			values := make([]parquet.ByteArray, 256)
+			for i := range values {
+				values[i] = parquet.ByteArray("shared-prefix-value"[:10+i%10])
+			}
+			data := encodeDeltaBytesPage(b, kind, values)
+			dec := encoding.NewDecoder(parquet.Types.ByteArray, kind, nil, memory.DefaultAllocator)
+			require.NoError(b, dec.SetData(len(values), data))
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := dec.SetData(len(values), data); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestDeltaBytesMultiPage(t *testing.T) {
+	for _, kind := range []parquet.Encoding{parquet.Encodings.DeltaLengthByteArray, parquet.Encodings.DeltaByteArray} {
+		t.Run(kind.String(), func(t *testing.T) {
+			dec := encoding.NewDecoder(parquet.Types.ByteArray, kind, nil, memory.DefaultAllocator).(encoding.ByteArrayDecoder)
+			for _, size := range []int{257, 1, 33, 512} {
+				values := make([]parquet.ByteArray, size)
+				for i := range values {
+					values[i] = parquet.ByteArray("shared-prefix-value"[:1+(i+size)%19])
+				}
+				data := encodeDeltaBytesPage(t, kind, values)
+				require.NoError(t, dec.SetData(size, data))
+				got := make([]parquet.ByteArray, size)
+				n, err := dec.Decode(got)
+				require.NoError(t, err)
+				require.Equal(t, size, n)
+				require.Equal(t, values, got)
+				require.Zero(t, dec.ValuesLeft())
+			}
+		})
+	}
+}

@@ -121,6 +121,7 @@ type DeltaLengthByteArrayDecoder struct {
 	mem           memory.Allocator
 	lengths       []int32
 	lengthScratch []int32
+	packedLengths *DeltaBitPackInt32Decoder
 }
 
 // Type returns the underlying type which is handled by this encoder, ByteArrays only.
@@ -130,13 +131,22 @@ func (DeltaLengthByteArrayDecoder) Type() parquet.Type {
 
 func (d *DeltaLengthByteArrayDecoder) Allocator() memory.Allocator { return d.mem }
 
+// DeltaByteArray finishes reading prefix lengths before reading suffix
+// lengths, so both streams can reuse the same bit reader and scratch buffers.
+func (d *DeltaLengthByteArrayDecoder) lengthDecoder() *DeltaBitPackInt32Decoder {
+	if d.packedLengths == nil {
+		d.packedLengths = &DeltaBitPackInt32Decoder{
+			decoder: newDecoderBase(d.encoding, d.descr),
+			mem:     d.mem,
+		}
+	}
+	return d.packedLengths
+}
+
 // SetData sets in the expected data to the decoder which should be nvalues delta packed lengths
 // followed by the rest of the byte array data immediately after.
 func (d *DeltaLengthByteArrayDecoder) SetData(nvalues int, data []byte) error {
-	dec := DeltaBitPackInt32Decoder{
-		decoder: newDecoderBase(d.encoding, d.descr),
-		mem:     d.mem,
-	}
+	dec := d.lengthDecoder()
 
 	if err := dec.SetData(nvalues, data); err != nil {
 		return err
