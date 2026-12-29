@@ -163,7 +163,7 @@ func (a *Binary) GetOneForMarshal(i int) interface{} {
 	if a.IsNull(i) {
 		return nil
 	}
-	return a.Value(i)
+	return nonNilBytes(a.Value(i))
 }
 
 func (a *Binary) ValueAsAny(i int) any {
@@ -247,6 +247,15 @@ func arrayEqualBinary(left, right *Binary) bool {
 		left.NullN(), left.NullBitmapBytes(),
 		bytes.Equal,
 	)
+}
+
+// nonNilBytes returns v, or an empty slice if v is nil. The value of a valid
+// slot is nil when the array has no data buffer, and would marshal to null.
+func nonNilBytes(v []byte) []byte {
+	if v == nil {
+		return []byte{}
+	}
+	return v
 }
 
 type LargeBinary struct {
@@ -370,7 +379,7 @@ func (a *LargeBinary) GetOneForMarshal(i int) interface{} {
 	if a.IsNull(i) {
 		return nil
 	}
-	return a.Value(i)
+	return nonNilBytes(a.Value(i))
 }
 
 func (a *LargeBinary) ValueAsAny(i int) any {

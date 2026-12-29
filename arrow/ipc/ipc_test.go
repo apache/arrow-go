@@ -1383,3 +1383,45 @@ func TestDictionaryMetadataV5NoValidityTypesRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestEmptyBinaryJSONAfterRoundTrip(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	const want = `["",null,""]`
+	for _, dt := range []arrow.DataType{
+		arrow.BinaryTypes.Binary,
+		arrow.BinaryTypes.LargeBinary,
+		arrow.BinaryTypes.BinaryView,
+		&arrow.FixedSizeBinaryType{ByteWidth: 0},
+		&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.Binary},
+	} {
+		t.Run(dt.String(), func(t *testing.T) {
+			arr, _, err := array.FromJSON(mem, dt, strings.NewReader(want))
+			require.NoError(t, err)
+			defer arr.Release()
+
+			schema := arrow.NewSchema([]arrow.Field{{Name: "c", Type: dt, Nullable: true}}, nil)
+			rec := array.NewRecordBatch(schema, []arrow.Array{arr}, 3)
+			defer rec.Release()
+
+			var buf bytes.Buffer
+			w := ipc.NewWriter(&buf, ipc.WithSchema(schema), ipc.WithAllocator(mem))
+			require.NoError(t, w.Write(rec))
+			require.NoError(t, w.Close())
+
+			r, err := ipc.NewReader(&buf, ipc.WithAllocator(mem))
+			require.NoError(t, err)
+			defer r.Release()
+			require.True(t, r.Next())
+
+			got, err := r.RecordBatch().Column(0).MarshalJSON()
+			require.NoError(t, err)
+			require.Equal(t, want, string(got))
+
+			got, err = r.RecordBatch().MarshalJSON()
+			require.NoError(t, err)
+			require.JSONEq(t, `[{"c":""},{"c":null},{"c":""}]`, string(got))
+		})
+	}
+}

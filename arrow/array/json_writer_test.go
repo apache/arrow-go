@@ -275,6 +275,8 @@ func (a *jwLists) ValueOffsets(i int) (int64, int64) {
 }
 func (a *jwLists) GetOneForMarshal(int) any { return "custom" }
 
+type jwStorage struct{ array.ExtensionArrayBase }
+
 type jwExtra struct{ *array.Int32 }
 type jwPromoted struct {
 	array.ExtensionArrayBase
@@ -310,7 +312,7 @@ func TestJSONWriterBinaryNil(t *testing.T) {
 	arr := array.NewBinaryData(d)
 	require.True(t, arr.Value(0) == nil)
 	checkReference(t, arr)
-	require.Equal(t, "[{\"a\":null}\n]", mustJSON(t, recordOf(t, arr)))
+	require.Equal(t, "[{\"a\":\"\"}\n]", mustJSON(t, recordOf(t, arr)))
 	releaseAll(arr, d)
 	bin := fromJSON(t, memory.DefaultAllocator, arrow.BinaryTypes.Binary, `["",null]`)
 	checkReference(t, bin)
@@ -318,6 +320,72 @@ func TestJSONWriterBinaryNil(t *testing.T) {
 	fsb := fromJSON(t, memory.DefaultAllocator, &arrow.FixedSizeBinaryType{ByteWidth: 0}, `[null]`)
 	require.Equal(t, "[null]", mustJSON(t, fsb))
 	releaseAll(bin, fsb)
+}
+func TestJSONWriterEmptyBinaryWithoutData(t *testing.T) {
+	mem := memory.DefaultAllocator
+	for _, tc := range []struct {
+		dt      arrow.DataType
+		offsets []byte
+	}{
+		{arrow.BinaryTypes.Binary, make([]byte, 4*arrow.Int32SizeBytes)},
+		{arrow.BinaryTypes.LargeBinary, make([]byte, 4*arrow.Int64SizeBytes)},
+		{&arrow.FixedSizeBinaryType{ByteWidth: 0}, nil},
+	} {
+		// none of these arrays has a data buffer
+		newArray := func(nulls int, validity *memory.Buffer) arrow.Array {
+			buffers := []*memory.Buffer{validity}
+			if tc.offsets != nil {
+				buffers = append(buffers, memory.NewBufferBytes(tc.offsets))
+			}
+			d := array.NewData(tc.dt, 3, append(buffers, nil), nil, nulls, 0)
+			defer d.Release()
+			return array.MakeFromData(d)
+		}
+		check := func(t *testing.T, arr arrow.Array, want string) {
+			defer arr.Release()
+			checkSlices(t, arr)
+			checkRecordReference(t, recordOf(t, arr))
+			got := mustJSON(t, arr)
+			require.Equal(t, want, strings.ReplaceAll(got, "\n", ""))
+			back := fromJSON(t, mem, arr.DataType(), got)
+			defer back.Release()
+			require.True(t, array.Equal(arr, back), "got %s, want %s", back, arr)
+		}
+		t.Run(tc.dt.String(), func(t *testing.T) {
+			check(t, newArray(0, nil), `["","",""]`)
+			check(t, newArray(0, memory.NewBufferBytes([]byte{0b111})), `["","",""]`)
+
+			arr := newArray(1, memory.NewBufferBytes([]byte{0b101}))
+			defer arr.Release()
+			check(t, array.NewSlice(arr, 0, 3), `["",null,""]`)
+			check(t, array.NewSlice(arr, 1, 3), `[null,""]`)
+			check(t, listOver(t, arr), `[["",null,""]]`)
+			check(t, structOver(t, arr), `[{"x":""},{"x":null},{"x":""}]`)
+
+			indices := fromJSON(t, mem, arrow.PrimitiveTypes.Int8, `[2,null,0]`)
+			defer indices.Release()
+			dict := array.NewDictionaryArray(&arrow.DictionaryType{IndexType: indices.DataType(), ValueType: tc.dt}, indices, arr)
+			defer dict.Release()
+			checkAll(t, dict)
+			require.Equal(t, `["",null,""]`, mustJSON(t, dict))
+
+			ext := newJWExt(arr, jwStorage{})
+			defer ext.Release()
+			checkAll(t, ext)
+			require.Equal(t, `["",null,""]`, mustJSON(t, ext))
+
+			runEnds := fromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[1,2,4]`)
+			defer runEnds.Release()
+			ree := array.NewRunEndEncodedArray(runEnds, arr, 4, 0)
+			defer ree.Release()
+			checkAll(t, ree)
+			require.Equal(t, `["",null,"",""]`, strings.ReplaceAll(mustJSON(t, ree), "\n", ""))
+
+			var buf bytes.Buffer
+			require.NoError(t, array.RecordToJSON(recordOf(t, arr), &buf))
+			require.Equal(t, "{\"a\":\"\"}\n{\"a\":null}\n{\"a\":\"\"}\n", buf.String())
+		})
+	}
 }
 func TestJSONWriterLongStrings(t *testing.T) {
 	mem := memory.DefaultAllocator
