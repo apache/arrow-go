@@ -1232,3 +1232,41 @@ func TestNestedJSONTypeErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedBuildersKeepLargeInt64(t *testing.T) {
+	// 2^53+1 is the smallest positive integer that float64 cannot represent.
+	const n = "9007199254740993"
+	i64 := arrow.PrimitiveTypes.Int64
+	ree := arrow.RunEndEncodedOf(arrow.PrimitiveTypes.Int32, i64)
+
+	for _, tc := range []struct {
+		dt    arrow.DataType
+		value string
+	}{
+		{arrow.ListOf(i64), "[" + n + "]"},
+		{arrow.LargeListOf(i64), "[" + n + "]"},
+		{arrow.ListViewOf(i64), "[" + n + "]"},
+		{arrow.LargeListViewOf(i64), "[" + n + "]"},
+		{arrow.FixedSizeListOf(1, i64), "[" + n + "]"},
+		{arrow.StructOf(arrow.Field{Name: "a", Type: i64, Nullable: true}), `{"a":` + n + `}`},
+		{arrow.MapOf(arrow.BinaryTypes.String, i64), `[{"key":"k","value":` + n + `}]`},
+		{ree, n},
+	} {
+		t.Run(tc.dt.String(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			fromJSON, _, err := array.FromJSON(mem, tc.dt, strings.NewReader("["+tc.value+"]"))
+			require.NoError(t, err)
+			defer fromJSON.Release()
+			assert.Equal(t, tc.value, fromJSON.ValueStr(0), "FromJSON")
+
+			bldr := array.NewBuilder(mem, tc.dt)
+			defer bldr.Release()
+			require.NoError(t, bldr.AppendValueFromString(tc.value))
+			fromString := bldr.NewArray()
+			defer fromString.Release()
+			assert.Equal(t, tc.value, fromString.ValueStr(0), "AppendValueFromString")
+		})
+	}
+}

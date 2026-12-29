@@ -560,6 +560,7 @@ func (b *StructBuilder) AppendValueFromString(s string) error {
 		return fmt.Errorf("%w: invalid string for struct should be be of form: {*}", arrow.ErrInvalid)
 	}
 	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
 	return b.UnmarshalOne(dec)
 }
 
