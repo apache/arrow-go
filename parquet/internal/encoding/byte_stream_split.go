@@ -22,7 +22,6 @@ import (
 	"math"
 
 	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/internal/debug"
 )
@@ -93,19 +92,6 @@ var (
 	encodeByteStreamSplitWidth8Impl = encodeByteStreamSplitWidth8
 )
 
-func releaseBufferToPool(pooled *PooledBufferWriter) {
-	// the byte-stream-split encoders allocate their flush buffer lazily on the first
-	// FlushValues, so releasing an encoder that never flushed (e.g. a column chunk that
-	// received no values) passes nil here
-	if pooled == nil {
-		return
-	}
-	buf := pooled.buf
-	memory.Set(buf.Buf(), 0)
-	buf.ResizeNoShrink(0)
-	bufferPool.Put(buf)
-}
-
 func validateByteStreamSplitPageData(typeLen, nvals int, data []byte) (int, error) {
 	encodedNvals, remainder := len(data)/typeLen, len(data)%typeLen
 	if encodedNvals > nvals || (encodedNvals == nvals && remainder != 0) {
@@ -132,6 +118,11 @@ func (enc *byteStreamSplitEncoder[T]) FlushValues() (Buffer, error) {
 
 	if enc.flushBuffer == nil {
 		enc.flushBuffer = NewPooledBufferWriter(in.Len())
+	} else {
+		enc.flushBuffer.Reserve(in.Len())
+	}
+	if in.Len() == 0 {
+		return enc.flushBuffer.Finish(), nil
 	}
 
 	enc.flushBuffer.buf.Resize(in.Len())
@@ -148,7 +139,7 @@ func (enc *byteStreamSplitEncoder[T]) FlushValues() (Buffer, error) {
 
 func (enc *byteStreamSplitEncoder[T]) Release() {
 	enc.PlainEncoder.Release()
-	releaseBufferToPool(enc.flushBuffer)
+	enc.flushBuffer.Release()
 	enc.flushBuffer = nil
 }
 

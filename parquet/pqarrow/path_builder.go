@@ -719,6 +719,8 @@ func writePath(rootRange elemRange, info *pathInfo, arrCtx *arrowWriteContext) (
 		&int16BufferBuilder{encoding.NewPooledBufferWriter(0)},
 		&int16BufferBuilder{encoding.NewPooledBufferWriter(0)},
 		make([]elemRange, 0)}
+	defer ctx.defLevels.Release()
+	defer ctx.repLevels.Release()
 
 	ctx.defLevels.Reserve(int(rootRange.size()))
 	if info.maxRepLevel > 0 {
