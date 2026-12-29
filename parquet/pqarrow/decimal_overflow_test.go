@@ -227,6 +227,101 @@ func TestDecimalIntegerNullBackingValues(t *testing.T) {
 	}
 }
 
+func TestDecimal32ToInt64Precision(t *testing.T) {
+	builder := array.NewDecimal32Builder(memory.DefaultAllocator, &arrow.Decimal32Type{Precision: 9})
+	defer builder.Release()
+	builder.Append(-999999999)
+	builder.AppendNull()
+	builder.Append(999999999)
+	arr := builder.NewArray()
+	defer arr.Release()
+
+	for _, precision := range []int32{10, 18} {
+		data, err := writeDecimalIntegerData(arr, parquet.Types.Int64, precision, parquet.Repetitions.Optional)
+		require.NoError(t, err, "precision %d", precision)
+		reader, err := file.NewParquetReader(bytes.NewReader(data))
+		require.NoError(t, err)
+		defer reader.Close()
+
+		col, err := reader.RowGroup(0).Column(0)
+		require.NoError(t, err)
+		values := make([]int64, arr.Len())
+		defs := make([]int16, arr.Len())
+		total, n, err := col.(*file.Int64ColumnChunkReader).ReadBatch(int64(arr.Len()), values, defs, nil)
+		require.NoError(t, err)
+		require.EqualValues(t, arr.Len(), total)
+		assert.Equal(t, []int16{1, 0, 1}, defs)
+		assert.Equal(t, []int64{-999999999, 999999999}, values[:n])
+	}
+
+	_, err := writeDecimalIntegerData(arr, parquet.Types.Int64, 8, parquet.Repetitions.Optional)
+	require.ErrorIs(t, err, arrow.ErrInvalid)
+}
+
+func TestDecimal32ToWiderInt64RejectsScaleChange(t *testing.T) {
+	builder := array.NewDecimal32Builder(memory.DefaultAllocator, &arrow.Decimal32Type{Precision: 9, Scale: 2})
+	defer builder.Release()
+	builder.Append(123) // 1.23 must not become 123 in a scale-zero column.
+	arr := builder.NewArray()
+	defer arr.Release()
+
+	err := writeDecimalInteger(arr, parquet.Types.Int64, 10)
+	require.ErrorIs(t, err, arrow.ErrInvalid)
+	assert.ErrorContains(t, err, "scale")
+}
+
+func TestWriteColumnDataDecimal(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		id               arrow.Type
+		srcPrec, dstPrec int32
+		dstScale         int32
+		asInteger        bool
+		value, wantErr   string
+	}{
+		{"int32_scale", arrow.DECIMAL32, 9, 9, 0, true, "-4.56", "scale"},
+		{"int64_scale", arrow.DECIMAL64, 18, 18, 4, true, "-4.56", "scale"},
+		{"fixed_len_scale", arrow.DECIMAL128, 23, 23, 0, false, "-4.56", "scale"},
+		{"all_null", arrow.DECIMAL32, 9, 9, 0, true, "", ""},
+		// Precisions 8 and 9 both take four bytes in Parquet.
+		{"fixed_len_boundary", arrow.DECIMAL32, 9, 8, 2, false, "999999.99", ""},
+		{"fixed_len_overflow", arrow.DECIMAL32, 9, 8, 2, false, "1000000.00", "precision"},
+		{"fixed_len_negative", arrow.DECIMAL64, 9, 8, 2, false, "-1000000.00", "precision"},
+		{"fixed_len_null", arrow.DECIMAL128, 9, 8, 2, false, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, err := arrow.NewDecimalType(tc.id, tc.srcPrec, 2)
+			require.NoError(t, err)
+			dst, err := arrow.NewDecimalType(tc.id, tc.dstPrec, tc.dstScale)
+			require.NoError(t, err)
+			b := array.NewBuilder(memory.DefaultAllocator, src)
+			defer b.Release()
+			b.AppendNull()
+			if tc.value != "" {
+				require.NoError(t, b.AppendValueFromString(tc.value))
+			}
+			values := b.NewArray()
+			defer values.Release()
+
+			sc := arrow.NewSchema([]arrow.Field{{Name: "amount", Type: dst, Nullable: true}}, nil)
+			var sink bytes.Buffer
+			writer, err := pqarrow.NewFileWriter(sc, &sink,
+				parquet.NewWriterProperties(parquet.WithStoreDecimalAsInteger(tc.asInteger)),
+				pqarrow.DefaultWriterProps())
+			require.NoError(t, err)
+			require.NoError(t, writer.NewRowGroupChecked())
+			err = writer.WriteColumnData(values)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, arrow.ErrInvalid)
+				assert.ErrorContains(t, err, tc.wantErr)
+			}
+			require.NoError(t, writer.Close())
+		})
+	}
+}
+
 func TestDecimalIntegerNullRoundTrip(t *testing.T) {
 	arr := makeNullableDecimalArray(t, "decimal128", "2147483648")
 	defer arr.Release()
