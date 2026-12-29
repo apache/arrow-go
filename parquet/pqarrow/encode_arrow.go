@@ -750,17 +750,28 @@ func writeDenseArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr 
 			case arrow.DECIMAL64:
 				arr := leafArr.(*array.Decimal64)
 				precision, hasPrecision := targetDecimalPrecision(cw)
-				if err := validatePresentDecimalValues(arr, defLevels, cw.LevelInfo(), func(idx int) error {
-					val := arr.Value(idx)
-					if !decimal64FitsInt32(val) {
-						return fmt.Errorf("%w: Decimal64 value at index %d does not fit in Parquet INT32", arrow.ErrInvalid, idx)
+				values := arrow.GetValues[int64](arr.Data(), 1)
+				fits := decimalBatchFits(arr, defLevels, cw.Descr(), func(start, end int) bool {
+					lo, hi := utils.GetMinMaxInt64(values[start:end])
+					if lo < math.MinInt32 || hi > math.MaxInt32 {
+						return false
 					}
-					if hasPrecision && !decimal64FitsTargetPrecision(val, precision) {
-						return fmt.Errorf("%w: Decimal64 value at index %d does not fit Parquet DECIMAL precision %d", arrow.ErrInvalid, idx, precision)
+					return !hasPrecision || (decimal64FitsTargetPrecision(decimal.Decimal64(lo), precision) &&
+						decimal64FitsTargetPrecision(decimal.Decimal64(hi), precision))
+				})
+				if !fits {
+					if err := validatePresentDecimalValues(arr, defLevels, cw.LevelInfo(), func(idx int) error {
+						val := arr.Value(idx)
+						if !decimal64FitsInt32(val) {
+							return fmt.Errorf("%w: Decimal64 value at index %d does not fit in Parquet INT32", arrow.ErrInvalid, idx)
+						}
+						if hasPrecision && !decimal64FitsTargetPrecision(val, precision) {
+							return fmt.Errorf("%w: Decimal64 value at index %d does not fit Parquet DECIMAL precision %d", arrow.ErrInvalid, idx, precision)
+						}
+						return nil
+					}); err != nil {
+						return err
 					}
-					return nil
-				}); err != nil {
-					return err
 				}
 				for idx, val := range arr.Values() {
 					data[idx] = int32(val)

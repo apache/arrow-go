@@ -68,10 +68,15 @@ func writeDecimalInteger(arr arrow.Array, physical parquet.Type, precision int32
 
 func writeDecimalIntegerData(arr arrow.Array, physical parquet.Type, precision int32, repetition parquet.Repetition) ([]byte, error) {
 	mem := memory.DefaultAllocator
+	// A zero precision selects a plain integer column.
+	var logical schema.LogicalType
+	if precision != 0 {
+		logical = schema.NewDecimalLogicalType(precision, 0)
+	}
 	primitive := schema.Must(schema.NewPrimitiveNodeLogical(
 		"value",
 		repetition,
-		schema.NewDecimalLogicalType(precision, 0),
+		logical,
 		physical,
 		-1,
 		-1,
@@ -327,13 +332,59 @@ func TestDecimalIntegerOptionalSlice(t *testing.T) {
 	}
 }
 
+func TestDecimal64NarrowingSlice(t *testing.T) {
+	for _, tc := range []struct {
+		precision int32
+		value     decimal.Decimal64
+		want      string
+	}{
+		{9, 1000000000, "DECIMAL precision 9"},
+		{9, -1000000000, "DECIMAL precision 9"},
+		{9, 2147483648, "INT32"},
+		{9, -2147483649, "INT32"},
+		{0, 2147483648, "INT32"},
+		{0, -2147483649, "INT32"},
+	} {
+		builder := array.NewDecimal64Builder(memory.DefaultAllocator, &arrow.Decimal64Type{Precision: 18})
+		builder.AppendValues(
+			[]decimal.Decimal64{2147483648, -999999999, 1, 2, 3, 4, 5, 6, 999999999, 2147483648, tc.value, 0, -3000000000},
+			[]bool{true, true, true, true, true, true, true, true, true, false, true, true, true},
+		)
+		values := builder.NewArray()
+		builder.Release()
+
+		// Exclude the leading overflow and ignore the out-of-range null slot.
+		valid := array.NewSlice(values, 1, 10)
+		_, err := writeDecimalIntegerData(valid, parquet.Types.Int32, tc.precision, parquet.Repetitions.Optional)
+		valid.Release()
+		require.NoError(t, err)
+
+		// Pair the bad value with zero so only one extreme is invalid.
+		// A later overflow must not change the first error.
+		for _, end := range []int64{12, 13} {
+			invalid := array.NewSlice(values, 1, end)
+			_, err = writeDecimalIntegerData(invalid, parquet.Types.Int32, tc.precision, parquet.Repetitions.Optional)
+			invalid.Release()
+			require.ErrorIs(t, err, arrow.ErrInvalid)
+			require.ErrorContains(t, err, "index 9 ")
+			require.ErrorContains(t, err, tc.want)
+		}
+		values.Release()
+	}
+}
+
 func BenchmarkWriteDecimalInteger(b *testing.B) {
 	const n = 64 * 1024
 	props := parquet.NewWriterProperties(parquet.WithStoreDecimalAsInteger(true), parquet.WithDictionaryDefault(false))
-	for _, dt := range []arrow.DecimalType{
-		&arrow.Decimal32Type{Precision: 9, Scale: 2},
-		&arrow.Decimal64Type{Precision: 18, Scale: 2},
+	for _, tt := range []struct {
+		name string
+		dt   arrow.DecimalType
+	}{
+		{"decimal32", &arrow.Decimal32Type{Precision: 9, Scale: 2}},
+		{"decimal64", &arrow.Decimal64Type{Precision: 18, Scale: 2}},
+		{"decimal64_to_int32", &arrow.Decimal64Type{Precision: 9, Scale: 2}},
 	} {
+		dt := tt.dt
 		for _, tc := range []struct {
 			name      string
 			nullable  bool
@@ -344,7 +395,7 @@ func BenchmarkWriteDecimalInteger(b *testing.B) {
 			{"one_percent_nulls", true, 100},
 			{"alternating_nulls", true, 2},
 		} {
-			b.Run(dt.Name()+"/"+tc.name, func(b *testing.B) {
+			b.Run(tt.name+"/"+tc.name, func(b *testing.B) {
 				builder := array.NewBuilder(memory.DefaultAllocator, dt)
 				defer builder.Release()
 				builder.Reserve(n)
