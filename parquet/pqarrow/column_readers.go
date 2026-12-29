@@ -865,9 +865,14 @@ func transferColumnData(rdr file.RecordReader, valueType arrow.DataType, descr *
 	case arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL, arrow.DECIMAL256:
 		switch descr.PhysicalType() {
 		case parquet.Types.Int32, parquet.Types.Int64:
-			data, err = transferDecimalInteger(rdr, valueType)
-			if err != nil {
-				return nil, err
+			if (dt.ID() == arrow.DECIMAL32 && rdr.Type() == parquet.Types.Int32) ||
+				(dt.ID() == arrow.DECIMAL64 && rdr.Type() == parquet.Types.Int64) {
+				data = transferZeroCopy(rdr, valueType)
+			} else {
+				data, err = transferDecimalInteger(rdr, valueType)
+				if err != nil {
+					return nil, err
+				}
 			}
 		case parquet.Types.ByteArray, parquet.Types.FixedLenByteArray:
 			return transferDecimalBytes(rdr.(file.BinaryRecordReader), valueType)
