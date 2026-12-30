@@ -24,6 +24,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -56,6 +57,13 @@ func dictionaryDirectWriteSupported(cw file.ColumnChunkWriter, arr arrow.Array) 
 	case *arrow.Time32Type:
 		// Parquet has no seconds, they are stored as milliseconds
 		return dt.Unit != arrow.Second
+	case arrow.DecimalType:
+		stored, ok := cw.Descr().LogicalType().(schema.DecimalLogicalType)
+		if !ok || stored.Precision() != dt.GetPrecision() || stored.Scale() != dt.GetScale() {
+			return false
+		}
+		return (dt.ID() == arrow.DECIMAL32 && cw.Type() == parquet.Types.Int32) ||
+			(dt.ID() == arrow.DECIMAL64 && cw.Type() == parquet.Types.Int64)
 	case *arrow.Date64Type, *arrow.Float16Type:
 		// stored as int32 days and as a 2 byte fixed len byte array
 		return false
@@ -72,6 +80,76 @@ func convertDictionaryToDense(mem memory.Allocator, arr arrow.Array) (arrow.Arra
 	dt := arr.DataType().(*arrow.DictionaryType).ValueType
 	ctx := compute.WithAllocator(context.Background(), mem)
 	return compute.CastArray(ctx, arr, compute.SafeCastOptions(dt))
+}
+
+// decimalDictionaryView exposes the unscaled integers without a numeric cast,
+// which would divide by 10^scale. Return nil to use the dense writer whenever
+// conversion or row-wise validation is needed.
+func decimalDictionaryView(cw file.ColumnChunkWriter, data *array.Dictionary, dt arrow.DecimalType) arrow.Array {
+	// The dense writer can abandon a costly dictionary after one write
+	// batch. Only pre-seed a dictionary that is reused within that batch.
+	batchSize := min(int64(data.Len()), cw.Properties().WriteBatchSize())
+	dict := data.Dictionary()
+	if dict == nil || dict.Len() == 0 || dict.NullN() != 0 || int64(dict.Len()) >= batchSize {
+		return nil
+	}
+	// WriteDictIndices doesn't account for raw decimal bytes. Keep the
+	// dictionary below its limit and the batch within the first page.
+	width := int64(dt.BitWidth() / 8)
+	pageRows := cw.Properties().DataPageSize() / width
+	if int64(dict.Len())*width >= cw.Properties().DictionaryPageSizeLimit() ||
+		int64(data.Len()) > pageRows-int64(cw.RowsWritten()) {
+		return nil
+	}
+
+	// An out-of-precision dictionary entry may be unreferenced. Let the dense
+	// path validate only present rows and report the original row index.
+	var physical arrow.DataType
+	precision := dt.GetPrecision()
+	switch values := dict.(type) {
+	case *array.Decimal32:
+		for _, v := range values.Values() {
+			if !decimal32FitsTargetPrecision(v, precision) {
+				return nil
+			}
+		}
+		physical = arrow.PrimitiveTypes.Int32
+	case *array.Decimal64:
+		for _, v := range values.Values() {
+			if !decimal64FitsTargetPrecision(v, precision) {
+				return nil
+			}
+		}
+		physical = arrow.PrimitiveTypes.Int64
+	default:
+		return nil
+	}
+	// A slice can refer to only part of its dictionary. Never write unused
+	// values to the file or include them in its min/max statistics.
+	if !usesEntireDictionary(data, int(batchSize)) {
+		return nil
+	}
+	view := array.NewData(physical, dict.Len(), dict.Data().Buffers(), nil, 0, dict.Data().Offset())
+	defer view.Release()
+	return array.MakeFromData(view)
+}
+
+func usesEntireDictionary(data *array.Dictionary, rows int) bool {
+	// Check bounds before using the indices as bit offsets.
+	if array.ValidateFull(data) != nil {
+		return false
+	}
+	missing := data.Dictionary().Len()
+	seen := make([]byte, bitutil.BytesForBits(int64(missing)))
+	for i := 0; i < rows; i++ {
+		if data.IsValid(i) && !bitutil.SetBitSwap(seen, data.GetValueIndex(i)) {
+			missing--
+			if missing == 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // For non-null signed indices up to 32 bits, compare each referenced value once without
@@ -173,15 +251,28 @@ func writeDictionaryArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, lea
 	var (
 		dictEncoder = cw.CurrentEncoder().(encoding.DictEncoder)
 		data        = leafArr.(*array.Dictionary)
-		dict        = data.Dictionary()
 		indices     = data.Indices()
 		preserved   = dictEncoder.PreservedDictionary()
 		pageStats   = cw.PageStatistics()
+		normalized  arrow.Array
 	)
 
-	normalized, err := dictEncoder.NormalizeDict(dict)
-	if err != nil {
-		return err
+	dt, isDecimal := data.DataType().(*arrow.DictionaryType).ValueType.(arrow.DecimalType)
+	if isDecimal {
+		// A dense batch may already have populated the encoder without
+		// preserving a dictionary. Its indices need not match this batch.
+		if maybeParentNulls || len(repLevels) != 0 || (preserved == nil && dictEncoder.NumEntries() != 0) {
+			return writeDense()
+		}
+		normalized = decimalDictionaryView(cw, data, dt)
+		if normalized == nil {
+			return writeDense()
+		}
+	} else {
+		normalized, err = dictEncoder.NormalizeDict(data.Dictionary())
+		if err != nil {
+			return err
+		}
 	}
 	defer normalized.Release()
 
@@ -190,9 +281,9 @@ func writeDictionaryArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, lea
 
 		ctx := compute.WithAllocator(context.Background(), ctx.props.mem)
 		var handled bool
-		// if dictionary is the same dictionary we already have, just use that
-		if preserved != nil && preserved == normalized {
-			referencedDict = preserved
+		// Decimal views are only created when every entry is referenced.
+		if isDecimal || (preserved != nil && preserved == normalized) {
+			referencedDict = normalized
 		} else if byteStats, ok := pageStats.(*metadata.ByteArrayStatistics); ok && updateByteArrayDictStats(byteStats, indices, normalized) {
 			handled = true
 		} else {
