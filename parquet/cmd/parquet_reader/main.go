@@ -79,7 +79,30 @@ func readColumnStats(chunkMeta columnChunkStats) (metadata.TypedStatistics, bool
 	return stats, true, err
 }
 
+// outputWriter remembers the first error from the data stream.
+type outputWriter struct {
+	io.Writer
+	err error
+}
+
+func (w *outputWriter) Write(p []byte) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	n, err := w.Writer.Write(p)
+	if err != nil {
+		w.err = fmt.Errorf("write: %w", err)
+	}
+	return n, err
+}
+
 func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, func(path string) (io.WriteCloser, error) {
+		return os.Create(path)
+	}))
+}
+
+func run(args []string, stdout, stderr io.Writer, createOutput func(string) (io.WriteCloser, error)) (status int) {
 	var config struct {
 		ColumnIndexes         bool
 		PrintKeyValueMetadata bool
@@ -94,14 +117,13 @@ func main() {
 		File                  string
 	}
 
-	args := os.Args[1:]
 	if len(args) > 0 && args[0] == "column-indexes" {
 		config.ColumnIndexes = true
 		args = args[1:]
 	}
 
 	fs := flag.NewFlagSet("parquet_reader", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs.SetOutput(stderr)
 	fs.BoolVar(&config.OnlyMetadata, "only-metadata", false, "Stop after printing metadata, no values.")
 	fs.BoolVar(&config.NoMetadata, "no-metadata", false, "Do not print metadata.")
 	fs.BoolVar(&config.NoMemoryMap, "no-memory-map", false, "Disable memory mapping the file.")
@@ -117,38 +139,46 @@ func main() {
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			os.Exit(0)
+			return 0
 		}
-		os.Exit(1)
+		return 1
 	}
 	if fs.NArg() != 1 {
 		fs.Usage()
-		fmt.Fprintln(os.Stderr, "expected exactly one parquet file")
-		os.Exit(1)
+		fmt.Fprintln(stderr, "expected exactly one parquet file")
+		return 1
 	}
 	config.File = fs.Arg(0)
 	parseInt96AsTimestamp = config.ParseInt96AsTimestamp
 
-	var dataOut io.Writer
-	dataOut = os.Stdout
+	dataOut := &outputWriter{Writer: stdout}
+	defer func() {
+		if dataOut.err != nil {
+			fmt.Fprintf(stderr, "error: output %q: %s\n", config.Output, dataOut.err)
+			status = 1
+		}
+	}()
 	if config.Output != "-" {
-		var err error
-		fileOut, err := os.Create(config.Output)
+		fileOut, err := createOutput(config.Output)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: --output %q cannot be created, %s\n", config.Output, err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "error: --output %q cannot be created, %s\n", config.Output, err)
+			return 1
 		}
 		bufOut := bufio.NewWriter(fileOut)
 		defer func() {
-			bufOut.Flush()
-			fileOut.Close()
+			if err := bufOut.Flush(); err != nil && dataOut.err == nil {
+				dataOut.err = fmt.Errorf("flush: %w", err)
+			}
+			if err := fileOut.Close(); err != nil && dataOut.err == nil {
+				dataOut.err = fmt.Errorf("close: %w", err)
+			}
 		}()
-		dataOut = bufOut
+		dataOut.Writer = bufOut
 	}
 
 	if config.CSV && config.JSON {
-		fmt.Fprintln(os.Stderr, "error: both --json and --csv outputs selected.")
-		os.Exit(1)
+		fmt.Fprintln(stderr, "error: both --json and --csv outputs selected.")
+		return 1
 	}
 
 	selectedColumns := []int{}
@@ -156,8 +186,8 @@ func main() {
 		for _, c := range strings.Split(config.Columns, ",") {
 			cval, err := strconv.Atoi(c)
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "error: --columns needs to be comma-delimited integers")
-				os.Exit(1)
+				fmt.Fprintln(stderr, "error: --columns needs to be comma-delimited integers")
+				return 1
 			}
 			selectedColumns = append(selectedColumns, cval)
 		}
@@ -165,9 +195,11 @@ func main() {
 
 	rdr, err := file.OpenParquetFile(config.File, !config.NoMemoryMap)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "error opening parquet file: ", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "error opening parquet file: ", err)
+		return 1
 	}
+
+	defer rdr.Close()
 
 	fileMetadata := rdr.MetaData()
 
@@ -176,16 +208,16 @@ func main() {
 		for i := 0; i < fileMetadata.NumRowGroups(); i++ {
 			rgIdxRdr, err := idxRdr.RowGroup(i)
 			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
+				fmt.Fprintln(stderr, err)
+				return 1
 			}
 
 			fmt.Printf("row-group %d:\n", i)
 			for idx, c := range fileMetadata.Schema.Columns() {
 				colIdx, err := rgIdxRdr.GetColumnIndex(idx)
 				if err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					os.Exit(1)
+					fmt.Fprintln(stderr, err)
+					return 1
 				}
 
 				if colIdx != nil {
@@ -196,8 +228,8 @@ func main() {
 
 				offsetIdx, err := rgIdxRdr.GetOffsetIndex(idx)
 				if err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					os.Exit(1)
+					fmt.Fprintln(stderr, err)
+					return 1
 				}
 
 				if offsetIdx != nil {
@@ -206,7 +238,7 @@ func main() {
 				}
 			}
 		}
-		return
+		return 0
 	}
 
 	if !config.NoMetadata {
@@ -237,8 +269,8 @@ func main() {
 	} else {
 		for _, c := range selectedColumns {
 			if c < 0 || c >= fileMetadata.Schema.NumColumns() {
-				fmt.Fprintln(os.Stderr, "selected column is out of range")
-				os.Exit(1)
+				fmt.Fprintln(stderr, "selected column is out of range")
+				return 1
 			}
 		}
 	}
@@ -274,14 +306,16 @@ func main() {
 		for _, c := range selectedColumns {
 			chunkMeta, err := rowGroupMeta.ColumnChunk(c)
 			if err != nil {
-				log.Fatal(err)
+				log.Print(err)
+				return 1
 			}
 
 			if !config.NoMetadata {
 				fmt.Println("Column", c)
 				stats, set, err := readColumnStats(chunkMeta)
 				if err != nil {
-					log.Fatalf("unable to read statistics for column=%d: %s", c, err)
+					log.Printf("unable to read statistics for column=%d: %s", c, err)
+					return 1
 				}
 				if set {
 					fmt.Printf(" Values: %d", chunkMeta.NumValues())
@@ -330,7 +364,8 @@ func main() {
 			for idx, c := range selectedColumns {
 				col, err := rgr.Column(c)
 				if err != nil {
-					log.Fatalf("unable to fetch column=%d err=%s", c, err)
+					log.Printf("unable to fetch column=%d err=%s", c, err)
+					return 1
 				}
 				scanners[idx] = createDumper(col)
 				fields[idx] = col.Descriptor().Path()
@@ -349,7 +384,8 @@ func main() {
 				for idx, s := range scanners {
 					val, ok, err := s.Next()
 					if err != nil {
-						log.Fatal(err)
+						log.Print(err)
+						return 1
 					}
 					if ok {
 						if !data {
@@ -370,8 +406,8 @@ func main() {
 						}
 						jsonVal, err := json.Marshal(val)
 						if err != nil {
-							fmt.Fprintf(os.Stderr, "error: marshalling json for %+v, %s\n", val, err)
-							os.Exit(1)
+							fmt.Fprintf(stderr, "error: marshalling json for %+v, %s\n", val, err)
+							return 1
 						}
 						fmt.Fprintf(dataOut, "\n    %q: %s", fields[idx], jsonVal)
 					}
@@ -391,7 +427,8 @@ func main() {
 				}
 				col, err := rgr.Column(c)
 				if err != nil {
-					log.Fatalf("unable to fetch col=%d err=%s", c, err)
+					log.Printf("unable to fetch col=%d err=%s", c, err)
+					return 1
 				}
 				scanners[idx] = createDumper(col)
 				fmt.Fprintf(dataOut, "%q", col.Descriptor().Path())
@@ -411,7 +448,8 @@ func main() {
 					}
 					val, ok, err := s.Next()
 					if err != nil {
-						log.Fatal(err)
+						log.Print(err)
+						return 1
 					}
 					if ok {
 						if !data {
@@ -450,7 +488,8 @@ func main() {
 			for idx, c := range selectedColumns {
 				col, err := rgr.Column(c)
 				if err != nil {
-					log.Fatalf("unable to fetch column=%d err=%s", c, err)
+					log.Printf("unable to fetch column=%d err=%s", c, err)
+					return 1
 				}
 				scanners[idx] = createDumper(col)
 				fmt.Fprintf(dataOut, fmt.Sprintf("%%-%ds|", colwidth), col.Descriptor().Name())
@@ -463,7 +502,8 @@ func main() {
 				for _, s := range scanners {
 					val, ok, err := s.Next()
 					if err != nil {
-						log.Fatal(err)
+						log.Print(err)
+						return 1
 					}
 					if ok {
 						if !data {
@@ -488,4 +528,5 @@ func main() {
 			fmt.Fprintln(dataOut)
 		}
 	}
+	return 0
 }
