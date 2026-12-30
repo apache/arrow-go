@@ -60,3 +60,44 @@ func TestZstdDecodeBoundedByDestination(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, data, out)
 }
+
+func TestGzipDecodeDestinationSize(t *testing.T) {
+	codec, err := compress.GetCodec(compress.Codecs.Gzip)
+	require.NoError(t, err)
+
+	data := makeCompressibleData(1024)
+	compressed := codec.Encode(nil, data)
+
+	// Oversized destination buffer (matching the Codec.Decode contract and other codecs).
+	oversized := make([]byte, len(data)+64)
+	out, err := compress.Decode(codec, oversized, compressed)
+	require.NoError(t, err)
+	assert.Equal(t, data, out)
+	assert.Same(t, &oversized[0], &out[0])
+
+	// Exact fit.
+	exact := make([]byte, len(data))
+	out, err = compress.Decode(codec, exact, compressed)
+	require.NoError(t, err)
+	assert.Equal(t, data, out)
+	assert.Same(t, &exact[0], &out[0])
+
+	// Undersized destination buffer must report an error.
+	_, err = compress.Decode(codec, make([]byte, len(data)-1), compressed)
+	assert.ErrorContains(t, err, "exceeds destination size")
+
+	// Empty payload into oversized and empty non-nil destination buffers.
+	emptyCompressed := codec.Encode(nil, nil)
+	out, err = compress.Decode(codec, make([]byte, 16), emptyCompressed)
+	require.NoError(t, err)
+	assert.Empty(t, out)
+	out, err = compress.Decode(codec, []byte{}, emptyCompressed)
+	require.NoError(t, err)
+	assert.Empty(t, out)
+	_, err = compress.Decode(codec, []byte{}, codec.Encode(nil, []byte{1}))
+	assert.ErrorContains(t, err, "exceeds destination size 0")
+
+	// Truncated stream with an oversized destination buffer must still fail.
+	_, err = compress.Decode(codec, make([]byte, len(data)+64), compressed[:len(compressed)-4])
+	assert.Error(t, err)
+}

@@ -59,18 +59,33 @@ func (gzipCodec) DecodeWithError(dst, src []byte) ([]byte, error) {
 	defer rdr.Close()
 
 	if dst != nil {
-		n, err := io.ReadFull(rdr, dst)
-		if err != nil {
+		var sofar int
+		for sofar < len(dst) && err == nil {
+			var n int
+			n, err = rdr.Read(dst[sofar:])
+			sofar += n
+		}
+		if err != nil && err != io.EOF {
 			return nil, err
 		}
-		var extra [1]byte
-		if nExtra, err := rdr.Read(extra[:]); nExtra != 0 || err != io.EOF {
-			if err != nil {
-				return nil, err
+		if sofar == len(dst) {
+			// Check for trailing uncompressed data without allocating beyond dst.
+			// Read may return (1, io.EOF) for the final byte, so check nExtra before err.
+			var extra [1]byte
+			for {
+				nExtra, err := rdr.Read(extra[:])
+				if nExtra != 0 {
+					return nil, fmt.Errorf("codec: gzip: decoded data exceeds destination size %d", len(dst))
+				}
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					return nil, err
+				}
 			}
-			return nil, fmt.Errorf("codec: gzip: decoded data exceeds destination size %d", len(dst))
 		}
-		return dst[:n], nil
+		return dst[:sofar], nil
 	}
 
 	dst, err = io.ReadAll(rdr)
