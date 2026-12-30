@@ -89,6 +89,8 @@ func New{{.Name}}StatisticsFromEncoded(descr *schema.Column, mem memory.Allocato
   ret.nvalues += nvalues
   if encoded.IsSetNullCount() {
     ret.IncNulls(encoded.GetNullCount())
+  } else {
+    ret.hasNullCount = false
   }
   if encoded.IsSetDistinctCount() {
     ret.IncDistinct(encoded.GetDistinctCount())

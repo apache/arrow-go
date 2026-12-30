@@ -1064,6 +1064,38 @@ func (e *encodedStatProvider) IsSetMin() bool           { return e.min != nil }
 func (e *encodedStatProvider) IsSetNullCount() bool     { return false }
 func (e *encodedStatProvider) IsSetDistinctCount() bool { return false }
 
+func TestStatisticsFromEncodedNullCount(t *testing.T) {
+	descr := schema.NewColumn(schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1), 1, 0)
+	for _, tc := range []struct {
+		name    string
+		present bool
+		count   int64
+	}{
+		{"absent", false, 0},
+		{"zero", true, 0},
+		{"positive", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded := metadata.EncodedStatistics{Signed: true}
+			encoded.SetMin([]byte{3, 0, 0, 0}).SetMax([]byte{7, 0, 0, 0})
+			if tc.present {
+				encoded.SetNullCount(tc.count)
+			}
+
+			stats := metadata.NewStatisticsFromEncoded(descr, memory.DefaultAllocator, 2, encoded.ToThrift())
+			assert.Equal(t, tc.present, stats.HasNullCount())
+			assert.True(t, stats.HasMinMax())
+
+			got, err := stats.Encode()
+			require.NoError(t, err)
+			assert.Equal(t, tc.present, got.ToThrift().IsSetNullCount())
+			if tc.present {
+				assert.Equal(t, tc.count, got.NullCount)
+			}
+		})
+	}
+}
+
 // TestByteArrayStatisticsFromEncodedOwnsMinMax is a regression test for a review
 // finding on the use-after-free fix: statistics built from encoded metadata via
 // New*StatisticsFromEncoded stored min/max slices aliasing the caller's metadata

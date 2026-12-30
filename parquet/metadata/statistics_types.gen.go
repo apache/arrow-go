@@ -71,6 +71,8 @@ func NewInt32StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator, n
 	ret.nvalues += nvalues
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
+	} else {
+		ret.hasNullCount = false
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -376,6 +378,8 @@ func NewInt64StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator, n
 	ret.nvalues += nvalues
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
+	} else {
+		ret.hasNullCount = false
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -683,6 +687,8 @@ func NewInt96StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator, n
 	ret.nvalues += nvalues
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
+	} else {
+		ret.hasNullCount = false
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -995,6 +1001,8 @@ func NewFloat32StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator,
 	ret.nvalues += nvalues
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
+	} else {
+		ret.hasNullCount = false
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -1328,6 +1336,8 @@ func NewFloat64StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator,
 	ret.nvalues += nvalues
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
+	} else {
+		ret.hasNullCount = false
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -1661,6 +1671,8 @@ func NewBooleanStatisticsFromEncoded(descr *schema.Column, mem memory.Allocator,
 	ret.nvalues += nvalues
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
+	} else {
+		ret.hasNullCount = false
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -2056,6 +2068,8 @@ func NewByteArrayStatisticsFromEncoded(descr *schema.Column, mem memory.Allocato
 	ret.nvalues += nvalues
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
+	} else {
+		ret.hasNullCount = false
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -2297,6 +2311,8 @@ func NewFixedLenByteArrayStatisticsFromEncoded(descr *schema.Column, mem memory.
 	ret.nvalues += nvalues
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
+	} else {
+		ret.hasNullCount = false
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -2629,6 +2645,8 @@ func NewFloat16StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator,
 	ret.nvalues += nvalues
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
+	} else {
+		ret.hasNullCount = false
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
