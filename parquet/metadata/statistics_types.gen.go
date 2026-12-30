@@ -148,6 +148,7 @@ func (s *Int32Statistics) Equals(other TypedStatistics) bool {
 		return false
 	}
 	return (s.hasMinMax && s.MinMaxEqual(rhs)) &&
+		s.HasNullCount() == rhs.HasNullCount() &&
 		s.NullCount() == rhs.NullCount() &&
 		s.DistinctCount() == rhs.DistinctCount() &&
 		s.NumValues() == rhs.NumValues()
@@ -455,6 +456,7 @@ func (s *Int64Statistics) Equals(other TypedStatistics) bool {
 		return false
 	}
 	return (s.hasMinMax && s.MinMaxEqual(rhs)) &&
+		s.HasNullCount() == rhs.HasNullCount() &&
 		s.NullCount() == rhs.NullCount() &&
 		s.DistinctCount() == rhs.DistinctCount() &&
 		s.NumValues() == rhs.NumValues()
@@ -764,6 +766,7 @@ func (s *Int96Statistics) Equals(other TypedStatistics) bool {
 		return false
 	}
 	return (s.hasMinMax && s.MinMaxEqual(rhs)) &&
+		s.HasNullCount() == rhs.HasNullCount() &&
 		s.NullCount() == rhs.NullCount() &&
 		s.DistinctCount() == rhs.DistinctCount() &&
 		s.NumValues() == rhs.NumValues()
@@ -1078,6 +1081,7 @@ func (s *Float32Statistics) Equals(other TypedStatistics) bool {
 		return false
 	}
 	return (s.hasMinMax && s.MinMaxEqual(rhs)) &&
+		s.HasNullCount() == rhs.HasNullCount() &&
 		s.NullCount() == rhs.NullCount() &&
 		s.DistinctCount() == rhs.DistinctCount() &&
 		s.NumValues() == rhs.NumValues()
@@ -1413,6 +1417,7 @@ func (s *Float64Statistics) Equals(other TypedStatistics) bool {
 		return false
 	}
 	return (s.hasMinMax && s.MinMaxEqual(rhs)) &&
+		s.HasNullCount() == rhs.HasNullCount() &&
 		s.NullCount() == rhs.NullCount() &&
 		s.DistinctCount() == rhs.DistinctCount() &&
 		s.NumValues() == rhs.NumValues()
@@ -1748,6 +1753,7 @@ func (s *BooleanStatistics) Equals(other TypedStatistics) bool {
 		return false
 	}
 	return (s.hasMinMax && s.MinMaxEqual(rhs)) &&
+		s.HasNullCount() == rhs.HasNullCount() &&
 		s.NullCount() == rhs.NullCount() &&
 		s.DistinctCount() == rhs.DistinctCount() &&
 		s.NumValues() == rhs.NumValues()
@@ -2143,6 +2149,7 @@ func (s *ByteArrayStatistics) Equals(other TypedStatistics) bool {
 		return false
 	}
 	return (s.hasMinMax && s.MinMaxEqual(rhs)) &&
+		s.HasNullCount() == rhs.HasNullCount() &&
 		s.NullCount() == rhs.NullCount() &&
 		s.DistinctCount() == rhs.DistinctCount() &&
 		s.NumValues() == rhs.NumValues()
@@ -2398,6 +2405,7 @@ func (s *FixedLenByteArrayStatistics) Equals(other TypedStatistics) bool {
 		return false
 	}
 	return (s.hasMinMax && s.MinMaxEqual(rhs)) &&
+		s.HasNullCount() == rhs.HasNullCount() &&
 		s.NullCount() == rhs.NullCount() &&
 		s.DistinctCount() == rhs.DistinctCount() &&
 		s.NumValues() == rhs.NumValues()
@@ -2736,6 +2744,7 @@ func (s *Float16Statistics) Equals(other TypedStatistics) bool {
 		return false
 	}
 	return (s.hasMinMax && s.MinMaxEqual(rhs)) &&
+		s.HasNullCount() == rhs.HasNullCount() &&
 		s.NullCount() == rhs.NullCount() &&
 		s.DistinctCount() == rhs.DistinctCount() &&
 		s.NumValues() == rhs.NumValues()

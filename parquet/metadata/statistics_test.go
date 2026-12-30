@@ -1096,6 +1096,23 @@ func TestStatisticsFromEncodedNullCount(t *testing.T) {
 	}
 }
 
+func TestStatisticsEqualsNullCount(t *testing.T) {
+	descr := schema.NewColumn(schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1), 1, 0)
+	encoded := metadata.EncodedStatistics{Signed: true}
+	encoded.SetMin([]byte{3, 0, 0, 0}).SetMax([]byte{7, 0, 0, 0})
+	decode := func() *metadata.Int32Statistics {
+		return metadata.NewInt32StatisticsFromEncoded(descr, memory.DefaultAllocator, 3, encoded.ToThrift())
+	}
+
+	missing := decode()
+	assert.True(t, missing.Equals(decode()))
+	encoded.SetNullCount(0)
+	zero := decode()
+	assert.True(t, zero.Equals(decode()))
+	assert.False(t, missing.Equals(zero))
+	assert.False(t, zero.Equals(missing))
+}
+
 func TestMergeMissingNullCount(t *testing.T) {
 	descr := schema.NewColumn(schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1), 1, 0)
 	missing := func() *metadata.Int32Statistics {
