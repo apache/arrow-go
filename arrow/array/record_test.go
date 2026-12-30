@@ -242,6 +242,51 @@ func TestRecord(t *testing.T) {
 	}
 }
 
+func TestRecordSliceLogicalBounds(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	b := array.NewInt32Builder(mem)
+	defer b.Release()
+	b.AppendValues([]int32{10, 20, 30, 40, 50}, nil)
+	col := b.NewArray()
+	defer col.Release()
+
+	meta := arrow.MetadataFrom(map[string]string{"source": "test"})
+	for _, tc := range []struct {
+		name   string
+		fields []arrow.Field
+		cols   []arrow.Array
+	}{
+		{name: "no columns"},
+		{
+			name:   "longer column",
+			fields: []arrow.Field{{Name: "value", Type: col.DataType()}},
+			cols:   []arrow.Array{col},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := array.NewRecordBatchWithMetadata(arrow.NewSchema(tc.fields, nil), tc.cols, 3, meta)
+			defer rec.Release()
+
+			for _, bounds := range [][2]int64{{-1, 1}, {2, 1}, {2, 4}, {4, 4}} {
+				assert.PanicsWithValue(t, "arrow/array: index out of range", func() {
+					rec.NewSlice(bounds[0], bounds[1]).Release()
+				}, "slice %v", bounds)
+			}
+
+			last := rec.NewSlice(2, 3)
+			defer last.Release()
+			assert.Equal(t, int64(1), last.NumRows())
+			assert.Equal(t, meta, last.(arrow.RecordBatchWithMetadata).Metadata())
+
+			end := rec.NewSlice(3, 3)
+			defer end.Release()
+			assert.Zero(t, end.NumRows())
+		})
+	}
+}
+
 func TestRecordReader(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)

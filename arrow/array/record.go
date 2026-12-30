@@ -268,6 +268,11 @@ func (rec *simpleRecord) ColumnName(i int) string  { return rec.schema.Field(i).
 // NewSlice panics if the slice is outside the valid range of the record array.
 // NewSlice panics if j < i.
 func (rec *simpleRecord) NewSlice(i, j int64) arrow.RecordBatch {
+	// A batch can have no columns or columns longer than its logical row count.
+	if i < 0 || i > j || j > rec.rows {
+		panic("arrow/array: index out of range")
+	}
+
 	arrs := make([]arrow.Array, len(rec.arrs))
 	for ii, arr := range rec.arrs {
 		arrs[ii] = NewSlice(arr, i, j)
