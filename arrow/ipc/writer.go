@@ -544,8 +544,14 @@ send:
 }
 
 func (w *recordEncoder) encode(p *Payload, rec arrow.RecordBatch) error {
-	// perform depth-first traversal of the row-batch
+	// A batch can use only a prefix of a column. Its field nodes must
+	// describe the same number of rows as the batch header.
+	nrows := rec.NumRows()
 	for i, col := range rec.Columns() {
+		if int64(col.Len()) > nrows {
+			col = array.NewSlice(col, 0, nrows)
+			defer col.Release()
+		}
 		err := w.visit(p, col)
 		if err != nil {
 			return fmt.Errorf("arrow/ipc: could not encode column %d (%q): %w", i, rec.ColumnName(i), err)

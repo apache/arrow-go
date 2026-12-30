@@ -310,6 +310,57 @@ func TestWriterCloseWithoutSchemaReturnsError(t *testing.T) {
 	require.Zero(t, payloadWriter.closeCall)
 }
 
+func TestWriterUsesRecordBatchLength(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	b := array.NewStringBuilder(mem)
+	b.AppendValues([]string{"skip", "east", "west", "unused"}, []bool{true, true, false, true})
+	values := b.NewArray()
+	b.Release()
+	defer values.Release()
+
+	col := array.NewSlice(values, 1, 4)
+	defer col.Release()
+	schema := arrow.NewSchema([]arrow.Field{{Name: "region", Type: col.DataType(), Nullable: true}}, nil)
+	for _, n := range []int64{2, 0} {
+		t.Run(fmt.Sprintf("rows=%d", n), func(t *testing.T) {
+			rec := array.NewRecordBatch(schema, []arrow.Array{col}, n)
+			defer rec.Release()
+			want := array.NewSlice(col, 0, n)
+			defer want.Release()
+
+			check := func(got arrow.RecordBatch) {
+				t.Helper()
+				assert.Equal(t, n, got.NumRows())
+				assert.Truef(t, array.Equal(want, got.Column(0)), "want %v, got %v", want, got.Column(0))
+			}
+
+			var stream, file bytes.Buffer
+			w := NewWriter(&stream, WithSchema(schema), WithAllocator(mem))
+			require.NoError(t, w.Write(rec))
+			require.NoError(t, w.Close())
+			r, err := NewReader(&stream, WithAllocator(mem))
+			require.NoError(t, err)
+			defer r.Release()
+			require.True(t, r.Next(), "%v", r.Err())
+			check(r.RecordBatch())
+
+			fw, err := NewFileWriter(&file, WithSchema(schema), WithAllocator(mem))
+			require.NoError(t, err)
+			require.NoError(t, fw.Write(rec))
+			require.NoError(t, fw.Close())
+			fr, err := NewFileReader(bytes.NewReader(file.Bytes()), WithAllocator(mem))
+			require.NoError(t, err)
+			defer fr.Close()
+			got, err := fr.RecordBatchAt(0)
+			require.NoError(t, err)
+			defer got.Release()
+			check(got)
+		})
+	}
+}
+
 // reproducer from ARROW-13529
 func TestSliceAndWrite(t *testing.T) {
 	alloc := memory.NewGoAllocator()
