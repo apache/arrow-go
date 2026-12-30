@@ -48,9 +48,7 @@ func Unpack32Vectorized(in []byte, out []uint32, nbits int) int {
 type unpackFunc func(in []byte, out []uint32)
 
 func unpack1_32(in []byte, out []uint32) {
-	var inl uint32
-	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
+	inl := binary.LittleEndian.Uint32(in[:4])
 	for idx := range out[:32] {
 		out[idx] = (inl >> idx) & 1
 	}
@@ -77,7 +75,6 @@ func unpack2_32(in []byte, out []uint32) {
 	out[14] = (inl >> 28) % (1 << 2)
 	out[15] = (inl >> 30)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[16] = (inl >> 0) % (1 << 2)
 	out[17] = (inl >> 2) % (1 << 2)
 	out[18] = (inl >> 4) % (1 << 2)
@@ -126,7 +123,6 @@ func unpack3_32(in []byte, out []uint32) {
 	out[20] = (inl >> 28) % (1 << 3)
 	out[21] = (inl >> 31) % (1 << 3)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[21] |= (inl % (1 << 2)) << (3 - 2)
 	out[22] = (inl >> 2) % (1 << 3)
 	out[23] = (inl >> 5) % (1 << 3)
@@ -192,7 +188,6 @@ func unpack5_32(in []byte, out []uint32) {
 	out[24] = (inl >> 24) % (1 << 5)
 	out[25] = (inl >> 29)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[25] |= (inl % (1 << 2)) << (5 - 2)
 	out[26] = (inl >> 2) % (1 << 5)
 	out[27] = (inl >> 7) % (1 << 5)
@@ -245,7 +240,6 @@ func unpack6_32(in []byte, out []uint32) {
 	out[25] = (inl >> 22) % (1 << 6)
 	out[26] = (inl >> 28)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[26] |= (inl % (1 << 2)) << (6 - 2)
 	out[27] = (inl >> 2) % (1 << 6)
 	out[28] = (inl >> 8) % (1 << 6)
@@ -302,7 +296,6 @@ func unpack7_32(in []byte, out []uint32) {
 	out[26] = (inl >> 22) % (1 << 7)
 	out[27] = (inl >> 29)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[27] |= (inl % (1 << 4)) << (7 - 4)
 	out[28] = (inl >> 4) % (1 << 7)
 	out[29] = (inl >> 11) % (1 << 7)
@@ -355,7 +348,6 @@ func unpack8_32(in []byte, out []uint32) {
 	}
 	out[27] = (inl >> 24)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	for i := 0; i < 24; i += 8 {
 		out[28+i/8] = (inl >> i) % (1 << 8)
 	}
@@ -417,7 +409,6 @@ func unpack9_32(in []byte, out []uint32) {
 	out[27] = (inl >> 19) % (1 << 9)
 	out[28] = (inl >> 28)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[28] |= (inl % (1 << 5)) << (9 - 5)
 	out[29] = (inl >> 5) % (1 << 9)
 	out[30] = (inl >> 14) % (1 << 9)
@@ -481,7 +472,6 @@ func unpack10_32(in []byte, out []uint32) {
 	out[27] = (inl >> 14) % (1 << 10)
 	out[28] = (inl >> 24)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[28] |= (inl % (1 << 2)) << (10 - 2)
 	out[29] = (inl >> 2) % (1 << 10)
 	out[30] = (inl >> 12) % (1 << 10)
@@ -550,7 +540,6 @@ func unpack11_32(in []byte, out []uint32) {
 	out[28] = (inl >> 20) % (1 << 11)
 	out[29] = (inl >> 31)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[29] |= (inl % (1 << 10)) << (11 - 10)
 	out[30] = (inl >> 10) % (1 << 11)
 	out[31] = (inl >> 21)
@@ -618,7 +607,6 @@ func unpack12_32(in []byte, out []uint32) {
 	out[28] = (inl >> 16) % (1 << 12)
 	out[29] = (inl >> 28)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[29] |= (inl % (1 << 8)) << (12 - 8)
 	out[30] = (inl >> 8) % (1 << 12)
 	out[31] = (inl >> 20)
@@ -692,7 +680,6 @@ func unpack13_32(in []byte, out []uint32) {
 	out[28] = (inl >> 12) % (1 << 13)
 	out[29] = (inl >> 25)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[29] |= (inl % (1 << 6)) << (13 - 6)
 	out[30] = (inl >> 6) % (1 << 13)
 	out[31] = (inl >> 19)
@@ -768,7 +755,6 @@ func unpack14_32(in []byte, out []uint32) {
 	out[28] = (inl >> 8) % (1 << 14)
 	out[29] = (inl >> 22)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[29] |= (inl % (1 << 4)) << (14 - 4)
 	out[30] = (inl >> 4) % (1 << 14)
 	out[31] = (inl >> 18)
@@ -848,7 +834,6 @@ func unpack15_32(in []byte, out []uint32) {
 	out[28] = (inl >> 4) % (1 << 15)
 	out[29] = (inl >> 19)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[29] |= (inl % (1 << 2)) << (15 - 2)
 	out[30] = (inl >> 2) % (1 << 15)
 	out[31] = (inl >> 17)
@@ -945,7 +930,6 @@ func unpack17_32(in []byte, out []uint32) {
 	out[29] = (inl >> 13) % (1 << 17)
 	out[30] = (inl >> 30)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[30] |= (inl % (1 << 15)) << (17 - 15)
 	out[31] = (inl >> 15)
 }
@@ -1033,7 +1017,6 @@ func unpack18_32(in []byte, out []uint32) {
 	out[29] = (inl >> 10) % (1 << 18)
 	out[30] = (inl >> 28)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[30] |= (inl % (1 << 14)) << (18 - 14)
 	out[31] = (inl >> 14)
 }
@@ -1125,7 +1108,6 @@ func unpack19_32(in []byte, out []uint32) {
 	out[29] = (inl >> 7) % (1 << 19)
 	out[30] = (inl >> 26)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[30] |= (inl % (1 << 13)) << (19 - 13)
 	out[31] = (inl >> 13)
 }
@@ -1217,7 +1199,6 @@ func unpack20_32(in []byte, out []uint32) {
 	out[29] = (inl >> 4) % (1 << 20)
 	out[30] = (inl >> 24)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[30] |= (inl % (1 << 12)) << (20 - 12)
 	out[31] = (inl >> 12)
 }
@@ -1315,7 +1296,6 @@ func unpack21_32(in []byte, out []uint32) {
 	out[29] = (inl >> 1) % (1 << 21)
 	out[30] = (inl >> 22)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[30] |= (inl % (1 << 11)) << (21 - 11)
 	out[31] = (inl >> 11)
 }
@@ -1415,7 +1395,6 @@ func unpack22_32(in []byte, out []uint32) {
 	out[29] |= (inl % (1 << 20)) << (22 - 20)
 	out[30] = (inl >> 20)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[30] |= (inl % (1 << 10)) << (22 - 10)
 	out[31] = (inl >> 10)
 }
@@ -1519,7 +1498,6 @@ func unpack23_32(in []byte, out []uint32) {
 	out[29] |= (inl % (1 << 18)) << (23 - 18)
 	out[30] = (inl >> 18)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[30] |= (inl % (1 << 9)) << (23 - 9)
 	out[31] = (inl >> 9)
 }
@@ -1649,7 +1627,6 @@ func unpack25_32(in []byte, out []uint32) {
 	out[29] |= (inl % (1 << 14)) << (25 - 14)
 	out[30] = (inl >> 14)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[30] |= (inl % (1 << 7)) << (25 - 7)
 	out[31] = (inl >> 7)
 }
@@ -1761,7 +1738,6 @@ func unpack26_32(in []byte, out []uint32) {
 	out[29] |= (inl % (1 << 12)) << (26 - 12)
 	out[30] = (inl >> 12)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[30] |= (inl % (1 << 6)) << (26 - 6)
 	out[31] = (inl >> 6)
 }
@@ -1877,7 +1853,6 @@ func unpack27_32(in []byte, out []uint32) {
 	out[29] |= (inl % (1 << 10)) << (27 - 10)
 	out[30] = (inl >> 10)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[30] |= (inl % (1 << 5)) << (27 - 5)
 	out[31] = (inl >> 5)
 }
@@ -2035,7 +2010,6 @@ func unpack29_32(in []byte, out []uint32) {
 	out[29] |= (inl % (1 << 6)) << (29 - 6)
 	out[30] = (inl >> 6)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[30] |= (inl % (1 << 3)) << (29 - 3)
 	out[31] = (inl >> 3)
 }
@@ -2159,7 +2133,6 @@ func unpack30_32(in []byte, out []uint32) {
 	out[29] |= (inl % (1 << 4)) << (30 - 4)
 	out[30] = (inl >> 4)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[30] |= (inl % (1 << 2)) << (30 - 2)
 	out[31] = (inl >> 2)
 }
@@ -2287,7 +2260,6 @@ func unpack31_32(in []byte, out []uint32) {
 	out[29] |= (inl % (1 << 2)) << (31 - 2)
 	out[30] = (inl >> 2)
 	inl = binary.LittleEndian.Uint32(in[:4])
-	in = in[4:]
 	out[30] |= (inl % (1 << 1)) << (31 - 1)
 	out[31] = (inl >> 1)
 }
