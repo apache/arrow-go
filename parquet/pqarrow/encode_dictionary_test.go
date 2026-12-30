@@ -36,6 +36,7 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/internal/testutils"
 	"github.com/apache/arrow-go/v18/parquet/metadata"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
+	"github.com/apache/arrow-go/v18/parquet/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -126,6 +127,83 @@ func TestDictionaryArrayBloomFilter(t *testing.T) {
 		assert.True(t, typedFilter.Check(parquet.ByteArray("beta")))
 		return nil
 	}))
+}
+
+func TestDictionaryStatisticsReferencedValues(t *testing.T) {
+	onlyB := [2][]byte{[]byte("b"), []byte("b")}
+	for _, tt := range []struct {
+		name, dictionary, indices string
+		levels                    []int16
+		nulls, writes             int
+		nested                    bool
+		want                      [2][]byte
+	}{
+		{
+			name: "nullable", dictionary: `["b","z"]`, indices: `[0,null,0]`,
+			levels: []int16{1, 0, 1}, nulls: 1, writes: 1, want: onlyB,
+		},
+		{
+			name: "all null", dictionary: `["z"]`, indices: `[null,null,null]`,
+			levels: []int16{0, 0, 0}, nulls: 3, writes: 1,
+		},
+		{
+			name: "null parent", dictionary: `["b","z"]`, indices: `[1,0,1,0]`,
+			levels: []int16{1, 0, 1}, nulls: 1, writes: 1, nested: true, want: onlyB,
+		},
+		{
+			name: "same array twice", dictionary: `["b","z"]`, indices: `[0,0,0]`,
+			levels: []int16{1, 1, 1}, writes: 2, want: onlyB,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			dict, _, err := array.FromJSON(mem, arrow.BinaryTypes.String, strings.NewReader(tt.dictionary))
+			require.NoError(t, err)
+			defer dict.Release()
+			indices, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(tt.indices))
+			require.NoError(t, err)
+			defer indices.Release()
+			if tt.nested {
+				// The null struct masks the middle index in the slice [0, 1, 0].
+				indices = array.NewSlice(indices, 1, 4)
+				defer indices.Release()
+			}
+			values := array.NewDictionaryArray(&arrow.DictionaryType{IndexType: indices.DataType(), ValueType: dict.DataType()}, indices, dict)
+			defer values.Release()
+
+			var field schema.Node = schema.NewByteArrayNode("s", parquet.Repetitions.Optional, -1)
+			if tt.nested {
+				leaf := schema.NewByteArrayNode("s", parquet.Repetitions.Required, -1)
+				field, err = schema.NewGroupNode("parent", parquet.Repetitions.Optional, schema.FieldList{leaf}, -1)
+				require.NoError(t, err)
+			}
+			root, err := schema.NewGroupNode("root", parquet.Repetitions.Required, schema.FieldList{field}, -1)
+			require.NoError(t, err)
+			var buf bytes.Buffer
+			pw := file.NewParquetWriter(&buf, root, file.WithWriterProps(parquet.NewWriterProperties(
+				parquet.WithAllocator(mem), parquet.WithDictionaryDefault(true), parquet.WithStats(true))))
+			rg, err := pw.AppendRowGroupChecked()
+			require.NoError(t, err)
+			col, err := rg.NextColumn()
+			require.NoError(t, err)
+			props := pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem))
+			ctx := pqarrow.NewArrowWriteContext(context.Background(), &props)
+			for i := 0; i < tt.writes; i++ {
+				require.NoError(t, pqarrow.WriteArrowToColumn(ctx, col, values, tt.levels, nil, !tt.nested))
+			}
+			require.NoError(t, col.Close())
+			require.NoError(t, rg.Close())
+			require.NoError(t, pw.Close())
+
+			st, err := fileStats(t, buf.Bytes(), 0)
+			require.NoError(t, err)
+			assert.EqualValues(t, tt.nulls, st.NullCount())
+			assert.EqualValues(t, values.Len()*tt.writes-tt.nulls, st.NumValues())
+			assert.Equal(t, tt.want, readColumnStats(t, buf.Bytes())[0])
+		})
+	}
 }
 
 func TestDictionaryArrayStatisticsEmptyString(t *testing.T) {
