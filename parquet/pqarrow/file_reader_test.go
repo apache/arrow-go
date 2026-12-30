@@ -1493,6 +1493,29 @@ func TestReadEncryptedFileWithMissingColumnKey(t *testing.T) {
 	require.NoError(t, err)
 	defer pf.Close()
 
+	t.Run("prebuffer with empty and nil row ranges", func(t *testing.T) {
+		reader, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{PreBuffer: true}, mem)
+		require.NoError(t, err)
+
+		// An empty selection should not require b's key.
+		empty, err := reader.GetRecordReaderWithRowRanges(t.Context(), []int{1}, nil, []pqarrow.RowRange{})
+		require.NoError(t, err)
+		defer empty.Release()
+		require.Equal(t, 1, empty.Schema().NumFields())
+		require.Equal(t, "b", empty.Schema().Field(0).Name)
+		require.False(t, empty.Next())
+		require.NoError(t, empty.Err())
+
+		// A nil selection reads all rows and still requires b's key.
+		all, err := reader.GetRecordReaderWithRowRanges(t.Context(), []int{1}, nil, nil)
+		if err == nil {
+			defer all.Release()
+			require.False(t, all.Next())
+			err = all.Err()
+		}
+		require.ErrorContains(t, err, `hidden column, no decryption key available for encrypted column "b"`)
+	})
+
 	_, err = pf.MetaData().RowGroup(0).ColumnChunk(1)
 	assert.ErrorContains(t, err, `hidden column, no decryption key available for encrypted column "b"`)
 	_, err = pf.RowGroup(0).GetColumnPageReader(1)
