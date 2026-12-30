@@ -1155,6 +1155,83 @@ func TestMergeMissingNullCount(t *testing.T) {
 	}
 }
 
+func TestMergeMissingBounds(t *testing.T) {
+	descr := schema.NewColumn(schema.NewByteArrayNode("category", parquet.Repetitions.Optional, -1), 1, 0)
+	known := func() *metadata.ByteArrayStatistics {
+		s := metadata.NewByteArrayStatistics(descr, memory.DefaultAllocator)
+		s.Update([]parquet.ByteArray{[]byte("Owner"), []byte("Renter")}, 1)
+		return s
+	}
+	for _, first := range []bool{true, false} {
+		t.Run(fmt.Sprintf("missingFirst=%t", first), func(t *testing.T) {
+			// A size limit can omit the bounds even though the group has a value.
+			var encoded metadata.EncodedStatistics
+			encoded.SetNullCount(0)
+			left := metadata.NewByteArrayStatisticsFromEncoded(descr, memory.DefaultAllocator, 1, encoded.ToThrift())
+			right := known()
+			if !first {
+				left, right = right, left
+			}
+			left.Merge(right)
+			assert.False(t, left.HasMinMax())
+			assert.Equal(t, int64(3), left.NumValues())
+			assert.True(t, left.HasNullCount())
+			assert.Equal(t, int64(1), left.NullCount())
+
+			left.Update([]parquet.ByteArray{[]byte("Tenant")}, 0)
+			left.Merge(known())
+			assert.False(t, left.HasMinMax())
+			assert.Nil(t, left.EncodeMin())
+			assert.Nil(t, left.EncodeMax())
+			got, err := left.Encode()
+			require.NoError(t, err)
+			assert.False(t, got.HasMin)
+			assert.False(t, got.HasMax)
+			assert.Equal(t, int64(2), got.NullCount)
+
+			left.Reset()
+			left.Merge(known())
+			require.True(t, left.HasMinMax())
+			assert.Equal(t, "Renter", string(left.Max()))
+		})
+	}
+}
+
+func TestMergeIncompleteInt32Bounds(t *testing.T) {
+	descr := schema.NewColumn(schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1), 1, 0)
+	for _, tc := range []struct {
+		name       string
+		values     int64
+		max        []byte
+		wantBounds bool
+	}{
+		{"missing max", 1, nil, false},
+		{"invalid max", 1, []byte{9}, false},
+		{"all null", 0, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := metadata.EncodedStatistics{Signed: true}
+			src.SetNullCount(1 - tc.values)
+			if tc.values > 0 {
+				src.SetMin([]byte{1, 0, 0, 0})
+				if tc.max != nil {
+					src.SetMax(tc.max)
+				}
+			}
+			stats := metadata.NewInt32StatisticsFromEncoded(descr, memory.DefaultAllocator, tc.values, src.ToThrift())
+			dst := metadata.NewInt32Statistics(descr, memory.DefaultAllocator)
+			dst.Update([]int32{2, 3}, 0)
+			dst.Merge(stats)
+			dst.Update([]int32{4}, 0)
+			assert.Equal(t, tc.wantBounds, dst.HasMinMax())
+			enc, err := dst.Encode()
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantBounds, enc.HasMin)
+			assert.Equal(t, tc.wantBounds, enc.HasMax)
+		})
+	}
+}
+
 // TestByteArrayStatisticsFromEncodedOwnsMinMax is a regression test for a review
 // finding on the use-after-free fix: statistics built from encoded metadata via
 // New*StatisticsFromEncoded stored min/max slices aliasing the caller's metadata
