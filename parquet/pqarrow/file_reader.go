@@ -611,7 +611,8 @@ type RecordReader interface {
 
 // GetRecordReader returns a record reader that reads only the requested column indexes and row groups.
 //
-// For both cases, if you pass nil for column indexes or rowgroups it will default to reading all of them.
+// A nil slice selects all columns or all row groups, respectively. An empty, non-nil
+// column slice returns batches with the selected row counts and no columns.
 func (fr *FileReader) GetRecordReader(ctx context.Context, colIndices, rowGroups []int) (RecordReader, error) {
 	return fr.getRecordReader(ctx, colIndices, rowGroups, nil)
 }
@@ -639,10 +640,7 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 		}
 	}
 
-	nrows := int64(0)
-	for _, rg := range rowGroups {
-		nrows += fr.rdr.MetaData().RowGroup(rg).NumRows()
-	}
+	nrows := fr.numRowsInRowGroups(rowGroups)
 
 	selection, err := newRowRangeSelection(ranges, nrows)
 	if err != nil {
@@ -668,7 +666,7 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 	}
 
 	readers, sc, err := fr.GetFieldReaders(ctx, colIndices, rowGroups)
-	if err == nil && len(readers) == 0 {
+	if err == nil && len(colIndices) != 0 && len(readers) == 0 {
 		err = errors.New("no leaf column readers matched col indices")
 	}
 	if err != nil {
@@ -1188,6 +1186,18 @@ func (r *recordReader) readBatchCols(batchSize int64) ([]arrow.Array, error) {
 }
 
 func (r *recordReader) readBatch(batchSize int64) bool {
+	if len(r.fieldReaders) == 0 {
+		// With no columns, only the row group metadata can tell us when to stop.
+		rows := min(batchSize, r.numRows-r.curRow)
+		if rows <= 0 {
+			r.err = io.EOF
+			return false
+		}
+		r.cur = array.NewRecordBatch(r.sc, nil, rows)
+		r.curRow += rows
+		return true
+	}
+
 	if rem := r.remainingInCurrentRG(); rem == 0 || batchSize <= rem {
 		cols, err := r.readBatchCols(batchSize)
 		if err != nil {

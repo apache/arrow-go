@@ -845,6 +845,53 @@ func TestReadRowGroupsEmptyProjection(t *testing.T) {
 	assert.Zero(t, src.MaxActive(), "empty projection should not read column data")
 }
 
+func TestRecordReaderEmptyProjection(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	data := writeSeekRowGroupFile(t, mem, []int{3, 2})
+	for _, preBuffer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("PreBuffer=%t", preBuffer), func(t *testing.T) {
+			src, pf := newTrackedParquetFile(t, data)
+			defer pf.Close()
+			props := pqarrow.ArrowReadProperties{BatchSize: 2, PreBuffer: preBuffer}
+			reader, err := pqarrow.NewFileReader(pf, props, mem)
+			require.NoError(t, err)
+			src.enabled.Store(true)
+
+			rr, err := reader.GetRecordReader(t.Context(), []int{}, nil)
+			require.NoError(t, err)
+			defer rr.Release()
+			for _, rows := range []int64{2, 2, 1} {
+				require.True(t, rr.Next())
+				assert.Zero(t, rr.RecordBatch().NumCols())
+				assert.Equal(t, rows, rr.RecordBatch().NumRows())
+			}
+			assert.False(t, rr.Next())
+			require.NoError(t, rr.Err())
+
+			ranges := []pqarrow.RowRange{{Start: 0, End: 1}, {Start: 2, End: 5}}
+			selected, err := reader.GetRecordReaderWithRowRanges(t.Context(), []int{}, nil, ranges)
+			require.NoError(t, err)
+			defer selected.Release()
+			for _, rows := range []int64{1, 2, 1} {
+				batch, err := selected.Read()
+				require.NoError(t, err)
+				assert.Zero(t, batch.NumCols())
+				assert.Equal(t, rows, batch.NumRows())
+			}
+			_, err = selected.Read()
+			require.ErrorIs(t, err, io.EOF)
+			require.NoError(t, selected.SeekToRow(2))
+			require.True(t, selected.Next())
+			assert.Equal(t, int64(2), selected.RecordBatch().NumRows())
+			assert.False(t, selected.Next())
+			require.NoError(t, selected.Err())
+			assert.Zero(t, src.MaxActive(), "empty projection should not read column data")
+		})
+	}
+}
+
 func TestRecordReaderMultiRowGroup(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
