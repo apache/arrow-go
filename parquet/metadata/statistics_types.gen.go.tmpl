@@ -386,6 +386,15 @@ func (s *{{.Name}}Statistics) UpdateFromArrow(values arrow.Array, updateCounts b
 {{- if eq .Name "FixedLenByteArray"}}
   return s.updateFromArrow(values, updateCounts)
 {{- else}}
+{{- if eq .Name "Int32" "Int64" "Float32" "Float64"}}
+  if values.NullN() != values.Len() {
+    dt, ok := values.DataType().(arrow.FixedWidthDataType)
+    if !ok || dt.Bytes() != arrow.{{.Name}}SizeBytes {
+      return fmt.Errorf("%w: cannot update {{.name}} stats with %s arrow array",
+        arrow.ErrInvalid, values.DataType())
+    }
+  }
+{{- end}}
   if updateCounts {
     s.IncNulls(int64(values.NullN()))
     s.nvalues += int64(values.Len() - values.NullN())
@@ -433,11 +442,6 @@ func (s *{{.Name}}Statistics) UpdateFromArrow(values arrow.Array, updateCounts b
 {{else if eq .Name "Float16"}}
   return fmt.Errorf("%w: update float16 stats from Arrow", arrow.ErrNotImplemented)
 {{else}}
-  if values.DataType().(arrow.FixedWidthDataType).Bytes() != arrow.{{.Name}}SizeBytes {
-    return fmt.Errorf("%w: cannot update {{.name}} stats with %s arrow array",
-      arrow.ErrInvalid, values.DataType())
-  }
-
   start := values.Data().Offset() * arrow.{{.Name}}SizeBytes
   rawBytes := values.Data().Buffers()[1].Bytes()[start : start+values.Len()*arrow.{{.Name}}SizeBytes]
   typedVals := arrow.{{.Name}}Traits.CastFromBytes(rawBytes)

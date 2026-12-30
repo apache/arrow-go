@@ -1611,6 +1611,40 @@ func TestUpdateFromArrowDecimalScale(t *testing.T) {
 	}
 }
 
+func TestUpdateFromArrowDecimalRetry(t *testing.T) {
+	for _, tc := range []struct {
+		physical parquet.Type
+		id       arrow.Type
+	}{
+		{parquet.Types.Int32, arrow.DECIMAL32},
+		{parquet.Types.Int64, arrow.DECIMAL64},
+	} {
+		t.Run(tc.physical.String(), func(t *testing.T) {
+			node := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("amount", parquet.Repetitions.Optional,
+				schema.NewDecimalLogicalType(9, 2), tc.physical, -1, -1))
+			stats := metadata.NewStatistics(schema.NewColumn(node, 1, 0), memory.DefaultAllocator)
+			batch := func(id arrow.Type) arrow.Array {
+				t.Helper()
+				dt, err := arrow.NewDecimalType(id, 8, 2)
+				require.NoError(t, err)
+				arr, _, err := array.FromJSON(memory.DefaultAllocator, dt, bytes.NewBufferString("[1.25, null]"))
+				require.NoError(t, err)
+				t.Cleanup(arr.Release)
+				return arr
+			}
+
+			// Retrying with the correct width must count each row exactly once.
+			stats.Reset()
+			require.ErrorIs(t, stats.UpdateFromArrow(batch(arrow.DECIMAL128), true), arrow.ErrInvalid)
+			assert.False(t, stats.HasNullCount())
+			assert.False(t, stats.HasMinMax())
+			require.NoError(t, stats.UpdateFromArrow(batch(tc.id), true))
+			assert.EqualValues(t, 1, stats.NumValues())
+			assert.EqualValues(t, 1, stats.NullCount())
+		})
+	}
+}
+
 func decimalCol(t *testing.T, order schema.SortOrder, prec int32, typeLen int, optional bool) *schema.Column {
 	t.Helper()
 	rep, maxDef := parquet.Repetitions.Required, int16(0)
