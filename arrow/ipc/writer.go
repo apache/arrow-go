@@ -784,7 +784,7 @@ func (w *recordEncoder) visit(p *Payload, arr arrow.Array) error {
 		dt := arr.UnionType()
 
 		// union type codes are not necessarily 0-indexed
-		maxCode := dt.MaxTypeCode()
+		maxCode := int(dt.MaxTypeCode())
 
 		// allocate an array of child offsets. Set all to -1 to indicate we
 		// haven't observed a first occurrence of a particular child yet
