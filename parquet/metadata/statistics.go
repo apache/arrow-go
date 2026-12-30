@@ -312,7 +312,8 @@ func (e *EncodedStatistics) ToThrift() (stats *format.Statistics) {
 type TypedStatistics interface {
 	// Type is the underlying physical type for this stat block
 	Type() parquet.Type
-	// Returns true if there is a min and max value set for this stat object
+	// HasMinMax reports whether both bounds are available. Check it before
+	// using the typed Min and Max accessors after a merge.
 	HasMinMax() bool
 	// Returns true if a nullcount has been set
 	HasNullCount() bool
@@ -340,16 +341,15 @@ type TypedStatistics interface {
 	// columns, by calling Encode to get the finished values and then calling
 	// reset
 	Reset()
-	// Merge the min/max/nullcounts and distinct count from the passed stat object
-	// into this one.
+	// Merge the other statistics into this one. A missing null count or
+	// missing bounds for non-null values stay unknown until Reset.
 	Merge(TypedStatistics)
 
 	// UpdateFromArrow updates the statistics from an Arrow Array,
 	// only updating the null and num value counts if updateCounts
 	// is true.
 	UpdateFromArrow(values arrow.Array, updateCounts bool) error
-	// IncNulls increments the number of nulls in the statistics
-	// and marks HasNullCount as true
+	// IncNulls adds to the null count unless a previous count was missing.
 	IncNulls(int64)
 	// IncDistinct increments the number of distinct values in
 	// the statistics and marks HasDistinctCount as true
@@ -359,10 +359,20 @@ type TypedStatistics interface {
 	IncNumValues(int64)
 }
 
+// A fresh accumulator can accept its first value. A missing statistic
+// in decoded metadata cannot be recovered by adding more values.
+type statState uint8
+
+const (
+	statUnset statState = iota
+	statPresent
+	statMissing
+)
+
 type statistics struct {
 	descr            *schema.Column
-	hasMinMax        bool
-	hasNullCount     bool
+	minMaxState      statState
+	nullCountState   statState
 	hasDistinctCount bool
 	mem              memory.Allocator
 	nvalues          int64
@@ -440,8 +450,10 @@ func (s *statistics) IncNumValues(n int64) {
 	s.nvalues += n
 }
 func (s *statistics) IncNulls(n int64) {
-	s.stats.NullCount += n
-	s.hasNullCount = true
+	if s.nullCountState != statMissing {
+		s.stats.NullCount += n
+		s.nullCountState = statPresent
+	}
 }
 func (s *statistics) IncDistinct(n int64) {
 	s.stats.DistinctCount += n
@@ -451,8 +463,8 @@ func (s *statistics) IncDistinct(n int64) {
 func (s *statistics) Descr() *schema.Column  { return s.descr }
 func (s *statistics) Type() parquet.Type     { return s.descr.PhysicalType() }
 func (s *statistics) HasDistinctCount() bool { return s.hasDistinctCount }
-func (s *statistics) HasMinMax() bool        { return s.hasMinMax }
-func (s *statistics) HasNullCount() bool     { return s.hasNullCount }
+func (s *statistics) HasMinMax() bool        { return s.minMaxState == statPresent }
+func (s *statistics) HasNullCount() bool     { return s.nullCountState == statPresent }
 func (s *statistics) NullCount() int64       { return s.stats.NullCount }
 func (s *statistics) DistinctCount() int64   { return s.stats.DistinctCount }
 func (s *statistics) NumValues() int64       { return s.nvalues }
@@ -465,9 +477,24 @@ func (s *statistics) Reset() {
 	s.stats.HasIsMaxValueExact = false
 	s.stats.IsMaxValueExact = false
 	s.nvalues = 0
-	s.hasMinMax = false
+	s.minMaxState = statUnset
 	s.hasDistinctCount = false
-	s.hasNullCount = false
+	s.nullCountState = statUnset
+}
+
+// Non-null values with no usable range must not disappear from a later
+// merge. An empty or all-null group contributes no extrema.
+func (s *statistics) encodedBounds(encoded StatProvider) ([]byte, []byte, bool) {
+	if encoded.IsSetMin() && encoded.IsSetMax() {
+		min, max := encoded.GetMin(), encoded.GetMax()
+		if validEncodedStat(s.descr, min) && validEncodedStat(s.descr, max) {
+			return min, max, true
+		}
+	}
+	if s.nvalues > 0 {
+		s.minMaxState = statMissing
+	}
+	return nil, nil, false
 }
 
 type exactStatProvider interface {
@@ -522,10 +549,17 @@ func mergeExactFlag(dstHas, dstExact *bool, srcHas, srcExact bool, cmp int) {
 
 // base merge function for base non-typed stat object so we don't have to
 // duplicate this in each of the typed implementations
-func (s *statistics) merge(other TypedStatistics) {
+func (s *statistics) merge(other *statistics) {
 	s.nvalues += other.NumValues()
-	if other.HasNullCount() {
-		s.stats.NullCount += other.NullCount()
+	if other.minMaxState == statMissing {
+		s.minMaxState = statMissing
+	}
+	switch other.nullCountState {
+	case statMissing:
+		s.stats.NullCount = 0
+		s.nullCountState = statMissing
+	case statPresent:
+		s.IncNulls(other.NullCount())
 	}
 	if other.HasDistinctCount() {
 		// this isn't technically correct as it should be keeping an actual set

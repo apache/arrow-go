@@ -25,7 +25,7 @@ import (
 
 // HasMinMax reports whether both extrema are available without clipping.
 func (s *ByteArrayStatistics) HasMinMax() bool {
-	return s.hasMinMax && !s.minClipped && !s.maxClipped
+	return s.minMaxState == statPresent && !s.minClipped && !s.maxClipped
 }
 
 // Reset clears accumulated statistics while preserving the collection size limit.
@@ -83,8 +83,8 @@ func (s *ByteArrayStatistics) Merge(other TypedStatistics) {
 	if s.sizeLimit != rhs.sizeLimit {
 		panic("incompatible statistics size limits")
 	}
-	s.merge(rhs)
-	if !rhs.hasMinMax {
+	s.merge(&rhs.statistics)
+	if rhs.minMaxState != statPresent {
 		return
 	}
 	if s.sizeLimit < 0 {
@@ -131,22 +131,22 @@ func (s *ByteArrayStatistics) lessStat(a parquet.ByteArray, aClipped bool, b par
 }
 
 func (s *ByteArrayStatistics) mergeBounded(min parquet.ByteArray, minClipped bool, max parquet.ByteArray, maxClipped bool) {
-	if !s.hasMinMax || !s.lessStat(s.min, s.minClipped, min, minClipped) {
+	if s.minMaxState == statUnset || !s.lessStat(s.min, s.minClipped, min, minClipped) {
 		s.min = append(s.min[:0], min...)
 		s.minClipped = minClipped
 	}
-	if !s.hasMinMax || s.lessStat(s.max, s.maxClipped, max, maxClipped) {
+	if s.minMaxState == statUnset || s.lessStat(s.max, s.maxClipped, max, maxClipped) {
 		s.max = append(s.max[:0], max...)
 		s.maxClipped = maxClipped
 	}
-	s.hasMinMax = true
+	s.minMaxState = statPresent
 }
 
 // EncodeMin returns the encoded min value with plain encoding.
 //
 // ByteArray stats do not include the length in the encoding.
 func (s *ByteArrayStatistics) EncodeMin() []byte {
-	if s.hasMinMax && !s.minClipped {
+	if s.minMaxState == statPresent && !s.minClipped {
 		return s.plainEncode(s.min)
 	}
 	return nil
@@ -156,7 +156,7 @@ func (s *ByteArrayStatistics) EncodeMin() []byte {
 //
 // ByteArray stats do not include the length in the encoding
 func (s *ByteArrayStatistics) EncodeMax() []byte {
-	if s.hasMinMax && !s.maxClipped {
+	if s.minMaxState == statPresent && !s.maxClipped {
 		return s.plainEncode(s.max)
 	}
 	return nil

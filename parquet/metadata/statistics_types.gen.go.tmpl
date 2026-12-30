@@ -69,7 +69,7 @@ func New{{.Name}}Statistics(descr *schema.Column, mem memory.Allocator) *{{.Name
   return &{{.Name}}Statistics{
     statistics: statistics{
       descr: descr,
-      hasNullCount: true,
+      nullCountState: statPresent,
       order: descr.SortOrder(),
       encoder: encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
       mem: mem,
@@ -89,17 +89,15 @@ func New{{.Name}}StatisticsFromEncoded(descr *schema.Column, mem memory.Allocato
   ret.nvalues += nvalues
   if encoded.IsSetNullCount() {
     ret.IncNulls(encoded.GetNullCount())
+  } else {
+    ret.nullCountState = statMissing
   }
   if encoded.IsSetDistinctCount() {
     ret.IncDistinct(encoded.GetDistinctCount())
   }
 
-  if !encoded.IsSetMin() || !encoded.IsSetMax() {
-    return ret
-  }
-  encodedMin := encoded.GetMin()
-  encodedMax := encoded.GetMax()
-  if !validEncodedStat(descr, encodedMin) || !validEncodedStat(descr, encodedMax) {
+  encodedMin, encodedMax, ok := ret.encodedBounds(encoded)
+  if !ok {
     return ret
   }
 
@@ -112,7 +110,7 @@ func New{{.Name}}StatisticsFromEncoded(descr *schema.Column, mem memory.Allocato
   ret.min = ret.plainDecode(encodedMin)
   ret.max = ret.plainDecode(encodedMax)
 {{- end}}
-  ret.hasMinMax = true
+  ret.minMaxState = statPresent
   ret.setExactness(encoded)
   return ret
 }
@@ -213,7 +211,8 @@ func (s *{{.Name}}Statistics) Equals(other TypedStatistics) bool {
   }
 
   if s.HasMinMax() != rhs.HasMinMax() { return false }
-  return (s.hasMinMax && s.MinMaxEqual(rhs)) &&
+  return (s.minMaxState == statPresent && s.MinMaxEqual(rhs)) &&
+    s.HasNullCount() == rhs.HasNullCount() &&
     s.NullCount() == rhs.NullCount() &&
     s.DistinctCount() == rhs.DistinctCount() &&
     s.NumValues() == rhs.NumValues()
@@ -343,7 +342,7 @@ func (s *{{.Name}}Statistics) Merge(other TypedStatistics) {
     panic("incompatible stat type merge")
   }
 
-  s.statistics.merge(rhs)
+  s.statistics.merge(&rhs.statistics)
   if rhs.HasMinMax() {
     s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
   }
@@ -540,6 +539,9 @@ func (s *{{.Name}}Statistics) SetMinMax(argMin, argMax {{.name}}) {
 
 {{end}}
 func (s *{{.Name}}Statistics) mergeMinMax(argMin, argMax {{.name}}, rhs *statistics) {
+  if s.minMaxState == statMissing {
+    return
+  }
   minMax, ok := s.cleanStat([2]{{.name}}{argMin, argMax})
   if !ok {
     return
@@ -548,8 +550,8 @@ func (s *{{.Name}}Statistics) mergeMinMax(argMin, argMax {{.name}}, rhs *statist
   min := minMax[0]
   max := minMax[1]
 
-  if !s.hasMinMax {
-    s.hasMinMax = true
+  if s.minMaxState == statUnset {
+    s.minMaxState = statPresent
 {{- if or (eq .name "parquet.ByteArray") (eq .name "parquet.FixedLenByteArray")}}
     s.min = append(s.min[:0], min...)
     s.max = append(s.max[:0], max...)
