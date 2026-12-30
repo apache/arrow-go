@@ -212,6 +212,12 @@ func NewTableFromRecords(schema *arrow.Schema, recs []arrow.RecordBatch) arrow.T
 		field := schema.Field(i)
 		for j, rec := range recs {
 			arrs[j] = rec.Column(i)
+			// Trim each batch before concatenating so extra values cannot
+			// shift this column relative to the others in the next batch.
+			if n := rec.NumRows(); n < int64(arrs[j].Len()) {
+				arrs[j] = NewSlice(arrs[j], 0, n)
+				defer arrs[j].Release()
+			}
 		}
 		chunk := arrow.NewChunked(field.Type, arrs)
 		cols[i] = *arrow.NewColumn(field, chunk)
