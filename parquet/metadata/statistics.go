@@ -346,7 +346,8 @@ type TypedStatistics interface {
 
 	// UpdateFromArrow updates the statistics from an Arrow Array,
 	// only updating the null and num value counts if updateCounts
-	// is true.
+	// is true. When both types are decimal, non-null values must
+	// have the same scale as the Parquet column.
 	UpdateFromArrow(values arrow.Array, updateCounts bool) error
 	// IncNulls increments the number of nulls in the statistics
 	// and marks HasNullCount as true
@@ -446,6 +447,20 @@ func (s *statistics) IncNulls(n int64) {
 func (s *statistics) IncDistinct(n int64) {
 	s.stats.DistinctCount += n
 	s.hasDistinctCount = true
+}
+
+// Decimal statistics compare the unscaled integers. Mixing scales would
+// change the meaning of the bounds, even when the physical widths agree.
+func (s *statistics) checkDecimalScale(values arrow.Array) error {
+	dt, ok := values.DataType().(arrow.DecimalType)
+	if !ok || values.NullN() == values.Len() {
+		return nil
+	}
+	if target, ok := s.descr.LogicalType().(schema.DecimalLogicalType); ok && dt.GetScale() != target.Scale() {
+		return fmt.Errorf("%w: cannot update decimal statistics with scale %d from an array with scale %d",
+			arrow.ErrInvalid, target.Scale(), dt.GetScale())
+	}
+	return nil
 }
 
 func (s *statistics) Descr() *schema.Column  { return s.descr }

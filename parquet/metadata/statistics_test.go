@@ -1562,6 +1562,55 @@ func makeTightBitmap(off, length int, isValid func(int) bool) ([]byte, int64) {
 	return bm, nulls
 }
 
+func TestUpdateFromArrowDecimalScale(t *testing.T) {
+	for _, tc := range []struct {
+		physical parquet.Type
+		id       arrow.Type
+		width    int
+	}{
+		{parquet.Types.Int32, arrow.DECIMAL32, -1},
+		{parquet.Types.Int64, arrow.DECIMAL64, -1},
+		{parquet.Types.FixedLenByteArray, arrow.DECIMAL32, 4},
+		{parquet.Types.FixedLenByteArray, arrow.DECIMAL64, 4},
+		{parquet.Types.FixedLenByteArray, arrow.DECIMAL128, 4},
+		{parquet.Types.FixedLenByteArray, arrow.DECIMAL256, 4},
+	} {
+		t.Run(fmt.Sprintf("%s/%s", tc.physical, tc.id), func(t *testing.T) {
+			node := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("amount", parquet.Repetitions.Optional,
+				schema.NewDecimalLogicalType(9, 2), tc.physical, tc.width, -1))
+			stats := metadata.NewStatistics(schema.NewColumn(node, 1, 0), memory.DefaultAllocator)
+			values := func(scale int32, data string) arrow.Array {
+				t.Helper()
+				dt, err := arrow.NewDecimalType(tc.id, 8, scale)
+				require.NoError(t, err)
+				arr, _, err := array.FromJSON(memory.DefaultAllocator, dt, bytes.NewBufferString(data))
+				require.NoError(t, err)
+				t.Cleanup(arr.Release)
+				return arr
+			}
+
+			require.NoError(t, stats.UpdateFromArrow(values(2, "[2.00]"), true))
+			min, max := bytes.Clone(stats.EncodeMin()), bytes.Clone(stats.EncodeMax())
+
+			// The unscaled integer for 1.230 would be interpreted as 12.30.
+			batch := values(3, "[1.230, null]")
+			for _, updateCounts := range []bool{false, true} {
+				require.ErrorIs(t, stats.UpdateFromArrow(batch, updateCounts), arrow.ErrInvalid)
+				assert.Equal(t, min, stats.EncodeMin())
+				assert.Equal(t, max, stats.EncodeMax())
+				assert.EqualValues(t, 1, stats.NumValues())
+				assert.EqualValues(t, 0, stats.NullCount())
+			}
+
+			require.NoError(t, stats.UpdateFromArrow(values(3, "[null]"), true))
+			assert.EqualValues(t, 1, stats.NullCount())
+			assert.EqualValues(t, 1, stats.NumValues())
+			assert.Equal(t, min, stats.EncodeMin())
+			assert.Equal(t, max, stats.EncodeMax())
+		})
+	}
+}
+
 func decimalCol(t *testing.T, order schema.SortOrder, prec int32, typeLen int, optional bool) *schema.Column {
 	t.Helper()
 	rep, maxDef := parquet.Repetitions.Required, int16(0)

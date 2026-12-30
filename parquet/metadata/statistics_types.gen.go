@@ -217,6 +217,9 @@ func (s *Int32Statistics) UpdateSpaced(values []int32, validBits []byte, validBi
 }
 
 func (s *Int32Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
+	if err := s.checkDecimalScale(values); err != nil {
+		return err
+	}
 	if updateCounts {
 		s.IncNulls(int64(values.NullN()))
 		s.nvalues += int64(values.Len() - values.NullN())
@@ -522,6 +525,9 @@ func (s *Int64Statistics) UpdateSpaced(values []int64, validBits []byte, validBi
 }
 
 func (s *Int64Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
+	if err := s.checkDecimalScale(values); err != nil {
+		return err
+	}
 	if updateCounts {
 		s.IncNulls(int64(values.NullN()))
 		s.nvalues += int64(values.Len() - values.NullN())
@@ -2481,6 +2487,9 @@ func (s *FixedLenByteArrayStatistics) UpdateSpaced(values []parquet.FixedLenByte
 }
 
 func (s *FixedLenByteArrayStatistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
+	if err := s.checkDecimalScale(values); err != nil {
+		return err
+	}
 	return s.updateFromArrow(values, updateCounts)
 }
 

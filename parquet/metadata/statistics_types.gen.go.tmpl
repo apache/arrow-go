@@ -378,6 +378,11 @@ func (s *{{.Name}}Statistics) UpdateSpaced(values []{{.name}}, validBits []byte,
 }
 
 func (s *{{.Name}}Statistics) UpdateFromArrow(values arrow.Array, updateCounts bool) error {
+{{- if or (eq .Name "Int32") (eq .Name "Int64") (eq .Name "FixedLenByteArray")}}
+  if err := s.checkDecimalScale(values); err != nil {
+    return err
+  }
+{{- end}}
 {{- if eq .Name "FixedLenByteArray"}}
   return s.updateFromArrow(values, updateCounts)
 {{- else}}
