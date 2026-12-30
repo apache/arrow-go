@@ -1119,7 +1119,7 @@ func TestListOfUnionSliceRoundTrip(t *testing.T) {
 		{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
 		{Name: "b", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
 	}
-	codes := []arrow.UnionTypeCode{3, 7}
+	codes := []arrow.UnionTypeCode{3, arrow.MaxUnionTypeCode}
 	for _, unionType := range []arrow.UnionType{
 		arrow.DenseUnionOf(fields, codes), arrow.SparseUnionOf(fields, codes),
 	} {
@@ -1127,7 +1127,7 @@ func TestListOfUnionSliceRoundTrip(t *testing.T) {
 			t.Run(listType.String(), func(t *testing.T) {
 				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 				defer mem.AssertSize(t, 0)
-				arr, _, err := array.FromJSON(mem, listType, strings.NewReader(`[[[3,11]],[[7,101],[3,null]],[[7,202],[3,33]]]`))
+				arr, _, err := array.FromJSON(mem, listType, strings.NewReader(`[[[3,11]],[[127,101],[3,null]],[[127,202],[3,33]]]`))
 				require.NoError(t, err)
 				defer arr.Release()
 				list := arr.(array.ListLike)
