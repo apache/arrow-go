@@ -286,7 +286,8 @@ func (fr *FileReader) getFieldReader(ctx context.Context, i int, includedLeaves 
 
 // GetFieldReaders is for retrieving readers for multiple fields at one time for only the list
 // of column indexes and rowgroups requested. It returns a slice of the readers and the corresponding
-// arrow.Schema for those columns.
+// arrow.Schema for those columns. Projection preserves the manifest's schema-level metadata,
+// which may refer to fields outside the selection.
 func (fr *FileReader) GetFieldReaders(ctx context.Context, colIndices, rowGroups []int) ([]*ColumnReader, *arrow.Schema, error) {
 	fieldIndices, err := fr.Manifest.GetFieldIndices(colIndices)
 	if err != nil {
@@ -317,7 +318,7 @@ func (fr *FileReader) GetFieldReaders(ctx context.Context, colIndices, rowGroups
 			out[idx] = rdr
 		}
 
-		return out, arrow.NewSchema(outFields, fr.Manifest.SchemaMeta), nil
+		return out, fr.Manifest.schemaWithFields(outFields), nil
 	}
 
 	// Divide MaxConcurrency across outer workers so nested struct readers can
@@ -345,7 +346,7 @@ func (fr *FileReader) GetFieldReaders(ctx context.Context, colIndices, rowGroups
 		return nil, nil, err
 	}
 
-	return out, arrow.NewSchema(outFields, fr.Manifest.SchemaMeta), nil
+	return out, fr.Manifest.schemaWithFields(outFields), nil
 }
 
 // RowGroup creates a reader that will *only* read from the requested row group

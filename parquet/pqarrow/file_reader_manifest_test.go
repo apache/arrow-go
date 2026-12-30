@@ -247,6 +247,41 @@ func TestNewFileReaderWithManifestParity(t *testing.T) {
 	}
 }
 
+func TestProjectedSchemaMetadata(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	data := buildManifestTestParquet(t, mem)
+	pf, err := file.NewParquetReader(bytes.NewReader(data))
+	require.NoError(t, err)
+	defer pf.Close()
+
+	ctx := context.Background()
+	want := map[string]string{"custom_key": "custom_value"}
+	for _, parallel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("parallel=%t", parallel), func(t *testing.T) {
+			reader, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{Parallel: parallel}, mem)
+			require.NoError(t, err)
+			sc, err := reader.Schema()
+			require.NoError(t, err)
+			require.Equal(t, want, sc.Metadata().ToMap())
+
+			tbl, err := reader.ReadRowGroups(ctx, []int{0, 1}, []int{0})
+			require.NoError(t, err)
+			defer tbl.Release()
+			assert.EqualValues(t, 2, tbl.NumCols())
+			assert.Equal(t, want, tbl.Schema().Metadata().ToMap())
+
+			rr, err := reader.GetRecordReader(ctx, []int{0, 1}, []int{0})
+			require.NoError(t, err)
+			defer rr.Release()
+			assert.Equal(t, want, rr.Schema().Metadata().ToMap())
+			require.True(t, rr.Next())
+			assert.Equal(t, want, rr.RecordBatch().Schema().Metadata().ToMap())
+		})
+	}
+}
+
 func TestNewFileReaderWithManifestNilAllocator(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
