@@ -1302,8 +1302,14 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 		// direct dictionary reads are only supported for a few primitive types
 		// so no need to recurse on value types
 		dictOriginType := origin.Type.(*arrow.DictionaryType)
+		valueType := inferred.Field.Type
+		// Parquet BYTE_ARRAY does not distinguish 32-bit and 64-bit offsets.
+		if (valueType.ID() == arrow.STRING && dictOriginType.ValueType.ID() == arrow.LARGE_STRING) ||
+			(valueType.ID() == arrow.BINARY && dictOriginType.ValueType.ID() == arrow.LARGE_BINARY) {
+			valueType = dictOriginType.ValueType
+		}
 		inferred.Field.Type = &arrow.DictionaryType{IndexType: dictOriginType.IndexType,
-			ValueType: inferred.Field.Type, Ordered: dictOriginType.Ordered}
+			ValueType: valueType, Ordered: dictOriginType.Ordered}
 		modified = true
 	case arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL256:
 		if inferred.Field.Type.ID() == arrow.DECIMAL128 {

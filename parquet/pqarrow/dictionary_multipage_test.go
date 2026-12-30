@@ -200,3 +200,37 @@ func TestArrowDictionaryTypePreservesIndexType(t *testing.T) {
 		})
 	}
 }
+
+func TestArrowDictionaryTypePreservesLargeValues(t *testing.T) {
+	for _, tc := range []struct {
+		valueType arrow.DataType
+		values    string
+	}{
+		{arrow.BinaryTypes.LargeString, `["red", null, "", "red"]`},
+		{arrow.BinaryTypes.LargeBinary, `["/wA=", null, "", "/wA="]`},
+	} {
+		for _, indexType := range []arrow.DataType{arrow.PrimitiveTypes.Int8, arrow.PrimitiveTypes.Int32} {
+			t.Run(tc.valueType.Name()+"/"+indexType.Name(), func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(t, 0)
+
+				dt := &arrow.DictionaryType{IndexType: indexType, ValueType: tc.valueType}
+				chunks, err := array.ChunkedFromJSON(mem, dt, []string{tc.values})
+				require.NoError(t, err)
+				defer chunks.Release()
+				table := makeSimpleTable(chunks, true)
+				defer table.Release()
+
+				props := pqarrow.NewArrowWriterProperties(pqarrow.WithAllocator(mem), pqarrow.WithStoreSchema())
+				got := doRoundTrip(t, table, table.NumRows(), parquet.NewWriterProperties(parquet.WithAllocator(mem)),
+					&props, pqarrow.ArrowReadProperties{})
+				defer got.Release()
+
+				require.Equal(t, dt, got.Schema().Field(0).Type)
+				dict := got.Column(0).Data().Chunk(0).(*array.Dictionary)
+				require.Equal(t, tc.valueType, dict.Dictionary().DataType())
+				require.True(t, array.Equal(chunks.Chunk(0), dict))
+			})
+		}
+	}
+}
