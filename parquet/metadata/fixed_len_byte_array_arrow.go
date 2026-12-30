@@ -24,6 +24,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
+	shared_utils "github.com/apache/arrow-go/v18/internal/utils"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/schema"
 )
@@ -220,10 +221,29 @@ type smallDecimal interface {
 	decimal.Decimal32 | decimal.Decimal64
 }
 
+// Decimal32 and Decimal64 have the same in-memory layout as int32 and int64.
+func minMaxSmallDecimalSignedRun[T smallDecimal](vals []T) (T, T) {
+	switch v := any(vals).(type) {
+	case []decimal.Decimal32:
+		lo, hi := shared_utils.GetMinMaxInt32(arrow.GetData[int32](arrow.GetBytes(v)))
+		return T(lo), T(hi)
+	case []decimal.Decimal64:
+		lo, hi := shared_utils.GetMinMaxInt64(arrow.GetData[int64](arrow.GetBytes(v)))
+		return T(lo), T(hi)
+	}
+	panic("unreachable")
+}
+
 func scanSmallDecimalSigned[T smallDecimal](vals []T, reader bitutils.SetBitRunReader) (minVal, maxVal T, ok bool) {
 	scan := func(run []T) {
 		if !ok {
 			minVal, maxVal, ok = run[0], run[0], true
+		}
+		// Avoid dispatching to the integer kernels for short runs between nulls.
+		if len(run) >= 16 {
+			lo, hi := minMaxSmallDecimalSignedRun(run)
+			minVal, maxVal = min(minVal, lo), max(maxVal, hi)
+			return
 		}
 		for _, v := range run {
 			minVal = min(minVal, v)

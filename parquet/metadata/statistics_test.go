@@ -1836,6 +1836,32 @@ func runSmallDecimalStatsSuite[T decimal.Decimal32 | decimal.Decimal64](
 	t *testing.T, id arrow.Type, width int, castBytes func([]T) []byte, minVal, maxVal T,
 ) {
 	precision := int32(decimal.MaxPrecision[T]())
+	t.Run("long signed runs in a sliced array", func(t *testing.T) {
+		// Keep the two extrema in different runs and hide larger magnitudes
+		// before the slice and in the null slot between them.
+		const offset, length, gap = 3, 165, 81
+		vals := make([]T, offset+length)
+		vals[offset-1], vals[offset+gap] = minVal, maxVal
+		vals[offset+gap-1], vals[offset+length-1] = minVal/16, maxVal/16
+		bm, nulls := makeTightBitmap(offset, length, func(i int) bool { return i != gap })
+		dt, err := arrow.NewDecimalType(id, precision, 2)
+		require.NoError(t, err)
+		data := array.NewData(dt, length, []*memory.Buffer{
+			memory.NewBufferBytes(bm), memory.NewBufferBytes(castBytes(vals)),
+		}, nil, int(nulls), offset)
+		defer data.Release()
+		arr := array.MakeFromData(data)
+		defer arr.Release()
+
+		descr := decimalCol(t, schema.SortSIGNED, precision, width, true)
+		stats := metadata.NewStatistics(descr, memory.DefaultAllocator)
+		require.NoError(t, stats.UpdateFromArrow(arr, true))
+		assert.Equal(t, int64(1), stats.NullCount())
+		assert.Equal(t, int64(length-1), stats.NumValues())
+		assert.Equal(t, encodeBigIntTwosComplementBE(t, big.NewInt(int64(minVal/16)), width), stats.EncodeMin())
+		assert.Equal(t, encodeBigIntTwosComplementBE(t, big.NewInt(int64(maxVal/16)), width), stats.EncodeMax())
+	})
+
 	runDecimalStatsSuite(t, decimalSuiteConfig[T]{
 		maxBytes:      width,
 		maxPrec:       precision,

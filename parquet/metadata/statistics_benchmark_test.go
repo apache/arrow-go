@@ -194,6 +194,32 @@ func BenchmarkStatisticsUpdateFromArrow(b *testing.B) {
 		benchUpdateFromArrow(b, metadata.NewStatistics(descr, mem), arr)
 	})
 
+	b.Run("Decimal32/Dense", func(b *testing.B) {
+		bldr := array.NewDecimal32Builder(mem, &arrow.Decimal32Type{Precision: 9, Scale: 2})
+		defer bldr.Release()
+		for i := range numValues {
+			bldr.Append(decimal.Decimal32(i*17 - numValues*8))
+		}
+		arr := bldr.NewArray()
+		defer arr.Release()
+
+		node := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("d32", parquet.Repetitions.Required, schema.NewDecimalLogicalType(9, 2), parquet.Types.FixedLenByteArray, 4, -1))
+		benchUpdateFromArrow(b, metadata.NewStatistics(schema.NewColumn(node, 0, 0), mem), arr)
+	})
+
+	b.Run("Decimal64/Dense", func(b *testing.B) {
+		bldr := array.NewDecimal64Builder(mem, &arrow.Decimal64Type{Precision: 18, Scale: 2})
+		defer bldr.Release()
+		for i := range numValues {
+			bldr.Append(decimal.Decimal64(i*17 - numValues*8))
+		}
+		arr := bldr.NewArray()
+		defer arr.Release()
+
+		node := schema.MustPrimitive(schema.NewPrimitiveNodeLogical("d64", parquet.Repetitions.Required, schema.NewDecimalLogicalType(18, 2), parquet.Types.FixedLenByteArray, 8, -1))
+		benchUpdateFromArrow(b, metadata.NewStatistics(schema.NewColumn(node, 0, 0), mem), arr)
+	})
+
 	b.Run("Decimal128/Dense", func(b *testing.B) {
 		bldr := array.NewDecimal128Builder(mem, &arrow.Decimal128Type{Precision: 38, Scale: 2})
 		defer bldr.Release()
