@@ -359,11 +359,15 @@ func (fr *FileReader) ReadColumn(rowGroups []int, rdr *ColumnReader) (*arrow.Chu
 		return nil, err
 	}
 
-	recs := int64(0)
+	return rdr.NextBatch(fr.numRowsInRowGroups(rowGroups))
+}
+
+func (fr *FileReader) numRowsInRowGroups(rowGroups []int) int64 {
+	var rows int64
 	for _, rg := range rowGroups {
-		recs += fr.rdr.MetaData().RowGroups[rg].GetNumRows()
+		rows += fr.rdr.MetaData().RowGroups[rg].GetNumRows()
 	}
-	return rdr.NextBatch(recs)
+	return rows
 }
 
 func (fr *FileReader) readColumn(rowGroups []int, rdr *ColumnReader) (data *arrow.Chunked, err error) {
@@ -425,6 +429,7 @@ type resultPair struct {
 
 // ReadRowGroups is for generating an array.Table from the file but filtering to only read the requested
 // columns and row groups rather than the entire file which ReadTable does.
+// An empty column selection preserves the row count of the requested row groups.
 func (fr *FileReader) ReadRowGroups(ctx context.Context, indices, rowGroups []int) (arrow.Table, error) {
 	if err := fr.checkRowGroups(rowGroups); err != nil {
 		return nil, err
@@ -438,6 +443,12 @@ func (fr *FileReader) ReadRowGroups(ctx context.Context, indices, rowGroups []in
 	readers, sc, err := fr.GetFieldReaders(ctx, indices, rowGroups)
 	if err != nil {
 		return nil, err
+	}
+
+	// NewTable infers the row count from the first column unless the projection is empty.
+	nrows := int64(-1)
+	if len(readers) == 0 {
+		nrows = fr.numRowsInRowGroups(rowGroups)
 	}
 
 	np := fr.Props.columnConcurrency(len(readers))
@@ -469,12 +480,7 @@ func (fr *FileReader) ReadRowGroups(ctx context.Context, indices, rowGroups []in
 			return nil, err
 		}
 
-		var nrows int
-		if len(columns) > 0 {
-			nrows = columns[0].Len()
-		}
-
-		return array.NewTable(sc, columns, int64(nrows)), nil
+		return array.NewTable(sc, columns, nrows), nil
 	}
 
 	// producer-consumer parallelization
@@ -560,12 +566,7 @@ func (fr *FileReader) ReadRowGroups(ctx context.Context, indices, rowGroups []in
 		return nil, err
 	}
 
-	var nrows int
-	if len(columns) > 0 {
-		nrows = columns[0].Len()
-	}
-
-	return array.NewTable(sc, columns, int64(nrows)), nil
+	return array.NewTable(sc, columns, nrows), nil
 }
 
 func (fr *FileReader) getColumnReader(ctx context.Context, i int, colFactory itrFactory) (*ColumnReader, error) {
@@ -610,7 +611,8 @@ type RecordReader interface {
 
 // GetRecordReader returns a record reader that reads only the requested column indexes and row groups.
 //
-// For both cases, if you pass nil for column indexes or rowgroups it will default to reading all of them.
+// A nil slice selects all columns or all row groups, respectively. An empty, non-nil
+// column slice returns batches with the selected row counts and no columns.
 func (fr *FileReader) GetRecordReader(ctx context.Context, colIndices, rowGroups []int) (RecordReader, error) {
 	return fr.getRecordReader(ctx, colIndices, rowGroups, nil)
 }
@@ -638,10 +640,7 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 		}
 	}
 
-	nrows := int64(0)
-	for _, rg := range rowGroups {
-		nrows += fr.rdr.MetaData().RowGroup(rg).NumRows()
-	}
+	nrows := fr.numRowsInRowGroups(rowGroups)
 
 	selection, err := newRowRangeSelection(ranges, nrows)
 	if err != nil {
@@ -667,7 +666,7 @@ func (fr *FileReader) getRecordReader(ctx context.Context, colIndices, rowGroups
 	}
 
 	readers, sc, err := fr.GetFieldReaders(ctx, colIndices, rowGroups)
-	if err == nil && len(readers) == 0 {
+	if err == nil && len(colIndices) != 0 && len(readers) == 0 {
 		err = errors.New("no leaf column readers matched col indices")
 	}
 	if err != nil {
@@ -1187,6 +1186,18 @@ func (r *recordReader) readBatchCols(batchSize int64) ([]arrow.Array, error) {
 }
 
 func (r *recordReader) readBatch(batchSize int64) bool {
+	if len(r.fieldReaders) == 0 {
+		// With no columns, only the row group metadata can tell us when to stop.
+		rows := min(batchSize, r.numRows-r.curRow)
+		if rows <= 0 {
+			r.err = io.EOF
+			return false
+		}
+		r.cur = array.NewRecordBatch(r.sc, nil, rows)
+		r.curRow += rows
+		return true
+	}
+
 	if rem := r.remainingInCurrentRG(); rem == 0 || batchSize <= rem {
 		cols, err := r.readBatchCols(batchSize)
 		if err != nil {
