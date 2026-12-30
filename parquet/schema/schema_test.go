@@ -556,6 +556,7 @@ func TestSchemaDescriptor(t *testing.T) {
 		nonColumnFamiliar := schema.NewInt32Node("a" /* name */, parquet.Repetitions.Repeated, -1 /* fieldID */)
 		assert.Less(t, descr.ColumnIndexByNode(nonColumnAlien), 0)
 		assert.Less(t, descr.ColumnIndexByNode(nonColumnFamiliar), 0)
+		assert.Less(t, descr.ColumnIndexByNode(bag), 0)
 
 		assert.Same(t, inta, descr.ColumnRoot(0))
 		assert.Same(t, bag, descr.ColumnRoot(3))
@@ -681,4 +682,62 @@ func TestNullLogicalConvertsToNone(t *testing.T) {
 	})
 	assert.True(t, n.LogicalType().IsNone())
 	assert.Equal(t, schema.ConvertedTypes.None, n.ConvertedType())
+}
+
+func TestColumnIndexByNodeDuplicateAndNil(t *testing.T) {
+	shared := schema.NewInt32Node("dup", parquet.Repetitions.Required, -1)
+	other := schema.NewInt32Node("other", parquet.Repetitions.Required, -1)
+	root := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Repeated, schema.FieldList{
+		other, shared, shared,
+	}, -1))
+	descr := schema.NewSchema(root)
+
+	assert.Equal(t, 0, descr.ColumnIndexByNode(other))
+	assert.Equal(t, 1, descr.ColumnIndexByNode(shared))
+	assert.Equal(t, -1, descr.ColumnIndexByNode(root))
+	assert.Equal(t, -1, descr.ColumnIndexByNode(nil))
+	assert.Equal(t, -1, descr.ColumnIndexByNode((*schema.PrimitiveNode)(nil)))
+}
+
+func BenchmarkColumnIndexByNode(b *testing.B) {
+	makeNested := func(numCols int) (*schema.Schema, []schema.Node) {
+		groups := make(schema.FieldList, numCols)
+		leaves := make([]schema.Node, numCols)
+		for i := range numCols {
+			leaf := schema.NewInt64Node("value", parquet.Repetitions.Optional, -1)
+			inner := schema.MustGroup(schema.NewGroupNode("nested", parquet.Repetitions.Optional, schema.FieldList{leaf}, -1))
+			groups[i] = schema.MustGroup(schema.NewGroupNode("group", parquet.Repetitions.Optional, schema.FieldList{inner}, -1))
+			leaves[i] = leaf
+		}
+		root := schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Repeated, groups, -1))
+		return schema.NewSchema(root), leaves
+	}
+
+	b.Run("NestedUnique", func(b *testing.B) {
+		leaf := schema.NewInt64Node("leaf", parquet.Repetitions.Optional, -1)
+		inner := schema.MustGroup(schema.NewGroupNode("inner", parquet.Repetitions.Optional, schema.FieldList{leaf}, -1))
+		outer := schema.MustGroup(schema.NewGroupNode("outer", parquet.Repetitions.Optional, schema.FieldList{inner}, -1))
+		descr := schema.NewSchema(schema.MustGroup(schema.NewGroupNode("schema", parquet.Repetitions.Repeated, schema.FieldList{outer}, -1)))
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			if descr.ColumnIndexByNode(leaf) != 0 {
+				b.Fatal("unexpected column index")
+			}
+		}
+	})
+
+	b.Run("DuplicatePaths64", func(b *testing.B) {
+		descr, leaves := makeNested(64)
+		target := leaves[len(leaves)-1]
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			if descr.ColumnIndexByNode(target) != len(leaves)-1 {
+				b.Fatal("unexpected column index")
+			}
+		}
+	})
 }

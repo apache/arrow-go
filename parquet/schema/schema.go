@@ -166,7 +166,9 @@ func (s *Schema) buildTree(n Node, maxDefLvl, maxRepLvl int16, base Node) {
 			s.buildTree(f, maxDefLvl, maxRepLvl, base)
 		}
 	case *PrimitiveNode:
-		s.nodeToLeaf[n] = len(s.leaves)
+		if _, exists := s.nodeToLeaf[n]; !exists {
+			s.nodeToLeaf[n] = len(s.leaves)
+		}
 		s.leaves = append(s.leaves, NewColumn(n, maxDefLvl, maxRepLvl))
 		s.leafToBase[len(s.leaves)-1] = base
 		s.leafToIndex.Add(n.Path(), len(s.leaves)-1)
@@ -198,12 +200,12 @@ func (s *Schema) ColumnIndexByName(nodePath string) int {
 //
 // Returns -1 if not found.
 func (s *Schema) ColumnIndexByNode(n Node) int {
-	if search, ok := s.leafToIndex[n.Path()]; ok {
-		for _, idx := range search {
-			if n == s.Column(idx).SchemaNode() {
-				return idx
-			}
-		}
+	pn, ok := n.(*PrimitiveNode)
+	if !ok {
+		return -1
+	}
+	if idx, ok := s.nodeToLeaf[pn]; ok {
+		return idx
 	}
 	return -1
 }
