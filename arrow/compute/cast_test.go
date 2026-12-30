@@ -3909,6 +3909,11 @@ func (c *CastSuite) TestDateToDate() {
 		day64WillBeTruncated, day32, opts)
 }
 
+func (c *CastSuite) TestDate64ToTimestampSeconds() {
+	c.checkCast(arrow.FixedWidthTypes.Date64, arrow.FixedWidthTypes.Timestamp_s,
+		`[-86400000, 0, null, 86400000]`, `[-86400, 0, null, 86400]`)
+}
+
 func (c *CastSuite) TestDateZeroCopy() {
 	for _, dt := range []arrow.DataType{arrow.FixedWidthTypes.Date32 /*, arrow.PrimitiveTypes.Int32*/} {
 		c.checkCastZeroCopy(arrow.FixedWidthTypes.Date32, `[0, null, 2000, 1000, 0]`, dt)

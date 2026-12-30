@@ -435,7 +435,6 @@ func GetTimestampCastKernels() []exec.ScalarKernel {
 		func(ctx *exec.KernelCtx, input *exec.ExecSpan, out *exec.ExecResult) error {
 			// date64 is ms since epoch
 			op, factor := arrow.GetTimestampConvert(arrow.Millisecond, out.Type.(arrow.TemporalWithUnit).TimeUnit())
-			debug.Assert(op == arrow.ConvMULTIPLY, "date64 -> timestamp should be multiply operation")
 
 			return ShiftTime[int64, int64](ctx, op, factor, &input.Values[0].Array, out)
 		}, nil))
