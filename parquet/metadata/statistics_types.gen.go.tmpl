@@ -69,7 +69,7 @@ func New{{.Name}}Statistics(descr *schema.Column, mem memory.Allocator) *{{.Name
   return &{{.Name}}Statistics{
     statistics: statistics{
       descr: descr,
-      hasNullCount: true,
+      nullCountState: nullCountKnown,
       order: descr.SortOrder(),
       encoder: encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
       mem: mem,
@@ -90,7 +90,7 @@ func New{{.Name}}StatisticsFromEncoded(descr *schema.Column, mem memory.Allocato
   if encoded.IsSetNullCount() {
     ret.IncNulls(encoded.GetNullCount())
   } else {
-    ret.hasNullCount = false
+    ret.nullCountState = nullCountMissing
   }
   if encoded.IsSetDistinctCount() {
     ret.IncDistinct(encoded.GetDistinctCount())
@@ -345,7 +345,7 @@ func (s *{{.Name}}Statistics) Merge(other TypedStatistics) {
     panic("incompatible stat type merge")
   }
 
-  s.statistics.merge(rhs)
+  s.statistics.merge(&rhs.statistics)
   if rhs.HasMinMax() {
     s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
   }

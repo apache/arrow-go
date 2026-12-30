@@ -340,16 +340,15 @@ type TypedStatistics interface {
 	// columns, by calling Encode to get the finished values and then calling
 	// reset
 	Reset()
-	// Merge the min/max/nullcounts and distinct count from the passed stat object
-	// into this one.
+	// Merge the other statistics into this one. If a null count was missing
+	// from either input, the combined count is unknown until Reset.
 	Merge(TypedStatistics)
 
 	// UpdateFromArrow updates the statistics from an Arrow Array,
 	// only updating the null and num value counts if updateCounts
 	// is true.
 	UpdateFromArrow(values arrow.Array, updateCounts bool) error
-	// IncNulls increments the number of nulls in the statistics
-	// and marks HasNullCount as true
+	// IncNulls adds to the null count unless a previous count was missing.
 	IncNulls(int64)
 	// IncDistinct increments the number of distinct values in
 	// the statistics and marks HasDistinctCount as true
@@ -359,10 +358,20 @@ type TypedStatistics interface {
 	IncNumValues(int64)
 }
 
+// An empty accumulator after Reset can start counting again. A missing
+// count in decoded metadata cannot be recovered by adding more values.
+type nullCountState uint8
+
+const (
+	nullCountUnset nullCountState = iota
+	nullCountKnown
+	nullCountMissing
+)
+
 type statistics struct {
 	descr            *schema.Column
 	hasMinMax        bool
-	hasNullCount     bool
+	nullCountState   nullCountState
 	hasDistinctCount bool
 	mem              memory.Allocator
 	nvalues          int64
@@ -440,8 +449,10 @@ func (s *statistics) IncNumValues(n int64) {
 	s.nvalues += n
 }
 func (s *statistics) IncNulls(n int64) {
-	s.stats.NullCount += n
-	s.hasNullCount = true
+	if s.nullCountState != nullCountMissing {
+		s.stats.NullCount += n
+		s.nullCountState = nullCountKnown
+	}
 }
 func (s *statistics) IncDistinct(n int64) {
 	s.stats.DistinctCount += n
@@ -452,7 +463,7 @@ func (s *statistics) Descr() *schema.Column  { return s.descr }
 func (s *statistics) Type() parquet.Type     { return s.descr.PhysicalType() }
 func (s *statistics) HasDistinctCount() bool { return s.hasDistinctCount }
 func (s *statistics) HasMinMax() bool        { return s.hasMinMax }
-func (s *statistics) HasNullCount() bool     { return s.hasNullCount }
+func (s *statistics) HasNullCount() bool     { return s.nullCountState == nullCountKnown }
 func (s *statistics) NullCount() int64       { return s.stats.NullCount }
 func (s *statistics) DistinctCount() int64   { return s.stats.DistinctCount }
 func (s *statistics) NumValues() int64       { return s.nvalues }
@@ -467,7 +478,7 @@ func (s *statistics) Reset() {
 	s.nvalues = 0
 	s.hasMinMax = false
 	s.hasDistinctCount = false
-	s.hasNullCount = false
+	s.nullCountState = nullCountUnset
 }
 
 type exactStatProvider interface {
@@ -522,10 +533,14 @@ func mergeExactFlag(dstHas, dstExact *bool, srcHas, srcExact bool, cmp int) {
 
 // base merge function for base non-typed stat object so we don't have to
 // duplicate this in each of the typed implementations
-func (s *statistics) merge(other TypedStatistics) {
+func (s *statistics) merge(other *statistics) {
 	s.nvalues += other.NumValues()
-	if other.HasNullCount() {
-		s.stats.NullCount += other.NullCount()
+	switch other.nullCountState {
+	case nullCountMissing:
+		s.stats.NullCount = 0
+		s.nullCountState = nullCountMissing
+	case nullCountKnown:
+		s.IncNulls(other.NullCount())
 	}
 	if other.HasDistinctCount() {
 		// this isn't technically correct as it should be keeping an actual set

@@ -83,7 +83,7 @@ func (s *ByteArrayStatistics) Merge(other TypedStatistics) {
 	if s.sizeLimit != rhs.sizeLimit {
 		panic("incompatible statistics size limits")
 	}
-	s.merge(rhs)
+	s.merge(&rhs.statistics)
 	if !rhs.hasMinMax {
 		return
 	}

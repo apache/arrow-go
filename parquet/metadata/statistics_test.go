@@ -1096,6 +1096,48 @@ func TestStatisticsFromEncodedNullCount(t *testing.T) {
 	}
 }
 
+func TestMergeMissingNullCount(t *testing.T) {
+	descr := schema.NewColumn(schema.NewInt32Node("i32", parquet.Repetitions.Optional, -1), 1, 0)
+	missing := func() *metadata.Int32Statistics {
+		encoded := metadata.EncodedStatistics{Signed: true}
+		encoded.SetMin([]byte{3, 0, 0, 0}).SetMax([]byte{7, 0, 0, 0})
+		return metadata.NewInt32StatisticsFromEncoded(descr, memory.DefaultAllocator, 2, encoded.ToThrift())
+	}
+	known := func(nulls int64) *metadata.Int32Statistics {
+		stats := metadata.NewInt32Statistics(descr, memory.DefaultAllocator)
+		stats.Update([]int32{1}, nulls)
+		return stats
+	}
+
+	for _, first := range []bool{true, false} {
+		t.Run(fmt.Sprintf("missingFirst=%t", first), func(t *testing.T) {
+			left, right := missing(), known(0)
+			if !first {
+				left, right = right, left
+			}
+			left.Merge(right)
+			assert.False(t, left.HasNullCount())
+			assert.Equal(t, int32(1), left.Min())
+			assert.Equal(t, int32(7), left.Max())
+
+			// Later updates cannot supply a missing count from an earlier page.
+			left.Merge(known(2))
+			assert.False(t, left.HasNullCount())
+			left.Update([]int32{5}, 1)
+			assert.False(t, left.HasNullCount())
+			encoded, err := left.Encode()
+			require.NoError(t, err)
+			assert.False(t, encoded.ToThrift().IsSetNullCount())
+
+			left.Reset()
+			left.Merge(known(2))
+			require.True(t, left.HasNullCount())
+			left.Update(nil, 1)
+			assert.Equal(t, int64(3), left.NullCount())
+		})
+	}
+}
+
 // TestByteArrayStatisticsFromEncodedOwnsMinMax is a regression test for a review
 // finding on the use-after-free fix: statistics built from encoded metadata via
 // New*StatisticsFromEncoded stored min/max slices aliasing the caller's metadata

@@ -55,11 +55,11 @@ func NewInt32Statistics(descr *schema.Column, mem memory.Allocator) *Int32Statis
 
 	return &Int32Statistics{
 		statistics: statistics{
-			descr:        descr,
-			hasNullCount: true,
-			order:        descr.SortOrder(),
-			encoder:      encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
-			mem:          mem,
+			descr:          descr,
+			nullCountState: nullCountKnown,
+			order:          descr.SortOrder(),
+			encoder:        encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
+			mem:            mem,
 		},
 	}
 }
@@ -72,7 +72,7 @@ func NewInt32StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator, n
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
 	} else {
-		ret.hasNullCount = false
+		ret.nullCountState = nullCountMissing
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -185,7 +185,7 @@ func (s *Int32Statistics) Merge(other TypedStatistics) {
 		panic("incompatible stat type merge")
 	}
 
-	s.statistics.merge(rhs)
+	s.statistics.merge(&rhs.statistics)
 	if rhs.HasMinMax() {
 		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
@@ -362,11 +362,11 @@ func NewInt64Statistics(descr *schema.Column, mem memory.Allocator) *Int64Statis
 
 	return &Int64Statistics{
 		statistics: statistics{
-			descr:        descr,
-			hasNullCount: true,
-			order:        descr.SortOrder(),
-			encoder:      encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
-			mem:          mem,
+			descr:          descr,
+			nullCountState: nullCountKnown,
+			order:          descr.SortOrder(),
+			encoder:        encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
+			mem:            mem,
 		},
 	}
 }
@@ -379,7 +379,7 @@ func NewInt64StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator, n
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
 	} else {
-		ret.hasNullCount = false
+		ret.nullCountState = nullCountMissing
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -492,7 +492,7 @@ func (s *Int64Statistics) Merge(other TypedStatistics) {
 		panic("incompatible stat type merge")
 	}
 
-	s.statistics.merge(rhs)
+	s.statistics.merge(&rhs.statistics)
 	if rhs.HasMinMax() {
 		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
@@ -671,11 +671,11 @@ func NewInt96Statistics(descr *schema.Column, mem memory.Allocator) *Int96Statis
 
 	return &Int96Statistics{
 		statistics: statistics{
-			descr:        descr,
-			hasNullCount: true,
-			order:        descr.SortOrder(),
-			encoder:      encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
-			mem:          mem,
+			descr:          descr,
+			nullCountState: nullCountKnown,
+			order:          descr.SortOrder(),
+			encoder:        encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
+			mem:            mem,
 		},
 	}
 }
@@ -688,7 +688,7 @@ func NewInt96StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator, n
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
 	} else {
-		ret.hasNullCount = false
+		ret.nullCountState = nullCountMissing
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -818,7 +818,7 @@ func (s *Int96Statistics) Merge(other TypedStatistics) {
 		panic("incompatible stat type merge")
 	}
 
-	s.statistics.merge(rhs)
+	s.statistics.merge(&rhs.statistics)
 	if rhs.HasMinMax() {
 		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
@@ -985,11 +985,11 @@ func NewFloat32Statistics(descr *schema.Column, mem memory.Allocator) *Float32St
 
 	return &Float32Statistics{
 		statistics: statistics{
-			descr:        descr,
-			hasNullCount: true,
-			order:        descr.SortOrder(),
-			encoder:      encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
-			mem:          mem,
+			descr:          descr,
+			nullCountState: nullCountKnown,
+			order:          descr.SortOrder(),
+			encoder:        encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
+			mem:            mem,
 		},
 	}
 }
@@ -1002,7 +1002,7 @@ func NewFloat32StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator,
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
 	} else {
-		ret.hasNullCount = false
+		ret.nullCountState = nullCountMissing
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -1141,7 +1141,7 @@ func (s *Float32Statistics) Merge(other TypedStatistics) {
 		panic("incompatible stat type merge")
 	}
 
-	s.statistics.merge(rhs)
+	s.statistics.merge(&rhs.statistics)
 	if rhs.HasMinMax() {
 		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
@@ -1320,11 +1320,11 @@ func NewFloat64Statistics(descr *schema.Column, mem memory.Allocator) *Float64St
 
 	return &Float64Statistics{
 		statistics: statistics{
-			descr:        descr,
-			hasNullCount: true,
-			order:        descr.SortOrder(),
-			encoder:      encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
-			mem:          mem,
+			descr:          descr,
+			nullCountState: nullCountKnown,
+			order:          descr.SortOrder(),
+			encoder:        encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
+			mem:            mem,
 		},
 	}
 }
@@ -1337,7 +1337,7 @@ func NewFloat64StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator,
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
 	} else {
-		ret.hasNullCount = false
+		ret.nullCountState = nullCountMissing
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -1476,7 +1476,7 @@ func (s *Float64Statistics) Merge(other TypedStatistics) {
 		panic("incompatible stat type merge")
 	}
 
-	s.statistics.merge(rhs)
+	s.statistics.merge(&rhs.statistics)
 	if rhs.HasMinMax() {
 		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
@@ -1655,11 +1655,11 @@ func NewBooleanStatistics(descr *schema.Column, mem memory.Allocator) *BooleanSt
 
 	return &BooleanStatistics{
 		statistics: statistics{
-			descr:        descr,
-			hasNullCount: true,
-			order:        descr.SortOrder(),
-			encoder:      encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
-			mem:          mem,
+			descr:          descr,
+			nullCountState: nullCountKnown,
+			order:          descr.SortOrder(),
+			encoder:        encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
+			mem:            mem,
 		},
 	}
 }
@@ -1672,7 +1672,7 @@ func NewBooleanStatisticsFromEncoded(descr *schema.Column, mem memory.Allocator,
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
 	} else {
-		ret.hasNullCount = false
+		ret.nullCountState = nullCountMissing
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -1802,7 +1802,7 @@ func (s *BooleanStatistics) Merge(other TypedStatistics) {
 		panic("incompatible stat type merge")
 	}
 
-	s.statistics.merge(rhs)
+	s.statistics.merge(&rhs.statistics)
 	if rhs.HasMinMax() {
 		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
@@ -2048,11 +2048,11 @@ func NewByteArrayStatistics(descr *schema.Column, mem memory.Allocator) *ByteArr
 
 	return &ByteArrayStatistics{
 		statistics: statistics{
-			descr:        descr,
-			hasNullCount: true,
-			order:        descr.SortOrder(),
-			encoder:      encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
-			mem:          mem,
+			descr:          descr,
+			nullCountState: nullCountKnown,
+			order:          descr.SortOrder(),
+			encoder:        encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
+			mem:            mem,
 		},
 
 		min:       make([]byte, 0),
@@ -2069,7 +2069,7 @@ func NewByteArrayStatisticsFromEncoded(descr *schema.Column, mem memory.Allocato
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
 	} else {
-		ret.hasNullCount = false
+		ret.nullCountState = nullCountMissing
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -2295,11 +2295,11 @@ func NewFixedLenByteArrayStatistics(descr *schema.Column, mem memory.Allocator) 
 
 	return &FixedLenByteArrayStatistics{
 		statistics: statistics{
-			descr:        descr,
-			hasNullCount: true,
-			order:        descr.SortOrder(),
-			encoder:      encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
-			mem:          mem,
+			descr:          descr,
+			nullCountState: nullCountKnown,
+			order:          descr.SortOrder(),
+			encoder:        encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
+			mem:            mem,
 		},
 	}
 }
@@ -2312,7 +2312,7 @@ func NewFixedLenByteArrayStatisticsFromEncoded(descr *schema.Column, mem memory.
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
 	} else {
-		ret.hasNullCount = false
+		ret.nullCountState = nullCountMissing
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -2463,7 +2463,7 @@ func (s *FixedLenByteArrayStatistics) Merge(other TypedStatistics) {
 		panic("incompatible stat type merge")
 	}
 
-	s.statistics.merge(rhs)
+	s.statistics.merge(&rhs.statistics)
 	if rhs.HasMinMax() {
 		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
@@ -2629,11 +2629,11 @@ func NewFloat16Statistics(descr *schema.Column, mem memory.Allocator) *Float16St
 
 	return &Float16Statistics{
 		statistics: statistics{
-			descr:        descr,
-			hasNullCount: true,
-			order:        descr.SortOrder(),
-			encoder:      encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
-			mem:          mem,
+			descr:          descr,
+			nullCountState: nullCountKnown,
+			order:          descr.SortOrder(),
+			encoder:        encoding.NewEncoder(descr.PhysicalType(), parquet.Encodings.Plain, false, descr, mem),
+			mem:            mem,
 		},
 	}
 }
@@ -2646,7 +2646,7 @@ func NewFloat16StatisticsFromEncoded(descr *schema.Column, mem memory.Allocator,
 	if encoded.IsSetNullCount() {
 		ret.IncNulls(encoded.GetNullCount())
 	} else {
-		ret.hasNullCount = false
+		ret.nullCountState = nullCountMissing
 	}
 	if encoded.IsSetDistinctCount() {
 		ret.IncDistinct(encoded.GetDistinctCount())
@@ -2810,7 +2810,7 @@ func (s *Float16Statistics) Merge(other TypedStatistics) {
 		panic("incompatible stat type merge")
 	}
 
-	s.statistics.merge(rhs)
+	s.statistics.merge(&rhs.statistics)
 	if rhs.HasMinMax() {
 		s.mergeMinMax(rhs.Min(), rhs.Max(), &rhs.statistics)
 	}
