@@ -816,6 +816,35 @@ func TestRecordReaderSeekToRowRepeatedV1WithoutPageIndex(t *testing.T) {
 	}
 }
 
+func TestReadRowGroupsEmptyProjection(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	data := writeSeekRowGroupFile(t, mem, []int{3, 2})
+	src, pf := newTrackedParquetFile(t, data)
+	defer pf.Close()
+	reader, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{}, mem)
+	require.NoError(t, err)
+
+	src.enabled.Store(true)
+	for _, tc := range []struct {
+		groups []int
+		rows   int64
+	}{
+		{[]int{1}, 2},
+		{[]int{0, 1}, 5},
+		{[]int{1, 0, 1}, 7},
+		{[]int{}, 0},
+	} {
+		tbl, err := reader.ReadRowGroups(context.Background(), []int{}, tc.groups)
+		require.NoError(t, err)
+		assert.Zero(t, tbl.NumCols())
+		assert.Equal(t, tc.rows, tbl.NumRows(), "row groups %v", tc.groups)
+		tbl.Release()
+	}
+	assert.Zero(t, src.MaxActive(), "empty projection should not read column data")
+}
+
 func TestRecordReaderMultiRowGroup(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
