@@ -146,6 +146,34 @@ func TestArrowDictionaryTypeMultiplePages(t *testing.T) {
 	t.Logf("Successfully read %d rows", totalRows)
 }
 
+func TestReadDictPreservesFieldMetadata(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String, Ordered: true}
+	md := arrow.MetadataFrom(map[string]string{"codebook": "v2", "PARQUET:field_id": "42"})
+	field := arrow.Field{Name: "label", Type: dt, Nullable: true, Metadata: md}
+	table, err := array.TableFromJSON(mem, arrow.NewSchema([]arrow.Field{field}, nil),
+		[]string{`[{"label":"a"},{"label":null},{"label":"a"}]`})
+	require.NoError(t, err)
+	defer table.Release()
+
+	writeProps := pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema(), pqarrow.WithAllocator(mem))
+	var readProps pqarrow.ArrowReadProperties
+	readProps.SetReadDict(0, true)
+	got := doRoundTrip(t, table, table.NumRows(), parquet.NewWriterProperties(parquet.WithAllocator(mem)), &writeProps, readProps)
+	defer got.Release()
+
+	// The explicit read option determines the dictionary type, even with a stored schema.
+	want := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
+	require.Equal(t, want, got.Column(0).DataType())
+	require.Equal(t, md.ToMap(), got.Schema().Field(0).Metadata.ToMap())
+	values := got.Column(0).Data().Chunk(0)
+	require.Equal(t, "a", values.ValueStr(0))
+	require.True(t, values.IsNull(1))
+	require.Equal(t, "a", values.ValueStr(2))
+}
+
 func TestArrowDictionaryTypePreservesIndexType(t *testing.T) {
 	for _, indexType := range []arrow.DataType{
 		arrow.PrimitiveTypes.Int8,

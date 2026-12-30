@@ -1181,7 +1181,7 @@ func getNestedFactory(origin, inferred arrow.DataType) func(fieldList []arrow.Fi
 	return nil
 }
 
-func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (modified bool, err error) {
+func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField, inExtension bool) (modified bool, err error) {
 	nchildren := len(inferred.Children)
 	switch origin.Type.ID() {
 	case arrow.EXTENSION:
@@ -1189,7 +1189,7 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 		modified, err = applyOriginalStorageMetadata(arrow.Field{
 			Type:     extType.StorageType(),
 			Metadata: origin.Metadata,
-		}, inferred)
+		}, inferred, true)
 		if err != nil {
 			return
 		}
@@ -1226,7 +1226,7 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 
 		modified = typ.ID() != inferred.Field.Type.ID()
 		for idx := range inferred.Children {
-			childMod, err := applyOriginalMetadata(typ.Field(idx), &inferred.Children[idx])
+			childMod, err := applyOriginalStorageMetadata(typ.Field(idx), &inferred.Children[idx], inExtension)
 			if err != nil {
 				return false, err
 			}
@@ -1254,7 +1254,7 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 			modified = modified || m.KeysSorted
 		}
 		originalElement := origin.Type.(arrow.ListLikeType).ElemField()
-		childModified, err := applyOriginalMetadata(originalElement, &inferred.Children[0])
+		childModified, err := applyOriginalStorageMetadata(originalElement, &inferred.Children[0], inExtension)
 		if err != nil {
 			return modified, err
 		}
@@ -1295,7 +1295,12 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 		inferred.Field.Type = origin.Type
 		modified = true
 	case arrow.DICTIONARY:
-		if origin.Type.ID() != arrow.DICTIONARY || (inferred.Field.Type.ID() == arrow.DICTIONARY || !isDictionaryReadSupported(inferred.Field.Type)) {
+		// SetReadDict already chose the type. Still merge the field metadata,
+		// except inside extension storage where a change triggers type validation.
+		if inferred.Field.Type.ID() == arrow.DICTIONARY && !inExtension {
+			break
+		}
+		if !isDictionaryReadSupported(inferred.Field.Type) {
 			return
 		}
 
@@ -1339,7 +1344,7 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 }
 
 func applyOriginalMetadata(origin arrow.Field, inferred *SchemaField) (bool, error) {
-	return applyOriginalStorageMetadata(origin, inferred)
+	return applyOriginalStorageMetadata(origin, inferred, false)
 }
 
 // NewSchemaManifest creates a manifest for mapping a parquet schema to a given arrow schema.
