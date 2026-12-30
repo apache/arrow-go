@@ -21,9 +21,11 @@ package pqarrow
 import (
 	"bytes"
 	"context"
+	"fmt"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/compute"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
@@ -75,8 +77,7 @@ func convertDictionaryToDense(mem memory.Allocator, arr arrow.Array) (arrow.Arra
 }
 
 // For non-null signed indices up to 32 bits, compare each referenced value once without
-// materializing a second dictionary. Leave nullable batches to UniqueArray
-// since its null entry affects when the whole dictionary is used.
+// materializing a second dictionary. UniqueArray handles nullable indices.
 func updateByteArrayDictStats(stats *metadata.ByteArrayStatistics, indices, dict arrow.Array) bool {
 	if stats.Descr().SortOrder() != schema.SortUNSIGNED || indices.NullN() != 0 || dict.NullN() != 0 {
 		return false
@@ -136,6 +137,35 @@ func updateByteArrayStatsForIndices[T int8 | int16 | int32](stats *metadata.Byte
 	return true
 }
 
+// A null struct can mask a valid dictionary index. For statistics, use the
+// same definition levels as WriteDictIndices without changing the input array.
+func dictionaryStatsIndices(mem memory.Allocator, indices arrow.Array, defLevels []int16, info file.LevelInfo) (arrow.Array, error) {
+	validity := memory.NewResizableBuffer(mem)
+	defer validity.Release()
+	validity.Resize(int(bitutil.BytesForBits(int64(len(defLevels)))))
+	io := file.ValidityBitmapInputOutput{ValidBits: validity.Bytes(), ReadUpperBound: int64(len(defLevels))}
+	file.DefLevelsToBitmap(defLevels, info, &io)
+	if io.Read != int64(indices.Len()) {
+		return nil, fmt.Errorf("%w: definition levels describe %d dictionary indices, got %d", arrow.ErrInvalid, io.Read, indices.Len())
+	}
+	if io.NullCount == 0 && indices.NullN() == 0 {
+		indices.Retain()
+		return indices, nil
+	}
+
+	// The bitmap starts at bit zero, even when the indices are sliced.
+	data := indices.Data()
+	values := data.Buffers()[1]
+	if data.Offset() != 0 {
+		width := indices.DataType().(arrow.FixedWidthDataType).Bytes()
+		values = memory.SliceBuffer(values, data.Offset()*width, indices.Len()*width)
+		defer values.Release()
+	}
+	masked := array.NewData(indices.DataType(), indices.Len(), []*memory.Buffer{validity, values}, nil, int(io.NullCount), 0)
+	defer masked.Release()
+	return array.MakeFromData(masked), nil
+}
+
 func writeDictionaryArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, leafArr arrow.Array, defLevels, repLevels []int16, maybeParentNulls bool) (err error) {
 	// if this is the first time writing a dictionary array,
 	// then there's a few possible paths to take:
@@ -185,44 +215,49 @@ func writeDictionaryArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, lea
 	}
 	defer normalized.Release()
 
-	updateStats := func() error {
-		var referencedDict arrow.Array
+	updateStats := func(indices arrow.Array) error {
+		if maybeParentNulls && indices.Len() != 0 {
+			masked, err := dictionaryStatsIndices(ctx.props.mem, indices, defLevels, cw.LevelInfo())
+			if err != nil {
+				return err
+			}
+			defer masked.Release()
+			indices = masked
+		}
 
-		ctx := compute.WithAllocator(context.Background(), ctx.props.mem)
-		var handled bool
-		// if dictionary is the same dictionary we already have, just use that
-		if preserved != nil && preserved == normalized {
-			referencedDict = preserved
-		} else if byteStats, ok := pageStats.(*metadata.ByteArrayStatistics); ok && updateByteArrayDictStats(byteStats, indices, normalized) {
-			handled = true
-		} else {
+		nonNullCount := indices.Len() - indices.NullN()
+		nullCount := max(int64(len(defLevels)-nonNullCount), 0)
+		if nonNullCount == 0 {
+			pageStats.IncNulls(nullCount)
+			return nil
+		}
+
+		// Reusing the dictionary does not mean this batch references every entry.
+		byteStats, ok := pageStats.(*metadata.ByteArrayStatistics)
+		if !ok || !updateByteArrayDictStats(byteStats, indices, normalized) {
+			ctx := compute.WithAllocator(context.Background(), ctx.props.mem)
 			referencedIndices, err := compute.UniqueArray(ctx, indices)
 			if err != nil {
 				return err
 			}
+			defer referencedIndices.Release()
 
-			// on first run, we might be able to re-use the existing dict
-			if referencedIndices.Len() == normalized.Len() {
-				referencedDict = normalized
-			} else {
+			// A null counts toward UniqueArray length but references no dictionary entry.
+			referencedDict := normalized
+			if referencedIndices.Len()-referencedIndices.NullN() != normalized.Len() {
 				referencedDict, err = compute.TakeArrayOpts(ctx, normalized, referencedIndices, compute.TakeOptions{BoundsCheck: true})
 				if err != nil {
 					return err
 				}
 				defer referencedDict.Release()
 			}
-			referencedIndices.Release()
+			if err := pageStats.UpdateFromArrow(referencedDict, false); err != nil {
+				return err
+			}
 		}
-
-		nonNullCount := indices.Len() - indices.NullN()
-		nullCount := max(int64(len(defLevels)-nonNullCount), 0)
-
 		pageStats.IncNulls(nullCount)
 		pageStats.IncNumValues(int64(nonNullCount))
-		if handled {
-			return nil
-		}
-		return pageStats.UpdateFromArrow(referencedDict, false)
+		return nil
 	}
 
 	switch {
@@ -240,26 +275,18 @@ func writeDictionaryArrow(ctx *arrowWriteContext, cw file.ColumnChunkWriter, lea
 			return writeDense()
 		}
 
-		if pageStats != nil {
-			if err := updateStats(); err != nil {
-				return err
-			}
-		}
-
 	// Slices of one dictionary array share its dictionary data, so they skip
 	// the comparison.
 	case preserved.Data() != normalized.Data() && !array.Equal(normalized, preserved):
 		// dictionary has changed
 		cw.FallbackToPlain()
 		return writeDense()
-	default:
-		// dictionary is the same but we need to update stats
-		if pageStats != nil {
-			if err := updateStats(); err != nil {
-				return err
-			}
-		}
 	}
 
+	if pageStats != nil {
+		if err := updateStats(indices); err != nil {
+			return err
+		}
+	}
 	return cw.WriteDictIndices(indices, defLevels, repLevels)
 }
