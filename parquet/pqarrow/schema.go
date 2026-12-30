@@ -1397,6 +1397,10 @@ func (sm *SchemaManifest) Schema() *arrow.Schema {
 		fields[idx] = *field.Field
 	}
 
+	return sm.schemaWithFields(fields)
+}
+
+func (sm *SchemaManifest) schemaWithFields(fields []arrow.Field) *arrow.Schema {
 	if sm.OriginSchema != nil {
 		meta := sm.OriginSchema.Metadata()
 		return arrow.NewSchema(fields, &meta)
