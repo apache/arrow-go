@@ -1323,6 +1323,39 @@ func TestRecordApproxEqual(t *testing.T) {
 	}
 }
 
+func TestRecordEqualUsesBatchRows(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	schema := arrow.NewSchema([]arrow.Field{{Name: "score", Type: arrow.PrimitiveTypes.Float64}}, nil)
+	b := array.NewFloat64Builder(mem)
+	defer b.Release()
+	batch := func(values ...float64) arrow.RecordBatch {
+		b.AppendValues(values, nil)
+		col := b.NewArray()
+		defer col.Release()
+		return array.NewRecordBatch(schema, []arrow.Array{col}, 2)
+	}
+
+	rec := batch(10, 20, 99)
+	defer rec.Release()
+	rows := rec.NewSlice(0, rec.NumRows())
+	defer rows.Release()
+	other := batch(10, 20, 30)
+	defer other.Release()
+
+	assert.True(t, array.RecordEqual(rec, rows))
+	assert.True(t, array.RecordApproxEqual(rows, rec))
+	assert.True(t, array.RecordEqual(rec, other))
+	assert.True(t, array.RecordApproxEqual(rec, other))
+
+	changed := batch(10, 20.5, 99)
+	defer changed.Release()
+	assert.False(t, array.RecordEqual(rec, changed))
+	assert.False(t, array.RecordApproxEqual(rec, changed))
+	assert.True(t, array.RecordApproxEqual(rec, changed, array.WithAbsTolerance(1)))
+}
+
 func TestChunkedEqual(t *testing.T) {
 	for name, recs := range arrdata.Records {
 		t.Run(name, func(t *testing.T) {

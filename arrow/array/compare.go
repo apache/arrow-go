@@ -29,17 +29,18 @@ import (
 
 // RecordEqual reports whether the two provided records are equal.
 func RecordEqual(left, right arrow.RecordBatch) bool {
+	nrows := left.NumRows()
 	switch {
 	case left.NumCols() != right.NumCols():
 		return false
-	case left.NumRows() != right.NumRows():
+	case nrows != right.NumRows():
 		return false
 	}
 
 	for i := range left.Columns() {
 		lc := left.Column(i)
 		rc := right.Column(i)
-		if !Equal(lc, rc) {
+		if !SliceEqual(lc, 0, nrows, rc, 0, nrows) {
 			return false
 		}
 	}
@@ -49,10 +50,11 @@ func RecordEqual(left, right arrow.RecordBatch) bool {
 // RecordApproxEqual reports whether the two provided records are approximately equal.
 // For non-floating point columns, it is equivalent to RecordEqual.
 func RecordApproxEqual(left, right arrow.RecordBatch, opts ...EqualOption) bool {
+	nrows := left.NumRows()
 	switch {
 	case left.NumCols() != right.NumCols():
 		return false
-	case left.NumRows() != right.NumRows():
+	case nrows != right.NumRows():
 		return false
 	}
 
@@ -61,7 +63,7 @@ func RecordApproxEqual(left, right arrow.RecordBatch, opts ...EqualOption) bool 
 	for i := range left.Columns() {
 		lc := left.Column(i)
 		rc := right.Column(i)
-		if !arrayApproxEqual(lc, rc, opt) {
+		if !sliceApproxEqual(lc, 0, nrows, rc, 0, nrows, opt) {
 			return false
 		}
 	}
