@@ -49,7 +49,7 @@ func getBatchLevelsBeforeNarrow(b *BitReader, width uint, out []int16, maxLevel 
 	}
 	for i < length {
 		unpackSize := min(buflen, length-i)
-		numUnpacked, err := unpack32(b.reader, b.unpackBuf[:unpackSize], int(width))
+		numUnpacked, err := unpack32(b.reader, b.unpackBuf[:unpackSize], int(width), &b.packedBuf)
 		for k, val := range b.unpackBuf[:numUnpacked] {
 			level := int16(val)
 			out[i+k] = level

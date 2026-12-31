@@ -21,7 +21,7 @@ import (
 	"io"
 )
 
-var unpack32 func(io.Reader, []uint32, int) (int, error) = unpack32Default
+var unpack32 func(io.Reader, []uint32, int, *[128]byte) (int, error) = unpack32Default
 
 // unpack32Bytes is the platform's vectorized unpacker, reading straight from a
 // byte slice. It is nil where there is none.
@@ -44,8 +44,6 @@ func Unpack32Vectorized(in []byte, out []uint32, nbits int) int {
 	}
 	return unpack32Bytes(in, out, nbits)
 }
-
-type unpackFunc func(in []byte, out []uint32)
 
 func unpack1_32(in []byte, out []uint32) {
 	inl := binary.LittleEndian.Uint32(in[:4])
@@ -2278,89 +2276,90 @@ func nullunpack32(_ []byte, out []uint32) {
 	}
 }
 
-func unpack32Default(in io.Reader, out []uint32, nbits int) (int, error) {
+func unpack32Default(in io.Reader, out []uint32, nbits int, packed *[128]byte) (int, error) {
 	batch := len(out) / 32 * 32
 	nloops := batch / 32
 
-	var f unpackFunc
-	switch nbits {
-	case 0:
-		f = nullunpack32
-	case 1:
-		f = unpack1_32
-	case 2:
-		f = unpack2_32
-	case 3:
-		f = unpack3_32
-	case 4:
-		f = unpack4_32
-	case 5:
-		f = unpack5_32
-	case 6:
-		f = unpack6_32
-	case 7:
-		f = unpack7_32
-	case 8:
-		f = unpack8_32
-	case 9:
-		f = unpack9_32
-	case 10:
-		f = unpack10_32
-	case 11:
-		f = unpack11_32
-	case 12:
-		f = unpack12_32
-	case 13:
-		f = unpack13_32
-	case 14:
-		f = unpack14_32
-	case 15:
-		f = unpack15_32
-	case 16:
-		f = unpack16_32
-	case 17:
-		f = unpack17_32
-	case 18:
-		f = unpack18_32
-	case 19:
-		f = unpack19_32
-	case 20:
-		f = unpack20_32
-	case 21:
-		f = unpack21_32
-	case 22:
-		f = unpack22_32
-	case 23:
-		f = unpack23_32
-	case 24:
-		f = unpack24_32
-	case 25:
-		f = unpack25_32
-	case 26:
-		f = unpack26_32
-	case 27:
-		f = unpack27_32
-	case 28:
-		f = unpack28_32
-	case 29:
-		f = unpack29_32
-	case 30:
-		f = unpack30_32
-	case 31:
-		f = unpack31_32
-	case 32:
-		f = unpack32_32
-	default:
+	if nbits < 0 || nbits > 32 {
 		return 0, nil
 	}
 
-	var packed [128]byte
 	packedBytes := nbits * 4
+
 	for i := 0; i < nloops; i++ {
 		if _, err := io.ReadFull(in, packed[:packedBytes]); err != nil {
 			return i * 32, err
 		}
-		f(packed[:packedBytes], out[i*32:])
+
+		switch nbits {
+		case 0:
+			nullunpack32(packed[:packedBytes], out[i*32:])
+		case 1:
+			unpack1_32(packed[:packedBytes], out[i*32:])
+		case 2:
+			unpack2_32(packed[:packedBytes], out[i*32:])
+		case 3:
+			unpack3_32(packed[:packedBytes], out[i*32:])
+		case 4:
+			unpack4_32(packed[:packedBytes], out[i*32:])
+		case 5:
+			unpack5_32(packed[:packedBytes], out[i*32:])
+		case 6:
+			unpack6_32(packed[:packedBytes], out[i*32:])
+		case 7:
+			unpack7_32(packed[:packedBytes], out[i*32:])
+		case 8:
+			unpack8_32(packed[:packedBytes], out[i*32:])
+		case 9:
+			unpack9_32(packed[:packedBytes], out[i*32:])
+		case 10:
+			unpack10_32(packed[:packedBytes], out[i*32:])
+		case 11:
+			unpack11_32(packed[:packedBytes], out[i*32:])
+		case 12:
+			unpack12_32(packed[:packedBytes], out[i*32:])
+		case 13:
+			unpack13_32(packed[:packedBytes], out[i*32:])
+		case 14:
+			unpack14_32(packed[:packedBytes], out[i*32:])
+		case 15:
+			unpack15_32(packed[:packedBytes], out[i*32:])
+		case 16:
+			unpack16_32(packed[:packedBytes], out[i*32:])
+		case 17:
+			unpack17_32(packed[:packedBytes], out[i*32:])
+		case 18:
+			unpack18_32(packed[:packedBytes], out[i*32:])
+		case 19:
+			unpack19_32(packed[:packedBytes], out[i*32:])
+		case 20:
+			unpack20_32(packed[:packedBytes], out[i*32:])
+		case 21:
+			unpack21_32(packed[:packedBytes], out[i*32:])
+		case 22:
+			unpack22_32(packed[:packedBytes], out[i*32:])
+		case 23:
+			unpack23_32(packed[:packedBytes], out[i*32:])
+		case 24:
+			unpack24_32(packed[:packedBytes], out[i*32:])
+		case 25:
+			unpack25_32(packed[:packedBytes], out[i*32:])
+		case 26:
+			unpack26_32(packed[:packedBytes], out[i*32:])
+		case 27:
+			unpack27_32(packed[:packedBytes], out[i*32:])
+		case 28:
+			unpack28_32(packed[:packedBytes], out[i*32:])
+		case 29:
+			unpack29_32(packed[:packedBytes], out[i*32:])
+		case 30:
+			unpack30_32(packed[:packedBytes], out[i*32:])
+		case 31:
+			unpack31_32(packed[:packedBytes], out[i*32:])
+		case 32:
+			unpack32_32(packed[:packedBytes], out[i*32:])
+		}
 	}
+
 	return batch, nil
 }

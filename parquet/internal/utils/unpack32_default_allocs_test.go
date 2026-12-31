@@ -12,10 +12,11 @@ func TestUnpack32DefaultAllocationsDoNotScaleWithGroups(t *testing.T) {
 		input := bytes.Repeat([]byte{0xAB, 0xCD}, groups*8)
 		out := make([]uint32, groups*32)
 		reader := bytes.NewReader(input)
+		var packed [128]byte
 
 		return testing.AllocsPerRun(20, func() {
 			reader.Reset(input)
-			n, err := unpack32Default(reader, out, nbits)
+			n, err := unpack32Default(reader, out, nbits, &packed)
 			if err != nil {
 				t.Fatal(err)
 			}
