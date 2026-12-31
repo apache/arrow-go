@@ -31,7 +31,7 @@ var bufferPool = sync.Pool{New: func() interface{} { return &bytes.Buffer{} }}
 //go:noescape
 func _unpack32_neon(in, out unsafe.Pointer, batchSize, nbits int) (num int)
 
-func unpack32NEON(in io.Reader, out []uint32, nbits int) (int, error) {
+func unpack32NEON(in io.Reader, out []uint32, nbits int, _ *[128]byte) (int, error) {
 	batch := len(out) / 32 * 32
 	n := batch * nbits / 8
 	if n <= 0 {

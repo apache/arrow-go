@@ -73,6 +73,7 @@ type BitReader struct {
 	validBits  uint
 	raw        [8]byte
 
+	packedBuf [128]byte
 	unpackBuf [buflen]uint32
 }
 
@@ -383,7 +384,7 @@ func (b *BitReader) GetBatchIndex(bits uint, out []IndexType) (i int, err error)
 	}
 	// grab as many 32 byte chunks as possible in one shot
 	if i < length { // IndexType should be a 32 bit value so we can do quick unpacking right into the output
-		numUnpacked, unpackErr := unpack32(b.reader, (*(*[]uint32)(unsafe.Pointer(&out)))[i:], int(bits))
+		numUnpacked, unpackErr := unpack32(b.reader, (*(*[]uint32)(unsafe.Pointer(&out)))[i:], int(bits), &b.packedBuf)
 		i += numUnpacked
 		b.byteoffset += int64(numUnpacked * int(bits) / 8)
 		if unpackErr != nil {
@@ -578,7 +579,7 @@ func (b *BitReader) GetBatch(bits uint, out []uint64) (int, error) {
 		for i < length {
 			// unpack groups of 32 bytes at a time into a buffer since it's more efficient
 			unpackSize := utils.Min(buflen, length-i)
-			numUnpacked, err := unpack32(b.reader, b.unpackBuf[:unpackSize], int(bits))
+			numUnpacked, err := unpack32(b.reader, b.unpackBuf[:unpackSize], int(bits), &b.packedBuf)
 
 			for k := 0; k < numUnpacked; k++ {
 				out[i+k] = uint64(b.unpackBuf[k])
@@ -663,7 +664,7 @@ func (b *BitReader) GetBatchLevels(bits uint, out []int16, maxLevel int16) (int,
 	} else {
 		for i < length {
 			unpackSize := utils.Min(buflen, length-i)
-			numUnpacked, err := unpack32(b.reader, b.unpackBuf[:unpackSize], int(bits))
+			numUnpacked, err := unpack32(b.reader, b.unpackBuf[:unpackSize], int(bits), &b.packedBuf)
 
 			for k, val := range b.unpackBuf[:numUnpacked] {
 				level := int16(val)
