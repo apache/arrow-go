@@ -205,3 +205,75 @@ func TestTensorWithNilDimensionNames(t *testing.T) {
 		t.Fatalf("invalid dim-name[0]: got=%q, want empty string", got)
 	}
 }
+
+func TestTensorLayout(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+	bld := array.NewInt32Builder(mem)
+	defer bld.Release()
+	bld.AppendValues(make([]int32, 24), nil)
+	arr := bld.NewInt32Array()
+	defer arr.Release()
+
+	for _, tc := range []struct {
+		name                 string
+		shape, strides, want []int64
+		row, col             bool
+	}{
+		{"scalar", nil, nil, nil, true, true},
+		{"vector", []int64{24}, nil, []int64{4}, true, true},
+		{"row", []int64{2, 3, 4}, nil, []int64{48, 16, 4}, true, false},
+		{"column", []int64{2, 3, 4}, []int64{4, 8, 24}, nil, false, true},
+		{"transposed", []int64{2, 3, 4}, []int64{48, 4, 12}, nil, false, false},
+		{"zero dimension", []int64{3, 0, 4}, nil, []int64{4, 4, 4}, true, true},
+		{"zero dimension noncanonical", []int64{3, 0, 4}, []int64{4, 4, 16}, nil, false, false},
+		{"mismatched rank", []int64{2, 3, 4}, []int64{4, 8}, nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tsr := tensor.New(arr.Data(), tc.shape, tc.strides, nil)
+			defer tsr.Release()
+			if got := tsr.Strides(); tc.want != nil && !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("strides = %v, want %v", got, tc.want)
+			}
+			if tsr.IsRowMajor() != tc.row || tsr.IsColMajor() != tc.col || tsr.IsContiguous() != (tc.row || tc.col) {
+				t.Fatalf("got row=%t col=%t contiguous=%t, want row=%t col=%t", tsr.IsRowMajor(), tsr.IsColMajor(), tsr.IsContiguous(), tc.row, tc.col)
+			}
+		})
+	}
+}
+
+func BenchmarkTensorLayout(b *testing.B) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(b, 0)
+	bld := array.NewFloat32Builder(mem)
+	defer bld.Release()
+	bld.AppendValues(make([]float32, 2*3*32*32), nil)
+	arr := bld.NewFloat32Array()
+	defer arr.Release()
+	shape := []int64{2, 3, 32, 32}
+
+	b.Run("New", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			tensor.NewFloat32(arr.Data(), shape, nil, nil).Release()
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		strides []int64
+	}{
+		{"RowMajor", nil},
+		{"ColMajor", []int64{4, 8, 24, 768}},
+		{"Transposed", []int64{12288, 4096, 4, 128}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			tsr := tensor.NewFloat32(arr.Data(), shape, tc.strides, nil)
+			defer tsr.Release()
+			b.ReportAllocs()
+			for b.Loop() {
+				tsr.IsContiguous()
+			}
+		})
+	}
+}
