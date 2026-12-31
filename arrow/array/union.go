@@ -99,7 +99,7 @@ func (a *union) Release() {
 	}
 }
 
-func (a *union) NumFields() int { return len(a.unionType.Fields()) }
+func (a *union) NumFields() int { return a.unionType.NumFields() }
 
 func (a *union) Mode() arrow.UnionMode { return a.unionType.Mode() }
 
