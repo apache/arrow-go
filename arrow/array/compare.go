@@ -29,17 +29,18 @@ import (
 
 // RecordEqual reports whether the two provided records are equal.
 func RecordEqual(left, right arrow.RecordBatch) bool {
+	nrows := left.NumRows()
 	switch {
 	case left.NumCols() != right.NumCols():
 		return false
-	case left.NumRows() != right.NumRows():
+	case nrows != right.NumRows():
 		return false
 	}
 
 	for i := range left.Columns() {
 		lc := left.Column(i)
 		rc := right.Column(i)
-		if !Equal(lc, rc) {
+		if !SliceEqual(lc, 0, nrows, rc, 0, nrows) {
 			return false
 		}
 	}
@@ -49,10 +50,11 @@ func RecordEqual(left, right arrow.RecordBatch) bool {
 // RecordApproxEqual reports whether the two provided records are approximately equal.
 // For non-floating point columns, it is equivalent to RecordEqual.
 func RecordApproxEqual(left, right arrow.RecordBatch, opts ...EqualOption) bool {
+	nrows := left.NumRows()
 	switch {
 	case left.NumCols() != right.NumCols():
 		return false
-	case left.NumRows() != right.NumRows():
+	case nrows != right.NumRows():
 		return false
 	}
 
@@ -61,7 +63,7 @@ func RecordApproxEqual(left, right arrow.RecordBatch, opts ...EqualOption) bool 
 	for i := range left.Columns() {
 		lc := left.Column(i)
 		rc := right.Column(i)
-		if !arrayApproxEqual(lc, rc, opt) {
+		if !sliceApproxEqual(lc, 0, nrows, rc, 0, nrows, opt) {
 			return false
 		}
 	}
@@ -152,50 +154,48 @@ func ChunkedApproxEqual(left, right *arrow.Chunked, opts ...EqualOption) bool {
 	return isequal
 }
 
-// TableEqual returns if the two tables have the same data in the same schema
+// TableEqual reports whether the two tables have the same data in the same schema.
 func TableEqual(left, right arrow.Table) bool {
-	switch {
-	case left.NumCols() != right.NumCols():
-		return false
-	case left.NumRows() != right.NumRows():
+	return tableEqual(left, right, ChunkedEqual)
+}
+
+// TableApproxEqual reports whether the two tables have approximately equal data in the same schema.
+func TableApproxEqual(left, right arrow.Table, opts ...EqualOption) bool {
+	return tableEqual(left, right, func(l, r *arrow.Chunked) bool {
+		return ChunkedApproxEqual(l, r, opts...)
+	})
+}
+
+func tableEqual(left, right arrow.Table, equal func(*arrow.Chunked, *arrow.Chunked) bool) bool {
+	rows := left.NumRows()
+	if left.NumCols() != right.NumCols() || rows != right.NumRows() {
 		return false
 	}
 
 	for i := 0; int64(i) < left.NumCols(); i++ {
-		lc := left.Column(i)
-		rc := right.Column(i)
-		if !lc.Field().Equal(rc.Field()) {
-			return false
-		}
-
-		if !ChunkedEqual(lc.Data(), rc.Data()) {
+		lc, rc := left.Column(i), right.Column(i)
+		if !lc.Field().Equal(rc.Field()) || !tableColumnEqual(lc.Data(), rc.Data(), rows, equal) {
 			return false
 		}
 	}
 	return true
 }
 
-// TableEqual returns if the two tables have the approximately equal data in the same schema
-func TableApproxEqual(left, right arrow.Table, opts ...EqualOption) bool {
-	switch {
-	case left.NumCols() != right.NumCols():
-		return false
-	case left.NumRows() != right.NumRows():
-		return false
+// A table can use only a prefix of its columns. Release any temporary views
+// before comparing the next column.
+func tableColumnEqual(left, right *arrow.Chunked, rows int64, equal func(*arrow.Chunked, *arrow.Chunked) bool) bool {
+	if left == right || rows == 0 {
+		return true
 	}
-
-	for i := 0; int64(i) < left.NumCols(); i++ {
-		lc := left.Column(i)
-		rc := right.Column(i)
-		if !lc.Field().Equal(rc.Field()) {
-			return false
-		}
-
-		if !ChunkedApproxEqual(lc.Data(), rc.Data(), opts...) {
-			return false
-		}
+	if int64(left.Len()) > rows {
+		left = NewChunkedSlice(left, 0, rows)
+		defer left.Release()
 	}
-	return true
+	if int64(right.Len()) > rows {
+		right = NewChunkedSlice(right, 0, rows)
+		defer right.Release()
+	}
+	return equal(left, right)
 }
 
 // Equal reports whether the two provided arrays are equal.

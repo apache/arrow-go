@@ -179,6 +179,50 @@ func TestTableFromRecordsWithoutColumns(t *testing.T) {
 	}
 }
 
+func TestTableFromRecordsUsesBatchRows(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "id", Type: arrow.PrimitiveTypes.Int32},
+		{Name: "score", Type: arrow.PrimitiveTypes.Int32},
+	}, nil)
+	batch := func(rows int64, ids, scores []int32) arrow.RecordBatch {
+		b := array.NewInt32Builder(mem)
+		defer b.Release()
+		b.AppendValues(ids, nil)
+		id := b.NewArray()
+		defer id.Release()
+		b.AppendValues(scores, nil)
+		score := b.NewArray()
+		defer score.Release()
+		return array.NewRecordBatch(schema, []arrow.Array{id, score}, rows)
+	}
+
+	// Only the score column extends past the first batch. The table can
+	// have the right row count but pair the next id with the wrong score.
+	first := batch(2, []int32{1, 2}, []int32{10, 20, 99})
+	last := batch(1, []int32{3}, []int32{30})
+	tbl := array.NewTableFromRecords(schema, []arrow.RecordBatch{first, last})
+	first.Release()
+	last.Release()
+	defer tbl.Release()
+
+	rdr := array.NewTableReader(tbl, -1)
+	defer rdr.Release()
+	var got []int32
+	for rdr.Next() {
+		col := rdr.RecordBatch().Column(1).(*array.Int32)
+		got = append(got, col.Int32Values()...)
+	}
+	if err := rdr.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []int32{10, 20, 30}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("scores = %v, want %v", got, want)
+	}
+}
+
 func TestTableFromRecordsReleasesPartialColumnsOnPanic(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)

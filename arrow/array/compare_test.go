@@ -30,6 +30,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/internal/arrdata"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestArrayEqual(t *testing.T) {
@@ -1323,6 +1324,39 @@ func TestRecordApproxEqual(t *testing.T) {
 	}
 }
 
+func TestRecordEqualUsesBatchRows(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	schema := arrow.NewSchema([]arrow.Field{{Name: "score", Type: arrow.PrimitiveTypes.Float64}}, nil)
+	b := array.NewFloat64Builder(mem)
+	defer b.Release()
+	batch := func(values ...float64) arrow.RecordBatch {
+		b.AppendValues(values, nil)
+		col := b.NewArray()
+		defer col.Release()
+		return array.NewRecordBatch(schema, []arrow.Array{col}, 2)
+	}
+
+	rec := batch(10, 20, 99)
+	defer rec.Release()
+	rows := rec.NewSlice(0, rec.NumRows())
+	defer rows.Release()
+	other := batch(10, 20, 30)
+	defer other.Release()
+
+	assert.True(t, array.RecordEqual(rec, rows))
+	assert.True(t, array.RecordApproxEqual(rows, rec))
+	assert.True(t, array.RecordEqual(rec, other))
+	assert.True(t, array.RecordApproxEqual(rec, other))
+
+	changed := batch(10, 20.5, 99)
+	defer changed.Release()
+	assert.False(t, array.RecordEqual(rec, changed))
+	assert.False(t, array.RecordApproxEqual(rec, changed))
+	assert.True(t, array.RecordApproxEqual(rec, changed, array.WithAbsTolerance(1)))
+}
+
 func TestChunkedEqual(t *testing.T) {
 	for name, recs := range arrdata.Records {
 		t.Run(name, func(t *testing.T) {
@@ -1394,6 +1428,53 @@ func TestChunkedApproxEqualEmpty(t *testing.T) {
 
 	assert.True(t, array.ChunkedEqual(c1, c2))
 	assert.True(t, array.ChunkedApproxEqual(c1, c2))
+}
+
+func TestTableEqualUsesTableRows(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	schema := arrow.NewSchema([]arrow.Field{{Name: "score", Type: arrow.PrimitiveTypes.Float64, Nullable: true}}, nil)
+	table := func(rows int64, parts ...string) arrow.Table {
+		data, err := array.ChunkedFromJSON(mem, schema.Field(0).Type, parts)
+		require.NoError(t, err)
+		defer data.Release()
+		col := arrow.NewColumn(schema.Field(0), data)
+		defer col.Release()
+		return array.NewTable(schema, []arrow.Column{*col}, rows)
+	}
+
+	left := table(2, "[10]", "[20, null]")
+	defer left.Release()
+	right := table(2, "[10, 20, 99]")
+	defer right.Release()
+	exact := table(2, "[10, 20]")
+	defer exact.Release()
+
+	assert.True(t, array.TableEqual(left, right))
+	assert.True(t, array.TableApproxEqual(right, left))
+	assert.True(t, array.TableEqual(exact, left))
+	assert.True(t, array.TableApproxEqual(left, exact))
+	assert.False(t, array.ChunkedEqual(left.Column(0).Data(), right.Column(0).Data()))
+
+	changed := table(2, "[10, 20.5, 99]")
+	defer changed.Release()
+	assert.False(t, array.TableEqual(left, changed))
+	assert.False(t, array.TableApproxEqual(left, changed))
+	assert.True(t, array.TableApproxEqual(left, changed, array.WithAbsTolerance(1)))
+
+	empty := table(0, "[10]")
+	defer empty.Release()
+	other := table(0, "[]")
+	defer other.Release()
+	assert.True(t, array.TableEqual(empty, other))
+	assert.False(t, array.TableEqual(empty, left))
+
+	// Comparing a column with itself should keep the ChunkedEqual fast path.
+	self := table(1, `["NaN", 99]`)
+	defer self.Release()
+	assert.True(t, array.TableEqual(self, self))
+	assert.True(t, array.TableApproxEqual(self, self))
 }
 
 func TestTableEqual(t *testing.T) {
