@@ -33,7 +33,8 @@ type {{.Name}} struct {
 // If strides is nil, row-major strides will be inferred.
 // If names is nil, a slice of empty strings will be created.
 func New{{.Name}}(data arrow.ArrayData, shape, strides []int64, names []string) *{{.Name}} {
-	tsr := &{{.Name}}{tensorBase:*newTensor(arrow.PrimitiveTypes.{{.Name}}, data, shape, strides, names)}
+	tsr := &{{.Name}}{}
+	tsr.init(arrow.PrimitiveTypes.{{.Name}}, data, shape, strides, names)
 	vals := tsr.data.Buffers()[1]
 	if vals != nil {
 		tsr.values = arrow.{{.Name}}Traits.CastFromBytes(vals.Bytes())

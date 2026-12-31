@@ -19,6 +19,7 @@ package tensor
 
 import (
 	"fmt"
+	"slices"
 	"sync/atomic"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -116,13 +117,34 @@ func (tb *tensorBase) IsContiguous() bool {
 }
 
 func (tb *tensorBase) IsRowMajor() bool {
-	strides := rowMajorStrides(tb.dtype, tb.shape)
-	return equalInt64s(strides, tb.strides)
+	return tb.hasStrides(true)
 }
 
 func (tb *tensorBase) IsColMajor() bool {
-	strides := colMajorStrides(tb.dtype, tb.shape)
-	return equalInt64s(strides, tb.strides)
+	return tb.hasStrides(false)
+}
+
+// Compare strides in storage order without constructing a second stride slice.
+func (tb *tensorBase) hasStrides(rowMajor bool) bool {
+	if len(tb.strides) != len(tb.shape) {
+		return false
+	}
+	empty := slices.Contains(tb.shape, 0)
+	stride := tb.bw
+	for dim := range tb.shape {
+		i := dim
+		if rowMajor {
+			i = len(tb.shape) - 1 - dim
+		}
+		if tb.strides[i] != stride {
+			return false
+		}
+		// Empty tensors use the element width for every dimension.
+		if !empty {
+			stride *= tb.shape[i]
+		}
+	}
+	return true
 }
 
 func (tb *tensorBase) offset(index []int64) int64 {
@@ -170,7 +192,7 @@ func New(data arrow.ArrayData, shape, strides []int64, names []string) Interface
 	}
 }
 
-func newTensor(dtype arrow.DataType, data arrow.ArrayData, shape, strides []int64, names []string) *tensorBase {
+func (tb *tensorBase) init(dtype arrow.DataType, data arrow.ArrayData, shape, strides []int64, names []string) {
 	if !arrow.TypeEqual(dtype, data.DataType()) {
 		panic(fmt.Errorf("arrow/tensor: data type mismatch: got %s, want %s", data.DataType(), dtype))
 	}
@@ -179,76 +201,24 @@ func newTensor(dtype arrow.DataType, data arrow.ArrayData, shape, strides []int6
 		names = make([]string, len(shape))
 	}
 
-	tb := tensorBase{
-		dtype:   dtype,
-		bw:      int64(dtype.(arrow.FixedWidthDataType).BitWidth()) / 8,
-		data:    data,
-		shape:   shape,
-		strides: strides,
-		names:   names,
-	}
+	tb.dtype = dtype
+	tb.bw = int64(dtype.(arrow.FixedWidthDataType).BitWidth()) / 8
+	tb.data = data
+	tb.shape = shape
+	tb.strides = strides
+	tb.names = names
 	tb.refCount.Add(1)
 	tb.data.Retain()
 
-	if len(tb.shape) > 0 && len(tb.strides) == 0 {
-		tb.strides = rowMajorStrides(dtype, shape)
-	}
-	return &tb
-}
-
-func rowMajorStrides(dtype arrow.DataType, shape []int64) []int64 {
-	dt := dtype.(arrow.FixedWidthDataType)
-	rem := int64(dt.BitWidth() / 8)
-	for _, v := range shape {
-		rem *= v
-	}
-
-	if rem == 0 {
-		strides := make([]int64, len(shape))
-		rem := int64(dt.BitWidth() / 8)
-		for i := range strides {
-			strides[i] = rem
-		}
-		return strides
-	}
-
-	var strides []int64
-	for _, v := range shape {
-		rem /= v
-		strides = append(strides, rem)
-	}
-	return strides
-}
-
-func colMajorStrides(dtype arrow.DataType, shape []int64) []int64 {
-	dt := dtype.(arrow.FixedWidthDataType)
-	total := int64(dt.BitWidth() / 8)
-	for _, v := range shape {
-		if v == 0 {
-			strides := make([]int64, len(shape))
-			for i := range strides {
-				strides[i] = total
+	if len(shape) > 0 && len(strides) == 0 {
+		tb.strides = make([]int64, len(shape))
+		empty := slices.Contains(shape, 0)
+		stride := tb.bw
+		for i := len(shape) - 1; i >= 0; i-- {
+			tb.strides[i] = stride
+			if !empty {
+				stride *= shape[i]
 			}
-			return strides
 		}
 	}
-
-	var strides []int64
-	for _, v := range shape {
-		strides = append(strides, total)
-		total *= v
-	}
-	return strides
-}
-
-func equalInt64s(a, b []int64) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
