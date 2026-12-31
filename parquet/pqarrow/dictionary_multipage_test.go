@@ -21,6 +21,7 @@ import (
 	"context"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -296,5 +297,37 @@ func TestArrowDictionaryTypePreservesLargeValues(t *testing.T) {
 				require.True(t, array.Equal(chunks.Chunk(0), dict))
 			})
 		}
+	}
+}
+
+func TestDecodedDictionaryPreservesTimeZone(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	ts := &arrow.TimestampType{Unit: arrow.Microsecond, TimeZone: "America/New_York"}
+	dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: ts}
+	chunks, err := array.ChunkedFromJSON(mem, dt, []string{`["2026-01-01T03:00:00Z",null,"2026-01-01T03:00:00Z"]`})
+	require.NoError(t, err)
+	defer chunks.Release()
+	table := makeSimpleTable(chunks, true)
+	defer table.Release()
+
+	for _, unit := range []arrow.TimeUnit{arrow.Microsecond, arrow.Millisecond} {
+		t.Run(unit.String(), func(t *testing.T) {
+			props := pqarrow.NewArrowWriterProperties(
+				pqarrow.WithAllocator(mem), pqarrow.WithStoreSchema(), pqarrow.WithCoerceTimestamps(unit),
+			)
+			got := doRoundTrip(t, table, table.NumRows(),
+				parquet.NewWriterProperties(parquet.WithAllocator(mem)), &props, pqarrow.ArrowReadProperties{})
+			defer got.Release()
+
+			values := got.Column(0).Data().Chunk(0).(*array.Timestamp)
+			gotType := values.DataType().(*arrow.TimestampType)
+			require.Equal(t, ts.TimeZone, gotType.TimeZone)
+			require.Equal(t, unit, gotType.Unit)
+			require.Equal(t, "2026-01-01T03:00:00Z", values.Value(0).ToTime(unit).Format(time.RFC3339))
+			require.True(t, values.IsNull(1))
+			require.Equal(t, values.Value(0), values.Value(2))
+		})
 	}
 }

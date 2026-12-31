@@ -1306,6 +1306,13 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField, inE
 			if inExtension {
 				return
 			}
+			// Decoded timestamps still need their stored time zone. Apply the
+			// same unit conversion rules as for a plain timestamp column.
+			valueType := origin.Type.(*arrow.DictionaryType).ValueType
+			if valueType.ID() == arrow.TIMESTAMP && inferred.Field.Type.ID() == arrow.TIMESTAMP {
+				origin.Type = valueType
+				return applyOriginalStorageMetadata(origin, inferred, inExtension)
+			}
 			break
 		}
 
