@@ -1295,13 +1295,14 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField, inE
 		inferred.Field.Type = origin.Type
 		modified = true
 	case arrow.DICTIONARY:
-		// SetReadDict already chose the type. Still merge the field metadata,
-		// except inside extension storage where a change triggers type validation.
-		if inferred.Field.Type.ID() == arrow.DICTIONARY && !inExtension {
-			break
-		}
 		if !isDictionaryReadSupported(inferred.Field.Type) {
-			return
+			// Keep the requested dictionary or decoded value type and merge
+			// the field metadata below. Inside extension storage a metadata
+			// change can trigger a storage type mismatch.
+			if inExtension {
+				return
+			}
+			break
 		}
 
 		// direct dictionary reads are only supported for a few primitive types

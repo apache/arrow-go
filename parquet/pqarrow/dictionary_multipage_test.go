@@ -174,6 +174,31 @@ func TestReadDictPreservesFieldMetadata(t *testing.T) {
 	require.Equal(t, "a", values.ValueStr(2))
 }
 
+func TestDecodedDictionaryPreservesFieldMetadata(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+
+	dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.PrimitiveTypes.Int32}
+	md := arrow.MetadataFrom(map[string]string{"codebook": "v2", "PARQUET:field_id": "42"})
+	field := arrow.Field{Name: "label", Type: dt, Nullable: true, Metadata: md}
+	table, err := array.TableFromJSON(mem, arrow.NewSchema([]arrow.Field{field}, nil),
+		[]string{`[{"label":17},{"label":null},{"label":42}]`})
+	require.NoError(t, err)
+	defer table.Release()
+
+	props := pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema(), pqarrow.WithAllocator(mem))
+	got := doRoundTrip(t, table, table.NumRows(), parquet.NewWriterProperties(parquet.WithAllocator(mem)), &props, pqarrow.ArrowReadProperties{})
+	defer got.Release()
+
+	// The reader decodes numeric dictionaries to their value type.
+	require.Equal(t, dt.ValueType, got.Column(0).DataType())
+	require.Equal(t, md.ToMap(), got.Schema().Field(0).Metadata.ToMap())
+	values := got.Column(0).Data().Chunk(0).(*array.Int32)
+	require.Equal(t, int32(17), values.Value(0))
+	require.True(t, values.IsNull(1))
+	require.Equal(t, int32(42), values.Value(2))
+}
+
 func TestArrowDictionaryTypePreservesIndexType(t *testing.T) {
 	for _, indexType := range []arrow.DataType{
 		arrow.PrimitiveTypes.Int8,
