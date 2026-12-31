@@ -806,6 +806,8 @@ func (f ProtobufMessageFieldReflection) AppendValueOrNull(b array.Builder, mem m
 		}
 	case arrow.INT64:
 		b.(*array.Int64Builder).Append(pv.Int())
+	case arrow.FLOAT32:
+		b.(*array.Float32Builder).Append(float32(pv.Float()))
 	case arrow.FLOAT64:
 		b.(*array.Float64Builder).Append(pv.Float())
 	case arrow.UINT32:

@@ -32,6 +32,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 type Fixture struct {
@@ -702,4 +703,14 @@ func TestUnionReflectionHandlesUnsetAndNilOneofValues(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestRecordFromProtobufWithFloat(t *testing.T) {
+	record, err := NewProtobufMessageReflection(wrapperspb.Float(1.5)).RecordWithError(nil)
+	require.NoError(t, err)
+	defer record.Release()
+
+	got, err := record.MarshalJSON()
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"value": 1.5}]`, string(got))
 }
