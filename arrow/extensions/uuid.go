@@ -243,7 +243,7 @@ func (e *UUIDType) String() string {
 }
 
 func (e *UUIDType) MarshalJSON() ([]byte, error) {
-	return []byte(fmt.Sprintf(`{"name":"%s","metadata":%s}`, e.ExtensionName(), e.Serialize())), nil
+	return []byte(fmt.Sprintf(`{"name":"%s","metadata":%q}`, e.ExtensionName(), e.Serialize())), nil
 }
 
 func (*UUIDType) Serialize() string {

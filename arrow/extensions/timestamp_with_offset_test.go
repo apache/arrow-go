@@ -850,3 +850,9 @@ func TestTimestampWithOffsetValueReusesCachedZoneInRange(t *testing.T) {
 	require.Equal(t, 330*60, offset)
 	require.Same(t, first.Location(), second.Location())
 }
+
+func TestTimestampWithOffsetTypeMarshalJSON(t *testing.T) {
+	got, err := json.Marshal(extensions.NewTimestampWithOffsetType(arrow.Microsecond))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"name": "arrow.timestamp_with_offset", "metadata": ""}`, string(got))
+}

@@ -255,3 +255,9 @@ func TestUUIDRecordToJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestUUIDTypeMarshalJSON(t *testing.T) {
+	got, err := json.Marshal(extensions.NewUUIDType())
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"name": "arrow.uuid", "metadata": ""}`, string(got))
+}
