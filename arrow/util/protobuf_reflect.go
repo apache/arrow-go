@@ -164,7 +164,8 @@ func (pfr *ProtobufFieldReflection) arrowType() arrow.Type {
 }
 
 func (pfr *ProtobufFieldReflection) isOneOf() bool {
-	return pfr.descriptor.ContainingOneof() != nil
+	oneOf := pfr.descriptor.ContainingOneof()
+	return oneOf != nil && !oneOf.IsSynthetic()
 }
 
 func (pfr *ProtobufFieldReflection) isEnum() bool {
@@ -258,31 +259,22 @@ func (pfr *ProtobufFieldReflection) asUnion() protobufUnionReflection {
 }
 
 func (pur protobufUnionReflection) isThisOne() bool {
-	rValue := pur.rValue
-	for rValue.IsValid() && (rValue.Kind() == reflect.Ptr || rValue.Kind() == reflect.Interface) {
-		if rValue.IsNil() {
-			return false
-		}
-		rValue = rValue.Elem()
-	}
-
-	if !rValue.IsValid() || !pur.prValue.IsValid() || rValue.Kind() != reflect.Struct || rValue.NumField() == 0 {
+	if pur.parent.message == nil {
 		return false
 	}
-
-	return rValue.Field(0).String() == pur.prValue.String()
+	active := pur.parent.message.WhichOneof(pur.descriptor.ContainingOneof())
+	return active != nil && active.Number() == pur.descriptor.Number()
 }
 
 func (pur protobufUnionReflection) whichOne() arrow.UnionTypeCode {
-	fds := pur.descriptor.ContainingOneof().Fields()
-	for i := 0; i < fds.Len(); i++ {
-		pfr := pur.parent.getFieldByName(string(fds.Get(i).Name()))
+	code, active := arrow.UnionTypeCode(0), arrow.UnionTypeCode(-1)
+	for pfr := range pur.generateUnionFields() {
 		if pfr.asUnion().isThisOne() {
-			return pur.getUnionTypeCode(int32(pfr.descriptor.Number()))
+			active = code
 		}
+		code++
 	}
-	// i.e. all null
-	return -1
+	return active
 }
 
 func (pur protobufUnionReflection) getField() *ProtobufFieldReflection {
@@ -295,18 +287,6 @@ func (pur protobufUnionReflection) getField() *ProtobufFieldReflection {
 	}
 	// i.e. all null
 	return nil
-}
-
-func (pur protobufUnionReflection) getUnionTypeCode(n int32) arrow.UnionTypeCode {
-	//We use the index of the field number as there is a limit on the arrow.UnionTypeCode (127)
-	//which a protobuf Number could realistically exceed
-	fds := pur.descriptor.ContainingOneof().Fields()
-	for i := 0; i < fds.Len(); i++ {
-		if n == int32(fds.Get(i).Number()) {
-			return int8(i)
-		}
-	}
-	return -1
 }
 
 func (pur protobufUnionReflection) generateUnionFields() chan *ProtobufFieldReflection {
@@ -550,10 +530,16 @@ func (psr ProtobufMessageReflection) getFieldByName(n string) *ProtobufFieldRefl
 				fv = fv.Elem()
 			}
 			if fv.IsValid() {
-				if fd.ContainingOneof() != nil {
-					n = string(fd.ContainingOneof().Name())
+				oneOf := fd.ContainingOneof()
+				if oneOf != nil && !oneOf.IsSynthetic() {
+					n = string(oneOf.Name())
 				}
 				fv = fv.FieldByName(strcase.UpperCamelCase(n))
+				if fv.Kind() == reflect.Interface && psr.message != nil {
+					if active := psr.message.WhichOneof(oneOf); active != nil && active.Number() == fd.Number() {
+						fv = fv.Elem().Elem().Field(0)
+					}
+				}
 				for fv.Kind() == reflect.Ptr {
 					fv = fv.Elem()
 				}
@@ -800,7 +786,7 @@ func (f ProtobufMessageFieldReflection) AppendValueOrNull(b array.Builder, mem m
 		b.(*array.BinaryBuilder).Append(pv.Bytes())
 	case arrow.INT32:
 		if f.isEnum() {
-			b.(*array.Int32Builder).Append(int32(f.reflectValue().Int()))
+			b.(*array.Int32Builder).Append(int32(pv.Enum()))
 		} else {
 			b.(*array.Int32Builder).Append(int32(pv.Int()))
 		}
@@ -823,17 +809,19 @@ func (f ProtobufMessageFieldReflection) AppendValueOrNull(b array.Builder, mem m
 		}
 		ub.Append(pur.whichOne())
 		cb := ub.Child(int(pur.whichOne()))
+		active := pur.getField()
+		active.oneOfHandler = OneOfNull
 		err := ProtobufMessageFieldReflection{
 			parent:             f.parent,
-			protobufReflection: pur.getField(),
-			Field:              pur.arrowField(),
+			protobufReflection: active,
+			Field:              active.arrowField(),
 		}.AppendValueOrNull(cb, mem)
 		if err != nil {
 			return err
 		}
 	case arrow.DICTIONARY:
-		enumNum := int(f.reflectValue().Int())
-		enumValue := fd.Enum().Values().ByNumber(protoreflect.EnumNumber(enumNum))
+		enumNum := pv.Enum()
+		enumValue := fd.Enum().Values().ByNumber(enumNum)
 		if enumValue == nil {
 			return fmt.Errorf("enum value %d is not defined for %s", enumNum, fd.Enum().FullName())
 		}

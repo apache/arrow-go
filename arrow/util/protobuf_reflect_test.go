@@ -24,6 +24,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/flight/gen/flight"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/arrow/util/util_message"
 	"github.com/stoewer/go-strcase"
@@ -700,6 +701,85 @@ func TestUnionReflectionHandlesUnsetAndNilOneofValues(t *testing.T) {
 					assert.NotNil(t, fr.asUnion().getField())
 				}
 			})
+		})
+	}
+}
+
+func TestRecordFromProtobufOneOfValues(t *testing.T) {
+	catalog := "main"
+	list := &flight.SessionOptionValue_StringListValue{Values: []string{"a", "b"}}
+	excludeLists := WithExclusionPolicy(func(pfr *ProtobufFieldReflection) bool {
+		return pfr.GetDescriptor().Name() == "string_list_value"
+	})
+	excludeStrings := WithExclusionPolicy(func(pfr *ProtobufFieldReflection) bool {
+		return pfr.GetDescriptor().Name() == "string_value"
+	})
+
+	tests := []struct {
+		name string
+		msg  proto.Message
+		opts []option
+		want string
+	}{
+		{
+			name: "union string",
+			msg:  &flight.SessionOptionValue{OptionValue: &flight.SessionOptionValue_StringValue{StringValue: "x"}},
+			opts: []option{WithOneOfHandler(OneOfDenseUnion)},
+			want: `[{"option_value": [0, "x"]}]`,
+		},
+		{
+			name: "union bool",
+			msg:  &flight.SessionOptionValue{OptionValue: &flight.SessionOptionValue_BoolValue{BoolValue: true}},
+			opts: []option{WithOneOfHandler(OneOfDenseUnion)},
+			want: `[{"option_value": [1, true]}]`,
+		},
+		{
+			name: "union int64",
+			msg:  &flight.SessionOptionValue{OptionValue: &flight.SessionOptionValue_Int64Value{Int64Value: 5}},
+			opts: []option{WithOneOfHandler(OneOfDenseUnion)},
+			want: `[{"option_value": [2, 5]}]`,
+		},
+		{
+			name: "union double",
+			msg:  &flight.SessionOptionValue{OptionValue: &flight.SessionOptionValue_DoubleValue{DoubleValue: 2.5}},
+			opts: []option{WithOneOfHandler(OneOfDenseUnion)},
+			want: `[{"option_value": [3, 2.5]}]`,
+		},
+		{
+			name: "union message",
+			msg:  &flight.SessionOptionValue{OptionValue: &flight.SessionOptionValue_StringListValue_{StringListValue: list}},
+			opts: []option{WithOneOfHandler(OneOfDenseUnion)},
+			want: `[{"option_value": [4, {"values": ["a", "b"]}]}]`,
+		},
+		{
+			name: "union with the set field excluded",
+			msg:  &flight.SessionOptionValue{OptionValue: &flight.SessionOptionValue_StringListValue_{StringListValue: list}},
+			opts: []option{WithOneOfHandler(OneOfDenseUnion), excludeLists},
+			want: `[{"option_value": null}]`,
+		},
+		{
+			name: "separate message field",
+			msg:  &flight.SessionOptionValue{OptionValue: &flight.SessionOptionValue_StringListValue_{StringListValue: list}},
+			opts: []option{excludeStrings},
+			want: `[{"bool_value": false, "int64_value": 0, "double_value": 0, "string_list_value": {"values": ["a", "b"]}}]`,
+		},
+		{
+			name: "optional fields",
+			msg:  &flight.CommandGetDbSchemas{Catalog: &catalog},
+			opts: []option{WithOneOfHandler(OneOfDenseUnion)},
+			want: `[{"catalog": "main", "db_schema_filter_pattern": null}]`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			record, err := NewProtobufMessageReflection(test.msg, test.opts...).RecordWithError(nil)
+			require.NoError(t, err)
+			defer record.Release()
+
+			got, err := record.MarshalJSON()
+			require.NoError(t, err)
+			assert.JSONEq(t, test.want, string(got))
 		})
 	}
 }
