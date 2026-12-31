@@ -1181,7 +1181,7 @@ func getNestedFactory(origin, inferred arrow.DataType) func(fieldList []arrow.Fi
 	return nil
 }
 
-func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (modified bool, err error) {
+func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField, inExtension bool) (modified bool, err error) {
 	nchildren := len(inferred.Children)
 	switch origin.Type.ID() {
 	case arrow.EXTENSION:
@@ -1189,7 +1189,7 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 		modified, err = applyOriginalStorageMetadata(arrow.Field{
 			Type:     extType.StorageType(),
 			Metadata: origin.Metadata,
-		}, inferred)
+		}, inferred, true)
 		if err != nil {
 			return
 		}
@@ -1226,7 +1226,7 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 
 		modified = typ.ID() != inferred.Field.Type.ID()
 		for idx := range inferred.Children {
-			childMod, err := applyOriginalMetadata(typ.Field(idx), &inferred.Children[idx])
+			childMod, err := applyOriginalStorageMetadata(typ.Field(idx), &inferred.Children[idx], inExtension)
 			if err != nil {
 				return false, err
 			}
@@ -1254,7 +1254,7 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 			modified = modified || m.KeysSorted
 		}
 		originalElement := origin.Type.(arrow.ListLikeType).ElemField()
-		childModified, err := applyOriginalMetadata(originalElement, &inferred.Children[0])
+		childModified, err := applyOriginalStorageMetadata(originalElement, &inferred.Children[0], inExtension)
 		if err != nil {
 			return modified, err
 		}
@@ -1292,18 +1292,41 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 			modified = true
 		}
 	case arrow.LARGE_STRING, arrow.LARGE_BINARY:
+		// Honor SetReadDict unless the extension requires the stored type.
+		if !inExtension && inferred.Field.Type.ID() == arrow.DICTIONARY {
+			break
+		}
 		inferred.Field.Type = origin.Type
 		modified = true
 	case arrow.DICTIONARY:
-		if origin.Type.ID() != arrow.DICTIONARY || (inferred.Field.Type.ID() == arrow.DICTIONARY || !isDictionaryReadSupported(inferred.Field.Type)) {
-			return
+		if !isDictionaryReadSupported(inferred.Field.Type) {
+			// Keep the requested dictionary or decoded value type and merge
+			// the field metadata below. Inside extension storage a metadata
+			// change can trigger a storage type mismatch.
+			if inExtension {
+				return
+			}
+			// Decoded timestamps still need their stored time zone. Apply the
+			// same unit conversion rules as for a plain timestamp column.
+			valueType := origin.Type.(*arrow.DictionaryType).ValueType
+			if valueType.ID() == arrow.TIMESTAMP && inferred.Field.Type.ID() == arrow.TIMESTAMP {
+				origin.Type = valueType
+				return applyOriginalStorageMetadata(origin, inferred, inExtension)
+			}
+			break
 		}
 
 		// direct dictionary reads are only supported for a few primitive types
 		// so no need to recurse on value types
 		dictOriginType := origin.Type.(*arrow.DictionaryType)
+		valueType := inferred.Field.Type
+		// Parquet BYTE_ARRAY does not distinguish 32-bit and 64-bit offsets.
+		if (valueType.ID() == arrow.STRING && dictOriginType.ValueType.ID() == arrow.LARGE_STRING) ||
+			(valueType.ID() == arrow.BINARY && dictOriginType.ValueType.ID() == arrow.LARGE_BINARY) {
+			valueType = dictOriginType.ValueType
+		}
 		inferred.Field.Type = &arrow.DictionaryType{IndexType: dictOriginType.IndexType,
-			ValueType: inferred.Field.Type, Ordered: dictOriginType.Ordered}
+			ValueType: valueType, Ordered: dictOriginType.Ordered}
 		modified = true
 	case arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL256:
 		if inferred.Field.Type.ID() == arrow.DECIMAL128 {
@@ -1333,7 +1356,7 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField) (mo
 }
 
 func applyOriginalMetadata(origin arrow.Field, inferred *SchemaField) (bool, error) {
-	return applyOriginalStorageMetadata(origin, inferred)
+	return applyOriginalStorageMetadata(origin, inferred, false)
 }
 
 // NewSchemaManifest creates a manifest for mapping a parquet schema to a given arrow schema.

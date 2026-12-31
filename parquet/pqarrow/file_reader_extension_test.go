@@ -516,3 +516,24 @@ func TestReadProjectedStructExcludingExtensionChild(t *testing.T) {
 		})
 	}
 }
+
+func TestReadDictInExtensionStorage(t *testing.T) {
+	// A stored annotation on the child should not turn an explicit dictionary
+	// read into a storage type mismatch when the index types differ.
+	stored := arrow.Field{
+		Name:     "label",
+		Type:     &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String},
+		Metadata: arrow.MetadataFrom(map[string]string{"codebook": "v2"}),
+	}
+	ext := &stableExtensionType{arrow.ExtensionBase{Storage: arrow.StructOf(stored)}}
+	child := arrow.Field{Name: "label", Type: &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}}
+	requested := arrow.StructOf(child)
+	inferred := &SchemaField{
+		Field:    &arrow.Field{Type: requested},
+		Children: []SchemaField{{Field: &child}},
+	}
+
+	_, err := applyOriginalMetadata(arrow.Field{Type: ext}, inferred)
+	require.NoError(t, err)
+	require.True(t, arrow.TypeEqual(requested, inferred.Field.Type))
+}
