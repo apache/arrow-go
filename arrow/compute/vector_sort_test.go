@@ -395,6 +395,60 @@ func TestSortIndicesReleasesScratchBuffers(t *testing.T) {
 	}
 }
 
+func TestSortIndicesUsesLogicalRowCount(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+	defer mem.AssertSize(t, 0)
+	ctx := compute.WithAllocator(context.Background(), mem)
+
+	// The last value would sort first, but is outside the batch and table.
+	values, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader("[2, 1, 1, 0]"))
+	require.NoError(t, err)
+	defer values.Release()
+	ties, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader("[0, 2, 1]"))
+	require.NoError(t, err)
+	defer ties.Release()
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "value", Type: values.DataType()},
+		{Name: "tie", Type: ties.DataType()},
+	}, nil)
+
+	first := array.NewSlice(values, 0, 2)
+	defer first.Release()
+	second := array.NewSlice(values, 2, 4)
+	defer second.Release()
+	chunks := arrow.NewChunked(values.DataType(), []arrow.Array{first, second})
+	defer chunks.Release()
+	col := arrow.NewColumn(schema.Field(0), chunks)
+	defer col.Release()
+	tieCol := arrow.NewColumnFromArr(schema.Field(1), ties)
+	defer tieCol.Release()
+
+	key := compute.DefaultSortKey()
+	tie := compute.DefaultSortKey()
+	tie.ColumnIndex = 1
+	for _, tc := range []struct {
+		name string
+		rows int64
+		keys compute.SortOptions
+		want []uint64
+	}{
+		{"Stable", 3, compute.SortOptions{key}, []uint64{1, 2, 0}},
+		{"TwoKeys", 3, compute.SortOptions{key, tie}, []uint64{2, 1, 0}},
+		{"Empty", 0, compute.SortOptions{key}, nil},
+	} {
+		t.Run("RecordBatch/"+tc.name, func(t *testing.T) {
+			batch := array.NewRecordBatch(schema, []arrow.Array{values, ties}, tc.rows)
+			defer batch.Release()
+			testSortIndicesUint64(t, ctx, compute.NewDatumWithoutOwning(batch), tc.keys, tc.want)
+		})
+		t.Run("Table/"+tc.name, func(t *testing.T) {
+			table := array.NewTable(schema, []arrow.Column{*col, tieCol}, tc.rows)
+			defer table.Release()
+			testSortIndicesUint64(t, ctx, compute.NewDatumWithoutOwning(table), tc.keys, tc.want)
+		})
+	}
+}
+
 func TestSortArray(t *testing.T) {
 	mem := memory.NewGoAllocator()
 	ctx := context.Background()

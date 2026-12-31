@@ -194,6 +194,27 @@ func sortIndicesImpl(ctx context.Context, opts FunctionOptions, input Datum) (Da
 		}
 	}()
 
+	// A batch or table can use a prefix of its columns. The kernel infers the
+	// row count from the keys, so give it only the rows in the input.
+	rows := input.Len()
+	for i, col := range sortColumns {
+		if int64(col.Len()) <= rows {
+			continue
+		}
+		if rows == 0 {
+			// NewChunkedSlice would drop all chunks. The comparator needs a typed chunk.
+			empty := array.NewSlice(col.Chunk(0), 0, 0)
+			sortColumns[i] = arrow.NewChunked(col.DataType(), []arrow.Array{empty})
+			empty.Release()
+		} else {
+			sortColumns[i] = array.NewChunkedSlice(col, 0, rows)
+		}
+		if needsRelease[i] {
+			col.Release()
+		}
+		needsRelease[i] = true
+	}
+
 	allocator := exec.GetAllocator(ctx)
 	execCtx := &exec.KernelCtx{Ctx: exec.WithAllocator(ctx, allocator)}
 
