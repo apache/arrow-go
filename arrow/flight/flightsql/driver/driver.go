@@ -301,6 +301,11 @@ func (s *Stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driv
 	return rows, nil
 }
 
+func isNilByteSlice(value any) bool {
+	b, ok := value.([]byte)
+	return ok && b == nil
+}
+
 func (s *Stmt) setParameters(args []driver.NamedValue) error {
 	if len(args) == 0 {
 		s.stmt.SetParameters(nil)
@@ -320,8 +325,9 @@ func (s *Stmt) setParameters(args []driver.NamedValue) error {
 				return fmt.Errorf("schema: %w", err)
 			}
 			fields = append(fields, arrow.Field{
-				Name: arg.Name,
-				Type: dt,
+				Name:     arg.Name,
+				Type:     dt,
+				Nullable: isNilByteSlice(arg.Value),
 			})
 		}
 		schema = arrow.NewSchema(fields, nil)
@@ -332,8 +338,16 @@ func (s *Stmt) setParameters(args []driver.NamedValue) error {
 
 	for i, arg := range args {
 		fieldBuilder := recBuilder.Field(i)
-		if err := setFieldValue(fieldBuilder, arg.Value); err != nil {
+		if fieldBuilder.Type().ID() == arrow.BINARY && (arg.Value == nil || isNilByteSlice(arg.Value)) {
+			if !schema.Field(i).Nullable {
+				return fmt.Errorf("parameter %d is not nullable", arg.Ordinal)
+			}
+			fieldBuilder.AppendNull()
+		} else if err := setFieldValue(fieldBuilder, arg.Value); err != nil {
 			return err
+		}
+		if want := recBuilder.Field(0).Len(); fieldBuilder.Len() != want {
+			return fmt.Errorf("parameter %d has %d rows, expected %d", arg.Ordinal, fieldBuilder.Len(), want)
 		}
 	}
 
