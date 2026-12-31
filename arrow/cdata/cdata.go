@@ -533,10 +533,8 @@ func (imp *cimporter) checkExpectedChildren() error {
 		expected = int64(len(imp.dt.(*arrow.StructType).Fields()))
 	case arrow.RUN_END_ENCODED:
 		expected = 2
-	case arrow.DENSE_UNION:
-		expected = int64(len(imp.dt.(*arrow.DenseUnionType).Fields()))
-	case arrow.SPARSE_UNION:
-		expected = int64(len(imp.dt.(*arrow.SparseUnionType).Fields()))
+	case arrow.DENSE_UNION, arrow.SPARSE_UNION:
+		expected = int64(imp.dt.(arrow.UnionType).NumFields())
 	}
 	return imp.checkNumChildren(expected)
 }
@@ -635,18 +633,10 @@ func (imp *cimporter) doImportChildren() error {
 		if err := imp.children[0].importChild(imp, children[0]); err != nil {
 			return err
 		}
-	case arrow.DENSE_UNION:
-		dt := imp.dt.(*arrow.DenseUnionType)
+	case arrow.DENSE_UNION, arrow.SPARSE_UNION:
+		fields := imp.dt.(arrow.UnionType).Fields()
 		for i, c := range children {
-			imp.children[i].dt = dt.Fields()[i].Type
-			if err := imp.children[i].importChild(imp, c); err != nil {
-				return err
-			}
-		}
-	case arrow.SPARSE_UNION:
-		dt := imp.dt.(*arrow.SparseUnionType)
-		for i, c := range children {
-			imp.children[i].dt = dt.Fields()[i].Type
+			imp.children[i].dt = fields[i].Type
 			if err := imp.children[i].importChild(imp, c); err != nil {
 				return err
 			}

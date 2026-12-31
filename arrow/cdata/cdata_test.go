@@ -1201,6 +1201,39 @@ func TestSlicedUnionRoundTrip(t *testing.T) {
 	}
 }
 
+func BenchmarkUnionRoundTrip(b *testing.B) {
+	for _, mode := range []arrow.UnionMode{arrow.SparseMode, arrow.DenseMode} {
+		for _, width := range []int{2, 32, 112} {
+			b.Run(fmt.Sprintf("%s/width=%d", mode, width), func(b *testing.B) {
+				fields := make([]arrow.Field, width)
+				codes := make([]arrow.UnionTypeCode, width)
+				for i := range fields {
+					fields[i] = arrow.Field{Name: fmt.Sprintf("f%d", i), Type: arrow.PrimitiveTypes.Int32, Nullable: true}
+					codes[i] = arrow.UnionTypeCode(i)
+				}
+
+				mem := mallocator.NewMallocator()
+				defer mem.AssertSize(b, 0)
+				dt := arrow.UnionOf(mode, fields, codes)
+				arr := array.MakeArrayOfNull(mem, dt, 1024)
+				defer arr.Release()
+
+				b.ReportAllocs()
+				for b.Loop() {
+					var data CArrowArray
+					ExportArrowArray(arr, &data, nil)
+					imported, err := ImportCArrayWithType(&data, dt)
+					if err != nil {
+						ReleaseCArrowArray(&data)
+						b.Fatal(err)
+					}
+					imported.Release()
+				}
+			})
+		}
+	}
+}
+
 func TestZeroSizeFixedSizeListRoundTrip(t *testing.T) {
 	for _, element := range []arrow.DataType{arrow.Null, arrow.PrimitiveTypes.Int64, arrow.ListOf(arrow.BinaryTypes.String)} {
 		t.Run(element.String(), func(t *testing.T) {
