@@ -1292,6 +1292,10 @@ func applyOriginalStorageMetadata(origin arrow.Field, inferred *SchemaField, inE
 			modified = true
 		}
 	case arrow.LARGE_STRING, arrow.LARGE_BINARY:
+		// Honor SetReadDict unless the extension requires the stored type.
+		if !inExtension && inferred.Field.Type.ID() == arrow.DICTIONARY {
+			break
+		}
 		inferred.Field.Type = origin.Type
 		modified = true
 	case arrow.DICTIONARY:
