@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -165,6 +166,8 @@ func toArrowDataType(value interface{}) (arrow.DataType, error) {
 		return &arrow.Uint32Type{}, nil
 	case uint64:
 		return &arrow.Uint64Type{}, nil
+	case []byte:
+		return arrow.BinaryTypes.Binary, nil
 	case string:
 		return &arrow.StringType{}, nil
 	case time.Time:
@@ -275,6 +278,18 @@ func setFieldValue(builder array.Builder, arg interface{}) error {
 		default:
 			return fmt.Errorf("invalid value type %T for builder %T", arg, builder)
 		}
+	case *array.BinaryBuilder:
+		if b.Type().ID() != arrow.BINARY {
+			return fmt.Errorf("unknown builder type %T", builder)
+		}
+		v, ok := arg.([]byte)
+		if !ok {
+			return fmt.Errorf("invalid value type %T for builder %T", arg, builder)
+		}
+		if len(v) > math.MaxInt32 {
+			return fmt.Errorf("binary parameter exceeds %d bytes", math.MaxInt32)
+		}
+		b.Append(v)
 	case *array.StringBuilder:
 		switch v := arg.(type) {
 		case string:

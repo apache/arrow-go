@@ -1726,6 +1726,75 @@ func TestUnixSocketConnection(t *testing.T) {
 	require.EqualValues(t, 42, value)
 }
 
+func TestBinaryParameters(t *testing.T) {
+	binary := arrow.NewSchema([]arrow.Field{{Type: arrow.BinaryTypes.Binary, Nullable: true}}, nil)
+	openDB := func(t *testing.T, schema *arrow.Schema) (*sql.DB, <-chan arrow.RecordBatch) {
+		t.Helper()
+		uploads := make(chan arrow.RecordBatch, 1)
+		backend := &MockServer{
+			PreparedStatementParameterSchema: schema,
+			DataSchema:                       binary,
+			Data:                             "[]",
+			uploads:                          uploads,
+		}
+		server := flight.NewServerWithMiddleware(nil)
+		server.RegisterFlightService(flightsql.NewFlightServer(backend))
+		require.NoError(t, server.Init("localhost:0"))
+		go server.Serve()
+		t.Cleanup(server.Shutdown)
+
+		cfg := driver.DriverConfig{Address: server.Addr().String(), Timeout: 5 * time.Second}
+		db, err := sql.Open("flightsql", cfg.DSN())
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+
+		return db, uploads
+	}
+	t.Run("mixed row counts", func(t *testing.T) {
+		db, _ := openDB(t, arrow.NewSchema([]arrow.Field{{Type: arrow.BinaryTypes.Binary}, {Type: arrow.PrimitiveTypes.Uint8}}, nil))
+		_, err := db.Query("SELECT ?, ?", []byte{1}, []byte{2, 3})
+		require.ErrorContains(t, err, "parameter 2 has 2 rows, expected 1")
+	})
+	for name, schema := range map[string]*arrow.Schema{"declared": binary, "inferred": nil} {
+		t.Run(name, func(t *testing.T) {
+			db, uploads := openDB(t, schema)
+			query := func(arg any) *array.Binary {
+				t.Helper()
+				rows, err := db.Query("SELECT ?", arg)
+				require.NoError(t, err)
+				require.NoError(t, rows.Close())
+				require.Len(t, uploads, 1)
+				rec := <-uploads
+				t.Cleanup(rec.Release)
+				require.EqualValues(t, 1, rec.NumRows())
+				require.EqualValues(t, 1, rec.NumCols())
+				require.Equal(t, arrow.BINARY, rec.Column(0).DataType().ID())
+				return rec.Column(0).(*array.Binary)
+			}
+
+			src := []byte{0, 0xff, 'A'}
+			first := query(src)
+			src[2] = 'B'
+			second := query(src)
+			require.True(t, first.IsValid(0))
+			require.Equal(t, []byte{0, 0xff, 'A'}, first.Value(0))
+			require.True(t, second.IsValid(0))
+			require.Equal(t, src, second.Value(0))
+
+			empty := query([]byte{})
+			require.True(t, empty.IsValid(0))
+			require.Empty(t, empty.Value(0))
+			require.True(t, query([]byte(nil)).IsNull(0))
+			if schema != nil {
+				require.True(t, query(nil).IsNull(0))
+			} else {
+				_, err := db.Query("SELECT ?", nil)
+				require.ErrorIs(t, err, driver.ErrNotSupported)
+			}
+		})
+	}
+}
+
 func TestPreparedStatementSchema(t *testing.T) {
 	// Setup the expected test
 	backend := &MockServer{
@@ -1991,6 +2060,7 @@ type MockServer struct {
 	DataError                        string
 
 	ExpectedPreparedStatementSchema *arrow.Schema
+	uploads                         chan<- arrow.RecordBatch
 }
 
 func (s *MockServer) CreatePreparedStatement(ctx context.Context, req flightsql.ActionCreatePreparedStatementRequest) (flightsql.ActionCreatePreparedStatementResult, error) {
@@ -2030,6 +2100,11 @@ func (s *MockServer) DoPutPreparedStatementQuery(ctx context.Context, qry flight
 	// in 5000 runs). We can avoid this flakiness by simply *explicitly* draining the
 	// record batch messages from the reader before returning.
 	for r.Next() {
+		if s.uploads != nil {
+			rec := r.RecordBatch()
+			rec.Retain()
+			s.uploads <- rec
+		}
 	}
 
 	return qry.GetPreparedStatementHandle(), nil
