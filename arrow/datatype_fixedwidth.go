@@ -319,7 +319,7 @@ func Time32FromString(val string, unit TimeUnit) (Time32, error) {
 		if len(val) > 12 {
 			return 0, errors.New("cannot convert larger than millisecond precision to time32ms")
 		}
-	case Microsecond, Nanosecond:
+	default:
 		return 0, errors.New("time32 can only be seconds or milliseconds")
 	}
 
@@ -370,7 +370,8 @@ func Time64FromString(val string, unit TimeUnit) (Time64, error) {
 		if len(val) > 15 {
 			return 0, errors.New("cannot convert larger than microsecond precision to time64us")
 		}
-	case Second, Millisecond:
+	case Nanosecond:
+	default:
 		return 0, errors.New("time64 should only be microseconds or nanoseconds")
 	}
 
