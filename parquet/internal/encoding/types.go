@@ -167,7 +167,12 @@ type poolBuffer struct {
 	buf *memory.Buffer
 }
 
-func (p poolBuffer) Resize(n int) { p.buf.ResizeNoShrink(n) }
+func (p poolBuffer) Resize(n int) {
+	if n < p.buf.Len() {
+		clear(p.buf.Bytes()[n:])
+	}
+	p.buf.ResizeNoShrink(n)
+}
 
 func (p poolBuffer) Len() int { return p.buf.Len() }
 
@@ -177,7 +182,7 @@ func (p poolBuffer) Buf() []byte { return p.buf.Buf() }
 
 func (p poolBuffer) Release() {
 	if p.buf.Mutable() {
-		memory.Set(p.buf.Buf(), 0)
+		clear(p.buf.Bytes())
 		p.buf.ResizeNoShrink(0)
 		bufferPool.Put(p.buf)
 		return
@@ -209,6 +214,9 @@ func NewPooledBufferWriter(initial int) *PooledBufferWriter {
 // to offsets and sizes in the buffer will be offset by this many bytes, allowing
 // the writer to reserve space in the buffer.
 func (b *PooledBufferWriter) SetOffset(offset int) {
+	if b.buf != nil && b.buf.Len() < b.pos {
+		b.buf.ResizeNoShrink(b.pos)
+	}
 	b.pos -= b.offset
 	b.offset = offset
 	b.pos += offset
@@ -239,7 +247,7 @@ func (b *PooledBufferWriter) Reset(initial int) {
 		if b.buf.Len() < b.pos {
 			b.buf.ResizeNoShrink(b.pos)
 		}
-		memory.Set(b.buf.Buf(), 0)
+		clear(b.buf.Bytes())
 		b.buf.ResizeNoShrink(0)
 	}
 
@@ -260,7 +268,7 @@ func (b *PooledBufferWriter) Release() {
 		if b.buf.Len() < b.pos {
 			b.buf.ResizeNoShrink(b.pos)
 		}
-		memory.Set(b.buf.Buf(), 0)
+		clear(b.buf.Bytes())
 		b.buf.ResizeNoShrink(0)
 		bufferPool.Put(b.buf)
 		b.buf = nil

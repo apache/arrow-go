@@ -116,4 +116,24 @@ func TestPooledBufferWriterReuse(t *testing.T) {
 	assert.Equal(t, []byte{0, 0, 'x', 'y'}, w.Bytes())
 	w.Release()
 	assert.Nil(t, w.buf)
+
+	// Decreasing SetOffset after Write must still clear all written bytes on Reset.
+	w.SetOffset(4)
+	_, err = w.Write([]byte("abcdef"))
+	require.NoError(t, err)
+	offsetBuf := w.buf
+	w.SetOffset(0)
+	w.Reset(0)
+	assert.Equal(t, make([]byte, 10), offsetBuf.Buf()[:10])
+
+	// Shrinking a poolBuffer via Resize must zero the truncated tail before Release.
+	_, err = w.Write([]byte("12345678"))
+	require.NoError(t, err)
+	pb := w.Finish().(poolBuffer)
+	pbBuf := pb.buf
+	pb.Resize(3)
+	assert.Equal(t, []byte("123"), pb.Bytes())
+	assert.Equal(t, make([]byte, 5), pbBuf.Buf()[3:8])
+	pb.Release()
+	assert.Equal(t, make([]byte, 8), pbBuf.Buf()[:8])
 }

@@ -403,6 +403,7 @@ func (d *dictEncoder) FlushValues() (Buffer, error) {
 	buf.Reserve(int(d.EstimatedDataEncodedSize()))
 	size, err := d.WriteIndices(buf.Buf())
 	if err != nil {
+		clear(buf.Buf())
 		poolBuffer{buf}.Release()
 		return nil, err
 	}
