@@ -4516,3 +4516,31 @@ func TestListLikeScalarSameTypeCastTo(t *testing.T) {
 		assert.True(t, ok, "expected null *scalar.Map, got %T", nullGot)
 	})
 }
+
+func TestMakeScalarParamFromString(t *testing.T) {
+	tests := []struct {
+		val      string
+		expected scalar.Scalar
+	}{
+		{"true", scalar.NewBooleanScalar(true)},
+		{"1.5", scalar.NewFloat16ScalarFromFloat32(1.5)},
+		{"1.5", scalar.NewFloat32Scalar(1.5)},
+		{"1.5", scalar.NewFloat64Scalar(1.5)},
+		{"1970-01-02", scalar.NewDate32Scalar(1)},
+		{"1970-01-02", scalar.NewDate64Scalar(86400000)},
+		{"00:01:02", scalar.NewTime32Scalar(62, arrow.FixedWidthTypes.Time32s)},
+		{"00:00:00.000005", scalar.NewTime64Scalar(5, arrow.FixedWidthTypes.Time64us)},
+		{"1970-01-01 00:00:03", scalar.NewTimestampScalar(3, &arrow.TimestampType{Unit: arrow.Second})},
+		{"5ms", scalar.NewDurationScalar(5000, arrow.FixedWidthTypes.Duration_us)},
+	}
+
+	for _, tt := range tests {
+		dt := tt.expected.DataType()
+		t.Run(dt.String(), func(t *testing.T) {
+			assertMakeScalarParam(t, tt.expected, dt, tt.val)
+
+			_, err := scalar.MakeScalarParam("not a value", dt)
+			assert.Error(t, err)
+		})
+	}
+}

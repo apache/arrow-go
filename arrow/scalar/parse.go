@@ -622,23 +622,13 @@ func MakeScalarParam(val interface{}, dt arrow.DataType) (Scalar, error) {
 			case arrow.DECIMAL32, arrow.DECIMAL64:
 				return ParseScalar(dt, v)
 			}
-		case arrow.IsFloating(dt.ID()):
-			bits := dt.(arrow.FixedWidthDataType).BitWidth()
-			val, err := strconv.ParseFloat(v, bits)
-			if err != nil {
-				return nil, err
-			}
-			if bits == 32 {
-				return NewFloat32Scalar(float32(val)), nil
-			}
-			return NewFloat64Scalar(val), nil
-		case dt.ID() == arrow.TIMESTAMP:
-			ty := dt.(*arrow.TimestampType)
-			ts, err := parseTimestamp(v, ty)
-			if err != nil {
-				return nil, err
-			}
-			return NewTimestampScalar(ts, ty), nil
+		}
+
+		switch dt.ID() {
+		case arrow.BOOL, arrow.FLOAT16, arrow.FLOAT32, arrow.FLOAT64,
+			arrow.DATE32, arrow.DATE64, arrow.TIME32, arrow.TIME64,
+			arrow.TIMESTAMP, arrow.DURATION:
+			return ParseScalar(dt, v)
 		}
 	case arrow.Time32:
 		return NewTime32Scalar(v, dt), nil
