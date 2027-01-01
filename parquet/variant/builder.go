@@ -225,7 +225,9 @@ func (b *Builder) append(v any, o AppendOpt) error {
 	case int:
 		return b.AppendInt(int64(v))
 	case uint:
-		return b.AppendInt(int64(v))
+		return b.appendUint(uint64(v))
+	case uint64:
+		return b.appendUint(v)
 	case float32:
 		return b.AppendFloat32(v)
 	case float64:
@@ -300,6 +302,14 @@ func (b *Builder) append(v any, o AppendOpt) error {
 		// attempt to use reflection before we give up!
 		val := reflect.ValueOf(v)
 		switch val.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			return b.AppendInt(val.Int())
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			return b.appendUint(val.Uint())
+		case reflect.Float32:
+			return b.AppendFloat32(float32(val.Float()))
+		case reflect.Float64:
+			return b.AppendFloat64(val.Float())
 		case reflect.Pointer, reflect.Interface:
 			if val.IsNil() {
 				return b.AppendNull()
@@ -363,6 +373,13 @@ func (b *Builder) append(v any, o AppendOpt) error {
 		}
 	}
 	return fmt.Errorf("cannot append unsupported type to variant: %T", v)
+}
+
+func (b *Builder) appendUint(v uint64) error {
+	if v > math.MaxInt64 {
+		return b.AppendDecimal16(0, decimal128.FromU64(v))
+	}
+	return b.AppendInt(int64(v))
 }
 
 // AppendNull appends a null value to the builder.

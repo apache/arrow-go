@@ -19,6 +19,8 @@ package variant_test
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1177,5 +1179,35 @@ func BenchmarkBuilderResetReuse(b *testing.B) {
 		if _, err := vb.Build(); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestAppendIntegerKinds(t *testing.T) {
+	type namedInt int32
+	type namedFloat float32
+
+	tests := []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{"uint64", uint64(5), "5"},
+		{"uint64 max int64", uint64(math.MaxInt64), "9223372036854775807"},
+		{"uint64 above max int64", uint64(math.MaxInt64) + 1, "9223372036854775808"},
+		{"uint64 max", uint64(math.MaxUint64), "18446744073709551615"},
+		{"uint max", uint(math.MaxUint), strconv.FormatUint(math.MaxUint, 10)},
+		{"slice of uint64", []uint64{1, math.MaxUint64}, "[1,18446744073709551615]"},
+		{"named int", namedInt(-7), "-7"},
+		{"named float", namedFloat(1.5), "1.5"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var b variant.Builder
+			require.NoError(t, b.Append(tt.value))
+			v, err := b.Build()
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, v.String())
+		})
 	}
 }
