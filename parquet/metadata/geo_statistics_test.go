@@ -153,6 +153,23 @@ func TestGeoStatisticsOnlyEmptyPoints(t *testing.T) {
 	assertSameGeoStats(t, g, back)
 }
 
+func TestGeoStatisticsThriftUnknownGeometryTypes(t *testing.T) {
+	// Parquet allows geospatial_types to be absent or empty when unknown.
+	for _, types := range [][]int32{nil, {}} {
+		th := newGeoStats(wkbPoint(1, 1, 2)).toThrift()
+		th.GeospatialTypes = types
+
+		g := geoStatisticsFromThrift(th)
+		assert.False(t, g.IsEmpty())
+		assert.True(t, g.HasBoundingBox())
+
+		back := g.toThrift()
+		require.NotNil(t, back)
+		assert.Equal(t, th.Bbox, back.Bbox)
+		assert.Empty(t, back.GeospatialTypes)
+	}
+}
+
 func TestGeoStatisticsToThriftOmitted(t *testing.T) {
 	t.Run("nothing written", func(t *testing.T) {
 		g := NewGeoStatistics()
