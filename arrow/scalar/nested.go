@@ -910,6 +910,9 @@ func (s *RunEndEncoded) equals(rhs Scalar) bool {
 }
 
 func (s *RunEndEncoded) String() string {
+	if !s.Valid {
+		return "null"
+	}
 	return s.Value.String()
 }
 

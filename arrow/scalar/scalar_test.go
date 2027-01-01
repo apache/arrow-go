@@ -4344,6 +4344,20 @@ func TestRunEndEncodedNullScalar(t *testing.T) {
 	assert.NoError(t, sc.ValidateFull())
 }
 
+func TestRunEndEncodedNullScalarString(t *testing.T) {
+	dt := arrow.RunEndEncodedOf(arrow.PrimitiveTypes.Int16, arrow.BinaryTypes.String)
+	sc := scalar.MakeNullScalar(dt)
+	assert.Equal(t, "null", sc.String())
+
+	casted, err := scalar.MakeNullScalar(arrow.BinaryTypes.String).CastTo(dt)
+	require.NoError(t, err)
+	assert.Equal(t, "null", casted.String())
+
+	st := scalar.NewStructScalar([]scalar.Scalar{sc},
+		arrow.StructOf(arrow.Field{Name: "a", Type: dt, Nullable: true}))
+	assert.Equal(t, fmt.Sprintf("{a:%s = null}", dt), st.String())
+}
+
 func TestRunEndEncodedScalarValidateRejectsMismatches(t *testing.T) {
 	dt := arrow.RunEndEncodedOf(arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64)
 
