@@ -122,7 +122,7 @@ func TestFileFraming(t *testing.T) {
 
 			for _, format := range []string{"json", "csv"} {
 				t.Run(format, func(t *testing.T) {
-					args := []string{"-test.run=^TestFileFraming$", "--", "--no-metadata", "--" + format}
+					args := []string{"-test.run=^TestFileFraming$", "--", "--no-metadata", "--no-memory-map", "--" + format}
 					if tc.projected {
 						args = append(args, "--columns=1,0")
 					}
