@@ -21,7 +21,10 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -289,6 +292,91 @@ func TestReadDurationFromStoredSchema(t *testing.T) {
 			assert.True(t, col.IsNull(1))
 			assert.Equal(t, arrow.Duration(3), col.Value(2))
 		})
+	}
+}
+
+func TestWriteDuration(t *testing.T) {
+	for _, unit := range []arrow.TimeUnit{arrow.Second, arrow.Millisecond, arrow.Microsecond, arrow.Nanosecond} {
+		for _, storeSchema := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/store schema %t", unit, storeSchema), func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(t, 0)
+
+				// without a stored Arrow schema the values come back as int64
+				schemaOf := func(dt arrow.DataType) *arrow.Schema {
+					return arrow.NewSchema([]arrow.Field{
+						{Name: "req", Type: dt},
+						{Name: "opt", Type: dt, Nullable: true},
+						{Name: "list", Type: arrow.ListOf(dt), Nullable: true},
+						{Name: "struct", Type: arrow.StructOf(arrow.Field{Name: "d", Type: dt, Nullable: true}), Nullable: true},
+					}, nil)
+				}
+				const rows = `[
+					{"req": 7, "opt": 7, "list": [7], "struct": {"d": 7}},
+					{"req": -3, "opt": null, "list": [1, null, -2], "struct": {"d": null}},
+					{"req": 9223372036854775807, "opt": -9223372036854775808, "list": null, "struct": null},
+					{"req": 0, "opt": 5, "list": [], "struct": {"d": -4}}
+				]`
+				fromJSON := func(dt arrow.DataType) arrow.RecordBatch {
+					rec, _, err := array.RecordFromJSON(mem, schemaOf(dt), strings.NewReader(rows))
+					require.NoError(t, err)
+					return rec
+				}
+
+				duration := &arrow.DurationType{Unit: unit}
+				full := fromJSON(duration)
+				defer full.Release()
+				// drop the first row to also cover arrays with an offset
+				rec := full.NewSlice(1, 4)
+				defer rec.Release()
+
+				opts := []pqarrow.WriterOption{pqarrow.WithAllocator(mem)}
+				wantType := arrow.PrimitiveTypes.Int64
+				if storeSchema {
+					opts = append(opts, pqarrow.WithStoreSchema())
+					wantType = duration
+				}
+				var buf bytes.Buffer
+				w, err := pqarrow.NewFileWriter(rec.Schema(), &buf,
+					parquet.NewWriterProperties(parquet.WithAllocator(mem)), pqarrow.NewArrowWriterProperties(opts...))
+				require.NoError(t, err)
+				require.NoError(t, w.Write(rec))
+				require.NoError(t, w.Close())
+
+				rdr, err := file.NewParquetReader(bytes.NewReader(buf.Bytes()))
+				require.NoError(t, err)
+				defer rdr.Close()
+				for i := range rdr.MetaData().Schema.NumColumns() {
+					col := rdr.MetaData().Schema.Column(i)
+					assert.Equal(t, parquet.Types.Int64, col.PhysicalType())
+					assert.True(t, col.LogicalType().IsNone(), "column %s has logical type %s", col.Path(), col.LogicalType())
+				}
+				chunk, err := rdr.MetaData().RowGroup(0).ColumnChunk(1)
+				require.NoError(t, err)
+				stats, err := chunk.Statistics()
+				require.NoError(t, err)
+				require.True(t, stats.HasMinMax())
+				assert.Equal(t, int64(math.MinInt64), stats.(*metadata.Int64Statistics).Min())
+				assert.Equal(t, int64(5), stats.(*metadata.Int64Statistics).Max())
+				assert.EqualValues(t, 1, stats.NullCount())
+
+				tbl, err := pqarrow.ReadTable(context.Background(), bytes.NewReader(buf.Bytes()),
+					parquet.NewReaderProperties(mem), pqarrow.ArrowReadProperties{}, mem)
+				require.NoError(t, err)
+				defer tbl.Release()
+
+				wantFull := fromJSON(wantType)
+				defer wantFull.Release()
+				want := wantFull.NewSlice(1, 4)
+				defer want.Release()
+				for i, field := range want.Schema().Fields() {
+					require.Len(t, tbl.Column(i).Data().Chunks(), 1)
+					got := tbl.Column(i).Data().Chunk(0)
+					require.True(t, arrow.TypeEqual(field.Type, got.DataType()), "%s: expected %s, got %s", field.Name, field.Type, got.DataType())
+					assert.True(t, array.Equal(want.Column(i), got), "%s: expected %s, got %s", field.Name, want.Column(i), got)
+				}
+			})
+		}
 	}
 }
 
@@ -1222,7 +1310,6 @@ func TestUnsupportedTypes(t *testing.T) {
 		typ arrow.DataType
 	}{
 		// Non-exhaustive list of unsupported types
-		{typ: &arrow.DurationType{}},
 		{typ: &arrow.DayTimeIntervalType{}},
 		{typ: &arrow.MonthIntervalType{}},
 		{typ: &arrow.MonthDayNanoIntervalType{}},

@@ -116,6 +116,7 @@
 //	TIMESTAMP               Int64 or Int96            Timestamp
 //	TIME32                  Int32                     Time(millis)
 //	TIME64                  Int64                     Time(micros/nanos)
+//	DURATION                Int64                     -
 //	LIST                    Group (LIST)              -
 //	FIXED_SIZE_LIST         Group (LIST)              FINITE_VECTOR (opt-in)
 //	STRUCT                  Group                     -
@@ -125,6 +126,9 @@
 //
 // * FLBA means FixedLenByteArray
 //
+// Parquet has no duration type, so DURATION is written as a plain Int64 and is
+// read back as INT64 unless the file was written with `WithStoreSchema`.
+//
 // Fixed-size lists are written as LIST by default. With
 // pqarrow.WithFiniteVectorLogicalType, eligible fixed-size lists are written
 // as FINITE_VECTOR. On read, the annotation provides the list length even
@@ -132,7 +136,7 @@
 //
 // Unsupported Arrow Types (will return arrow.ErrNotImplemented):
 //
-//	DURATION, INTERVAL_MONTHS, INTERVAL_DAY_TIME, INTERVAL_MONTH_DAY_NANO
+//	INTERVAL_MONTHS, INTERVAL_DAY_TIME, INTERVAL_MONTH_DAY_NANO
 //	SPARSE_UNION, DENSE_UNION
 //	STRING_VIEW, BINARY_VIEW, LIST_VIEW, LARGE_LIST_VIEW
 //	LARGE_LIST, RUN_END_ENCODED

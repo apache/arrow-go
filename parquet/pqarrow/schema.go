@@ -715,6 +715,9 @@ func getParquetType(typ arrow.DataType, props *parquet.WriterProperties, arrprop
 		}
 
 		return parquet.Types.Int64, schema.NewTimeLogicalType(false, pqTimeUnit), -1, nil
+	case arrow.DURATION:
+		// no equivalent in parquet, the stored Arrow schema keeps the type and unit
+		return parquet.Types.Int64, schema.NoLogicalType{}, -1, nil
 	case arrow.FLOAT16:
 		return parquet.Types.FixedLenByteArray, schema.Float16LogicalType{}, arrow.Float16SizeBytes, nil
 	case arrow.EXTENSION:
