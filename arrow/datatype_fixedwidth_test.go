@@ -324,6 +324,8 @@ func TestTime32Type(t *testing.T) {
 		{arrow.Millisecond, "12:12:12.1212", arrow.Time32(0), true},
 		{arrow.Microsecond, "10:10:10", arrow.Time32(0), true},
 		{arrow.Nanosecond, "10:10:10", arrow.Time32(0), true},
+		{arrow.TimeUnit(-1), "00:00:01", arrow.Time32(0), true},
+		{arrow.TimeUnit(4), "00:00:01", arrow.Time32(0), true},
 	} {
 		t.Run("FromString", func(t *testing.T) {
 			v, e := arrow.Time32FromString(tc.str, tc.unit)
@@ -386,6 +388,8 @@ func TestTime64Type(t *testing.T) {
 		{arrow.Microsecond, "12:34:56.78901234", arrow.Time64(0), true},
 		{arrow.Nanosecond, "12:34:56.78901234", arrow.Time64(12*h + 34*m + 56*s + 789012340), false},
 		{arrow.Nanosecond, "12:34:56.123456789 9", arrow.Time64(0), true},
+		{arrow.TimeUnit(-1), "00:00:01", arrow.Time64(0), true},
+		{arrow.TimeUnit(4), "00:00:01", arrow.Time64(0), true},
 	} {
 		t.Run("FromString", func(t *testing.T) {
 			v, e := arrow.Time64FromString(tc.str, tc.unit)
