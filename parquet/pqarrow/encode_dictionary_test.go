@@ -1179,6 +1179,8 @@ func TestWriteDictionaryConvertsValues(t *testing.T) {
 		{"time32[ms]", arrow.FixedWidthTypes.Time32ms, times, parquet.V2_LATEST, nil, arrow.FixedWidthTypes.Time32ms},
 		{"time64[us]", arrow.FixedWidthTypes.Time64us, times, parquet.V2_LATEST, nil, arrow.FixedWidthTypes.Time64us},
 		{"time64[ns]", arrow.FixedWidthTypes.Time64ns, times, parquet.V2_LATEST, nil, arrow.FixedWidthTypes.Time64ns},
+		// Parquet has no duration type, they are stored as plain int64
+		{"duration[s]", arrow.FixedWidthTypes.Duration_s, `[90, -5]`, parquet.V2_LATEST, nil, arrow.PrimitiveTypes.Int64},
 		{"date64", arrow.FixedWidthTypes.Date64, `["1960-01-01", "2020-01-01"]`, parquet.V2_LATEST, nil, arrow.FixedWidthTypes.Date32},
 		{"float16", arrow.FixedWidthTypes.Float16, `[1.5, -20]`, parquet.V2_LATEST, nil, arrow.FixedWidthTypes.Float16},
 		// values above the signed maximum of the int32 and int64 physical types
