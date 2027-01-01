@@ -66,6 +66,19 @@ func TestMetadataEqual(t *testing.T) {
 	}
 }
 
+func TestMetadataEqualReorderedDuplicateKeys(t *testing.T) {
+	// Exercise the general sort above the small metadata threshold.
+	left := NewMetadata(strings.Split("ababababababa", ""), strings.Split("0123456789abc", ""))
+	right := NewMetadata(strings.Split("aaaaaaabbbbbb", ""), strings.Split("02468ac13579b", ""))
+	assert.True(t, left.Equal(right))
+	assert.True(t, right.Equal(left))
+
+	// Changing the order of values for the same key matters.
+	right.values[0], right.values[1] = right.values[1], right.values[0]
+	assert.False(t, left.Equal(right))
+	assert.False(t, right.Equal(left))
+}
+
 func TestMetadataEqualDuplicateKeys(t *testing.T) {
 	for _, size := range []int{1, 2, 3, 12, 13, 15, 16, 17, 31, 32, 33, 64, 127, 128, 129, 255, 256, 257, 1024, 2047, 2048, 2049} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
