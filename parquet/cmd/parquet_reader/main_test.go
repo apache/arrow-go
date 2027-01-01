@@ -77,7 +77,8 @@ func twoRowParquet(t *testing.T) string {
 
 	var buf bytes.Buffer
 	writer := file.NewParquetWriter(&buf, root)
-	rg := writer.AppendRowGroup()
+	rg, err := writer.AppendRowGroupChecked()
+	require.NoError(t, err)
 	column, err := rg.NextColumn()
 	require.NoError(t, err)
 	_, err = column.(*file.Int64ColumnChunkWriter).WriteBatch([]int64{1, 2}, nil, nil)
@@ -119,7 +120,7 @@ func TestOutputErrors(t *testing.T) {
 	t.Run("write", func(t *testing.T) {
 		out := &failingOutput{writeErr: writeErr}
 		var stderr bytes.Buffer
-		require.Equal(t, 1, run([]string{"--no-metadata", "--json", input}, out, &stderr, nil))
+		require.Equal(t, 1, run([]string{"--no-memory-map", "--no-metadata", "--json", input}, out, &stderr, nil))
 		require.Contains(t, stderr.String(), "write: "+writeErr.Error())
 		require.Equal(t, 1, out.writes)
 		require.False(t, out.closed)
@@ -136,7 +137,7 @@ func TestOutputErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			out := &failingOutput{writeErr: tc.writeErr, closeErr: closeErr}
 			var stderr bytes.Buffer
-			status := run([]string{"--no-metadata", "--json", "--output=export.json", input}, io.Discard, &stderr,
+			status := run([]string{"--no-memory-map", "--no-metadata", "--json", "--output=export.json", input}, io.Discard, &stderr,
 				func(string) (io.WriteCloser, error) { return out, nil })
 			require.Equal(t, 1, status)
 			require.Contains(t, stderr.String(), "export.json")
@@ -162,7 +163,7 @@ func TestExportOutput(t *testing.T) {
 		{"text", "", "x                 |\n1                 |\n2                 |\n\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			args := []string{"--no-metadata"}
+			args := []string{"--no-memory-map", "--no-metadata"}
 			if tc.flag != "" {
 				args = append(args, tc.flag)
 			}
