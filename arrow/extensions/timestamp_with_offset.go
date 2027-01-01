@@ -172,7 +172,7 @@ func (b *TimestampWithOffsetType) String() string {
 }
 
 func (e *TimestampWithOffsetType) MarshalJSON() ([]byte, error) {
-	return []byte(fmt.Sprintf(`{"name":"%s","metadata":%s}`, e.ExtensionName(), e.Serialize())), nil
+	return []byte(fmt.Sprintf(`{"name":"%s","metadata":%q}`, e.ExtensionName(), e.Serialize())), nil
 }
 
 func (b *TimestampWithOffsetType) Serialize() string { return "" }
