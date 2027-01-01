@@ -167,7 +167,12 @@ type poolBuffer struct {
 	buf *memory.Buffer
 }
 
-func (p poolBuffer) Resize(n int) { p.buf.ResizeNoShrink(n) }
+func (p poolBuffer) Resize(n int) {
+	if n < p.buf.Len() {
+		clear(p.buf.Bytes()[n:])
+	}
+	p.buf.ResizeNoShrink(n)
+}
 
 func (p poolBuffer) Len() int { return p.buf.Len() }
 
@@ -177,7 +182,7 @@ func (p poolBuffer) Buf() []byte { return p.buf.Buf() }
 
 func (p poolBuffer) Release() {
 	if p.buf.Mutable() {
-		memory.Set(p.buf.Buf(), 0)
+		clear(p.buf.Bytes())
 		p.buf.ResizeNoShrink(0)
 		bufferPool.Put(p.buf)
 		return
@@ -199,7 +204,9 @@ type PooledBufferWriter struct {
 // require another allocation.
 func NewPooledBufferWriter(initial int) *PooledBufferWriter {
 	ret := &PooledBufferWriter{}
-	ret.Reserve(initial)
+	if initial > 0 {
+		ret.Reserve(initial)
+	}
 	return ret
 }
 
@@ -207,6 +214,9 @@ func NewPooledBufferWriter(initial int) *PooledBufferWriter {
 // to offsets and sizes in the buffer will be offset by this many bytes, allowing
 // the writer to reserve space in the buffer.
 func (b *PooledBufferWriter) SetOffset(offset int) {
+	if b.buf != nil && b.buf.Len() < b.pos {
+		b.buf.ResizeNoShrink(b.pos)
+	}
 	b.pos -= b.offset
 	b.offset = offset
 	b.pos += offset
@@ -215,42 +225,74 @@ func (b *PooledBufferWriter) SetOffset(offset int) {
 // Reserve pre-allocates nbytes to ensure that the next write of that many bytes
 // will not require another allocation.
 func (b *PooledBufferWriter) Reserve(nbytes int) {
+	need := b.pos + nbytes
 	if b.buf == nil {
+		if need <= 0 {
+			return
+		}
 		b.buf = bufferPool.Get().(*memory.Buffer)
 	}
 
 	newCap := utils.Max(b.buf.Cap(), 256)
-	for newCap < b.pos+nbytes {
-		newCap = bitutil.NextPowerOf2(b.pos + nbytes)
+	for newCap < need {
+		newCap = bitutil.NextPowerOf2(need)
 	}
 	b.buf.Reserve(newCap)
 }
 
-// Reset will release any current memory and initialize it with the new
-// allocated bytes.
+// Reset clears any written data while retaining the underlying buffer for reuse
+// and ensuring at least initial bytes are reserved.
 func (b *PooledBufferWriter) Reset(initial int) {
 	if b.buf != nil {
-		memory.Set(b.buf.Buf(), 0)
+		if b.buf.Len() < b.pos {
+			b.buf.ResizeNoShrink(b.pos)
+		}
+		clear(b.buf.Bytes())
 		b.buf.ResizeNoShrink(0)
-		bufferPool.Put(b.buf)
-		b.buf = nil
 	}
 
 	b.pos = 0
 	b.offset = 0
-	b.Reserve(initial)
+	if initial > 0 {
+		b.Reserve(initial)
+	}
+}
+
+// Release zeroes and returns any held buffer to the pool without acquiring a
+// replacement buffer.
+func (b *PooledBufferWriter) Release() {
+	if b == nil {
+		return
+	}
+	if b.buf != nil {
+		if b.buf.Len() < b.pos {
+			b.buf.ResizeNoShrink(b.pos)
+		}
+		clear(b.buf.Bytes())
+		b.buf.ResizeNoShrink(0)
+		bufferPool.Put(b.buf)
+		b.buf = nil
+	}
+	b.pos = 0
+	b.offset = 0
 }
 
 // Finish returns the current buffer, with the responsibility for releasing
-// the memory on the caller, resetting this writer to be re-used
+// the memory on the caller, resetting this writer to be re-used.
 func (b *PooledBufferWriter) Finish() Buffer {
+	if b.buf == nil {
+		b.pos = 0
+		b.offset = 0
+		return poolBuffer{memory.NewBufferBytes(nil)}
+	}
 	if b.buf.Len() < b.pos {
 		b.buf.ResizeNoShrink(b.pos)
 	}
 	buf := poolBuffer{b.buf}
 
 	b.buf = nil
-	b.Reset(0)
+	b.pos = 0
+	b.offset = 0
 	return buf
 }
 
@@ -264,7 +306,7 @@ func (b *PooledBufferWriter) WriteAt(p []byte, offset int64) (n int, err error) 
 	offset += int64(b.offset)
 	need := int(offset) + len(p)
 
-	if need >= b.buf.Cap() {
+	if b.buf == nil || need >= b.buf.Cap() {
 		b.Reserve(need - b.pos)
 	}
 	n = copy(b.buf.Buf()[offset:], p)
@@ -284,6 +326,9 @@ func (b *PooledBufferWriter) Write(buf []byte) (int, error) {
 }
 
 func (b *PooledBufferWriter) UnsafeWriteCopy(ncopies int, pattern []byte) (int, error) {
+	if ncopies == 0 || len(pattern) == 0 {
+		return 0, nil
+	}
 	nbytes := len(pattern) * ncopies
 	slc := b.buf.Buf()[b.pos : b.pos+nbytes]
 	copy(slc, pattern)
@@ -296,6 +341,9 @@ func (b *PooledBufferWriter) UnsafeWriteCopy(ncopies int, pattern []byte) (int, 
 
 // UnsafeWrite does not check the capacity / length before writing.
 func (b *PooledBufferWriter) UnsafeWrite(buf []byte) (n int, err error) {
+	if len(buf) == 0 {
+		return 0, nil
+	}
 	n = copy(b.buf.Buf()[b.pos:], buf)
 	b.pos += n
 	return
@@ -307,6 +355,9 @@ func (b *PooledBufferWriter) Tell() int64 {
 
 // Bytes returns the current bytes slice of slice Len
 func (b *PooledBufferWriter) Bytes() []byte {
+	if b.buf == nil {
+		return nil
+	}
 	if b.buf.Len() < b.pos {
 		b.buf.ResizeNoShrink(b.pos)
 	}

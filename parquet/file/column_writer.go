@@ -997,8 +997,8 @@ func (w *columnWriter) release() {
 		p.release()
 	}
 	w.uncompressedData = bytes.Buffer{}
-	w.defLevelSink.Reset(0)
-	w.repLevelSink.Reset(0)
+	w.defLevelSink.Release()
+	w.repLevelSink.Release()
 	if w.bitsBuffer != nil {
 		w.bitsBuffer.Release()
 		w.bitsBuffer = nil

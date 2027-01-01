@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -77,4 +78,62 @@ func TestBufferWriterSeekWithOffset(t *testing.T) {
 	_, err = writer.Write([]byte("y"))
 	require.NoError(t, err)
 	require.Equal(t, []byte("xby"), writer.Bytes())
+}
+
+func TestPooledBufferWriterReuse(t *testing.T) {
+	(*PooledBufferWriter)(nil).Release()
+
+	w := NewPooledBufferWriter(0)
+	assert.Nil(t, w.buf)
+	assert.Nil(t, w.Bytes())
+	assert.Equal(t, 0, w.Len())
+
+	empty := w.Finish()
+	assert.Equal(t, 0, empty.Len())
+	empty.Release()
+	w.Release()
+
+	_, err := w.Write([]byte("abcdef"))
+	require.NoError(t, err)
+	require.NotNil(t, w.buf)
+	origBuf := w.buf
+
+	w.Reset(0)
+	assert.Same(t, origBuf, w.buf)
+	assert.Equal(t, 0, w.Len())
+	assert.Equal(t, make([]byte, 6), origBuf.Buf()[:6])
+
+	_, err = w.Write([]byte("hello"))
+	require.NoError(t, err)
+	finished := w.Finish()
+	assert.Nil(t, w.buf)
+	assert.Equal(t, []byte("hello"), finished.Bytes())
+	finished.Release()
+
+	n, err := w.WriteAt([]byte("xy"), 2)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	assert.Equal(t, []byte{0, 0, 'x', 'y'}, w.Bytes())
+	w.Release()
+	assert.Nil(t, w.buf)
+
+	// Decreasing SetOffset after Write must still clear all written bytes on Reset.
+	w.SetOffset(4)
+	_, err = w.Write([]byte("abcdef"))
+	require.NoError(t, err)
+	offsetBuf := w.buf
+	w.SetOffset(0)
+	w.Reset(0)
+	assert.Equal(t, make([]byte, 10), offsetBuf.Buf()[:10])
+
+	// Shrinking a poolBuffer via Resize must zero the truncated tail before Release.
+	_, err = w.Write([]byte("12345678"))
+	require.NoError(t, err)
+	pb := w.Finish().(poolBuffer)
+	pbBuf := pb.buf
+	pb.Resize(3)
+	assert.Equal(t, []byte("123"), pb.Bytes())
+	assert.Equal(t, make([]byte, 5), pbBuf.Buf()[3:8])
+	pb.Release()
+	assert.Equal(t, make([]byte, 8), pbBuf.Buf()[:8])
 }

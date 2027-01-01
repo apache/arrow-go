@@ -80,10 +80,7 @@ func newEncoderBase(e format.Encoding, descr *schema.Column, mem memory.Allocato
 }
 
 func (e *encoder) Release() {
-	poolbuf := e.sink.buf
-	memory.Set(poolbuf.Buf(), 0)
-	poolbuf.ResizeNoShrink(0)
-	bufferPool.Put(poolbuf)
+	e.sink.Release()
 	e.sink = nil
 }
 
@@ -406,6 +403,7 @@ func (d *dictEncoder) FlushValues() (Buffer, error) {
 	buf.Reserve(int(d.EstimatedDataEncodedSize()))
 	size, err := d.WriteIndices(buf.Buf())
 	if err != nil {
+		clear(buf.Buf())
 		poolBuffer{buf}.Release()
 		return nil, err
 	}

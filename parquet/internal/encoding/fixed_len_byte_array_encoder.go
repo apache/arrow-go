@@ -145,6 +145,11 @@ func (enc *ByteStreamSplitFixedLenByteArrayEncoder) FlushValues() (Buffer, error
 
 	if enc.flushBuffer == nil {
 		enc.flushBuffer = NewPooledBufferWriter(in.Len())
+	} else {
+		enc.flushBuffer.Reserve(in.Len())
+	}
+	if in.Len() == 0 {
+		return enc.flushBuffer.Finish(), nil
 	}
 
 	enc.flushBuffer.buf.ResizeNoShrink(in.Len())
@@ -165,7 +170,7 @@ func (enc *ByteStreamSplitFixedLenByteArrayEncoder) FlushValues() (Buffer, error
 
 func (enc *ByteStreamSplitFixedLenByteArrayEncoder) Release() {
 	enc.PlainFixedLenByteArrayEncoder.Release()
-	releaseBufferToPool(enc.flushBuffer)
+	enc.flushBuffer.Release()
 	enc.flushBuffer = nil
 }
 
