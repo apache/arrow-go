@@ -47,8 +47,8 @@ func (g *GeoStatistics) Invalidate() { g.b.Invalidate() }
 // Valid reports whether the statistics can be trusted.
 func (g *GeoStatistics) Valid() bool { return g.b.Valid() }
 
-// IsEmpty reports whether no non-null geometry was seen.
-func (g *GeoStatistics) IsEmpty() bool { return g.b.Empty() }
+// IsEmpty reports whether both the geometry types and the bounding box are absent.
+func (g *GeoStatistics) IsEmpty() bool { return g.b.Empty() && !g.HasBoundingBox() }
 
 // HasBoundingBox reports whether any coordinate was seen. It is false for,
 // e.g., a chunk consisting only of empty points.
