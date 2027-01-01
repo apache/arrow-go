@@ -140,8 +140,22 @@ func main() {
 		}
 		bufOut := bufio.NewWriter(fileOut)
 		defer func() {
-			bufOut.Flush()
-			fileOut.Close()
+			flushErr := bufOut.Flush()
+			closeErr := fileOut.Close()
+			if flushErr != nil {
+				log.Fatalf("unable to flush output: %s", flushErr)
+			}
+			if closeErr != nil {
+				log.Fatalf("unable to close output: %s", closeErr)
+			}
+		}()
+		dataOut = bufOut
+	} else if config.JSON || config.CSV {
+		bufOut := bufio.NewWriter(dataOut)
+		defer func() {
+			if err := bufOut.Flush(); err != nil {
+				log.Fatalf("unable to flush output: %s", err)
+			}
 		}()
 		dataOut = bufOut
 	}
@@ -259,6 +273,23 @@ func main() {
 		}
 	}
 
+	// Frame structured output once for the entire file.
+	if !config.OnlyMetadata {
+		switch {
+		case config.JSON:
+			fmt.Fprint(dataOut, "[")
+		case config.CSV:
+			for idx, c := range selectedColumns {
+				if idx > 0 {
+					fmt.Fprint(dataOut, ",")
+				}
+				fmt.Fprintf(dataOut, "%q", fileMetadata.Schema.Column(c).Path())
+			}
+			fmt.Fprintln(dataOut)
+		}
+	}
+	firstJSONRow := true
+
 	for r := 0; r < rdr.NumRowGroups(); r++ {
 		if !config.NoMetadata {
 			fmt.Println("--- Row Group:", r, " ---")
@@ -323,8 +354,6 @@ func main() {
 
 		switch {
 		case config.JSON:
-			fmt.Fprint(dataOut, "[")
-
 			scanners := make([]*Dumper, len(selectedColumns))
 			fields := make([]string, len(selectedColumns))
 			for idx, c := range selectedColumns {
@@ -336,14 +365,7 @@ func main() {
 				fields[idx] = col.Descriptor().Path()
 			}
 
-			var line string
 			for {
-				if line == "" {
-					line = "\n  {"
-				} else {
-					line = ",\n  {"
-				}
-
 				data := false
 				first := true
 				for idx, s := range scanners {
@@ -353,7 +375,11 @@ func main() {
 					}
 					if ok {
 						if !data {
-							fmt.Fprint(dataOut, line)
+							if !firstJSONRow {
+								fmt.Fprint(dataOut, ",")
+							}
+							fmt.Fprint(dataOut, "\n  {")
+							firstJSONRow = false
 						}
 						data = true
 						if val == nil {
@@ -382,21 +408,15 @@ func main() {
 				fmt.Fprint(dataOut, "\n  }")
 			}
 
-			fmt.Fprintln(dataOut, "\n]")
 		case config.CSV:
 			scanners := make([]*Dumper, len(selectedColumns))
 			for idx, c := range selectedColumns {
-				if idx > 0 {
-					fmt.Fprint(dataOut, ",")
-				}
 				col, err := rgr.Column(c)
 				if err != nil {
 					log.Fatalf("unable to fetch col=%d err=%s", c, err)
 				}
 				scanners[idx] = createDumper(col)
-				fmt.Fprintf(dataOut, "%q", col.Descriptor().Path())
 			}
-			fmt.Fprintln(dataOut)
 
 			var line string
 			for {
@@ -442,7 +462,6 @@ func main() {
 				fmt.Fprintln(dataOut)
 				line = ""
 			}
-			fmt.Fprintln(dataOut)
 		default:
 			const colwidth = 18
 
@@ -485,6 +504,14 @@ func main() {
 				fmt.Fprintln(dataOut)
 				line = ""
 			}
+			fmt.Fprintln(dataOut)
+		}
+	}
+	if !config.OnlyMetadata {
+		switch {
+		case config.JSON:
+			fmt.Fprintln(dataOut, "\n]")
+		case config.CSV:
 			fmt.Fprintln(dataOut)
 		}
 	}

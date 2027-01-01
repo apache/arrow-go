@@ -20,6 +20,7 @@
 # parquet\_reader
 
 A tool to read Parquet files and write selected columns into TEXT, JSON, or CSV files.
+JSON and CSV exports span all row groups in the file, with one JSON array or one CSV header.
 
 ## Usage
 
