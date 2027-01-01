@@ -163,7 +163,12 @@ func (md Metadata) sortedIndices() []int {
 	}
 
 	slices.SortFunc(idxes, func(i, j int) int {
-		return strings.Compare(md.keys[i], md.keys[j])
+		if c := strings.Compare(md.keys[i], md.keys[j]); c != 0 {
+			return c
+		}
+		// Tie-break repeated keys by their original index so entries sharing a
+		// key keep their relative order, matching sortSmallMetadataIndices.
+		return i - j
 	})
 	return idxes
 }
