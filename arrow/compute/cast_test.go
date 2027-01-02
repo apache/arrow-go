@@ -388,6 +388,12 @@ func (c *CastSuite) TestCanCast() {
 		cannotCast(from, []arrow.DataType{arrow.Null})
 	}
 
+	for _, from := range baseBinaryTypes {
+		canCast(from, []arrow.DataType{
+			&arrow.Decimal32Type{Precision: 5, Scale: 2}, &arrow.Decimal64Type{Precision: 5, Scale: 2},
+			&arrow.Decimal128Type{Precision: 5, Scale: 2}, &arrow.Decimal256Type{Precision: 5, Scale: 2}})
+	}
+
 	canCast(arrow.BinaryTypes.String, []arrow.DataType{arrow.FixedWidthTypes.Timestamp_ms})
 	canCast(arrow.BinaryTypes.LargeString, []arrow.DataType{arrow.FixedWidthTypes.Timestamp_ns})
 	// no formatting supported
@@ -3397,6 +3403,144 @@ func (c *CastSuite) TestStringToFloating() {
 			}
 		}
 	}
+}
+
+func (c *CastSuite) TestStringToDecimal() {
+	decimalType := func(id arrow.Type, prec, scale int32) arrow.DataType {
+		dt, err := arrow.NewDecimalType(id, prec, scale)
+		c.Require().NoError(err)
+		return dt
+	}
+	unsafeOpts := compute.CastOptions{AllowDecimalTruncate: true}
+	maxPrecision := map[arrow.Type]int32{
+		arrow.DECIMAL32: 9, arrow.DECIMAL64: 18, arrow.DECIMAL128: 38, arrow.DECIMAL256: 76,
+	}
+	// the stored integers, to compare them without parsing or formatting a scale
+	unscaled := func(arr arrow.Array) []string {
+		id := arr.DataType().ID()
+		data := array.NewData(decimalType(id, maxPrecision[id], 0), arr.Len(), arr.Data().Buffers(), nil, 0, 0)
+		defer data.Release()
+		ints := array.MakeFromData(data)
+		defer ints.Release()
+		out := make([]string, ints.Len())
+		for i := range out {
+			out[i] = ints.ValueStr(i)
+		}
+		return out
+	}
+
+	for _, stype := range baseBinaryTypes {
+		// JSON holds binary values as base64, so build them from strings instead
+		input := func(values string) arrow.Array {
+			arr, _, err := array.FromJSON(c.mem, arrow.BinaryTypes.String, strings.NewReader(values))
+			c.Require().NoError(err)
+			defer arr.Release()
+			out, err := compute.CastArray(context.Background(), arr, compute.SafeCastOptions(stype))
+			c.Require().NoError(err)
+			return out
+		}
+		check := func(dt arrow.DataType, values, expected string, opts compute.CastOptions) {
+			in := input(values)
+			defer in.Release()
+			c.checkCastArr(in, dt, expected, opts)
+		}
+		checkFails := func(dt arrow.DataType, value, message string, allowTruncate bool) {
+			in := input(`["1", null, "` + value + `"]`)
+			defer in.Release()
+			opts := compute.CastOptions{ToType: dt, AllowDecimalTruncate: allowTruncate}
+			checkCastFails(c.T(), in, opts)
+			_, err := compute.CastArray(context.Background(), in, &opts)
+			c.ErrorContains(err, strconv.Quote(value))
+			c.ErrorContains(err, message)
+		}
+
+		for _, id := range []arrow.Type{arrow.DECIMAL32, arrow.DECIMAL64, arrow.DECIMAL128, arrow.DECIMAL256} {
+			c.Run(stype.String()+" to "+id.String(), func() {
+				dt := decimalType(id, 5, 2)
+				safeOpts := *compute.DefaultCastOptions(true)
+
+				check(dt, `[]`, `[]`, safeOpts)
+				check(dt, `[null, null]`, `[null, null]`, safeOpts)
+				check(dt, `["0", null, "1.25", "-1.25", "+1.2", "007", "5.", ".5", "-.5", "-0", "999.99", "-999.99"]`,
+					`["0.00", null, "1.25", "-1.25", "1.20", "7.00", "5.00", "0.50", "-0.50", "0.00", "999.99", "-999.99"]`, safeOpts)
+				check(dt, `["1e2", "1E+2", "125e-2", "-0.0125e2", "1.50000000000000000000", "0e99", "0.000e-99"]`,
+					`["100.00", "100.00", "1.25", "-1.25", "1.50", "0.00", "0.00"]`, safeOpts)
+
+				// negative scale
+				check(decimalType(id, 5, -2), `["12300", "-1.23e4", "100", "0", "9999900"]`,
+					`["12300", "-12300", "100", "0", "9999900"]`, safeOpts)
+				checkFails(decimalType(id, 5, -2), "12345", "would lose data", false)
+				check(decimalType(id, 5, -2), `["12345", "-12399", "99"]`, `["12300", "-12300", "0"]`, unsafeOpts)
+
+				for _, notDecimal := range []string{"", " ", " 1", "1 ", "z", "-", "+", ".", "-.", "1.2.3", "1,5", "--1",
+					"e5", "1e", "1e+", "1e1.5", "1_000", "0x1", "0x1p3", "1p3", "Inf", "-inf", "NaN", "\u0661"} {
+					checkFails(dt, notDecimal, "is not a valid decimal number", false)
+					checkFails(dt, notDecimal, "is not a valid decimal number", true)
+				}
+
+				for _, tooPrecise := range []string{"1.255", "-0.001", "1e-3", "1e-99", "123456e-3"} {
+					checkFails(dt, tooPrecise, "would lose data", false)
+				}
+				// extra decimals are cut off, not rounded
+				check(dt, `["1.255", "-1.259", "999.999", "0.005", "-0.009", "1e-99", "123456e-3", null]`,
+					`["1.25", "-1.25", "999.99", "0.00", "0.00", "0.00", "123.45", null]`, unsafeOpts)
+
+				for _, tooLarge := range []string{"1000", "-1000", "1e3", "12345.67"} {
+					checkFails(dt, tooLarge, "does not fit in "+dt.String(), false)
+				}
+				// without the precision check they are kept as long as the type has room
+				in := input(`["12345.678", "-1e3"]`)
+				defer in.Release()
+				wide, err := compute.CastArray(context.Background(), in, &compute.CastOptions{ToType: dt, AllowDecimalTruncate: true})
+				c.Require().NoError(err)
+				defer wide.Release()
+				c.Equal([]string{"1234567", "-100000"}, unscaled(wide))
+
+				for _, noRoom := range []string{"1e80", "-1e80", "1e999999999", "1e9223372036854775807", strings.Repeat("9", 80)} {
+					checkFails(dt, noRoom, "does not fit in "+dt.String(), false)
+					checkFails(dt, noRoom, "does not fit in "+dt.String(), true)
+				}
+			})
+		}
+
+		// every digit has to survive at the largest precision
+		for _, tc := range []struct {
+			id      arrow.Type
+			tooWide string // one more than the type can store
+		}{
+			{arrow.DECIMAL32, "2147483648"},
+			{arrow.DECIMAL64, "9223372036854775808"},
+			{arrow.DECIMAL128, "170141183460469231731687303715884105728"},
+			{arrow.DECIMAL256, "57896044618658097711785492504343953926634992332820282019728792003956564819968"},
+		} {
+			c.Run(stype.String()+" to widest "+tc.id.String(), func() {
+				prec := maxPrecision[tc.id]
+				digits := strings.Repeat("1234567890", 8)[:prec-1] + "7"
+				nines := strings.Repeat("9", int(prec))
+				for _, scale := range []int32{0, 1, prec / 2, prec} {
+					dt := decimalType(tc.id, prec, scale)
+					split := prec - scale
+					in := input(`["` + digits[:split] + "." + digits[split:] + `", "-` + nines + "e-" + strconv.Itoa(int(scale)) + `"]`)
+					defer in.Release()
+					out, err := compute.CastArray(context.Background(), in, compute.SafeCastOptions(dt))
+					c.Require().NoError(err)
+					defer out.Release()
+
+					c.Equal([]string{digits, "-" + nines}, unscaled(out))
+				}
+
+				dt := decimalType(tc.id, prec, 0)
+				checkFails(dt, "1"+strings.Repeat("0", int(prec)), "does not fit in "+dt.String(), false)
+				checkFails(dt, tc.tooWide, "does not fit in "+dt.String(), true)
+				checkFails(dt, "-"+tc.tooWide, "does not fit in "+dt.String(), true)
+			})
+		}
+	}
+
+	c.Run("dictionary", func() {
+		dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
+		c.checkCast(dt, &arrow.Decimal128Type{Precision: 5, Scale: 2}, `["1.25", null, "-3", "1.25"]`, `["1.25", null, "-3.00", "1.25"]`)
+	})
 }
 
 func (c *CastSuite) TestUnsupportedInputType() {

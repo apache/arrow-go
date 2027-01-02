@@ -79,6 +79,54 @@ func TestScaleAndRound(t *testing.T) {
 	}
 }
 
+func TestScaleAndTruncate(t *testing.T) {
+	tests := []struct {
+		s        string
+		scale    int32
+		expected string
+		exact    bool
+	}{
+		{"1.25", 2, "125", true},
+		{"1.25", 4, "12500", true},
+		{"-1.259", 2, "-125", false},
+		{"1.2500", 2, "125", true},
+		{"1.9", 0, "1", false},
+		{"0.9", 0, "0", false},
+		{"-0.05", 1, "0", false},
+		{"0.05", 1, "0", false},
+		{"123.45", -1, "12", false},
+		{"120.00", -1, "12", true},
+		{"120.01", -1, "12", false},
+		{"99", -2, "0", false},
+		{"100", -2, "1", true},
+		{"00100", -2, "1", true},
+		{"1.5e3", 0, "1500", true},
+		{"1500e-3", 0, "1", false},
+		{"0e9223372036854775807", 0, "0", true},
+		{"1e-9223372036854775808", 2, "0", false},
+		{"12345678901234567890123456789012345678.5", 0, "12345678901234567890123456789012345678", false},
+		{"0." + strings.Repeat("0", 5000) + "1", 2, "0", false},
+		{"1." + strings.Repeat("0", 5000), 2, "100", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.s, func(t *testing.T) {
+			p, ok := decimalstr.Parse(tt.s)
+			require.True(t, ok)
+			got, exact, ok := p.ScaleAndTruncate(tt.scale)
+			require.True(t, ok)
+			assert.Equal(t, tt.expected, got.String())
+			assert.Equal(t, tt.exact, exact)
+		})
+	}
+
+	for _, s := range []string{"1e9223372036854775807", "-1e1024", strings.Repeat("9", 1025)} {
+		p, ok := decimalstr.Parse(s)
+		require.True(t, ok)
+		_, _, ok = p.ScaleAndTruncate(0)
+		assert.False(t, ok, s)
+	}
+}
+
 func TestScaleAndRoundRejectsNonDecimal(t *testing.T) {
 	for _, s := range []string{"", "+", ".", "e5", "1e", "1e+", "1p3", "inf", "-Inf", "NaN", "0x10", "1_000", "1/2", "1.2.3", " 1", "1e99999999999999999999"} {
 		t.Run(s, func(t *testing.T) {
