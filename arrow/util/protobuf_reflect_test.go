@@ -19,11 +19,13 @@ package util
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/arrow/util/util_message"
 	"github.com/stoewer/go-strcase"
@@ -32,6 +34,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 type Fixture struct {
@@ -665,6 +668,117 @@ func TestMapAppendReturnsContextualErrorForUnsupportedKey(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "failed to append map field")
 	assert.ErrorContains(t, err, "simple_map")
+}
+
+func TestRecordFromProtobufStruct(t *testing.T) {
+	message, err := structpb.NewStruct(map[string]any{
+		"null":   nil,
+		"number": 1.5,
+		"string": "a <b> & c",
+		"bool":   true,
+		"struct": map[string]any{"z": 1, "a": map[string]any{"deep": "value"}},
+		"list":   []any{1, "two", []any{false}, map[string]any{}},
+	})
+	require.NoError(t, err)
+	excludeNull := WithExclusionPolicy(func(pfr *ProtobufFieldReflection) bool {
+		return pfr.GetDescriptor().Name() == "null_value"
+	})
+
+	tests := []struct {
+		name   string
+		msg    proto.Message
+		opts   []option
+		schema string
+		want   string
+	}{
+		{
+			name: "map values",
+			msg:  message,
+			schema: `schema:
+  fields: 1
+    - fields: type=map<utf8, extension<arrow.json[storage_type=utf8]>, items_nullable>, nullable`,
+			want: `[{"fields": [
+				{"key": "null", "value": null},
+				{"key": "number", "value": 1.5},
+				{"key": "string", "value": "a <b> & c"},
+				{"key": "bool", "value": true},
+				{"key": "struct", "value": {"a": {"deep": "value"}, "z": 1}},
+				{"key": "list", "value": [1, "two", [false], {}]}
+			]}]`,
+		},
+		{
+			name: "list items",
+			msg:  message.Fields["list"].GetListValue(),
+			schema: `schema:
+  fields: 1
+    - values: type=list<item: extension<arrow.json[storage_type=utf8]>, nullable>, nullable`,
+			want: `[{"values": [1, "two", [false], {}]}]`,
+		},
+		{
+			name: "struct field",
+			msg:  message.Fields["struct"],
+			opts: []option{excludeNull},
+			schema: `schema:
+  fields: 5
+    - number_value: type=float64, nullable
+    - string_value: type=utf8, nullable
+    - bool_value: type=bool, nullable
+    - struct_value: type=extension<arrow.json[storage_type=utf8]>, nullable
+    - list_value: type=extension<arrow.json[storage_type=utf8]>, nullable`,
+			want: `[{"number_value": 0, "string_value": "", "bool_value": false, "struct_value": {"a": {"deep": "value"}, "z": 1}, "list_value": null}]`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+			defer mem.AssertSize(t, 0)
+
+			pmr := NewProtobufMessageReflection(test.msg, test.opts...)
+			CheckSchema(t, pmr, test.schema)
+
+			record, err := pmr.RecordWithError(mem)
+			require.NoError(t, err)
+			defer record.Release()
+
+			got, err := record.MarshalJSON()
+			require.NoError(t, err)
+			var gotRows, wantRows []map[string]any
+			require.NoError(t, json.Unmarshal(got, &gotRows))
+			require.NoError(t, json.Unmarshal([]byte(test.want), &wantRows))
+			require.Len(t, gotRows, 1)
+			for name, want := range wantRows[0] {
+				if name == "fields" {
+					assert.ElementsMatch(t, want, gotRows[0][name])
+				} else {
+					assert.Equal(t, want, gotRows[0][name])
+				}
+			}
+			assert.Len(t, gotRows[0], len(wantRows[0]))
+		})
+	}
+}
+
+func TestRecordFromProtobufStructStoresCompactJSON(t *testing.T) {
+	list, err := structpb.NewList([]any{map[string]any{"b": []any{1, 2}, "a": "x y"}, nil})
+	require.NoError(t, err)
+
+	record, err := NewProtobufMessageReflection(list).RecordWithError(nil)
+	require.NoError(t, err)
+	defer record.Release()
+
+	values := record.Column(0).(*array.List).ListValues().(*extensions.JSONArray)
+	require.Equal(t, 2, values.Len())
+	assert.Equal(t, `{"a":"x y","b":[1,2]}`, values.Storage().(*array.String).Value(0))
+	assert.Equal(t, `null`, values.Storage().(*array.String).Value(1))
+	assert.Zero(t, values.NullN())
+}
+
+func TestRecordFromProtobufStructReportsInvalidValues(t *testing.T) {
+	list := &structpb.ListValue{Values: []*structpb.Value{structpb.NewNumberValue(math.NaN())}}
+
+	_, err := NewProtobufMessageReflection(list).RecordWithError(nil)
+	require.ErrorContains(t, err, "NaN")
 }
 
 func TestUnionReflectionHandlesUnsetAndNilOneofValues(t *testing.T) {
