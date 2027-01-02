@@ -46,6 +46,7 @@ var builtinAvroTypes = map[string]struct{}{
 type schemaNode struct {
 	name       string
 	parent     *schemaNode
+	narrow     bool
 	node       avro.SchemaNode
 	union      bool
 	nullable   bool
@@ -83,6 +84,7 @@ func (node *schemaNode) schemaPath() string {
 
 func (node *schemaNode) newChild(n string, s avro.SchemaNode) *schemaNode {
 	child := &schemaNode{
+		narrow:        node.narrow,
 		name:          n,
 		parent:        node,
 		node:          s,
@@ -153,11 +155,15 @@ func (node *schemaNode) resolveRef(s avro.SchemaNode, atField string) avro.Schem
 // ArrowSchemaFromAvroJSON parses an Avro schema given as JSON text and returns
 // the equivalent Arrow schema.
 func ArrowSchemaFromAvroJSON(schemaJSON string) (*arrow.Schema, error) {
+	return readSchema(schemaJSON, false)
+}
+
+func readSchema(schemaJSON string, narrow bool) (*arrow.Schema, error) {
 	schema, err := avro.Parse(schemaJSON)
 	if err != nil {
 		return nil, err
 	}
-	return arrowSchemaFromAvroInternal(schema)
+	return arrowSchemaFromAvroInternal(schema, narrow)
 }
 
 // ArrowSchemaFromAvro returns a new Arrow schema from a parsed Avro schema.
@@ -172,7 +178,7 @@ func ArrowSchemaFromAvro(schema hambaAvro.Schema) (*arrow.Schema, error) {
 	return ArrowSchemaFromAvroJSON(string(js))
 }
 
-func arrowSchemaFromAvroInternal(schema *avro.Schema) (s *arrow.Schema, err error) {
+func arrowSchemaFromAvroInternal(schema *avro.Schema, narrow bool) (s *arrow.Schema, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			s = nil
@@ -187,6 +193,7 @@ func arrowSchemaFromAvroInternal(schema *avro.Schema) (s *arrow.Schema, err erro
 		panic(fmt.Errorf("avro schema root must be a record, got type %q", root.Type))
 	}
 	n := newSchemaNode()
+	n.narrow = narrow
 	n.node = *root
 	c := n.newChild(root.Name, *root)
 	arrowSchemafromAvro(c)
@@ -541,12 +548,17 @@ func avroLogicalToArrowField(n *schemaNode) {
 	// scale, a JSON integer representing the scale (optional). If not specified the scale is 0.
 	// precision, a JSON integer representing the (maximum) precision of decimals stored in this type (required).
 	case "decimal":
-		id := arrow.DECIMAL128
-		if n.node.Precision > decimal.MaxPrecision[decimal.Decimal128]() {
-			id = arrow.DECIMAL256
-		}
+		precision, scale := int32(n.node.Precision), int32(n.node.Scale)
 		var err error
-		dt, err = arrow.NewDecimalType(id, int32(n.node.Precision), int32(n.node.Scale))
+		if n.narrow {
+			dt, err = arrow.NarrowestDecimalType(precision, scale)
+		} else {
+			id := arrow.DECIMAL128
+			if n.node.Precision > decimal.MaxPrecision[decimal.Decimal128]() {
+				id = arrow.DECIMAL256
+			}
+			dt, err = arrow.NewDecimalType(id, precision, scale)
+		}
 		if err != nil {
 			panic(err)
 		}
