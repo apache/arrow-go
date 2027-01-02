@@ -17,14 +17,18 @@
 package util
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"iter"
 	"reflect"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/stoewer/go-strcase"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -119,6 +123,9 @@ func (pfr *ProtobufFieldReflection) arrowType() arrow.Type {
 			return arrow.DICTIONARY
 		}
 	}
+	if pfr.isJSON() {
+		return arrow.EXTENSION
+	}
 	if pfr.isStruct() {
 		return arrow.STRUCT
 	}
@@ -173,6 +180,17 @@ func (pfr *ProtobufFieldReflection) isEnum() bool {
 
 func (pfr *ProtobufFieldReflection) isStruct() bool {
 	return pfr.descriptor.Kind() == protoreflect.MessageKind && !pfr.descriptor.IsMap() && !pfr.isList()
+}
+
+func (pfr *ProtobufFieldReflection) isJSON() bool {
+	if !pfr.isStruct() {
+		return false
+	}
+	switch pfr.descriptor.Message().FullName() {
+	case "google.protobuf.Struct", "google.protobuf.Value", "google.protobuf.ListValue":
+		return true
+	}
+	return false
 }
 
 func (pfr *ProtobufFieldReflection) isMap() bool {
@@ -602,6 +620,8 @@ func (pfr *ProtobufFieldReflection) getDataType() arrow.DataType {
 		return pfr.asMap().getDataType()
 	case arrow.STRUCT:
 		return pfr.asStruct().getDataType()
+	case arrow.EXTENSION:
+		return &extensions.JSONType{ExtensionBase: arrow.ExtensionBase{Storage: arrow.BinaryTypes.String}}
 	case arrow.INT32:
 		return arrow.PrimitiveTypes.Int32
 	case arrow.INT64:
@@ -918,6 +938,21 @@ func (f ProtobufMessageFieldReflection) AppendValueOrNull(b array.Builder, mem m
 				return err
 			}
 		}
+	case arrow.EXTENSION:
+		msg := pv.Message()
+		if !msg.IsValid() {
+			b.AppendNull()
+			break
+		}
+		data, err := protojson.Marshal(msg.Interface())
+		if err != nil {
+			return err
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, data); err != nil {
+			return err
+		}
+		b.(*array.ExtensionBuilder).StorageBuilder().(*array.StringBuilder).Append(compact.String())
 	default:
 		return fmt.Errorf("not able to appendValueOrNull for type %s", b.Type().ID())
 	}
