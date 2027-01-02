@@ -31,6 +31,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
+	"github.com/apache/arrow-go/v18/internal/utils"
 	"golang.org/x/exp/constraints"
 )
 
@@ -1152,41 +1153,41 @@ func getParseStringExec[OffsetT int32 | int64](out arrow.Type) exec.ArrayKernelE
 	switch out {
 	case arrow.INT8:
 		return parseStringToNumberImpl[int8, OffsetT](func(s string) (int8, error) {
-			v, err := strconv.ParseInt(s, 0, 8)
+			v, err := strconv.ParseInt(s, utils.IntBase(s), 8)
 			return int8(v), err
 		})
 	case arrow.UINT8:
 		return parseStringToNumberImpl[uint8, OffsetT](func(s string) (uint8, error) {
-			v, err := strconv.ParseUint(s, 0, 8)
+			v, err := strconv.ParseUint(s, utils.IntBase(s), 8)
 			return uint8(v), err
 		})
 	case arrow.INT16:
 		return parseStringToNumberImpl[int16, OffsetT](func(s string) (int16, error) {
-			v, err := strconv.ParseInt(s, 0, 16)
+			v, err := strconv.ParseInt(s, utils.IntBase(s), 16)
 			return int16(v), err
 		})
 	case arrow.UINT16:
 		return parseStringToNumberImpl[uint16, OffsetT](func(s string) (uint16, error) {
-			v, err := strconv.ParseUint(s, 0, 16)
+			v, err := strconv.ParseUint(s, utils.IntBase(s), 16)
 			return uint16(v), err
 		})
 	case arrow.INT32:
 		return parseStringToNumberImpl[int32, OffsetT](func(s string) (int32, error) {
-			v, err := strconv.ParseInt(s, 0, 32)
+			v, err := strconv.ParseInt(s, utils.IntBase(s), 32)
 			return int32(v), err
 		})
 	case arrow.UINT32:
 		return parseStringToNumberImpl[uint32, OffsetT](func(s string) (uint32, error) {
-			v, err := strconv.ParseUint(s, 0, 32)
+			v, err := strconv.ParseUint(s, utils.IntBase(s), 32)
 			return uint32(v), err
 		})
 	case arrow.INT64:
 		return parseStringToNumberImpl[int64, OffsetT](func(s string) (int64, error) {
-			return strconv.ParseInt(s, 0, 64)
+			return strconv.ParseInt(s, utils.IntBase(s), 64)
 		})
 	case arrow.UINT64:
 		return parseStringToNumberImpl[uint64, OffsetT](func(s string) (uint64, error) {
-			return strconv.ParseUint(s, 0, 64)
+			return strconv.ParseUint(s, utils.IntBase(s), 64)
 		})
 	case arrow.FLOAT32:
 		return parseStringToNumberImpl[float32, OffsetT](func(s string) (float32, error) {

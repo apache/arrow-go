@@ -30,6 +30,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/internal/utils"
 )
 
 type TypeToScalar interface {
@@ -586,13 +587,13 @@ func MakeScalarParam(val interface{}, dt arrow.DataType) (Scalar, error) {
 		case arrow.IsInteger(dt.ID()):
 			bits := dt.(arrow.FixedWidthDataType).BitWidth()
 			if arrow.IsUnsignedInteger(dt.ID()) {
-				val, err := strconv.ParseUint(v, 0, bits)
+				val, err := strconv.ParseUint(v, utils.IntBase(v), bits)
 				if err != nil {
 					return nil, err
 				}
 				return MakeUnsignedIntegerScalar(val, bits)
 			}
-			val, err := strconv.ParseInt(v, 0, bits)
+			val, err := strconv.ParseInt(v, utils.IntBase(v), bits)
 			if err != nil {
 				return nil, err
 			}
@@ -863,14 +864,14 @@ func ParseScalar(dt arrow.DataType, val string) (Scalar, error) {
 		return NewBooleanScalar(val), nil
 	case arrow.INT8, arrow.INT16, arrow.INT32, arrow.INT64:
 		width := dt.(arrow.FixedWidthDataType).BitWidth()
-		val, err := strconv.ParseInt(val, 0, width)
+		val, err := strconv.ParseInt(val, utils.IntBase(val), width)
 		if err != nil {
 			return nil, err
 		}
 		return MakeIntegerScalar(val, width)
 	case arrow.UINT8, arrow.UINT16, arrow.UINT32, arrow.UINT64:
 		width := dt.(arrow.FixedWidthDataType).BitWidth()
-		val, err := strconv.ParseUint(val, 0, width)
+		val, err := strconv.ParseUint(val, utils.IntBase(val), width)
 		if err != nil {
 			return nil, err
 		}

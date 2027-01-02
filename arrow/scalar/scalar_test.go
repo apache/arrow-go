@@ -87,6 +87,38 @@ func TestMakeScalarInt(t *testing.T) {
 	assertParseScalar(t, expected.DataType(), "3", expected)
 }
 
+func TestParseIntScalarFromString(t *testing.T) {
+	for _, dt := range []arrow.DataType{
+		arrow.PrimitiveTypes.Int8, arrow.PrimitiveTypes.Int16, arrow.PrimitiveTypes.Int32, arrow.PrimitiveTypes.Int64,
+		arrow.PrimitiveTypes.Uint8, arrow.PrimitiveTypes.Uint16, arrow.PrimitiveTypes.Uint32, arrow.PrimitiveTypes.Uint64,
+	} {
+		t.Run(dt.String(), func(t *testing.T) {
+			values := map[string]int{"010": 10, "0100": 100, "09": 9, "00": 0, "0x10": 16}
+			if arrow.IsSignedInteger(dt.ID()) {
+				values["-011"] = -11
+				values["-0x10"] = -16
+			}
+			for str, val := range values {
+				expected, err := scalar.MakeScalarParam(val, dt)
+				require.NoError(t, err)
+				assertParseScalar(t, dt, str, expected)
+				assertMakeScalarParam(t, expected, dt, str)
+
+				cast, err := scalar.NewStringScalar(str).CastTo(dt)
+				require.NoError(t, err)
+				assertScalarsEqual(t, expected, cast)
+			}
+
+			for _, str := range []string{"", "0b11", "0o7", "1_0", "0x1_0", "00300000000000000000000"} {
+				_, err := scalar.ParseScalar(dt, str)
+				assert.Error(t, err, str)
+				_, err = scalar.MakeScalarParam(str, dt)
+				assert.Error(t, err, str)
+			}
+		})
+	}
+}
+
 func checkMakeNullScalar(t *testing.T, dt arrow.DataType) scalar.Scalar {
 	s := scalar.MakeNullScalar(dt)
 	assert.NoError(t, s.Validate())
