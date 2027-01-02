@@ -1317,9 +1317,11 @@ func (t GeometryLogicalType) IsCRSSet() bool {
 	return t.Crs != ""
 }
 
+// Equals compares the effective coordinate reference systems, treating an
+// unset CRS as equivalent to the default OGC:CRS84.
 func (t GeometryLogicalType) Equals(rhs LogicalType) bool {
 	other, ok := rhs.(GeometryLogicalType)
-	return ok && t.Crs == other.Crs
+	return ok && t.CRS() == other.CRS()
 }
 
 func (GeometryLogicalType) IsCompatible(c ConvertedType, dec DecimalMetadata) bool {
@@ -1425,9 +1427,13 @@ func (t GeographyLogicalType) IsEdgeInterpolationAlgorithmSet() bool {
 	return t.Algorithm != ""
 }
 
+// Equals compares the effective coordinate reference system and edge
+// interpolation algorithm, treating unset fields as their defaults
+// (OGC:CRS84 and spherical respectively).
 func (t GeographyLogicalType) Equals(rhs LogicalType) bool {
 	other, ok := rhs.(GeographyLogicalType)
-	return ok && t.Crs == other.Crs && t.Algorithm == other.Algorithm
+	return ok && t.CRS() == other.CRS() &&
+		t.EdgeInterpolationAlgorithm() == other.EdgeInterpolationAlgorithm()
 }
 
 func (GeographyLogicalType) IsCompatible(c ConvertedType, dec DecimalMetadata) bool {
