@@ -457,6 +457,10 @@ type serializedPageReader struct {
 	codec    compress.Codec
 	zstd     *zstdscope.Scope
 
+	// valuesSeen ends the chunk when it reaches nrows, which holds the chunk's
+	// number of values. rowsSeen counts rows for seeking.
+	valuesSeen int64
+
 	// Streaming (PageStreamingEnabled) inputs from schema/properties.
 	columnCanStream bool
 	maxRepLevel     int16
@@ -705,7 +709,7 @@ func (p *serializedPageReader) Reset(r parquet.BufferedReader, nrows int64, comp
 		p.curPage.Release()
 	}
 	p.releaseStream()
-	p.rowsSeen, p.pageOrd, p.nrows = 0, 0, nrows
+	p.rowsSeen, p.valuesSeen, p.pageOrd, p.nrows = 0, 0, 0, nrows
 	p.curPageHdr, p.curPage, p.err = nil, nil, nil
 	p.cachedDict = cachedDictPage{}
 	p.r = r
@@ -1164,7 +1168,7 @@ func (p *serializedPageReader) SeekToPageWithRow(rowIdx int64) error {
 		}
 		p.r.Reset(section)
 
-		p.rowsSeen = 0
+		p.rowsSeen, p.valuesSeen = 0, 0
 		p.pageOrd = 0
 		p.cryptoCtx.StartDecryptWithDictionaryPage = p.dataOffset <= p.baseOffset && p.chunkStartsWithDict
 
@@ -1189,6 +1193,8 @@ func (p *serializedPageReader) SeekToPageWithRow(rowIdx int64) error {
 
 	p.r.Reset(section)
 	p.rowsSeen, p.pageOrd = pages[index].FirstRowIndex, int16(index)
+	// The offset index has no value counts. Each skipped row holds at least one value.
+	p.valuesSeen = p.rowsSeen
 	p.cryptoCtx.StartDecryptWithDictionaryPage = false
 	p.Next()
 	return p.err
@@ -1330,7 +1336,7 @@ func (p *serializedPageReader) Next() bool {
 		}
 	}()
 
-	for p.rowsSeen < p.nrows {
+	for p.valuesSeen < p.nrows {
 		if err := p.readPageHeader(p.r, p.curPageHdr); err != nil {
 			if err != io.EOF {
 				p.err = err
@@ -1422,7 +1428,7 @@ func (p *serializedPageReader) Next() bool {
 			// A V1 page header only counts leaf values, which for a repeated
 			// column is the number of levels rather than the number of records.
 			// Count the records from the repetition levels so rowsSeen and
-			// firstRowIndex stay correct for seeking and chunk termination.
+			// firstRowIndex stay correct for seeking.
 			if p.maxRepLevel > 0 {
 				rows, err := p.countRowsV1(dp.levelBuffer(),
 					dataHeader.GetRepetitionLevelEncoding(), dataHeader.GetNumValues())
@@ -1435,6 +1441,7 @@ func (p *serializedPageReader) Next() bool {
 			} else {
 				p.rowsSeen += int64(dataHeader.GetNumValues())
 			}
+			p.valuesSeen += int64(dataHeader.GetNumValues())
 			p.curPage = dp
 		case format.PageType_DATA_PAGE_V2:
 			p.pageOrd++
@@ -1452,6 +1459,7 @@ func (p *serializedPageReader) Next() bool {
 			compressed := dataHeader.GetIsCompressed()
 			firstRowIdx := p.rowsSeen
 			p.rowsSeen += int64(dataHeader.GetNumRows())
+			p.valuesSeen += int64(dataHeader.GetNumValues())
 			levelsBytelen, ok := utils.Add(int(dataHeader.GetDefinitionLevelsByteLength()), int(dataHeader.GetRepetitionLevelsByteLength()))
 			if !ok {
 				p.err = errors.New("parquet: levels size too large (corrupt file?)")
