@@ -21,6 +21,7 @@ package kernels
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"unsafe"
 
@@ -30,6 +31,7 @@ import (
 	dec "github.com/apache/arrow-go/v18/arrow/decimal"
 	"github.com/apache/arrow-go/v18/arrow/float16"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
+	"github.com/apache/arrow-go/v18/arrow/internal/decimalstr"
 	"github.com/apache/arrow-go/v18/internal/bitutils"
 	"golang.org/x/exp/constraints"
 )
@@ -1206,6 +1208,80 @@ func getParseStringExec[OffsetT int32 | int64](out arrow.Type) exec.ArrayKernelE
 	panic("invalid type for getParseStringExec")
 }
 
+func parseStringToDecimalImpl[T dec.DecimalTypes, OffsetT int32 | int64](outType arrow.DecimalType, allowTruncate bool, fromBigInt func(*big.Int) T, fitsInPrecision func(T, int32) bool) exec.ArrayKernelExec {
+	prec, scale := outType.GetPrecision(), outType.GetScale()
+	return ScalarUnaryNotNullBinaryArg[T, OffsetT](func(_ *exec.KernelCtx, in []byte, err *error) (out T) {
+		st := *(*string)(unsafe.Pointer(&in))
+		lit, ok := decimalstr.Parse(st)
+		if !ok {
+			*err = fmt.Errorf("%w: the string %q is not a valid decimal number", arrow.ErrInvalid, st)
+			return
+		}
+
+		val, exact, ok := lit.ScaleAndTruncate(scale)
+		// even an unsafe cast can't return a value that the type has no room for
+		if !ok || val.BitLen() >= outType.BitWidth() {
+			*err = fmt.Errorf("%w: the string %q does not fit in %s", arrow.ErrInvalid, st, outType)
+			return
+		}
+
+		v := fromBigInt(val)
+		if !allowTruncate {
+			if !exact {
+				*err = fmt.Errorf("%w: casting the string %q to %s would lose data", arrow.ErrInvalid, st, outType)
+				return
+			}
+			if !fitsInPrecision(v, prec) {
+				*err = fmt.Errorf("%w: the string %q does not fit in %s", arrow.ErrInvalid, st, outType)
+				return
+			}
+		}
+		return v
+	})
+}
+
+// CastStringToDecimal parses the strings as decimal numbers. A safe cast fails
+// for values which need more digits than the output type has, before or after
+// the decimal point. With AllowDecimalTruncate extra decimals are cut off
+// without rounding, and the precision isn't checked.
+func CastStringToDecimal[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
+	var (
+		allowTrunc = ctx.State.(CastState).AllowDecimalTruncate
+		executor   exec.ArrayKernelExec
+	)
+
+	switch dt := out.Type.(type) {
+	case *arrow.Decimal32Type:
+		executor = parseStringToDecimalImpl[dec.Decimal32, OffsetT](dt, allowTrunc,
+			func(v *big.Int) dec.Decimal32 { return dec.Decimal32(v.Int64()) }, dec.Decimal32.FitsInPrecision)
+	case *arrow.Decimal64Type:
+		executor = parseStringToDecimalImpl[dec.Decimal64, OffsetT](dt, allowTrunc,
+			func(v *big.Int) dec.Decimal64 { return dec.Decimal64(v.Int64()) }, dec.Decimal64.FitsInPrecision)
+	case *arrow.Decimal128Type:
+		executor = parseStringToDecimalImpl[dec.Decimal128, OffsetT](dt, allowTrunc,
+			dec.Decimal128FromBigInt, dec.Decimal128.FitsInPrecision)
+	case *arrow.Decimal256Type:
+		executor = parseStringToDecimalImpl[dec.Decimal256, OffsetT](dt, allowTrunc,
+			dec.Decimal256FromBigInt, dec.Decimal256.FitsInPrecision)
+	}
+
+	return executor(ctx, batch, out)
+}
+
+func addStringToDecimalCasts(outputType exec.OutputType, kernels []exec.ScalarKernel) []exec.ScalarKernel {
+	for _, inTy := range []arrow.DataType{arrow.BinaryTypes.Binary, arrow.BinaryTypes.String} {
+		kernels = append(kernels, exec.NewScalarKernel(
+			[]exec.InputType{exec.NewExactInput(inTy)}, outputType,
+			CastStringToDecimal[int32], nil))
+	}
+	for _, inTy := range []arrow.DataType{arrow.BinaryTypes.LargeBinary, arrow.BinaryTypes.LargeString} {
+		kernels = append(kernels, exec.NewScalarKernel(
+			[]exec.InputType{exec.NewExactInput(inTy)}, outputType,
+			CastStringToDecimal[int64], nil))
+	}
+	return kernels
+}
+
 func addFloat16Casts(outTy arrow.DataType, kernels []exec.ScalarKernel) []exec.ScalarKernel {
 	kernels = append(kernels, GetCommonCastKernels(outTy.ID(), exec.NewOutputType(outTy))...)
 
@@ -1326,6 +1402,7 @@ func GetCastToDecimal32() []exec.ScalarKernel {
 
 	kernels := make([]exec.ScalarKernel, 0)
 	kernels = append(kernels, GetCommonCastKernels(arrow.DECIMAL32, outputType)...)
+	kernels = addStringToDecimalCasts(outputType, kernels)
 
 	// cast from floating point
 	kernels = append(kernels, exec.NewScalarKernel(
@@ -1348,6 +1425,7 @@ func GetCastToDecimal64() []exec.ScalarKernel {
 
 	kernels := make([]exec.ScalarKernel, 0)
 	kernels = append(kernels, GetCommonCastKernels(arrow.DECIMAL64, outputType)...)
+	kernels = addStringToDecimalCasts(outputType, kernels)
 
 	// cast from floating point
 	kernels = append(kernels, exec.NewScalarKernel(
@@ -1370,6 +1448,7 @@ func GetCastToDecimal128() []exec.ScalarKernel {
 
 	kernels := make([]exec.ScalarKernel, 0)
 	kernels = append(kernels, GetCommonCastKernels(arrow.DECIMAL128, outputType)...)
+	kernels = addStringToDecimalCasts(outputType, kernels)
 
 	// cast from floating point
 	kernels = append(kernels, exec.NewScalarKernel(
@@ -1406,6 +1485,7 @@ func GetCastToDecimal256() []exec.ScalarKernel {
 
 	kernels := make([]exec.ScalarKernel, 0)
 	kernels = append(kernels, GetCommonCastKernels(arrow.DECIMAL256, outputType)...)
+	kernels = addStringToDecimalCasts(outputType, kernels)
 
 	// cast from floating point
 	kernels = append(kernels, exec.NewScalarKernel(

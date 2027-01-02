@@ -234,6 +234,62 @@ func (p Parsed) ScaleAndRound(scale int64) (val *big.Int, ok bool) {
 	return val, true
 }
 
+// ScaleAndTruncate returns this literal multiplied by 10^scale, with any
+// remaining fraction digits cut off. exact is false when one of those digits
+// was not zero, so that val is not the exact result.
+//
+// ok is false when the result would have more than maxDigits digits.
+func (p Parsed) ScaleAndTruncate(scale int32) (val *big.Int, exact, ok bool) {
+	val = new(big.Int)
+	digits := int64(significantDigitCount(p.intPart, p.fracPart))
+	if digits == 0 {
+		return val, true, true
+	}
+
+	// Settle huge exponents first, so that the sums below cannot overflow.
+	const limit = int64(1) << 62
+	if p.exp > limit {
+		return nil, false, false
+	}
+	if p.exp < -limit {
+		return val, false, true
+	}
+
+	shift := p.exp + int64(scale) - int64(len(p.fracPart))
+	if digits+shift <= 0 {
+		// Every digit is to the right of the decimal point.
+		return val, false, true
+	}
+	if digits+shift > maxDigits {
+		return nil, false, false
+	}
+
+	intPart, fracPart := p.intPart, p.fracPart
+	exact = true
+	if shift < 0 {
+		// Cut the digit string instead of dividing, which keeps the cost
+		// independent of how many fraction digits are dropped.
+		if cut := int64(len(fracPart)) + shift; cut >= 0 {
+			exact = isAllZeros(fracPart[cut:])
+			fracPart = fracPart[:cut]
+		} else {
+			cut += int64(len(intPart))
+			exact = isAllZeros(intPart[cut:]) && isAllZeros(fracPart)
+			intPart, fracPart = intPart[:cut], ""
+		}
+	}
+	if !setCoeff(val, intPart, fracPart) {
+		return nil, false, false
+	}
+	if shift > 0 {
+		val.Mul(val, pow10(int(shift)))
+	}
+	if p.neg {
+		val.Neg(val)
+	}
+	return val, exact, true
+}
+
 // AtLeastTwoPower reports whether the absolute value of this literal
 // multiplied by 10^scale is at least 2^bits. The comparison uses the number
 // of integer digits after scaling and only materializes a coefficient on
