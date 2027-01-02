@@ -249,7 +249,18 @@ func TestTimestampTypeGetZoneAcceptsCaseInsensitiveUTC(t *testing.T) {
 }
 
 func TestTimestampTypeGetZoneRejectsInvalidFixedOffsets(t *testing.T) {
-	for _, timezone := range []string{"+24:00", "-24:00", "+00:60", "-00:60", "+01:00:00", "+0100"} {
+	for _, timezone := range []string{
+		"+24:00",
+		"-24:00",
+		"+00:60",
+		"-00:60",
+		"+01:00:00",
+		"+0100",
+		"++1:00",
+		"+-1:00",
+		"+01:+0",
+		"+01:-1",
+	} {
 		t.Run(timezone, func(t *testing.T) {
 			typ := &arrow.TimestampType{TimeZone: timezone}
 			_, err := typ.GetZone()

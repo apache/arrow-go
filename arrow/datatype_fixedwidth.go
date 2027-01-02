@@ -107,6 +107,9 @@ func parseTimestampOffset(value string) (int, bool) {
 	if value[0] != '+' && value[0] != '-' {
 		return 0, false
 	}
+	if strings.ContainsAny(value[1:], "+-") {
+		return 0, false
+	}
 
 	hour, err := strconv.Atoi(value[1:3])
 	if err != nil || hour >= 24 {
