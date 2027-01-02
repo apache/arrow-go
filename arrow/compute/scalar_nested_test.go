@@ -2082,7 +2082,7 @@ func TestListElementRunEndEncodedNestedDictionaryWithNullParent(t *testing.T) {
 	}
 }
 
-func TestListElementDenseUnionRecursiveErrorReleasesTemporaryIndices(t *testing.T) {
+func TestListElementDenseUnionStructWithSparseUnion(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
 
@@ -2115,6 +2115,50 @@ func TestListElementDenseUnionRecursiveErrorReleasesTemporaryIndices(t *testing.
 	builder.Release()
 	defer input.Release()
 
+	result, err := compute.ListElement(
+		context.Background(),
+		&compute.ArrayDatum{Value: input.Data()},
+		&compute.ScalarDatum{Value: scalar.NewInt64Scalar(0)},
+	)
+	require.NoError(t, err)
+	defer result.Release()
+	actual := result.(*compute.ArrayDatum).MakeArray()
+	defer actual.Release()
+	assertArraysEqual(t, input.(*array.List).ListValues(), actual)
+}
+
+func TestListElementDenseUnionRecursiveErrorReleasesTemporaryIndices(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	// Both union rows select the same list. Taking it twice overflows the 32-bit
+	// list offsets, and a list of nulls needs no memory for its values.
+	nulls := array.NewNull(1 << 30)
+	defer nulls.Release()
+	listData := array.NewData(arrow.ListOf(arrow.Null), 1,
+		[]*memory.Buffer{nil, memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1 << 30}))},
+		[]arrow.ArrayData{nulls.Data()}, 0, 0)
+	defer listData.Release()
+	structType := arrow.StructOf(arrow.Field{Name: "nulls", Type: listData.DataType(), Nullable: true})
+	structData := array.NewData(structType, 1, []*memory.Buffer{nil}, []arrow.ArrayData{listData}, 0, 0)
+	defer structData.Release()
+	structs := array.MakeFromData(structData)
+	defer structs.Release()
+
+	denseType := arrow.DenseUnionOf(
+		[]arrow.Field{{Name: "struct", Type: structType, Nullable: true}},
+		[]arrow.UnionTypeCode{0},
+	)
+	values := array.NewDenseUnion(denseType, 2, []arrow.Array{structs},
+		memory.NewBufferBytes(make([]byte, 2)), memory.NewBufferBytes(make([]byte, 2*arrow.Int32SizeBytes)), 0)
+	defer values.Release()
+	data := array.NewData(arrow.ListOf(denseType), 2,
+		[]*memory.Buffer{nil, memory.NewBufferBytes(arrow.Int32Traits.CastToBytes([]int32{0, 1, 2}))},
+		[]arrow.ArrayData{values.Data()}, 0, 0)
+	defer data.Release()
+	input := array.MakeFromData(data)
+	defer input.Release()
+
 	for i := 0; i < 20; i++ {
 		result, err := compute.ListElement(
 			context.Background(),
@@ -2124,7 +2168,7 @@ func TestListElementDenseUnionRecursiveErrorReleasesTemporaryIndices(t *testing.
 		if err == nil && result != nil {
 			result.Release()
 		}
-		require.Error(t, err)
+		require.ErrorContains(t, err, "offset overflow while concatenating arrays")
 	}
 }
 

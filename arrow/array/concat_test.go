@@ -59,6 +59,11 @@ func TestConcatenateValueBuffersNull(t *testing.T) {
 	assert.True(t, array.Equal(actual, inputs[1]))
 }
 
+var concatUnionFields = []arrow.Field{
+	{Name: "a", Type: arrow.PrimitiveTypes.Float64, Nullable: true},
+	{Name: "b", Type: arrow.BinaryTypes.String, Nullable: true},
+}
+
 func TestConcatenate(t *testing.T) {
 	tests := []struct {
 		dt arrow.DataType
@@ -85,6 +90,8 @@ func TestConcatenate(t *testing.T) {
 		{arrow.MapOf(arrow.PrimitiveTypes.Uint16, arrow.PrimitiveTypes.Int8)},
 		{&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.PrimitiveTypes.Float64}},
 		{arrow.BinaryTypes.StringView},
+		{arrow.SparseUnionOf(concatUnionFields, []arrow.UnionTypeCode{7, 3})},
+		{arrow.DenseUnionOf(concatUnionFields, []arrow.UnionTypeCode{7, 3})},
 	}
 
 	for _, tt := range tests {
@@ -752,6 +759,31 @@ func (cts *ConcatTestSuite) generateArr(size int64, nullprob float64) arrow.Arra
 		dict := cts.rng.Float64(128, 0.0, 127.0, nullprob)
 		defer dict.Release()
 		return array.NewDictionaryArray(cts.dt, indices, dict)
+	case arrow.SPARSE_UNION, arrow.DENSE_UNION:
+		dt := cts.dt.(arrow.UnionType)
+		children := []arrow.Array{cts.rng.Float64(size, 0, 127, nullprob), cts.rng.String(size, 0, 15, nullprob)}
+		for _, c := range children {
+			defer c.Release()
+		}
+
+		childIDs := cts.rng.Int8(size, 0, 1, 0).(*array.Int8)
+		defer childIDs.Release()
+		codes := make([]arrow.UnionTypeCode, size)
+		offsets := make([]int32, size)
+		var next [2]int32
+		for i := range codes {
+			id := childIDs.Value(i)
+			codes[i] = dt.TypeCodes()[id]
+			offsets[i] = next[id]
+			next[id]++
+		}
+
+		codesBuf := memory.NewBufferBytes(arrow.Int8Traits.CastToBytes(codes))
+		if dt.Mode() == arrow.SparseMode {
+			return array.NewSparseUnion(dt.(*arrow.SparseUnionType), int(size), children, codesBuf, 0)
+		}
+		offsetsBuf := memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(offsets))
+		return array.NewDenseUnion(dt.(*arrow.DenseUnionType), int(size), children, codesBuf, offsetsBuf, 0)
 	default:
 		return nil
 	}
@@ -823,6 +855,9 @@ func (cts *ConcatTestSuite) TestCheckConcat() {
 						cts.NoError(err)
 					}
 					defer actual.Release()
+					if u, ok := actual.(array.Union); ok {
+						cts.NoError(u.ValidateFull())
+					}
 
 					cts.Truef(array.Equal(expected, actual), "expected: %s\ngot: %s\n", expected, actual)
 					if len(actual.Data().Buffers()) > 0 {
@@ -1633,4 +1668,244 @@ func TestREESliceAndConcatenateInOrder(t *testing.T) {
 
 	require.Equal(t, expected, actual,
 		"Concatenating sliced REE arrays in order should work correctly")
+}
+
+func concatUnionFromJSON(t *testing.T, mem memory.Allocator, dt arrow.DataType, js string) arrow.Array {
+	arr, _, err := array.FromJSON(mem, dt, strings.NewReader(js))
+	require.NoError(t, err)
+	return arr
+}
+
+func TestConcatDenseUnionSlices(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	// the children have offsets of their own, and no row uses the last one
+	ints := concatUnionFromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[99, 98, 10, 11, null, 13]`)
+	defer ints.Release()
+	intsSlice := array.NewSlice(ints, 2, 6)
+	defer intsSlice.Release()
+	strs := concatUnionFromJSON(t, mem, arrow.BinaryTypes.String, `["skip", "x", "y", null]`)
+	defer strs.Release()
+	strsSlice := array.NewSlice(strs, 1, 4)
+	defer strsSlice.Release()
+	unused := concatUnionFromJSON(t, mem, arrow.FixedWidthTypes.Boolean, `[true, false]`)
+	defer unused.Release()
+
+	typeIDs := concatUnionFromJSON(t, mem, arrow.PrimitiveTypes.Int8, `[5, 2, 5, 5, 2, 5, 2]`)
+	defer typeIDs.Release()
+	offsets := concatUnionFromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[0, 0, 1, 2, 1, 3, 2]`)
+	defer offsets.Release()
+
+	arr, err := array.NewDenseUnionFromArraysWithFieldCodes(typeIDs, offsets,
+		[]arrow.Array{intsSlice, strsSlice, unused}, []string{"i", "s", "b"}, []arrow.UnionTypeCode{5, 2, 9})
+	require.NoError(t, err)
+	defer arr.Release()
+
+	concat := func(bounds ...[2]int64) *array.DenseUnion {
+		inputs := make([]arrow.Array, len(bounds))
+		for i, b := range bounds {
+			inputs[i] = array.NewSlice(arr, b[0], b[1])
+			defer inputs[i].Release()
+		}
+		out, err := array.Concatenate(inputs, mem)
+		require.NoError(t, err)
+		u := out.(*array.DenseUnion)
+		require.NoError(t, u.ValidateFull())
+		return u
+	}
+
+	// rows 4 to 6, nothing, then rows 1 to 3
+	out := concat([2]int64{4, 7}, [2]int64{3, 3}, [2]int64{1, 4})
+	defer out.Release()
+	assert.Equal(t, `[{s=y} {i=13} {s=<nil>} {s=x} {i=11} {i=<nil>}]`, out.String())
+	assert.Equal(t, []arrow.UnionTypeCode{2, 5, 2, 2, 5, 5}, out.RawTypeCodes())
+	assert.Equal(t, []int32{0, 0, 1, 2, 1, 2}, out.RawValueOffsets())
+	// only the values that the slices refer to are copied
+	assert.Equal(t, `[13 11 (null)]`, out.Field(0).String())
+	assert.Equal(t, `["y" (null) "x"]`, out.Field(1).String())
+	assert.Zero(t, out.Field(2).Len())
+
+	single := concat([2]int64{2, 5})
+	defer single.Release()
+	assert.Equal(t, `[{i=11} {i=<nil>} {s=y}]`, single.String())
+
+	empty := concat([2]int64{0, 0}, [2]int64{7, 7})
+	defer empty.Release()
+	assert.Zero(t, empty.Len())
+}
+
+func TestConcatSparseUnionSlices(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	ints := concatUnionFromJSON(t, mem, arrow.PrimitiveTypes.Int32, `[99, 10, 11, null, 13]`)
+	defer ints.Release()
+	intsSlice := array.NewSlice(ints, 1, 5)
+	defer intsSlice.Release()
+	strs := concatUnionFromJSON(t, mem, arrow.BinaryTypes.String, `["w", "x", "y", null]`)
+	defer strs.Release()
+	typeIDs := concatUnionFromJSON(t, mem, arrow.PrimitiveTypes.Int8, `[5, 2, 5, 2]`)
+	defer typeIDs.Release()
+
+	arr, err := array.NewSparseUnionFromArraysWithFieldCodes(typeIDs,
+		[]arrow.Array{intsSlice, strs}, []string{"i", "s"}, []arrow.UnionTypeCode{5, 2})
+	require.NoError(t, err)
+	defer arr.Release()
+
+	inputs := []arrow.Array{array.NewSlice(arr, 2, 4), array.NewSlice(arr, 1, 1), array.NewSlice(arr, 0, 2)}
+	for _, in := range inputs {
+		defer in.Release()
+	}
+	out, err := array.Concatenate(inputs, mem)
+	require.NoError(t, err)
+	defer out.Release()
+
+	u := out.(*array.SparseUnion)
+	require.NoError(t, u.ValidateFull())
+	assert.Equal(t, `[{i=<nil>} {s=<nil>} {i=10} {s=x}]`, u.String())
+	assert.Equal(t, []arrow.UnionTypeCode{5, 2, 5, 2}, u.RawTypeCodes())
+	assert.Equal(t, `[(null) 13 10 11]`, u.Field(0).String())
+	assert.Equal(t, `["y" (null) "w" "x"]`, u.Field(1).String())
+}
+
+func TestConcatNestedUnions(t *testing.T) {
+	fields := []arrow.Field{
+		{Name: "i", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		{Name: "l", Type: arrow.ListOf(arrow.BinaryTypes.String), Nullable: true},
+	}
+	codes := []arrow.UnionTypeCode{4, 1}
+
+	for _, mode := range []arrow.UnionMode{arrow.SparseMode, arrow.DenseMode} {
+		union := arrow.UnionOf(mode, fields, codes)
+		tests := []struct {
+			name string
+			dt   arrow.DataType
+			json string
+		}{
+			{"list child", union, `[[4, 1], [1, ["a", "b"]], [1, []], [4, null], [1, ["c", null]], [4, 2]]`},
+			{"list", arrow.ListOf(union), `[[[4, 1]], null, [[1, ["a"]], [4, 2]], [], [[1, ["b", "c"]], [4, null]], [[4, 3]]]`},
+			{"fixed size list", arrow.FixedSizeListOf(2, union), `[[[4, 1], [1, ["a"]]], null, [[4, 2], [4, 3]], [[1, []], [1, ["b"]]], [[4, 4], [4, null]], [[1, ["c"]], [4, 5]]]`},
+			{"map", arrow.MapOf(arrow.BinaryTypes.String, union), `[[{"key": "a", "value": [4, 1]}], null, [{"key": "b", "value": [1, ["x"]]}, {"key": "c", "value": [4, 2]}], [], [{"key": "d", "value": [1, ["y"]]}], [{"key": "e", "value": [4, 3]}]]`},
+			{"struct", arrow.StructOf(arrow.Field{Name: "u", Type: union, Nullable: true}), `[{"u": [4, 1]}, null, {"u": [1, ["a"]]}, {"u": [4, 2]}, {"u": [1, ["b", "c"]]}, {"u": [4, null]}]`},
+			{"union", arrow.UnionOf(mode, []arrow.Field{{Name: "u", Type: union, Nullable: true}, {Name: "s", Type: arrow.BinaryTypes.String, Nullable: true}}, []arrow.UnionTypeCode{0, 8}),
+				`[[0, [4, 1]], [8, "a"], [0, [1, ["b"]]], [0, [4, 2]], [8, null], [0, [1, ["c", "d"]]]]`},
+		}
+
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("%s/%s", mode, tt.name), func(t *testing.T) {
+				mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+				defer mem.AssertSize(t, 0)
+
+				arr := concatUnionFromJSON(t, mem, tt.dt, tt.json)
+				defer arr.Release()
+				n := int64(arr.Len())
+
+				for i := int64(0); i <= n; i++ {
+					for j := i; j <= n; j++ {
+						first, second := array.NewSlice(arr, i, j), array.NewSlice(arr, j, n)
+						expected := array.NewSlice(arr, i, n)
+						out, err := array.Concatenate([]arrow.Array{first, second}, mem)
+						first.Release()
+						second.Release()
+						if assert.NoError(t, err) {
+							assert.Truef(t, array.Equal(expected, out), "slices [%d:%d] and [%d:%d]\nexpected: %s\ngot: %s", i, j, j, n, expected, out)
+							out.Release()
+						}
+						expected.Release()
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestConcatDenseUnionOffsetOverflow(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	dt := arrow.DenseUnionOf([]arrow.Field{{Name: "n", Type: arrow.Null, Nullable: true}}, []arrow.UnionTypeCode{0})
+	// a null array has no buffers, so a huge child needs no memory
+	makeUnion := func(offsets ...int32) arrow.Array {
+		child := array.NewNull(math.MaxInt32)
+		defer child.Release()
+		return array.NewDenseUnion(dt, len(offsets), []arrow.Array{child},
+			memory.NewBufferBytes(make([]byte, len(offsets))),
+			memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(offsets)), 0)
+	}
+
+	big := makeUnion(0, math.MaxInt32-2)
+	defer big.Release()
+	one := makeUnion(math.MaxInt32 - 1)
+	defer one.Release()
+
+	// the child gets exactly MaxInt32 values
+	out, err := array.Concatenate([]arrow.Array{big, one}, mem)
+	require.NoError(t, err)
+	defer out.Release()
+	assert.Equal(t, []int32{0, math.MaxInt32 - 2, math.MaxInt32 - 1}, out.(*array.DenseUnion).RawValueOffsets())
+	assert.NoError(t, out.(*array.DenseUnion).ValidateFull())
+
+	out, err = array.Concatenate([]arrow.Array{big, one, one}, mem)
+	assert.Nil(t, out)
+	assert.ErrorContains(t, err, "offset overflow while concatenating arrays")
+}
+
+func TestConcatDenseUnionInvalidTypeCode(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	child := array.NewNull(1)
+	defer child.Release()
+	dt := arrow.DenseUnionOf([]arrow.Field{{Name: "n", Type: arrow.Null, Nullable: true}}, []arrow.UnionTypeCode{0})
+	for _, code := range []arrow.UnionTypeCode{-1, 1} {
+		arr := array.NewDenseUnion(dt, 1, []arrow.Array{child},
+			memory.NewBufferBytes(arrow.Int8Traits.CastToBytes([]int8{code})), memory.NewBufferBytes(make([]byte, 4)), 0)
+		defer arr.Release()
+
+		out, err := array.Concatenate([]arrow.Array{arr, arr}, mem)
+		assert.Nil(t, out)
+		assert.ErrorIs(t, err, arrow.ErrInvalid)
+	}
+}
+
+func TestConcatUnionUnknownNullCount(t *testing.T) {
+	for _, mode := range []arrow.UnionMode{arrow.SparseMode, arrow.DenseMode} {
+		t.Run(mode.String(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			arr := concatUnionFromJSON(t, mem, arrow.UnionOf(mode, concatUnionFields, []arrow.UnionTypeCode{0, 1}), `[[0, 1.5], [1, "a"]]`)
+			defer arr.Release()
+			data := array.NewData(arr.DataType(), arr.Len(), arr.Data().Buffers(), arr.Data().Children(), array.UnknownNullCount, 0)
+			defer data.Release()
+			unknown := array.MakeFromData(data)
+			defer unknown.Release()
+
+			out, err := array.Concatenate([]arrow.Array{unknown, unknown}, mem)
+			require.NoError(t, err)
+			defer out.Release()
+			assert.Nil(t, out.Data().Buffers()[0])
+			assert.Zero(t, out.NullN())
+			assert.Equal(t, `[{a=1.5} {b=a} {a=1.5} {b=a}]`, out.String())
+		})
+	}
+}
+
+func TestConcatUnionReleasesOnError(t *testing.T) {
+	for _, mode := range []arrow.UnionMode{arrow.SparseMode, arrow.DenseMode} {
+		t.Run(mode.String(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			// the first child fits in the limit of the allocator, the second doesn't
+			arr := concatUnionFromJSON(t, mem, arrow.UnionOf(mode, concatUnionFields, []arrow.UnionTypeCode{0, 1}),
+				fmt.Sprintf(`[[0, 1.5], [1, %q]]`, strings.Repeat("x", 1000)))
+			defer arr.Release()
+
+			out, err := array.Concatenate([]arrow.Array{arr, arr}, &panicAllocator{n: 400, Allocator: mem})
+			assert.Error(t, err)
+			assert.Nil(t, out)
+		})
+	}
 }
