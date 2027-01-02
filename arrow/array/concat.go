@@ -576,11 +576,81 @@ func concatListView(data []arrow.ArrayData, offsetType arrow.FixedWidthDataType,
 	return nil
 }
 
+// concatDenseUnionOffsets creates the offsets buffer for the concatenation of dense unions,
+// adjusting the offsets to their new locations in the concatenated children.
+//
+// It also returns, for each child, the range of values that each input refers to. Only those
+// ranges have to be concatenated, so slices of one large union don't copy its whole children.
+func concatDenseUnionOffsets(data []arrow.ArrayData, dt *arrow.DenseUnionType, length int, mem memory.Allocator) (*memory.Buffer, [][]rng, error) {
+	out := memory.NewResizableBuffer(mem)
+	success := false
+	defer func() {
+		if !success {
+			out.Release()
+		}
+	}()
+	out.Resize(arrow.Int32Traits.BytesRequired(length))
+	dst := arrow.Int32Traits.CastFromBytes(out.Bytes())
+
+	childIDs := dt.ChildIDs()
+	valueRanges := make([][]rng, dt.NumFields())
+	for i := range valueRanges {
+		valueRanges[i] = make([]rng, len(data))
+	}
+	nextOffsets := make([]int64, dt.NumFields())
+
+	for i, d := range data {
+		if d.Len() == 0 {
+			continue
+		}
+
+		begin, end := d.Offset(), d.Offset()+d.Len()
+		codes := arrow.Int8Traits.CastFromBytes(d.Buffers()[1].Bytes())[begin:end]
+		src := arrow.Int32Traits.CastFromBytes(d.Buffers()[2].Bytes())[begin:end]
+
+		for j, code := range codes {
+			if code < 0 || childIDs[code] == arrow.InvalidUnionChildID {
+				return nil, nil, fmt.Errorf("%w: invalid union type code %d", arrow.ErrInvalid, code)
+			}
+
+			r := &valueRanges[childIDs[code]][i]
+			first, last := int(src[j]), int(src[j])+1
+			if r.len > 0 {
+				first, last = min(first, r.offset), max(last, r.offset+r.len)
+			}
+			*r = rng{offset: first, len: last - first}
+		}
+
+		for id := range valueRanges {
+			if nextOffsets[id]+int64(valueRanges[id][i].len) > math.MaxInt32 {
+				return nil, nil, errors.New("offset overflow while concatenating arrays")
+			}
+		}
+
+		for j, code := range codes {
+			id := childIDs[code]
+			dst[j] = int32(nextOffsets[id] + int64(src[j]) - int64(valueRanges[id][i].offset))
+		}
+		dst = dst[len(codes):]
+
+		for id := range valueRanges {
+			nextOffsets[id] += int64(valueRanges[id][i].len)
+		}
+	}
+	success = true
+	return out, valueRanges, nil
+}
+
 // concat is the implementation for actually performing the concatenation of the arrow.ArrayData
 // objects that we can call internally for nested types.
 func concat(data []arrow.ArrayData, mem memory.Allocator) (arr arrow.ArrayData, err error) {
 	out := &Data{dtype: data[0].DataType()}
 	out.refCount.Add(1)
+
+	dt := out.dtype
+	if dt.ID() == arrow.EXTENSION {
+		dt = dt.(arrow.ExtensionType).StorageType()
+	}
 
 	defer func() {
 		if pErr := recover(); pErr != nil {
@@ -603,6 +673,10 @@ func concat(data []arrow.ArrayData, mem memory.Allocator) (arr arrow.ArrayData, 
 		}
 		nulls += dNulls
 	}
+	if _, ok := dt.(arrow.UnionType); ok {
+		// unions have no validity bitmap, even if the null count is unknown
+		nulls = 0
+	}
 	out.nulls.Store(int64(nulls))
 
 	out.buffers = make([]*memory.Buffer, len(data[0].Buffers()))
@@ -612,11 +686,6 @@ func concat(data []arrow.ArrayData, mem memory.Allocator) (arr arrow.ArrayData, 
 			return nil, err
 		}
 		out.buffers[0] = bm
-	}
-
-	dt := out.dtype
-	if dt.ID() == arrow.EXTENSION {
-		dt = dt.(arrow.ExtensionType).StorageType()
 	}
 
 	switch dt := dt.(type) {
@@ -844,6 +913,41 @@ func concat(data []arrow.ArrayData, mem memory.Allocator) (arr arrow.ArrayData, 
 		if err != nil {
 			out.childData[0].Release()
 			return nil, err
+		}
+	case *arrow.SparseUnionType:
+		out.buffers[1] = concatFixedWidthBuffers(data, 1, arrow.Int8SizeBytes, out.length, mem)
+		out.childData = make([]arrow.ArrayData, dt.NumFields())
+		for i := range out.childData {
+			children := gatherChildren(data, i)
+			for _, c := range children {
+				defer c.Release()
+			}
+
+			childData, err := concat(children, mem)
+			if err != nil {
+				return nil, err
+			}
+			out.childData[i] = childData
+		}
+	case *arrow.DenseUnionType:
+		offsetBuffer, valueRanges, err := concatDenseUnionOffsets(data, dt, out.length, mem)
+		if err != nil {
+			return nil, err
+		}
+		out.buffers[2] = offsetBuffer
+		out.buffers[1] = concatFixedWidthBuffers(data, 1, arrow.Int8SizeBytes, out.length, mem)
+		out.childData = make([]arrow.ArrayData, dt.NumFields())
+		for i := range out.childData {
+			children := gatherChildrenRanges(data, i, valueRanges[i])
+			for _, c := range children {
+				defer c.Release()
+			}
+
+			childData, err := concat(children, mem)
+			if err != nil {
+				return nil, err
+			}
+			out.childData[i] = childData
 		}
 	default:
 		return nil, fmt.Errorf("concatenate not implemented for type %s", dt)

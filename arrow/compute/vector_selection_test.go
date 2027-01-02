@@ -1883,6 +1883,17 @@ func (tk *TakeKernelTestChunked) takeWithChunked(dt arrow.DataType, values, indi
 	return result.(*compute.ChunkedDatum).Value, nil
 }
 
+func (tk *TakeKernelTestChunked) TestChunkedDenseUnion() {
+	dt := arrow.DenseUnionOf([]arrow.Field{
+		{Name: "a", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+		{Name: "b", Type: arrow.BinaryTypes.String, Nullable: true},
+	}, []arrow.UnionTypeCode{2, 5})
+	values := []string{`[[2, 1], [5, "x"]]`, `[[5, "y"], [2, null], [2, 3]]`}
+
+	tk.assertTake(dt, values, `[4, 1, 2, 0]`, []string{`[[2, 3], [5, "x"], [5, "y"], [2, 1]]`})
+	tk.assertChunkedTake(dt, values, []string{`[2, 3]`, `[0]`}, []string{`[[5, "y"], [2, null]]`, `[[2, 1]]`})
+}
+
 func (tk *TakeKernelTestChunked) TestChunkedArray() {
 	tk.assertTake(arrow.PrimitiveTypes.Int8, []string{`[]`}, `[]`, []string{`[]`})
 	tk.assertChunkedTake(arrow.PrimitiveTypes.Int8, []string{}, []string{}, []string{})
