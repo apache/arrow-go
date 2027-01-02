@@ -496,6 +496,24 @@ func TestGeospatialLogicalTypeDefaults(t *testing.T) {
 	assert.Equal(t, schema.GeographyEdgeSpherical, geography.EdgeInterpolationAlgorithm())
 }
 
+func TestGeospatialLogicalTypeEquality(t *testing.T) {
+	geometryDefault := schema.GeometryLogicalType{}
+	geometryExplicit := schema.GeometryLogicalType{Crs: "OGC:CRS84"}
+	assert.True(t, geometryDefault.Equals(geometryExplicit))
+	assert.True(t, geometryExplicit.Equals(geometryDefault))
+	assert.False(t, geometryDefault.Equals(schema.GeometryLogicalType{Crs: "EPSG:4326"}))
+
+	geographyDefault := schema.GeographyLogicalType{}
+	geographyExplicit := schema.GeographyLogicalType{Crs: "OGC:CRS84", Algorithm: schema.GeographyEdgeSpherical}
+	assert.True(t, geographyDefault.Equals(geographyExplicit))
+	assert.True(t, geographyExplicit.Equals(geographyDefault))
+	assert.False(t, geographyDefault.Equals(schema.GeographyLogicalType{Crs: "EPSG:4326"}))
+	assert.False(t, geographyDefault.Equals(schema.GeographyLogicalType{Algorithm: schema.GeographyEdgeKarney}))
+
+	assert.False(t, geometryDefault.Equals(geographyDefault))
+	assert.False(t, geographyDefault.Equals(geometryDefault))
+}
+
 func TestLogicalTypeSortOrder(t *testing.T) {
 	tests := []struct {
 		name    string
