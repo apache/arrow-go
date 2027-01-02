@@ -3386,6 +3386,82 @@ func (c *CastSuite) TestStringToInt() {
 	}
 }
 
+func (c *CastSuite) TestStringToIntLeadingZeros() {
+	for _, stype := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString,
+		arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary} {
+		for _, dt := range integerTypes {
+			c.checkCastStrings(stype, dt, []string{"010", "", "0100", "00123", "09", "000", "0x10", "0X0f"},
+				`[10, null, 100, 123, 9, 0, 16, 15]`)
+
+			for _, notInt := range []string{"", "0b11", "0B11", "0o7", "0O7", "1_0", "0_1", "0x1_0", "0x_1",
+				"0x", "00x1", "0x-1", "0a", " 1", "1 ", "--1"} {
+				c.checkCastStringFails(stype, dt, notInt)
+			}
+		}
+
+		for _, dt := range signedIntTypes {
+			c.checkCastStrings(stype, dt, []string{"-011", "", "-09", "-000", "-0x10", "+010"},
+				`[-11, null, -9, 0, -16, 10]`)
+		}
+
+		for _, dt := range unsignedIntTypes {
+			c.checkCastStringFails(stype, dt, "-01")
+		}
+
+		for _, tt := range []struct {
+			dt       arrow.DataType
+			min, max string
+			under    string
+			over     string
+		}{
+			{arrow.PrimitiveTypes.Int8, "-128", "127", "-00129", "00128"},
+			{arrow.PrimitiveTypes.Int16, "-32768", "32767", "-0032769", "0032768"},
+			{arrow.PrimitiveTypes.Int32, "-2147483648", "2147483647", "-002147483649", "002147483648"},
+			{arrow.PrimitiveTypes.Int64, "-9223372036854775808", "9223372036854775807",
+				"-009223372036854775809", "009223372036854775808"},
+			{arrow.PrimitiveTypes.Uint8, "0", "255", "-001", "00256"},
+			{arrow.PrimitiveTypes.Uint16, "0", "65535", "-001", "0065536"},
+			{arrow.PrimitiveTypes.Uint32, "0", "4294967295", "-001", "004294967296"},
+			{arrow.PrimitiveTypes.Uint64, "0", "18446744073709551615", "-001", "0018446744073709551616"},
+		} {
+			paddedMin := "00" + tt.min
+			if digits, ok := strings.CutPrefix(tt.min, "-"); ok {
+				paddedMin = "-00" + digits
+			}
+			c.checkCastStrings(stype, tt.dt, []string{paddedMin, "", "00" + tt.max},
+				"["+tt.min+", null, "+tt.max+"]")
+			c.checkCastStringFails(stype, tt.dt, tt.under)
+			c.checkCastStringFails(stype, tt.dt, tt.over)
+		}
+	}
+}
+
+// buildBinaryLike builds a string or binary array, FromJSON would expect base64 for binary.
+func (c *CastSuite) buildBinaryLike(dt arrow.DataType, values []string, valid []bool) arrow.Array {
+	bldr := array.NewBinaryBuilder(c.mem, dt.(arrow.BinaryDataType))
+	defer bldr.Release()
+	bldr.AppendStringValues(values, valid)
+	return bldr.NewArray()
+}
+
+// checkCastStrings casts values to dt, with empty strings in values being nulls.
+func (c *CastSuite) checkCastStrings(stype, dt arrow.DataType, values []string, expected string) {
+	valid := make([]bool, len(values))
+	for i, v := range values {
+		valid[i] = v != ""
+	}
+	in := c.buildBinaryLike(stype, values, valid)
+	defer in.Release()
+	c.checkCastArr(in, dt, expected, *compute.SafeCastOptions(dt))
+}
+
+func (c *CastSuite) checkCastStringFails(stype, dt arrow.DataType, value string) {
+	in := c.buildBinaryLike(stype, []string{value}, nil)
+	defer in.Release()
+	_, err := compute.CastArray(context.Background(), in, compute.SafeCastOptions(dt))
+	c.ErrorIs(err, arrow.ErrInvalid, "%q from %s to %s", value, stype, dt)
+}
+
 func (c *CastSuite) TestStringToFloating() {
 	for _, stype := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString} {
 		for _, dt := range []arrow.DataType{arrow.PrimitiveTypes.Float32, arrow.PrimitiveTypes.Float64} {
