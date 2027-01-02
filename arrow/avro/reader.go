@@ -48,11 +48,45 @@ type schemaEdit struct {
 	value  any
 }
 
+// A saved edit owns its encoded value. An empty string denotes a deletion
+// since even an empty JSON string has a non-empty encoding.
+type savedSchemaEdit struct {
+	path string
+	raw  string
+}
+
+func (e schemaEdit) freeze() (savedSchemaEdit, error) {
+	switch e.method {
+	case "delete":
+		return savedSchemaEdit{path: e.path}, nil
+	case "set":
+		// Use sjson's own encoding once, including its treatment of []byte
+		// as a string. Only the surrounding array belongs to this wrapper.
+		encoded, err := sjson.Set("[null]", "0", e.value)
+		if err != nil {
+			return savedSchemaEdit{}, err
+		}
+		return savedSchemaEdit{path: e.path, raw: encoded[1 : len(encoded)-1]}, nil
+	default:
+		return savedSchemaEdit{}, fmt.Errorf("%w: schema edit method must be 'set' or 'delete'", arrow.ErrInvalid)
+	}
+}
+
+func (e savedSchemaEdit) apply(schema string) (string, error) {
+	if e.raw == "" {
+		return sjson.Delete(schema, e.path)
+	}
+	return sjson.SetRaw(schema, e.path, e.raw)
+}
+
 // OCFReader reads Avro OCF files and exposes them as array.RecordBatches.
 type OCFReader struct {
+	narrow          bool
+	sourceSchema    string
 	r               *ocf.Reader
 	avroSchema      string
 	avroSchemaEdits []schemaEdit
+	savedEdits      []savedSchemaEdit
 	schema          *arrow.Schema
 
 	refs   atomic.Int64
@@ -110,15 +144,25 @@ func NewOCFReader(r io.Reader, opts ...Option) (*OCFReader, error) {
 		return nil, fmt.Errorf("%w: could not parse avro header", arrow.ErrInvalid)
 	}
 	rr.avroSchema = schema.String()
-	if len(rr.avroSchemaEdits) > 0 {
-		for _, e := range rr.avroSchemaEdits {
-			err := rr.editAvroSchema(e)
+	if rr.narrow {
+		rr.sourceSchema = rr.avroSchema
+	}
+	for _, e := range rr.avroSchemaEdits {
+		if rr.narrow {
+			edit, err := e.freeze()
 			if err != nil {
-				return nil, fmt.Errorf("%w: could not edit avro schema", arrow.ErrInvalid)
+				return nil, fmt.Errorf("%w: could not encode schema edit: %w", arrow.ErrInvalid, err)
 			}
+			rr.savedEdits = append(rr.savedEdits, edit)
+			rr.avroSchema, err = edit.apply(rr.avroSchema)
+			if err != nil {
+				return nil, fmt.Errorf("%w: could not edit avro schema: %w", arrow.ErrInvalid, err)
+			}
+		} else if err := rr.editAvroSchema(e); err != nil {
+			return nil, fmt.Errorf("%w: could not edit avro schema", arrow.ErrInvalid)
 		}
 	}
-	rr.schema, err = ArrowSchemaFromAvroJSON(rr.avroSchema)
+	rr.schema, err = readSchema(rr.avroSchema, rr.narrow)
 	if err != nil {
 		msg := "could not convert avro schema"
 		if len(rr.avroSchemaEdits) > 0 {
@@ -126,6 +170,7 @@ func NewOCFReader(r io.Reader, opts ...Option) (*OCFReader, error) {
 		}
 		return nil, fmt.Errorf("%w: %s: %w", arrow.ErrInvalid, msg, err)
 	}
+	rr.avroSchemaEdits = nil
 	if rr.mem == nil {
 		rr.mem = memory.DefaultAllocator
 	}
@@ -146,7 +191,10 @@ func NewOCFReader(r io.Reader, opts ...Option) (*OCFReader, error) {
 }
 
 // Reuse allows the OCFReader to be reused to read another Avro file provided the
-// new Avro file has an identical schema.
+// new Avro file has an identical schema. WithNarrowDecimals cannot be enabled
+// during reuse. Narrow readers keep the edits supplied at construction and
+// reject additional schema edits. A failed call leaves the reader closed
+// with its previous settings, so Reuse can be called again.
 func (rr *OCFReader) Reuse(r io.Reader, opts ...Option) error {
 	rr.Close()
 	rr.clearErr()
@@ -162,7 +210,11 @@ func (rr *OCFReader) Reuse(r io.Reader, opts ...Option) error {
 	// JSON so that semantically identical schemas differing only in
 	// whitespace, field ordering of non-essential attributes, or formatting
 	// are still accepted for reuse.
-	current, err := avro.Parse(rr.avroSchema)
+	source := rr.avroSchema
+	if rr.narrow {
+		source = rr.sourceSchema
+	}
+	current, err := avro.Parse(source)
 	if err != nil {
 		return fmt.Errorf("%w: could not parse current avro schema", arrow.ErrInvalid)
 	}
@@ -170,10 +222,42 @@ func (rr *OCFReader) Reuse(r io.Reader, opts ...Option) error {
 		return fmt.Errorf("%w: avro schema mismatch", arrow.ErrInvalid)
 	}
 
-	rr.r = ocfr
-	for _, opt := range opts {
-		opt(rr)
+	// Stage only the mutable options. Never copy reader locks or let an
+	// option append to the live schema edit slice before validation.
+	candidate := &OCFReader{
+		narrow: rr.narrow, mem: rr.mem, chunk: rr.chunk,
+		avroChanSize: rr.avroChanSize, recChanSize: rr.recChanSize,
 	}
+	for _, opt := range opts {
+		opt(candidate)
+	}
+	if candidate.narrow != rr.narrow {
+		return fmt.Errorf("%w: cannot change decimal width on reuse", arrow.ErrInvalid)
+	}
+	if rr.narrow {
+		if len(candidate.avroSchemaEdits) != 0 {
+			return fmt.Errorf("%w: cannot change schema edits on reuse", arrow.ErrInvalid)
+		}
+		// Parsing canonical form omits decimal precision and scale. Compare
+		// the effective Arrow schema after replaying the original edits too.
+		candidate.avroSchema = schema.String()
+		for _, edit := range rr.savedEdits {
+			candidate.avroSchema, err = edit.apply(candidate.avroSchema)
+			if err != nil {
+				return fmt.Errorf("%w: could not edit avro schema: %w", arrow.ErrInvalid, err)
+			}
+		}
+		next, err := readSchema(candidate.avroSchema, true)
+		if err != nil {
+			return err
+		}
+		if !rr.schema.Equal(next) {
+			return fmt.Errorf("%w: incompatible Arrow schema on reuse", arrow.ErrInvalid)
+		}
+	}
+	rr.r = ocfr
+	rr.chunk, rr.mem = candidate.chunk, candidate.mem
+	rr.avroChanSize, rr.recChanSize = candidate.avroChanSize, candidate.recChanSize
 	if rr.bld != nil {
 		rr.bld.Release()
 	}
@@ -334,6 +418,19 @@ func (r *OCFReader) Next() bool {
 	}
 
 	return r.cur != nil
+}
+
+// WithNarrowDecimals makes [NewOCFReader] use Decimal32 for precisions up to 9
+// and Decimal64 for precisions 10 through 18, including in nested fields.
+// Higher precisions keep their default Decimal128 or Decimal256 type.
+// Without this option, precisions up to 18 also use Decimal128.
+//
+// Values must fit the selected narrow type's precision and scale exactly.
+// The reader keeps this option across calls to [OCFReader.Reuse].
+func WithNarrowDecimals() Option {
+	return func(cfg config) {
+		cfg.narrow = true
+	}
 }
 
 // WithAllocator specifies the Arrow memory allocator used while building records.

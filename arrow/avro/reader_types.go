@@ -140,6 +140,10 @@ func mapFieldBuilders(b array.Builder, field arrow.Field, parent *fieldPos) {
 		f.appendFunc = func(data interface{}) error {
 			return appendDate32Data(bt, data)
 		}
+	case *array.Decimal32Builder:
+		f.appendFunc = narrowAppender[decimal.Decimal32](bt, field.Type.(arrow.DecimalType))
+	case *array.Decimal64Builder:
+		f.appendFunc = narrowAppender[decimal.Decimal64](bt, field.Type.(arrow.DecimalType))
 	case *array.Decimal128Builder:
 		f.appendFunc = func(data interface{}) error {
 			typ, ok := field.Type.(arrow.DecimalType)
@@ -405,12 +409,14 @@ func appendDecimal256Data(b *array.Decimal256Builder, data interface{}, typ arro
 }
 
 func bigRatToBigInt(dt *big.Rat, typ arrow.DecimalType) *big.Int {
+	num := scaledNumerator(dt, typ)
+	return num.Quo(num, dt.Denom())
+}
+
+func scaledNumerator(dt *big.Rat, typ arrow.DecimalType) *big.Int {
 	scale := big.NewInt(int64(typ.GetScale()))
-	scaledNum := new(big.Int).Set(dt.Num())
 	scaleFactor := new(big.Int).Exp(big.NewInt(10), scale, nil)
-	scaledNum.Mul(scaledNum, scaleFactor)
-	scaledNum.Quo(scaledNum, dt.Denom())
-	return scaledNum
+	return scaleFactor.Mul(dt.Num(), scaleFactor)
 }
 
 // Avro duration logical type annotates Avro fixed type of size 12, which stores three little-endian
@@ -577,4 +583,40 @@ func appendTimestampData(b *array.TimestampBuilder, data interface{}) error {
 		return fmt.Errorf("avro: unsupported value of type %T for Timestamp column", data)
 	}
 	return nil
+}
+
+func narrowAppender[T interface {
+	decimal.Decimal32 | decimal.Decimal64
+	FitsInPrecision(int32) bool
+}](b interface {
+	Append(T)
+	AppendNull()
+}, typ arrow.DecimalType) func(any) error {
+	return func(data any) error {
+		if data == nil {
+			b.AppendNull()
+			return nil
+		}
+		r, ok := data.(*big.Rat)
+		if !ok {
+			return fmt.Errorf("avro: unexpected decimal value %T", data)
+		}
+		// Schema edits can reduce the scale. Check the remainder before
+		// testing precision so truncation cannot make the coefficient fit.
+		v := scaledNumerator(r, typ)
+		var rem big.Int
+		v.QuoRem(v, r.Denom(), &rem)
+		if rem.Sign() != 0 {
+			return fmt.Errorf("avro: decimal cannot be represented exactly at scale %d", typ.GetScale())
+		}
+		if v.IsInt64() {
+			i := v.Int64()
+			x := T(i)
+			if int64(x) == i && x.FitsInPrecision(typ.GetPrecision()) {
+				b.Append(x)
+				return nil
+			}
+		}
+		return fmt.Errorf("avro: decimal exceeds precision %d", typ.GetPrecision())
+	}
 }
