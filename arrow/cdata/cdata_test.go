@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"reflect"
 	"runtime"
 	"runtime/cgo"
 	"strings"
@@ -1408,10 +1409,6 @@ func TestExtensionArrayRoundTrip(t *testing.T) {
 			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 			defer mem.AssertSize(t, 0)
 
-			storage, _, err := array.FromJSON(mem, tt.storage, strings.NewReader(tt.json))
-			require.NoError(t, err)
-			defer storage.Release()
-
 			arr, _, err := array.FromJSON(mem, extensions.NewOpaqueType(tt.storage, "t", "v"), strings.NewReader(tt.json))
 			require.NoError(t, err)
 			defer arr.Release()
@@ -1429,11 +1426,258 @@ func TestExtensionArrayRoundTrip(t *testing.T) {
 			defer imported.Release()
 
 			require.NoError(t, array.ValidateFull(imported))
-			assert.Truef(t, array.Equal(storage, imported), "expected %s, got %s", storage, imported)
-			name, _ := field.Metadata.GetValue("ARROW:extension:name")
-			assert.Equal(t, "arrow.opaque", name)
+			assert.Truef(t, array.Equal(arr, imported), "expected %s, got %s", arr, imported)
+			assert.Truef(t, arrow.TypeEqual(arr.DataType(), field.Type), "expected %s, got %s", arr.DataType(), field.Type)
+			assert.Zero(t, field.Metadata.Len())
 		})
 	}
+}
+
+func TestImportNestedExtensionTypes(t *testing.T) {
+	const (
+		id1 = `"00000000-0000-0000-0000-000000000001"`
+		id2 = `"00000000-0000-0000-0000-000000000002"`
+	)
+	uuidType := extensions.NewUUIDType()
+	field := arrow.Field{Name: "id", Type: uuidType, Nullable: true}
+
+	tests := []struct {
+		name string
+		dt   arrow.DataType
+		json string
+	}{
+		{"uuid", uuidType, `[` + id1 + `, null, ` + id2 + `]`},
+		{"list", arrow.ListOf(uuidType), `[[` + id1 + `, null], null, [` + id2 + `]]`},
+		{"large_list", arrow.LargeListOf(uuidType), `[[` + id1 + `, null], null, [` + id2 + `]]`},
+		{"list_view", arrow.ListViewOf(uuidType), `[[` + id1 + `, null], null, [` + id2 + `]]`},
+		{"fixed_size_list", arrow.FixedSizeListOf(2, uuidType), `[[` + id1 + `, null], null, [` + id2 + `, ` + id1 + `]]`},
+		{"struct", arrow.StructOf(field), `[{"id": ` + id1 + `}, null, {"id": null}]`},
+		{"map", arrow.MapOf(uuidType, uuidType), `[[{"key": ` + id1 + `, "value": null}], null, [{"key": ` + id2 + `, "value": ` + id1 + `}]]`},
+		{"list_in_extension", extensions.NewOpaqueType(arrow.ListOf(uuidType), "t", "v"), `[[` + id1 + `, null], null]`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+
+			arr, _, err := array.FromJSON(mem, tt.dt, strings.NewReader(tt.json))
+			require.NoError(t, err)
+			defer arr.Release()
+			checkImportedEqual(t, arr)
+
+			sliced := array.NewSlice(arr, 1, int64(arr.Len()))
+			defer sliced.Release()
+			checkImportedEqual(t, sliced)
+		})
+	}
+}
+
+func TestImportExtensionChildrenFromArrays(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	values, _, err := array.FromJSON(mem, extensions.NewUUIDType(),
+		strings.NewReader(`["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"]`))
+	require.NoError(t, err)
+	defer values.Release()
+
+	indices, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int8, strings.NewReader(`[1, null, 0, 1]`))
+	require.NoError(t, err)
+	defer indices.Release()
+
+	dict := array.NewDictionaryArray(&arrow.DictionaryType{IndexType: indices.DataType(), ValueType: values.DataType()}, indices, values)
+	defer dict.Release()
+	checkImportedEqual(t, dict)
+
+	runEnds, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[2, 5]`))
+	require.NoError(t, err)
+	defer runEnds.Release()
+
+	ree := array.NewRunEndEncodedArray(runEnds, values, 5, 0)
+	defer ree.Release()
+	checkImportedEqual(t, ree)
+
+	typeIDs, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int8, strings.NewReader(`[0, 0]`))
+	require.NoError(t, err)
+	defer typeIDs.Release()
+	offsets, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[0, 1]`))
+	require.NoError(t, err)
+	defer offsets.Release()
+
+	sparse, err := array.NewSparseUnionFromArrays(typeIDs, []arrow.Array{values})
+	require.NoError(t, err)
+	defer sparse.Release()
+	checkImportedEqual(t, sparse)
+
+	dense, err := array.NewDenseUnionFromArrays(typeIDs, offsets, []arrow.Array{values})
+	require.NoError(t, err)
+	defer dense.Release()
+	checkImportedEqual(t, dense)
+}
+
+func checkImportedEqual(t *testing.T, arr arrow.Array) {
+	t.Helper()
+
+	var out CArrowArray
+	var sc CArrowSchema
+	ExportArrowArray(arr, &out, &sc)
+	defer ReleaseCArrowArray(&out)
+
+	field, imported, err := ImportCArray(&out, &sc)
+	require.NoError(t, err)
+	defer imported.Release()
+
+	require.NoError(t, array.ValidateFull(imported))
+	assert.Truef(t, arrow.TypeEqual(arr.DataType(), field.Type), "expected %s, got %s", arr.DataType(), field.Type)
+	assert.Truef(t, array.Equal(arr, imported), "expected %s, got %s", arr, imported)
+}
+
+func TestImportExtensionRecordBatches(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+
+	md := arrow.NewMetadata([]string{"b", "a"}, []string{"1", "2"})
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "id", Type: extensions.NewUUIDType(), Nullable: true, Metadata: md},
+		{Name: "s", Type: extensions.NewOpaqueType(arrow.BinaryTypes.String, "t", "v"), Nullable: true},
+		{Name: "n", Type: arrow.PrimitiveTypes.Int32, Nullable: true},
+	}, &md)
+	rec, _, err := array.RecordFromJSON(mem, schema, strings.NewReader(`[{"id": "00000000-0000-0000-0000-000000000001", "s": "a", "n": 1}, {"id": null, "s": null, "n": 2}]`))
+	require.NoError(t, err)
+	defer rec.Release()
+
+	check := func(t *testing.T, imported arrow.RecordBatch) {
+		t.Helper()
+		assert.Truef(t, schema.Equal(imported.Schema()), "expected %s, got %s", schema, imported.Schema())
+		assert.Equal(t, md, imported.Schema().Field(0).Metadata)
+		assert.Equal(t, md, imported.Schema().Metadata())
+		assert.Truef(t, array.RecordEqual(rec, imported), "expected %s, got %s", rec, imported)
+	}
+
+	t.Run("batch", func(t *testing.T) {
+		var out CArrowArray
+		var sc CArrowSchema
+		ExportArrowRecordBatch(rec, &out, &sc)
+		defer ReleaseCArrowArray(&out)
+
+		imported, err := ImportCRecordBatch(&out, &sc)
+		require.NoError(t, err)
+		defer imported.Release()
+		check(t, imported)
+	})
+
+	t.Run("batch with schema", func(t *testing.T) {
+		var out CArrowArray
+		ExportArrowRecordBatch(rec, &out, nil)
+		defer ReleaseCArrowArray(&out)
+
+		imported, err := ImportCRecordBatchWithSchema(&out, schema)
+		require.NoError(t, err)
+		defer imported.Release()
+		check(t, imported)
+	})
+
+	t.Run("stream", func(t *testing.T) {
+		rdr, err := array.NewRecordReader(schema, []arrow.RecordBatch{rec})
+		require.NoError(t, err)
+		defer rdr.Release()
+
+		out := createTestStreamObj()
+		defer releaseStreamTest(out)
+		ExportRecordReader(rdr, out)
+		imported, err := ImportCRecordReader(out, nil)
+		require.NoError(t, err)
+		defer imported.(array.RecordReader).Release()
+
+		batch, err := imported.Read()
+		require.NoError(t, err)
+		check(t, batch)
+		_, err = imported.Read()
+		assert.ErrorIs(t, err, io.EOF)
+	})
+}
+
+func TestImportExtensionTypeMetadata(t *testing.T) {
+	extensionMetadata := func(name string) arrow.Metadata {
+		return arrow.NewMetadata(
+			[]string{"k", "ARROW:extension:name", "ARROW:extension:metadata"},
+			[]string{"v", name, ""})
+	}
+	importField := func(field arrow.Field) (arrow.Field, error) {
+		var sc CArrowSchema
+		ExportArrowSchema(arrow.NewSchema([]arrow.Field{field}, nil), &sc)
+		schema, err := ImportCArrowSchema(&sc)
+		if err != nil {
+			return arrow.Field{}, err
+		}
+		return schema.Field(0), nil
+	}
+
+	t.Run("unregistered", func(t *testing.T) {
+		field := arrow.Field{Name: "f", Type: arrow.BinaryTypes.String, Metadata: extensionMetadata("test.unregistered")}
+		imported, err := importField(field)
+		require.NoError(t, err)
+		assert.Truef(t, field.Equal(imported), "expected %s, got %s", field, imported)
+	})
+
+	t.Run("name only", func(t *testing.T) {
+		imported, err := importField(arrow.Field{
+			Name:     "f",
+			Type:     &arrow.FixedSizeBinaryType{ByteWidth: 16},
+			Metadata: arrow.NewMetadata([]string{"ARROW:extension:name"}, []string{"arrow.uuid"}),
+		})
+		require.NoError(t, err)
+		assert.Truef(t, arrow.TypeEqual(extensions.NewUUIDType(), imported.Type), "got %s", imported.Type)
+		assert.Zero(t, imported.Metadata.Len())
+	})
+
+	t.Run("invalid storage", func(t *testing.T) {
+		_, err := importField(arrow.Field{Name: "f", Type: arrow.BinaryTypes.String, Metadata: extensionMetadata("arrow.uuid")})
+		assert.ErrorContains(t, err, "arrow.uuid")
+	})
+
+	t.Run("mismatched storage", func(t *testing.T) {
+		require.NoError(t, arrow.RegisterExtensionType(newFixedStorageType()))
+		defer func() {
+			require.NoError(t, arrow.UnregisterExtensionType("test.fixed_storage"))
+		}()
+		_, err := importField(arrow.Field{
+			Name:     "f",
+			Type:     &arrow.FixedSizeBinaryType{ByteWidth: 1},
+			Metadata: extensionMetadata("test.fixed_storage"),
+		})
+		assert.ErrorIs(t, err, arrow.ErrInvalid)
+	})
+
+	t.Run("schema metadata", func(t *testing.T) {
+		md := extensionMetadata("arrow.uuid")
+		var sc CArrowSchema
+		ExportArrowSchema(arrow.NewSchema([]arrow.Field{{Name: "f", Type: arrow.PrimitiveTypes.Int32}}, &md), &sc)
+		schema, err := ImportCArrowSchema(&sc)
+		require.NoError(t, err)
+		assert.Equal(t, md, schema.Metadata())
+	})
+}
+
+type fixedStorageType struct {
+	arrow.ExtensionBase
+}
+
+func newFixedStorageType() *fixedStorageType {
+	return &fixedStorageType{arrow.ExtensionBase{Storage: &arrow.FixedSizeBinaryType{ByteWidth: 16}}}
+}
+
+func (*fixedStorageType) ArrayType() reflect.Type {
+	return reflect.TypeFor[array.ExtensionArrayBase]()
+}
+func (*fixedStorageType) ExtensionName() string { return "test.fixed_storage" }
+func (*fixedStorageType) Serialize() string     { return "" }
+func (*fixedStorageType) ExtensionEquals(other arrow.ExtensionType) bool {
+	return other.ExtensionName() == "test.fixed_storage"
+}
+func (*fixedStorageType) Deserialize(arrow.DataType, string) (arrow.ExtensionType, error) {
+	return newFixedStorageType(), nil
 }
 
 func TestValidateCArrayHeader(t *testing.T) {

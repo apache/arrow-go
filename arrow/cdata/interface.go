@@ -21,8 +21,6 @@ package cdata
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -54,17 +52,7 @@ func ImportCArrowField(out *CArrowSchema) (arrow.Field, error) {
 // that the top level of the schema should be a struct of the schema fields. If
 // importing a single array's schema, then use ImportCArrowField instead.
 func ImportCArrowSchema(out *CArrowSchema) (*arrow.Schema, error) {
-	ret, err := importSchema(out)
-	if err != nil {
-		return nil, err
-	}
-
-	structType, ok := ret.Type.(*arrow.StructType)
-	if !ok {
-		return nil, fmt.Errorf("%w: record batch schema must have a top-level struct type", arrow.ErrInvalid)
-	}
-
-	return arrow.NewSchema(structType.Fields(), &ret.Metadata), nil
+	return importBatchSchema(out)
 }
 
 // ImportCArrayWithType takes a pointer to a C Data ArrowArray and interprets the values
@@ -153,16 +141,12 @@ func ImportCRecordBatchWithSchema(arr *CArrowArray, sc *arrow.Schema) (arrow.Rec
 // NOTE: The array takes ownership of the underlying memory buffers via ArrowArrayMove,
 // it does not take ownership of the actual arr object itself.
 func ImportCRecordBatch(arr *CArrowArray, sc *CArrowSchema) (arrow.RecordBatch, error) {
-	field, err := importSchema(sc)
+	schema, err := importBatchSchema(sc)
 	if err != nil {
 		return nil, err
 	}
 
-	if field.Type.ID() != arrow.STRUCT {
-		return nil, errors.New("recordbatch array import must be of struct type")
-	}
-
-	return ImportCRecordBatchWithSchema(arr, arrow.NewSchema(field.Type.(*arrow.StructType).Fields(), &field.Metadata))
+	return ImportCRecordBatchWithSchema(arr, schema)
 }
 
 // ImportCArrayStream creates an arrio.Reader from an ArrowArrayStream taking ownership

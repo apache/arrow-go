@@ -55,6 +55,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/bitutil"
 	"github.com/apache/arrow-go/v18/arrow/internal/debug"
+	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
@@ -165,8 +166,64 @@ func importSchema(schema *CArrowSchema) (arrow.Field, error) {
 	return importSchemaField(schema)
 }
 
+func importBatchSchema(schema *CArrowSchema) (*arrow.Schema, error) {
+	if schema != nil {
+		defer C.ArrowSchemaRelease(schema)
+	}
+	field, err := importStorageField(schema)
+	if err != nil {
+		return nil, err
+	}
+
+	structType, ok := field.Type.(*arrow.StructType)
+	if !ok {
+		return nil, fmt.Errorf("%w: record batch schema must have a top-level struct type", arrow.ErrInvalid)
+	}
+	return arrow.NewSchema(structType.Fields(), &field.Metadata), nil
+}
+
 // importSchemaField converts schema and everything below it, releasing nothing.
-func importSchemaField(schema *CArrowSchema) (ret arrow.Field, err error) {
+func importSchemaField(schema *CArrowSchema) (arrow.Field, error) {
+	field, err := importStorageField(schema)
+	if err != nil {
+		return field, err
+	}
+	return resolveExtensionType(field)
+}
+
+func resolveExtensionType(field arrow.Field) (arrow.Field, error) {
+	name, ok := field.Metadata.GetValue(ipc.ExtensionTypeKeyName)
+	if !ok {
+		return field, nil
+	}
+	registered := arrow.GetExtensionType(name)
+	if registered == nil {
+		return field, nil
+	}
+
+	serialized, _ := field.Metadata.GetValue(ipc.ExtensionMetadataKeyName)
+	extType, err := registered.Deserialize(field.Type, serialized)
+	if err != nil {
+		return field, fmt.Errorf("could not import extension type %s: %w", name, err)
+	}
+	if !arrow.TypeEqual(extType.StorageType(), field.Type) {
+		return field, fmt.Errorf("%w: extension type %s has storage type %s, but the imported type is %s",
+			arrow.ErrInvalid, name, extType.StorageType(), field.Type)
+	}
+
+	var keys, values []string
+	for i, key := range field.Metadata.Keys() {
+		if key != ipc.ExtensionTypeKeyName && key != ipc.ExtensionMetadataKeyName {
+			keys = append(keys, key)
+			values = append(values, field.Metadata.Values()[i])
+		}
+	}
+	field.Type = extType
+	field.Metadata = arrow.NewMetadata(keys, values)
+	return field, nil
+}
+
+func importStorageField(schema *CArrowSchema) (ret arrow.Field, err error) {
 	if schema == nil {
 		return ret, fmt.Errorf("%w: nil ArrowSchema", arrow.ErrInvalid)
 	}
@@ -694,6 +751,9 @@ func (imp *cimporter) doImportArr(src *CArrowArray) error {
 // import is called recursively as needed for importing an array and its children
 // in order to generate array.Data objects
 func (imp *cimporter) doImport() error {
+	if extType, ok := imp.dt.(arrow.ExtensionType); ok {
+		return imp.importExtension(extType)
+	}
 	if err := validateCArrayHeader(imp.arr); err != nil {
 		return err
 	}
@@ -892,6 +952,20 @@ func (imp *cimporter) doImport() error {
 		return fmt.Errorf("unimplemented type %s", dt)
 	}
 
+	return nil
+}
+
+func (imp *cimporter) importExtension(extType arrow.ExtensionType) error {
+	imp.dt = extType.StorageType()
+	if err := imp.doImport(); err != nil {
+		return err
+	}
+
+	storage := imp.data.(*array.Data)
+	defer storage.Release()
+	data := array.NewData(extType, storage.Len(), storage.Buffers(), storage.Children(), storage.NullN(), storage.Offset())
+	data.SetDictionary(storage.Dictionary())
+	imp.data = data
 	return nil
 }
 
