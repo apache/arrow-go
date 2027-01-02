@@ -160,6 +160,11 @@ func (r *RowGroupReader) GetColumnPageReader(i int) (PageReader, error) {
 	}
 
 	descr := r.fileMetadata.Schema.Column(i)
+	// With the PARQUET-816 padding only an exact value count ends the chunk,
+	// so seeks in a repeated column scan its pages instead of using the index.
+	if descr.MaxRepetitionLevel() > 0 && r.fileMetadata.WriterVersion().LessThan(metadata.Parquet816FixedVersion) {
+		rgIdxRdr = nil
+	}
 	cryptoMetadata := col.CryptoMetadata()
 	if cryptoMetadata == nil {
 		pr := &serializedPageReader{

@@ -1101,3 +1101,83 @@ func TestColumnWithMissingPageBodyIsUnexpectedEOF(t *testing.T) {
 	require.NotErrorIs(t, err, io.EOF)
 	require.NotErrorIs(t, col.Err(), io.EOF)
 }
+
+// Files from parquet-mr before 1.2.9 get up to 100 extra bytes after each
+// column chunk (PARQUET-816), so only the value count ends the chunk.
+func TestRepeatedChunkEndsAfterLastValue(t *testing.T) {
+	const numRows = 60
+	var (
+		values     []int32
+		defs, reps []int16
+		rowStarts  []int
+	)
+	for row := range numRows {
+		rowStarts = append(rowStarts, len(values))
+		n := 3
+		if row == numRows-1 {
+			n = 100 // without a page index this V1 row continues on later pages
+		}
+		for i := range n {
+			values = append(values, int32(len(values)))
+			defs = append(defs, 1)
+			reps = append(reps, min(int16(i), 1))
+		}
+	}
+
+	for _, version := range []parquet.DataPageVersion{parquet.DataPageV1, parquet.DataPageV2} {
+		for _, pageIndex := range []bool{false, true} {
+			t.Run(fmt.Sprintf("DataPageVersion=%v/pageIndex=%v", version+1, pageIndex), func(t *testing.T) {
+				data := writeInt32Column(t, parquet.Repetitions.Repeated, values, defs, reps,
+					parquet.WithCreatedBy("parquet-mr"),
+					parquet.WithDataPageVersion(version),
+					parquet.WithPageIndexEnabled(pageIndex),
+					parquet.WithDictionaryDefault(false),
+					parquet.WithDataPageSize(64),
+					parquet.WithBatchSize(16))
+				rdr, err := NewParquetReader(bytes.NewReader(data))
+				require.NoError(t, err)
+				defer rdr.Close()
+				rg := rdr.RowGroup(0)
+
+				chunk, err := rg.MetaData().ColumnChunk(0)
+				require.NoError(t, err)
+				require.Equal(t, pageIndex, chunk.GetOffsetIndexLocation() != nil)
+
+				col, err := rg.Column(0)
+				require.NoError(t, err)
+				defer col.Close()
+				readRest := func(row int) {
+					from := rowStarts[row]
+					got := make([]int32, len(values)+1)
+					gotDefs, gotReps := make([]int16, len(got)), make([]int16, len(got))
+					n, _, err := col.(*Int32ColumnChunkReader).ReadBatch(int64(len(got)), got, gotDefs, gotReps)
+					require.NoError(t, err)
+					require.Equal(t, values[from:], got[:n])
+					require.Equal(t, reps[from:], gotReps[:n])
+				}
+				readRest(0)
+				for _, row := range []int{numRows / 2, 0, numRows - 1} {
+					require.NoError(t, col.SeekToRow(int64(row)))
+					readRest(row)
+				}
+
+				pr, err := rg.GetColumnPageReader(0)
+				require.NoError(t, err)
+				defer pr.Close()
+				start, length, err := columnChunkRange(rdr.MetaData(), chunk, rdr.sourceSize)
+				require.NoError(t, err)
+				for range 2 {
+					pages, seen := 0, 0
+					for pr.Next() {
+						pages++
+						seen += int(pr.Page().NumValues())
+					}
+					require.NoError(t, pr.Err())
+					require.Greater(t, pages, 2)
+					require.Equal(t, len(values), seen)
+					pr.Reset(utils.NewByteReader(data[start:start+length]), int64(len(values)), compress.Codecs.Uncompressed, nil)
+				}
+			})
+		}
+	}
+}
