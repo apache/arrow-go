@@ -390,6 +390,9 @@ func (c *CastSuite) TestCanCast() {
 
 	canCast(arrow.BinaryTypes.String, []arrow.DataType{arrow.FixedWidthTypes.Timestamp_ms})
 	canCast(arrow.BinaryTypes.LargeString, []arrow.DataType{arrow.FixedWidthTypes.Timestamp_ns})
+	for _, from := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString} {
+		canCast(from, []arrow.DataType{arrow.FixedWidthTypes.Date32, arrow.FixedWidthTypes.Date64})
+	}
 	// no formatting supported
 	cannotCast(arrow.FixedWidthTypes.Timestamp_us, []arrow.DataType{arrow.BinaryTypes.Binary, arrow.BinaryTypes.LargeBinary})
 
@@ -4057,6 +4060,86 @@ func (c *CastSuite) TestStringToTimestampPreservesParseErrors() {
 
 		c.Require().ErrorIs(err, arrow.ErrInvalid)
 		c.ErrorContains(err, "invalid timestamp string")
+	}
+}
+
+func (c *CastSuite) TestStringToDate() {
+	const input = `["1970-01-01", null, "2000-02-29", "1969-12-31", "1900-03-01", "0001-01-01", "9999-12-31", "0000-01-01"]`
+	tests := []struct {
+		dt       arrow.DataType
+		expected string
+	}{
+		{arrow.FixedWidthTypes.Date32, `[0, null, 11016, -1, -25508, -719162, 2932896, -719528]`},
+		{arrow.FixedWidthTypes.Date64, `[0, null, 951782400000, -86400000, -2203891200000, -62135596800000, 253402214400000, -62167219200000]`},
+	}
+
+	for _, stype := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString} {
+		for _, tt := range tests {
+			c.Run(stype.String()+" to "+tt.dt.String(), func() {
+				c.checkCast(stype, tt.dt, `[]`, `[]`)
+				c.checkCast(stype, tt.dt, `[null, null]`, `[null, null]`)
+				c.checkCast(stype, tt.dt, input, tt.expected)
+
+				for _, notDate := range []string{
+					"", "xxx", "0", "18262", "2023-02-29", "1900-02-29", "2023-04-31", "2023-13-01", "2023-00-01", "2023-01-00",
+					"2023-1-01", "2023-01-1", "23-01-01", "02023-01-01", "+2023-01-01", "-001-01-01", "2023-+1-01", "2023/01/01",
+					"20230101", " 2023-01-01", "2023-01-01 ", "2023-01-01T00:00:00", "2023-01-01 00:00:00", "2023-01-01Z",
+				} {
+					in, _, err := array.FromJSON(c.mem, stype, strings.NewReader(`["2023-01-01", null, "`+notDate+`", "2023-01-02"]`))
+					c.Require().NoError(err)
+					defer in.Release()
+
+					checkCastFails(c.T(), in, *compute.SafeCastOptions(tt.dt))
+					_, err = compute.CastArray(context.Background(), in, compute.SafeCastOptions(tt.dt))
+					c.ErrorIs(err, arrow.ErrInvalid)
+					c.ErrorContains(err, strconv.Quote(notDate))
+				}
+
+				// the value under a null is never parsed
+				bldr := array.NewBuilder(c.mem, stype).(array.StringLikeBuilder)
+				defer bldr.Release()
+				bldr.Append("xxx")
+				bldr.Append("1970-01-02")
+				valid := bldr.NewArray()
+				defer valid.Release()
+				nulls := memory.NewBufferBytes([]byte{0b10})
+				data := array.NewData(stype, 2, []*memory.Buffer{nulls, valid.Data().Buffers()[1], valid.Data().Buffers()[2]}, nil, 1, 0)
+				defer data.Release()
+				masked := array.MakeFromData(data)
+				defer masked.Release()
+				expected := `[null, 1]`
+				if tt.dt.ID() == arrow.DATE64 {
+					expected = `[null, 86400000]`
+				}
+				c.checkCastArr(masked, tt.dt, expected, *compute.DefaultCastOptions(true))
+			})
+		}
+	}
+}
+
+func (c *CastSuite) TestStringToDateChunkedAndDictionary() {
+	for _, stype := range []arrow.DataType{arrow.BinaryTypes.String, arrow.BinaryTypes.LargeString} {
+		for _, dt := range []arrow.DataType{arrow.FixedWidthTypes.Date32, arrow.FixedWidthTypes.Date64} {
+			c.Run(stype.String()+" to "+dt.String(), func() {
+				input, err := array.ChunkedFromJSON(c.mem, stype, []string{`["1969-12-31", null]`, `[]`, `["2000-02-29"]`})
+				c.Require().NoError(err)
+				defer input.Release()
+				expected, err := array.ChunkedFromJSON(c.mem, dt, []string{`["1969-12-31", null]`, `["2000-02-29"]`})
+				c.Require().NoError(err)
+				defer expected.Release()
+
+				out, err := compute.CastDatum(context.Background(), compute.NewDatumWithoutOwning(input), compute.SafeCastOptions(dt))
+				c.Require().NoError(err)
+				defer out.Release()
+				c.Truef(array.ChunkedEqual(expected, out.(*compute.ChunkedDatum).Value), "got: %s", out)
+
+				dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: stype}
+				dict, _, err := array.FromJSON(c.mem, dictType, strings.NewReader(`["2000-02-29", null, "1969-12-31", "2000-02-29"]`))
+				c.Require().NoError(err)
+				defer dict.Release()
+				c.checkCastArr(dict, dt, `["2000-02-29", null, "1969-12-31", "2000-02-29"]`, *compute.DefaultCastOptions(true))
+			})
+		}
 	}
 }
 
