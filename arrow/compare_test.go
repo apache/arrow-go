@@ -369,6 +369,86 @@ func TestTypeEqual(t *testing.T) {
 			false, false,
 		},
 		{
+			ListViewOf(BinaryTypes.String),
+			ListViewOf(BinaryTypes.String),
+			true, true,
+		},
+		{
+			ListViewOf(BinaryTypes.String),
+			ListViewOf(PrimitiveTypes.Int32),
+			false, false,
+		},
+		{
+			ListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true}),
+			ListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{})}),
+			true, false,
+		},
+		{
+			ListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{"k1": "v1"})}),
+			ListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{"k1": "v2"})}),
+			true, false,
+		},
+		{
+			ListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{"k1": "v1"})}),
+			ListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{"k1": "v1"})}),
+			true, true,
+		},
+		{
+			ListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{"k1": "v1"})}),
+			ListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{"k1": "v2"})}),
+			false, true,
+		},
+		{
+			ListViewOf(BinaryTypes.String),
+			ListViewOfNonNullable(BinaryTypes.String),
+			false, false,
+		},
+		{
+			ListViewOf(BinaryTypes.String),
+			LargeListViewOf(BinaryTypes.String),
+			false, false,
+		},
+		{
+			LargeListViewOf(BinaryTypes.String),
+			LargeListViewOf(BinaryTypes.String),
+			true, true,
+		},
+		{
+			LargeListViewOf(BinaryTypes.String),
+			LargeListViewOf(PrimitiveTypes.Int32),
+			false, false,
+		},
+		{
+			LargeListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true}),
+			LargeListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{})}),
+			true, false,
+		},
+		{
+			LargeListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{"k1": "v1"})}),
+			LargeListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{"k1": "v2"})}),
+			true, false,
+		},
+		{
+			LargeListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{"k1": "v1"})}),
+			LargeListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{"k1": "v1"})}),
+			true, true,
+		},
+		{
+			LargeListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{"k1": "v1"})}),
+			LargeListViewOfField(Field{Name: "item", Type: BinaryTypes.String, Nullable: true, Metadata: MetadataFrom(map[string]string{"k1": "v2"})}),
+			false, true,
+		},
+		{
+			LargeListViewOf(BinaryTypes.String),
+			LargeListViewOfNonNullable(BinaryTypes.String),
+			false, false,
+		},
+		{
+			LargeListViewOf(BinaryTypes.String),
+			LargeListOf(BinaryTypes.String),
+			false, false,
+		},
+		{
 			MapOf(BinaryTypes.String, PrimitiveTypes.Int32),
 			MapOf(BinaryTypes.String, PrimitiveTypes.Int32),
 			true, false,
@@ -442,6 +522,37 @@ func TestTypeEqual(t *testing.T) {
 			}
 			if got != test.want {
 				t.Fatalf("TypeEqual(%v, %v, %v): got=%v, want=%v", test.left, test.right, test.checkMetadata, got, test.want)
+			}
+		})
+	}
+}
+
+func TestTypeEqualListViewTimestampZone(t *testing.T) {
+	newType := func() *TimestampType {
+		return &TimestampType{Unit: Second, TimeZone: "America/New_York"}
+	}
+
+	for _, tt := range []struct {
+		name string
+		of   func(DataType) DataType
+	}{
+		{"list_view", func(dt DataType) DataType { return ListViewOf(dt) }},
+		{"large_list_view", func(dt DataType) DataType { return LargeListViewOf(dt) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			used := newType()
+			left, right := tt.of(used), tt.of(newType())
+			if !TypeEqual(left, right) {
+				t.Fatalf("expected %v and %v to be equal", left, right)
+			}
+
+			// GetZone caches the loaded location inside the type, which
+			// must not affect equality
+			if _, err := used.GetZone(); err != nil {
+				t.Fatal(err)
+			}
+			if !TypeEqual(left, right) || !TypeEqual(right, left) {
+				t.Fatalf("expected %v and %v to stay equal after GetZone", left, right)
 			}
 		})
 	}

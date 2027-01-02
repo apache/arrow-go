@@ -234,7 +234,23 @@ func typeEqual(left, right DataType, metadata bool) bool {
 			typeEqual(l.runEnds, r.runEnds, metadata) &&
 			l.ValueNullable == r.ValueNullable
 	case *ListViewType:
-		return l.elem.Equal(right.(*ListViewType).elem)
+		r := right.(*ListViewType)
+		if !typeEqual(l.Elem(), r.Elem(), metadata) {
+			return false
+		}
+		if metadata && !l.elem.Metadata.Equal(r.elem.Metadata) {
+			return false
+		}
+		return l.elem.Nullable == r.elem.Nullable
+	case *LargeListViewType:
+		r := right.(*LargeListViewType)
+		if !typeEqual(l.Elem(), r.Elem(), metadata) {
+			return false
+		}
+		if metadata && !l.elem.Metadata.Equal(r.elem.Metadata) {
+			return false
+		}
+		return l.elem.Nullable == r.elem.Nullable
 	default:
 		return reflect.DeepEqual(left, right)
 	}

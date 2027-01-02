@@ -385,6 +385,8 @@ func TestWriteSlicedListView(t *testing.T) {
 	for _, dt := range []arrow.DataType{
 		arrow.ListViewOf(arrow.PrimitiveTypes.Int32),
 		arrow.LargeListViewOf(arrow.PrimitiveTypes.Int32),
+		arrow.ListViewOf(&arrow.TimestampType{Unit: arrow.Second, TimeZone: "America/New_York"}),
+		arrow.LargeListViewOf(&arrow.TimestampType{Unit: arrow.Second, TimeZone: "America/New_York"}),
 	} {
 		t.Run(dt.String(), func(t *testing.T) {
 			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
