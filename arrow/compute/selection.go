@@ -653,6 +653,8 @@ func RegisterVectorSelection(reg FunctionRegistry) {
 	filterKernels = append(filterKernels, []kernels.SelectionKernelData{
 		{In: exec.NewIDInput(arrow.LIST), Exec: selectListImpl(kernels.FilterExec(kernels.ListImpl[int32]))},
 		{In: exec.NewIDInput(arrow.LARGE_LIST), Exec: selectListImpl(kernels.FilterExec(kernels.ListImpl[int64]))},
+		{In: exec.NewIDInput(arrow.LIST_VIEW), Exec: kernels.FilterExec(kernels.ListViewImpl[int32])},
+		{In: exec.NewIDInput(arrow.LARGE_LIST_VIEW), Exec: kernels.FilterExec(kernels.ListViewImpl[int64])},
 		{In: exec.NewIDInput(arrow.FIXED_SIZE_LIST), Exec: selectListImpl(kernels.FilterExec(kernels.FSLImpl))},
 		{In: exec.NewIDInput(arrow.MAP), Exec: selectMapImpl(kernels.FilterExec(kernels.MapImpl))},
 		{In: exec.NewIDInput(arrow.DENSE_UNION), Exec: denseUnionImpl(kernels.FilterExec(kernels.DenseUnionImpl))},
@@ -664,6 +666,8 @@ func RegisterVectorSelection(reg FunctionRegistry) {
 	takeKernels = append(takeKernels, []kernels.SelectionKernelData{
 		{In: exec.NewIDInput(arrow.LIST), Exec: selectListImpl(kernels.TakeExec(kernels.ListImpl[int32]))},
 		{In: exec.NewIDInput(arrow.LARGE_LIST), Exec: selectListImpl(kernels.TakeExec(kernels.ListImpl[int64]))},
+		{In: exec.NewIDInput(arrow.LIST_VIEW), Exec: kernels.TakeExec(kernels.ListViewImpl[int32])},
+		{In: exec.NewIDInput(arrow.LARGE_LIST_VIEW), Exec: kernels.TakeExec(kernels.ListViewImpl[int64])},
 		{In: exec.NewIDInput(arrow.FIXED_SIZE_LIST), Exec: selectListImpl(kernels.TakeExec(kernels.FSLImpl))},
 		{In: exec.NewIDInput(arrow.MAP), Exec: selectMapImpl(kernels.TakeExec(kernels.MapImpl))},
 		{In: exec.NewIDInput(arrow.DENSE_UNION), Exec: denseUnionImpl(kernels.TakeExec(kernels.DenseUnionImpl))},

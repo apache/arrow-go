@@ -2176,6 +2176,49 @@ func ListImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecSpan, 
 	return nil
 }
 
+// ListViewImpl selects the offsets and sizes of a list view. Views can point
+// anywhere in the child array, so the child is shared with the input as it is,
+// and the result may keep values alive that none of its views use.
+func ListViewImpl[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int64, out *exec.ExecResult, fn selectionOutputFn) error {
+	var (
+		values    = &batch.Values[0].Array
+		selection = &batch.Values[1].Array
+
+		rawOffsets    = exec.GetSpanValues[OffsetT](values, 1)
+		rawSizes      = exec.GetSpanValues[OffsetT](values, 2)
+		mem           = exec.GetAllocator(ctx.Ctx)
+		offsetBuilder = internal.NewBufferBuilder[OffsetT](mem)
+		sizeBuilder   = internal.NewBufferBuilder[OffsetT](mem)
+	)
+
+	offsetBuilder.Reserve(int(outputLength))
+	sizeBuilder.Reserve(int(outputLength))
+	err := fn(ctx, outputLength, values, selection, out,
+		func(idx int64) error {
+			offsetBuilder.UnsafeAppend(rawOffsets[idx])
+			sizeBuilder.UnsafeAppend(rawSizes[idx])
+			return nil
+		}, func() error {
+			// null slots still need a view that is inside the child array
+			offsetBuilder.UnsafeAppend(0)
+			sizeBuilder.UnsafeAppend(0)
+			return nil
+		})
+
+	if err != nil {
+		return err
+	}
+
+	out.Buffers[1].WrapBuffer(offsetBuilder.Finish())
+	out.Buffers[2].WrapBuffer(sizeBuilder.Finish())
+
+	child := values.Children[0].MakeData()
+	defer child.Release()
+	out.Children = make([]exec.ArraySpan, 1)
+	out.Children[0].TakeOwnership(child)
+	return nil
+}
+
 func FSLImpl(ctx *exec.KernelCtx, batch *exec.ExecSpan, outputLength int64, out *exec.ExecResult, fn selectionOutputFn) error {
 	var (
 		values    = &batch.Values[0].Array

@@ -852,6 +852,24 @@ func (f *FilterKernelWithList) TestLargeListInt32() {
 	f.assertFilterJSON(dt, listJSON, `[false, true, true, null]`, `[[1, 2], null, null]`)
 }
 
+func (f *FilterKernelWithList) TestListViewInt32() {
+	for _, dt := range []arrow.DataType{
+		arrow.ListViewOf(arrow.PrimitiveTypes.Int32),
+		arrow.LargeListViewOf(arrow.PrimitiveTypes.Int32),
+	} {
+		f.Run(dt.String(), func() {
+			listJSON := `[[], [1, 2], null, [3]]`
+			f.assertFilterJSON(dt, `[]`, `[]`, `[]`)
+			f.assertFilterJSON(dt, listJSON, `[false, false, false, false]`, `[]`)
+			f.assertFilterJSON(dt, listJSON, `[false, true, true, null]`, `[[1, 2], null, null]`)
+			f.assertFilterJSON(dt, listJSON, `[false, false, true, null]`, `[null, null]`)
+			f.assertFilterJSON(dt, listJSON, `[true, false, false, true]`, `[[], [3]]`)
+			f.assertFilterJSON(dt, listJSON, `[true, true, true, true]`, listJSON)
+			f.assertFilterJSON(dt, listJSON, `[false, true, false, true]`, `[[1, 2], [3]]`)
+		})
+	}
+}
+
 func (f *FilterKernelWithList) TestFixedSizeListInt32() {
 	dt := arrow.FixedSizeListOf(3, arrow.PrimitiveTypes.Int32)
 	listJSON := `[null, [1, null, 3], [4, 5, 6], [7, 8, null]]`
@@ -1156,6 +1174,9 @@ func (f *FilterKernelWithChunked) TestFilterChunked() {
 	f.assertFilter(arrow.PrimitiveTypes.Int8, []string{`[7]`, `[8, 9]`}, `[false, true, false]`, []string{`[8]`})
 	f.assertChunkedFilter(arrow.PrimitiveTypes.Int8, []string{`[7]`, `[8, 9]`}, []string{`[false]`, `[true, false]`}, []string{`[8]`})
 	f.assertChunkedFilter(arrow.PrimitiveTypes.Int8, []string{`[7]`, `[8, 9]`}, []string{`[false, true]`, `[false]`}, []string{`[8]`})
+
+	f.assertChunkedFilter(arrow.ListViewOf(arrow.PrimitiveTypes.Int32),
+		[]string{`[[1, 2], null]`, `[[], [3]]`}, []string{`[true]`, `[true, false, true]`}, []string{`[[1, 2], null]`, `[[3]]`})
 
 	_, err := f.filterWithArray(arrow.PrimitiveTypes.Int8, []string{`[7]`, `[8, 9]`}, `[false, true, false, true, true]`)
 	f.ErrorIs(err, arrow.ErrInvalid)
@@ -1541,6 +1562,32 @@ func (tk *TakeKernelLists) TestLargeListInt32() {
 	tk.checkTake(tk.dt, listJSON, `[null, 1, 2, 0]`, `[null, [1, 2], null, []]`)
 }
 
+func (tk *TakeKernelLists) TestListViewInt32() {
+	for _, dt := range []arrow.DataType{
+		arrow.ListViewOf(arrow.PrimitiveTypes.Int32),
+		arrow.LargeListViewOf(arrow.PrimitiveTypes.Int32),
+	} {
+		tk.Run(dt.String(), func() {
+			listJSON := `[[], [1, 2], null, [3]]`
+			tk.checkTake(dt, `[]`, `[]`, `[]`)
+			tk.checkTake(dt, `[]`, `[null, null]`, `[null, null]`)
+			tk.checkTake(dt, listJSON, `[]`, `[]`)
+			tk.checkTake(dt, listJSON, `[3, 2, 1]`, `[[3], null, [1, 2]]`)
+			tk.checkTake(dt, listJSON, `[null, 3, 0]`, `[null, [3], []]`)
+			tk.checkTake(dt, listJSON, `[null, null]`, `[null, null]`)
+			tk.checkTake(dt, listJSON, `[3, 0, 0, 3]`, `[[3], [], [], [3]]`)
+			tk.checkTake(dt, listJSON, `[0, 1, 2, 3]`, listJSON)
+
+			tk.assertNoValidityBitmapUnknownNullCountJSON(dt, `[[], [1, 2], [3]]`, `[0, 1, 0]`)
+
+			_, err := tk.takeJSON(dt, listJSON, arrow.PrimitiveTypes.Int8, `[0, 4]`)
+			tk.ErrorIs(err, arrow.ErrIndex)
+			_, err = tk.takeJSON(dt, listJSON, arrow.PrimitiveTypes.Int8, `[0, -1]`)
+			tk.ErrorIs(err, arrow.ErrIndex)
+		})
+	}
+}
+
 func (tk *TakeKernelLists) TestFixedSizeListInt32() {
 	tk.dt = arrow.FixedSizeListOf(3, arrow.PrimitiveTypes.Int32)
 	listJSON := `[null, [1, null, 3], [4, 5, 6], [7, 8, null]]`
@@ -1902,6 +1949,11 @@ func (tk *TakeKernelTestChunked) TestChunkedArray() {
 	tk.assertChunkedTake(arrow.PrimitiveTypes.Int32,
 		[]string{`[7, null]`, `[8, 9, 10]`, `[21, null, 42]`}, []string{`[2, 1]`, `[7, 6, 6, 4]`},
 		[]string{`[8, null]`, `[42, null, null, 10]`})
+
+	tk.assertTake(arrow.ListViewOf(arrow.PrimitiveTypes.Int32),
+		[]string{`[[1, 2], null]`, `[[], [3]]`}, `[3, 1, 0, null]`, []string{`[[3], null, [1, 2], null]`})
+	tk.assertChunkedTake(arrow.LargeListViewOf(arrow.PrimitiveTypes.Int32),
+		[]string{`[[1, 2], null]`, `[[], [3]]`}, []string{`[3, 1]`, `[]`, `[0]`}, []string{`[[3], null]`, `[]`, `[[1, 2]]`})
 
 	tk.assertChunkedTake(arrow.BinaryTypes.String,
 		[]string{`["hello", "world", null]`, `["foo", "bar", "baz"]`},
@@ -3511,6 +3563,173 @@ func BenchmarkTakeListPartitionPattern(b *testing.B) {
 	}
 
 	b.ReportMetric(float64(numRows*b.N)/b.Elapsed().Seconds(), "rows/sec")
+}
+
+// makeOverlappingListView returns a slice of a list view whose views overlap
+// and are out of order. Its values are [[3, 4, 5], [1, 2, 3], null, [], [2, 3]],
+// the null slot covers [4, 5], and the child array is a slice as well.
+func makeOverlappingListView(mem memory.Allocator, dt arrow.DataType) arrow.Array {
+	childBldr := array.NewInt32Builder(mem)
+	defer childBldr.Release()
+	childBldr.AppendValues([]int32{-1, 1, 2, 3, 4, 5, -1}, nil)
+	fullChild := childBldr.NewArray()
+	defer fullChild.Release()
+	child := array.NewSlice(fullChild, 1, 6)
+	defer child.Release()
+
+	offsets, sizes := []int32{1, 2, 0, 3, 5, 1, 0}, []int32{1, 3, 3, 2, 0, 2, 5}
+	buffers := []*memory.Buffer{memory.NewBufferBytes([]byte{0b1110111}), nil, nil}
+	if dt.ID() == arrow.LARGE_LIST_VIEW {
+		largeOffsets, largeSizes := make([]int64, len(offsets)), make([]int64, len(sizes))
+		for i := range offsets {
+			largeOffsets[i], largeSizes[i] = int64(offsets[i]), int64(sizes[i])
+		}
+		buffers[1] = memory.NewBufferBytes(arrow.Int64Traits.CastToBytes(largeOffsets))
+		buffers[2] = memory.NewBufferBytes(arrow.Int64Traits.CastToBytes(largeSizes))
+	} else {
+		buffers[1] = memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(offsets))
+		buffers[2] = memory.NewBufferBytes(arrow.Int32Traits.CastToBytes(sizes))
+	}
+
+	data := array.NewData(dt, 5, buffers, []arrow.ArrayData{child.Data()}, array.UnknownNullCount, 1)
+	defer data.Release()
+	return array.MakeFromData(data)
+}
+
+func TestSelectionListViewOverlapping(t *testing.T) {
+	for _, dt := range []arrow.DataType{
+		arrow.ListViewOf(arrow.PrimitiveTypes.Int32),
+		arrow.LargeListViewOf(arrow.PrimitiveTypes.Int32),
+	} {
+		t.Run(dt.String(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			ctx := compute.WithAllocator(context.Background(), mem)
+
+			values := makeOverlappingListView(mem, dt)
+			defer values.Release()
+			require.NoError(t, array.ValidateFull(values))
+
+			check := func(t *testing.T, out arrow.Array, expJSON string) {
+				expected, _, err := array.FromJSON(mem, dt, strings.NewReader(expJSON))
+				require.NoError(t, err)
+				defer expected.Release()
+				require.NoError(t, array.ValidateFull(out))
+				assertArraysEqual(t, expected, out)
+
+				// the child array is shared and null slots are empty views
+				views := out.(array.ListLike)
+				assert.Same(t, values.Data().Children()[0].Buffers()[1], out.Data().Children()[0].Buffers()[1])
+				for i := 0; i < out.Len(); i++ {
+					if out.IsNull(i) {
+						start, end := views.ValueOffsets(i)
+						assert.Zero(t, start)
+						assert.Zero(t, end)
+					}
+				}
+			}
+
+			t.Run("take", func(t *testing.T) {
+				indices, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int32, strings.NewReader(`[4, 2, null, 1, 0, 3, 1]`))
+				require.NoError(t, err)
+				defer indices.Release()
+				out, err := compute.TakeArray(ctx, values, indices)
+				require.NoError(t, err)
+				defer out.Release()
+				check(t, out, `[[2, 3], null, null, [1, 2, 3], [3, 4, 5], [], [1, 2, 3]]`)
+			})
+
+			for _, tt := range []struct {
+				name     string
+				opts     compute.FilterOptions
+				expected string
+			}{
+				{"filter drop nulls", compute.FilterOptions{NullSelection: compute.SelectionDropNulls}, `[[3, 4, 5], null, [2, 3]]`},
+				{"filter emit nulls", compute.FilterOptions{NullSelection: compute.SelectionEmitNulls}, `[[3, 4, 5], null, null, [2, 3]]`},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					filter, _, err := array.FromJSON(mem, arrow.FixedWidthTypes.Boolean, strings.NewReader(`[true, null, true, false, true]`))
+					require.NoError(t, err)
+					defer filter.Release()
+					out, err := compute.FilterArray(ctx, values, filter, tt.opts)
+					require.NoError(t, err)
+					defer out.Release()
+					check(t, out, tt.expected)
+				})
+			}
+		})
+	}
+}
+
+func TestSelectionListViewNested(t *testing.T) {
+	i32 := arrow.PrimitiveTypes.Int32
+	for _, tt := range []struct {
+		dt                      arrow.DataType
+		values, taken, filtered string
+	}{
+		{
+			dt:       arrow.StructOf(arrow.Field{Name: "a", Type: arrow.ListViewOf(i32), Nullable: true}),
+			values:   `[{"a": [1, 2]}, null, {"a": null}, {"a": [3]}]`,
+			taken:    `[{"a": [3]}, null, {"a": [1, 2]}, null]`,
+			filtered: `[{"a": [1, 2]}, null, {"a": [3]}]`,
+		},
+		{
+			dt:       arrow.ListOf(arrow.LargeListViewOf(i32)),
+			values:   `[[[1, 2], null], null, [], [[], [3]]]`,
+			taken:    `[[[], [3]], null, [[1, 2], null], null]`,
+			filtered: `[[[1, 2], null], null, [[], [3]]]`,
+		},
+		{
+			dt:       arrow.FixedSizeListOf(2, arrow.ListViewOf(i32)),
+			values:   `[[[1, 2], null], null, [[], []], [[], [3]]]`,
+			taken:    `[[[], [3]], null, [[1, 2], null], null]`,
+			filtered: `[[[1, 2], null], null, [[], [3]]]`,
+		},
+		{
+			dt:       arrow.ListViewOf(arrow.ListOf(arrow.BinaryTypes.String)),
+			values:   `[[["a", "b"], null], null, [], [[], ["c"]]]`,
+			taken:    `[[[], ["c"]], null, [["a", "b"], null], null]`,
+			filtered: `[[["a", "b"], null], null, [[], ["c"]]]`,
+		},
+		{
+			dt:       arrow.LargeListViewOf(arrow.StructOf(arrow.Field{Name: "a", Type: arrow.ListViewOf(i32), Nullable: true})),
+			values:   `[[{"a": [1, 2]}, null], null, [], [{"a": null}, {"a": [3]}]]`,
+			taken:    `[[{"a": null}, {"a": [3]}], null, [{"a": [1, 2]}, null], null]`,
+			filtered: `[[{"a": [1, 2]}, null], null, [{"a": null}, {"a": [3]}]]`,
+		},
+	} {
+		t.Run(tt.dt.String(), func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			ctx := compute.WithAllocator(context.Background(), mem)
+
+			fromJSON := func(dt arrow.DataType, data string) arrow.Array {
+				arr, _, err := array.FromJSON(mem, dt, strings.NewReader(data))
+				require.NoError(t, err)
+				return arr
+			}
+			check := func(out arrow.Array, err error, expJSON string) {
+				require.NoError(t, err)
+				defer out.Release()
+				expected := fromJSON(tt.dt, expJSON)
+				defer expected.Release()
+				require.NoError(t, array.ValidateFull(out))
+				assertArraysEqual(t, expected, out)
+			}
+
+			values := fromJSON(tt.dt, tt.values)
+			defer values.Release()
+			indices := fromJSON(arrow.PrimitiveTypes.Int8, `[3, null, 0, 1]`)
+			defer indices.Release()
+			filter := fromJSON(arrow.FixedWidthTypes.Boolean, `[true, null, false, true]`)
+			defer filter.Release()
+
+			out, err := compute.TakeArray(ctx, values, indices)
+			check(out, err, tt.taken)
+			out, err = compute.FilterArray(ctx, values, filter, compute.FilterOptions{NullSelection: compute.SelectionEmitNulls})
+			check(out, err, tt.filtered)
+		})
+	}
 }
 
 func TestTakeEmptyOffsetsBuffer(t *testing.T) {
