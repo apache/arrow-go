@@ -138,7 +138,12 @@ func MakeFromData(data arrow.ArrayData) arrow.Array {
 // NewSlice panics if j < i.
 func NewSlice(arr arrow.Array, i, j int64) arrow.Array {
 	data := NewSliceData(arr.Data(), i, j)
-	slice := MakeFromData(data)
+	var slice arrow.Array
+	if ts, ok := arr.(*Timestamp); ok && !ts.useDefaultLayout {
+		slice = NewTimestampDataWithValueStrLayout(data, ts.layout)
+	} else {
+		slice = MakeFromData(data)
+	}
 	data.Release()
 	return slice
 }

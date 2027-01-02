@@ -354,6 +354,33 @@ func TestTimestampValueStrWithEmptyCustomLayout(t *testing.T) {
 	assert.Empty(t, arr.ValueStr(0))
 }
 
+func TestTimestampNewSlicePreservesValueStrLayout(t *testing.T) {
+	for _, layout := range []string{deprecatedLayout, ""} {
+		mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
+		defer mem.AssertSize(t, 0)
+
+		dt := &arrow.TimestampType{Unit: arrow.Second, TimeZone: "America/Phoenix"}
+		b := array.NewTimestampBuilderWithValueStrLayout(mem, dt, layout)
+		defer b.Release()
+
+		b.Append(-34226955)
+		b.AppendNull()
+		b.Append(1456767743)
+
+		arr := b.NewTimestampArray()
+		want := []string{arr.ValueStr(1), arr.ValueStr(2)}
+		// Non-zero slice start, covering the null value and the trailing timestamp.
+		slice := array.NewSlice(arr, 1, 3).(*array.Timestamp)
+		arr.Release()
+		defer slice.Release()
+
+		require.Equal(t, 2, slice.Len())
+		for i, w := range want {
+			assert.Equal(t, w, slice.ValueStr(i), "slice.ValueStr(%d)", i)
+		}
+	}
+}
+
 func TestTimestampValueStrInvalidTimezoneDoesNotPanic(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
 	defer mem.AssertSize(t, 0)
