@@ -202,6 +202,23 @@ func StringToTimestamp[OffsetT int32 | int64](ctx *exec.KernelCtx, batch *exec.E
 	})(ctx, batch, out)
 }
 
+// StringToDate parses strings of the form YYYY-MM-DD, anything else is an error.
+func StringToDate[OutT arrow.Date32 | arrow.Date64, OffsetT int32 | int64](fromTime func(time.Time) OutT) exec.ArrayKernelExec {
+	return func(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
+		return ScalarUnaryNotNullBinaryArg[OutT, OffsetT](func(_ *exec.KernelCtx, input []byte, err *error) OutT {
+			v := *(*string)(unsafe.Pointer(&input))
+			// without a zone in the layout, the result is midnight UTC
+			tm, parseErr := time.Parse(time.DateOnly, v)
+			if parseErr != nil {
+				*err = fmt.Errorf("%w: failed to parse string %q as a value of type %s, expected YYYY-MM-DD",
+					arrow.ErrInvalid, v, out.Type)
+				return 0
+			}
+			return fromTime(tm)
+		})(ctx, batch, out)
+	}
+}
+
 func TimestampToTime32(ctx *exec.KernelCtx, batch *exec.ExecSpan, out *exec.ExecResult) error {
 	var (
 		inType  = batch.Values[0].Type().(*arrow.TimestampType)
@@ -346,6 +363,15 @@ func GetDate32CastKernels() []exec.ScalarKernel {
 		[]exec.InputType{exec.NewIDInput(arrow.TIMESTAMP)}, outType,
 		TimestampToDate32, nil))
 
+	// string -> date32
+	out = append(out, exec.NewScalarKernel(
+		[]exec.InputType{exec.NewExactInput(arrow.BinaryTypes.String)}, outType,
+		StringToDate[arrow.Date32, int32](arrow.Date32FromTime), nil))
+	// large_string -> date32
+	out = append(out, exec.NewScalarKernel(
+		[]exec.InputType{exec.NewExactInput(arrow.BinaryTypes.LargeString)}, outType,
+		StringToDate[arrow.Date32, int64](arrow.Date32FromTime), nil))
+
 	return out
 }
 
@@ -363,6 +389,15 @@ func GetDate64CastKernels() []exec.ScalarKernel {
 	out = append(out, exec.NewScalarKernel(
 		[]exec.InputType{exec.NewIDInput(arrow.TIMESTAMP)}, outType,
 		TimestampToDate64, nil))
+
+	// string -> date64
+	out = append(out, exec.NewScalarKernel(
+		[]exec.InputType{exec.NewExactInput(arrow.BinaryTypes.String)}, outType,
+		StringToDate[arrow.Date64, int32](arrow.Date64FromTime), nil))
+	// large_string -> date64
+	out = append(out, exec.NewScalarKernel(
+		[]exec.InputType{exec.NewExactInput(arrow.BinaryTypes.LargeString)}, outType,
+		StringToDate[arrow.Date64, int64](arrow.Date64FromTime), nil))
 	return out
 }
 
